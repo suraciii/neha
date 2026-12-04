@@ -7,9 +7,11 @@ import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
+import { ProtocolError } from "@/shared/api";
 import { pageOf, space } from "@/test/fakeSpace";
 import {
   button,
+  desktop,
   element,
   mobile,
   openSettingsSurface,
@@ -85,15 +87,87 @@ describe("the mobile client", () => {
     ).toEqual(["Boards", "All Tasks", "Plugins"]);
   });
 
-  it("opens the New Bot keyboard shortcut on the roster from a narrow Chat", async () => {
+  it("opens the New Bot keyboard shortcut as a sheet from a narrow Chat", async () => {
     history.replaceState({ chat: space.chat.id, view: "chats" }, "");
     mobile();
     const view = renderApp();
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
     fireEvent.keyDown(element(view, ".chat__name"), { key: "n", ctrlKey: true, altKey: true });
-    await waitFor(() => expect(document.activeElement).toBe(element(view, '[name="bot_name"]')));
+    // On a phone the form rises from the bottom as a modal sheet, and the
+    // name field takes the focus inside it.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector('[name="bot_name"]')),
+    );
+    const sheet = document.querySelector<HTMLElement>(".roster-create");
+    expect(sheet?.getAttribute("role")).toBe("dialog");
+    expect(sheet?.getAttribute("aria-modal")).toBe("true");
     expect(view.container.querySelector(".app--detail")).toBeNull();
     expect(history.state?.chat).toBeNull();
+    // Escape closes the sheet and returns the focus to the roster's plus.
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
+    );
+  });
+
+  it("keeps the New Bot sheet while its create is on its way", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__new")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__new")));
+    flush(() => fireEvent.click(button(view, "New Bot")));
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
+    // The setup page names its own form the same way, so the sheet is read
+    // through its own root.
+    const sheet = () => document.querySelector<HTMLElement>(".roster-create");
+    const name = () => sheet()?.querySelector<HTMLInputElement>('[name="bot_name"]');
+    const create = () => sheet()?.querySelector<HTMLButtonElement>(".btn--primary");
+    await waitFor(() => expect(name()).toBeTruthy());
+    flush(() => fireEvent.input(name() as HTMLInputElement, { target: { value: "Nova" } }));
+    await waitFor(() => expect(create()?.disabled).toBe(false));
+    // A create the Space has taken cannot be left: Escape does nothing until
+    // the Space has answered.
+    space.refuse.bot_create = new ProtocolError("failed_precondition", "connect a Provider first");
+    space.holdCreates();
+    flush(() => fireEvent.click(create() as HTMLButtonElement));
+    await waitFor(() => expect(space.asked).toContain("bot_create"));
+    fireEvent.keyDown(document, { key: "Escape" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sheet()).toBeTruthy();
+    // Once the Space has refused, the sheet can be left again: the refusal is
+    // named, Escape closes the sheet, and the plus takes the focus back.
+    space.releaseCreates();
+    await waitFor(() => expect(sheet()?.querySelector('[role="alert"]')).toBeTruthy());
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__new")));
+  });
+
+  it("moves an open New Bot form into the sheet when the viewport narrows", async () => {
+    history.replaceState(null, "");
+    desktop();
+    space.chats = [];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__new")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__new")));
+    flush(() => fireEvent.click(button(view, "New Bot")));
+    await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
+    // The form crosses the breakpoint as the window narrows: the sheet takes
+    // the form's place, the name field keeps the focus inside it, and Escape
+    // still closes it through the keyboard layer.
+    mobile();
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
+    expect(view.container.querySelector(".roster__form--create")).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        document.querySelector('.roster-create [name="bot_name"]'),
+      ),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
   });
 
   it("restores an open Chat from its history entry after a reload", async () => {

@@ -28,7 +28,9 @@ use neha::record::{
     PAGE_MEDIA_TYPE, PageCardReference, PageCreated, PageSaved, check_page_title,
 };
 use neha::seq::Seq;
-use neha::surface::{CommandCall, ComputerCreate, ComputerUpdate, ProviderProtocol, ThinkingLevel};
+use neha::surface::{
+    CommandCall, ComputerCreate, ComputerUpdate, ProviderAdd, ProviderProtocol, ThinkingLevel,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -2045,6 +2047,47 @@ pub(crate) async fn existing(
     }
 
     Ok(Some(record))
+}
+
+/// The same replay check, but a Provider add may match either serialization of
+/// an empty Model list: the current one keeps `models: []`, while the shape
+/// before and after #441 omitted the field.
+pub(crate) async fn existing_compatible(
+    store: &Store,
+    command_id: Id,
+    fingerprint: &str,
+    alternate: Option<&str>,
+) -> Result<Option<CommandRecord>, ApiError> {
+    let Some(record) = store.command(command_id).await.map_err(store_error)? else {
+        return Ok(None);
+    };
+    if record.fingerprint != fingerprint && Some(record.fingerprint.as_str()) != alternate {
+        return Err(ApiError::idempotency_conflict(format!(
+            "command {command_id} was reused with different parameters"
+        )));
+    }
+
+    Ok(Some(record))
+}
+
+/// The recorded shape of a Provider add that omitted an empty Model list.
+pub(crate) fn alternate_provider_add_fingerprint(
+    arguments: &ProviderAdd,
+) -> Result<Option<String>, ApiError> {
+    if !arguments.models.is_empty() {
+        return Ok(None);
+    }
+    let mut value = serde_json::to_value(CommandCall::ProviderAdd(arguments.clone()))
+        .map_err(|_| ApiError::internal("bad command"))?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("models");
+    }
+    let bytes = serde_json::to_vec(&value).map_err(|_| ApiError::internal("bad command"))?;
+    let digest = Sha256::digest(&bytes);
+    Ok(Some(format!(
+        "v1:{}",
+        BASE64_URL_SAFE_NO_PAD.encode(digest)
+    )))
 }
 
 pub(crate) async fn existing_outcome(

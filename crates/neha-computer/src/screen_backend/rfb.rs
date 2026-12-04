@@ -195,7 +195,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_viewer_negotiates_pixels_requests_rectangles_and_discards_all_input() {
         let (mut client, server) = tokio::io::duplex(1024);
         let serving = tokio::spawn(serve(server, Red));
@@ -246,6 +246,7 @@ mod tests {
         );
         let pixel = bytes::<4>(&mut client).await.unwrap();
         assert!(pixel[0] > 230 && pixel[1] < 4 && pixel[2] < 4, "{pixel:?}");
+        let requested = tokio::time::Instant::now();
         client
             .write_all(&[3, 1, 0, 0, 0, 0, 0, 3, 0, 2])
             .await
@@ -254,6 +255,7 @@ mod tests {
             bytes::<16>(&mut client).await.unwrap(),
             [0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 0, 2, 0, 0, 0, 21]
         );
+        assert!(requested.elapsed() >= Duration::from_millis(200));
         let mut jpeg = vec![0; Red.next().await.unwrap().bytes.len()];
         client.read_exact(&mut jpeg).await.unwrap();
         assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), 3);

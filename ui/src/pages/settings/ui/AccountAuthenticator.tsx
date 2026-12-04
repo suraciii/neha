@@ -177,41 +177,35 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
         <>
           <div class="detail-row">
             <div class="detail-row__head">
-              <span class="detail-row__label">
-                {known()
-                  ? `${t("settings.account.authenticator.title")} — ${
-                      enabled()
-                        ? t("settings.account.authenticator.on")
-                        : t("settings.account.authenticator.off")
-                    }`
-                  : t("common.loading")}
-              </span>
+              <span class="detail-row__label">{t("settings.account.authenticator.title")}</span>
             </div>
             <div class="detail-row__value">
-              <Show
-                when={enabled()}
-                fallback={
-                  <button
-                    ref={addTrigger}
-                    class="btn btn--primary"
-                    type="button"
-                    disabled={props.busy || !known()}
-                    onClick={() => void start()}
-                  >
-                    <Icon name="key" size="sm" />
-                    {t("settings.account.authenticator.add")}
-                  </button>
-                }
-              >
-                <button
-                  ref={removeTrigger}
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={props.busy}
-                  onClick={beginRemove}
+              <Show when={known()} fallback={<p class="rows__empty">{t("common.loading")}</p>}>
+                <Show
+                  when={enabled()}
+                  fallback={
+                    <button
+                      ref={addTrigger}
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={props.busy}
+                      onClick={() => void start()}
+                    >
+                      <Icon name="plus" size="sm" />
+                      {t("settings.account.authenticator.add")}
+                    </button>
+                  }
                 >
-                  {t("settings.account.authenticator.remove")}
-                </button>
+                  <button
+                    ref={removeTrigger}
+                    class="btn btn--quiet"
+                    type="button"
+                    disabled={props.busy}
+                    onClick={beginRemove}
+                  >
+                    {t("settings.account.authenticator.remove")}
+                  </button>
+                </Show>
               </Show>
             </div>
           </div>

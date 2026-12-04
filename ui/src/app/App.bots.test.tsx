@@ -25,10 +25,43 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// The button the test names, by what it says, or none when the page holds none.
-function button(view: View, text: string): HTMLButtonElement | null {
+// The roster's New Bot form is a card in the list on a wide viewport and a sheet
+// in the document on a phone. The setup page names its own Bot form the same
+// way, so the tests read the roster's form through its own root.
+function formRoot(): ParentNode {
+  return document.querySelector(".roster-create, .roster__form--create") ?? document;
+}
+const doc = (): View => ({ container: formRoot() as HTMLElement }) as View;
+
+// An item of the roster's New menu, which the plus opens, by what it says.
+function newItem(view: View, text: string): HTMLButtonElement | null {
   return (
-    Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+    Array.from(view.container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      (known) => known.textContent?.trim() === text,
+    ) ?? null
+  );
+}
+
+// Opens the roster's New menu, which the plus opens in place of a New Bot row.
+function openNewMenu(view: View): void {
+  const plus = pressed(view, "New");
+  if (plus.getAttribute("aria-expanded") === "true") return;
+  flush(() => fireEvent.click(plus));
+}
+
+// Starts a Bot from the New menu's New Bot item.
+function chooseNewBot(view: View): void {
+  openNewMenu(view);
+  const item = newItem(view, "New Bot");
+  if (!item) throw new Error("no New Bot item in the New menu");
+  flush(() => fireEvent.click(item));
+}
+
+// The button the test names, by what it says, or none when the page holds none.
+// A phone sheet renders into the document, so the whole page is searched.
+function button(_view: View, text: string): HTMLButtonElement | null {
+  return (
+    Array.from(formRoot().querySelectorAll<HTMLButtonElement>("button")).find(
       (known) => (known.getAttribute("aria-label") ?? known.textContent?.trim()) === text,
     ) ?? null
   );
@@ -48,9 +81,11 @@ function frames(name: string) {
 }
 
 // Puts the text the test names into the field of the same name.
-function type(view: View, name: string, text: string) {
+function type(_view: View, name: string, text: string) {
   flush();
-  fireEvent.input(element<HTMLInputElement>(view, `[name="${name}"]`), { target: { value: text } });
+  fireEvent.input(element<HTMLInputElement>(doc(), `[name="${name}"]`), {
+    target: { value: text },
+  });
   flush();
 }
 
@@ -78,7 +113,7 @@ async function openBotsList(): Promise<View> {
 // Computers a new Bot may work on as it opens, so a test waits for that read.
 async function openNewBot(view: View, name = "Nova") {
   const reads = space.asked.filter((asked) => asked === "computer_list").length;
-  flush(() => fireEvent.click(pressed(view, "New Bot")));
+  chooseNewBot(view);
   await waitFor(() =>
     expect(space.asked.filter((asked) => asked === "computer_list").length).toBeGreaterThan(reads),
   );
@@ -89,9 +124,9 @@ async function openNewBot(view: View, name = "Nova") {
 }
 
 // Waits for the form's Computer select, which the Computers read fills.
-async function computers(view: View): Promise<HTMLSelectElement> {
-  await waitFor(() => expect(view.container.querySelector('[name="bot_computer"]')).toBeTruthy());
-  return element<HTMLSelectElement>(view, '[name="bot_computer"]');
+async function computers(): Promise<HTMLSelectElement> {
+  await waitFor(() => expect(formRoot().querySelector('[name="bot_computer"]')).toBeTruthy());
+  return element<HTMLSelectElement>(doc(), '[name="bot_computer"]');
 }
 
 describe("App bots", () => {
@@ -102,12 +137,15 @@ describe("App bots", () => {
     const view = await openBotsList();
 
     expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
-    // The `+` shows no word, so its accessible name is what a reader hears.
-    expect(pressed(view, "New Bot")?.getAttribute("aria-label")).toBe("New Bot");
+    // The `+` shows no word, so its accessible name is what a reader hears,
+    // and New Bot is an item of the menu it opens.
+    expect(pressed(view, "New").getAttribute("aria-label")).toBe("New");
+    openNewMenu(view);
+    expect(newItem(view, "New Bot")?.textContent?.trim()).toBe("New Bot");
 
     // The form takes the list's place, and asks for the name alone.
     await openNewBot(view, "");
-    expect(element(view, '[name="bot_name"]')).toBeTruthy();
+    expect(element(doc(), '[name="bot_name"]')).toBeTruthy();
     expect(view.container.querySelector(".side-empty__title")).toBeNull();
     // A name that is not there yet sends nothing.
     expect(pressed(view, "Create Bot").disabled).toBe(true);
@@ -120,9 +158,10 @@ describe("App bots", () => {
     space.chats = [];
     const view = await openBotsList();
 
-    // The roster says what a Bot is for, and holds no way to make one.
+    // The roster says what a Bot is for, and the New menu holds no way to make one.
     expect(element(view, ".side-empty__title")).toBeTruthy();
-    expect(button(view, "New Bot")).toBeNull();
+    openNewMenu(view);
+    expect(newItem(view, "New Bot")).toBeNull();
     // No create is asked for either: the Space is not asked to make one.
     await drain();
     expect(frames("bot_create")).toHaveLength(0);
@@ -136,7 +175,8 @@ describe("App bots", () => {
     const view = await openBotsList();
 
     expect(element(view, ".side-empty__title")).toBeTruthy();
-    expect(button(view, "New Bot")).toBeNull();
+    openNewMenu(view);
+    expect(newItem(view, "New Bot")).toBeNull();
     await drain();
     expect(frames("bot_create")).toHaveLength(0);
   });
@@ -145,7 +185,8 @@ describe("App bots", () => {
     // A Bot is made where the User works, and the Chat the Space opened with it
     // is the one that opens, so the new Bot is usable the moment it exists.
     const view = await openBotsList();
-    expect(pressed(view, "New Bot")).toBeTruthy();
+    openNewMenu(view);
+    expect(newItem(view, "New Bot")).toBeTruthy();
 
     await openNewBot(view);
     const reads = space.asked.filter((asked) => asked === "bot_list").length;
@@ -173,7 +214,7 @@ describe("App bots", () => {
 
     // The form is gone, and the roster the create was asked from holds the new
     // Bot alongside the one it had.
-    await waitFor(() => expect(view.container.querySelector('[name="bot_name"]')).toBeNull());
+    await waitFor(() => expect(document.querySelector('[name="bot_name"]')).toBeNull());
     const names = () =>
       Array.from(view.container.querySelectorAll(".roster__name")).map((row) => row.textContent);
     await waitFor(() => expect(names()).toEqual(["Nova", "Scout"]));
@@ -185,7 +226,7 @@ describe("App bots", () => {
     // they choose instead of the Space Computer.
     const view = await openBotsList();
     await openNewBot(view, "");
-    const select = await computers(view);
+    const select = await computers();
     // With no choice the Bot runs on the Space Computer.
     expect(select.options[0]?.textContent).toBe("Space Computer");
     flush(() => fireEvent.change(select, { target: { value: space.computer.id } }));
@@ -217,7 +258,7 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view, "");
 
-    expect(view.container.querySelector('[name="bot_computer"]')).toBeNull();
+    expect(document.querySelector('[name="bot_computer"]')).toBeNull();
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
@@ -237,7 +278,7 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view, "");
 
-    await computers(view);
+    await computers();
     const option = element<HTMLOptionElement>(
       view,
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
@@ -253,7 +294,7 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view, "");
 
-    await computers(view);
+    await computers();
     const option = element<HTMLOptionElement>(
       view,
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
@@ -289,10 +330,10 @@ describe("App bots", () => {
     await openNewBot(view, "");
 
     // Each Computer is named by its own identifier, so no two read the same.
-    await computers(view);
+    await computers();
     const offered = () =>
       Array.from(
-        view.container.querySelectorAll<HTMLOptionElement>('[name="bot_computer"] option'),
+        document.querySelectorAll<HTMLOptionElement>('[name="bot_computer"] option'),
       ).filter((option) => option.value !== "");
     expect(offered().map((option) => option.textContent)).toEqual([
       `Local Computer ${space.computer.id}`,
@@ -300,7 +341,7 @@ describe("App bots", () => {
     ]);
 
     // Either one can be chosen, and the one chosen is the one that travels.
-    const select = await computers(view);
+    const select = await computers();
     flush(() => fireEvent.change(select, { target: { value: space.otherComputer.id } }));
     flush();
     type(view, "bot_name", "Nova");
@@ -328,8 +369,8 @@ describe("App bots", () => {
     expect(frames("bot_create")).toHaveLength(1);
     expect(space.creates[0]).toMatchObject({ name: "Nova" });
     // The form is gone: there is nothing to submit again.
-    await waitFor(() => expect(view.container.querySelector('[name="bot_name"]')).toBeNull());
-    expect(view.container.querySelector(".roster__form")).toBeNull();
+    await waitFor(() => expect(document.querySelector('[name="bot_name"]')).toBeNull());
+    expect(document.querySelector(".roster__form, .roster-create")).toBeNull();
 
     // A reload reads the Space again, and the Bot is in it.
     space.refuse.bot_list = undefined;
@@ -358,7 +399,7 @@ describe("App bots", () => {
     expect(pressed(view, "Create Bot").disabled).toBe(true);
     // A way out that is not there does nothing.
     flush(() => fireEvent.click(pressed(view, "Cancel")));
-    expect(element(view, '[name="bot_name"]')).toBeTruthy();
+    expect(element(doc(), '[name="bot_name"]')).toBeTruthy();
 
     space.releaseCreates();
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Nova"));
@@ -378,7 +419,7 @@ describe("App bots", () => {
     expect(frames("bot_create")).toHaveLength(0);
     expect(space.creates).toEqual([]);
     // The form stays, with nothing in it, so a name can still be typed.
-    expect(element(view, '[name="bot_name"]')).toHaveProperty("value", "");
+    expect(element(doc(), '[name="bot_name"]')).toHaveProperty("value", "");
   });
 
   it("says what the Space said when it refuses the Bot", async () => {
@@ -394,7 +435,7 @@ describe("App bots", () => {
     // typed is still there to fix.
     await waitFor(() => expect(space.asked).toContain("bot_create"));
     await waitFor(() => expect(element(view, '[role="alert"]')).toBeTruthy());
-    expect(element(view, '[name="bot_name"]')).toHaveProperty("value", "Nova");
+    expect(element(doc(), '[name="bot_name"]')).toHaveProperty("value", "Nova");
     expect(pressed(view, "Create Bot")).toBeTruthy();
     // No Chat opens for a Bot that is not there: the Chat behind the roster is
     // the one the User already had.
@@ -410,13 +451,13 @@ describe("App bots", () => {
 
     await openNewBot(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
-    await waitFor(() => expect(element(view, '.roster__form [role="alert"]')).toBeTruthy());
+    await waitFor(() => expect(element(doc(), '.roster__form [role="alert"]')).toBeTruthy());
 
     flush(() => fireEvent.click(pressed(view, "Cancel")));
     await openNewBot(view, "");
 
-    expect(view.container.querySelector('.roster__form [role="alert"]')).toBeNull();
-    expect(element(view, '[name="bot_name"]')).toHaveProperty("value", "");
+    expect(document.querySelector('.roster__form [role="alert"]')).toBeNull();
+    expect(element(doc(), '[name="bot_name"]')).toHaveProperty("value", "");
     // And the form may ask again, which the Space now answers.
     space.refuse.bot_create = undefined;
     type(view, "bot_name", "Nova");
@@ -437,12 +478,12 @@ describe("App bots", () => {
     const view = await openBotsList();
 
     await openNewBot(view, "");
-    expect(document.activeElement).toBe(element(view, '[name="bot_name"]'));
+    expect(document.activeElement).toBe(element(doc(), '[name="bot_name"]'));
     flush(() => fireEvent.click(pressed(view, "Cancel")));
 
     expect(frames("bot_create")).toHaveLength(0);
-    expect(view.container.querySelector('[name="bot_name"]')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(pressed(view, "New Bot")));
+    expect(document.querySelector('[name="bot_name"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(pressed(view, "New")));
   });
 
   it("leaves the new Bot's Chat in the history a reload returns to", async () => {
@@ -484,25 +525,27 @@ describe("App bots", () => {
     mobile();
     space.chats = [];
     const view = await openBotsList();
-    flush(() => fireEvent.click(pressed(view, "New Bot")));
-    await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
+    chooseNewBot(view);
+    await waitFor(() =>
+      expect(document.querySelector(".roster-create, .roster__form--create")).toBeTruthy(),
+    );
 
     // The create page no longer asks for a shape: the d20 is the identity. It
     // still offers the eleven colours and opens on the name-derived sparkle /
     // violet picture with the first roll.
-    expect(view.container.querySelectorAll(".create-bot__shape")).toHaveLength(0);
-    expect(view.container.querySelectorAll(".create-bot__colour")).toHaveLength(11);
-    const preview = () => view.container.querySelector(".create-bot__preview .bav");
+    expect(formRoot().querySelectorAll(".create-bot__shape")).toHaveLength(0);
+    expect(formRoot().querySelectorAll(".create-bot__colour")).toHaveLength(11);
+    const preview = () => formRoot().querySelector(".create-bot__preview .bav");
     expect(preview()?.classList.contains("bav-shape--sparkle")).toBe(true);
     expect(preview()?.classList.contains("bav-c--violet")).toBe(true);
-    expect(
-      view.container.querySelector("svg[data-die-value]")?.getAttribute("data-die-value"),
-    ).toBe("1");
+    expect(formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
+      "1",
+    );
 
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__colour[aria-label="Green"]')),
+      fireEvent.click(element<HTMLButtonElement>(doc(), '.create-bot__colour[aria-label="Green"]')),
     );
     expect(preview()?.classList.contains("bav-shape--star")).toBe(true);
     expect(preview()?.classList.contains("bav-c--green")).toBe(true);
@@ -510,9 +553,9 @@ describe("App bots", () => {
     // A reroll replaces the result, and the twenty draws the crit star.
     vi.spyOn(Math, "random").mockReturnValue(0.999);
     flush(() => fireEvent.click(pressed(view, "Roll again")));
-    expect(
-      view.container.querySelector("svg[data-die-value]")?.getAttribute("data-die-value"),
-    ).toBe("20");
+    expect(formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
+      "20",
+    );
     expect(preview()?.querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
       "20",
     );
@@ -534,16 +577,18 @@ describe("App bots", () => {
     mobile();
     space.chats = [];
     const view = await openBotsList();
-    flush(() => fireEvent.click(pressed(view, "New Bot")));
-    await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
+    chooseNewBot(view);
+    await waitFor(() =>
+      expect(document.querySelector(".roster-create, .roster__form--create")).toBeTruthy(),
+    );
 
     const shown = () =>
-      view.container.querySelector("svg[data-die-value]")?.getAttribute("data-die-value");
+      formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value");
     expect(shown()).toBe("1");
     type(view, "bot_name", "Kite");
     expect(shown()).toBe("1");
     flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__colour[aria-label="Green"]')),
+      fireEvent.click(element<HTMLButtonElement>(doc(), '.create-bot__colour[aria-label="Green"]')),
     );
     expect(shown()).toBe("1");
     vi.spyOn(Math, "random").mockReturnValue(0.5);
@@ -558,12 +603,14 @@ describe("App bots", () => {
     mobile();
     space.chats = [];
     const view = await openBotsList();
-    flush(() => fireEvent.click(pressed(view, "New Bot")));
-    await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
+    chooseNewBot(view);
+    await waitFor(() =>
+      expect(document.querySelector(".roster-create, .roster__form--create")).toBeTruthy(),
+    );
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__colour[aria-label="Green"]')),
+      fireEvent.click(element<HTMLButtonElement>(doc(), '.create-bot__colour[aria-label="Green"]')),
     );
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
@@ -581,11 +628,11 @@ describe("App bots", () => {
     const view = await openBotsList();
     expect(space.asked).not.toContain("computer_list");
 
-    flush(() => fireEvent.click(pressed(view, "New Bot")));
+    chooseNewBot(view);
     await waitFor(() => expect(space.asked).toContain("computer_list"));
-    await computers(view);
+    await computers();
     const option = element<HTMLOptionElement>(
-      view,
+      doc(),
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
     );
     expect(option.textContent).toBe("Local Computer p1 · /w");

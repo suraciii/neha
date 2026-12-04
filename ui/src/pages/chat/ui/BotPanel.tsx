@@ -36,10 +36,9 @@ import type {
 import { formatBytes } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
-import { hasUsage } from "@/shared/lib/usage";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
-import UsageCounts from "@/shared/ui/UsageCounts";
 import { accepted, type Draft, draftOf, inUse, nearestLevel, targetLabel } from "../model/botPanel";
 import { computerKind, computerSharing } from "../model/computer";
 import { createNotificationMuteToggle } from "../model/notifications";
@@ -47,6 +46,7 @@ import type { StandingWorkState } from "../model/standing";
 import BotLibrary from "./BotLibrary";
 import BotModelPicker from "./BotModelPicker";
 import BotStandingWork from "./BotStandingWork";
+import BotUsageGroup from "./BotUsageGroup";
 import DeleteBotDialog from "./DeleteBotDialog";
 import PageViewer from "./PageViewer";
 
@@ -70,20 +70,13 @@ const KINDS: MemoryKind[] = ["rule", "note"];
 // owner's Chats, one User's Chat, and the Group where it was learned.
 const SCOPES: MemoryScope[] = ["owner", "user", "group"];
 
-// The Bot's Usage groups, in the contract's order. Each keeps all five counters,
-// including zeroes, so an empty week is not mistaken for a missing row.
+// The Bot's Usage groups, in the contract's order. A group with no tokens keeps
+// its five counters behind one quiet summary rather than five empty rows.
 const USAGE_GROUPS: { key: "total" | "last_7_days" | "last_30_days"; label: MessageKey }[] = [
   { key: "total", label: "bot.activity.usage.total" },
   { key: "last_7_days", label: "bot.activity.usage.last7" },
   { key: "last_30_days", label: "bot.activity.usage.last30" },
 ];
-
-function hasBotUsage(usage: Bot["usage"]): boolean {
-  return (
-    usage.since !== null &&
-    (hasUsage(usage.total) || hasUsage(usage.last_7_days) || hasUsage(usage.last_30_days))
-  );
-}
 
 // How one plan entry stands, in the reader's language.
 function planStateOf(state: RunActivity["plan"][number]["state"]): string {
@@ -103,9 +96,9 @@ function actionStateOf(status: RunActivity["actions"][number]["status"]): string
 // One row of the details: a label, the explanation the User reads once, and the
 // value or control the row is about. The panel never puts a card in a card, so
 // a row is a hairline-separated line rather than a raised block.
-function Row(props: { label: string; note?: string; children: unknown }) {
+function Row(props: { label: string; note?: string; inline?: boolean; children: unknown }) {
   return (
-    <div class="detail-row">
+    <div class={`detail-row${props.inline ? " detail-row--inline" : ""}`}>
       <div class="detail-row__head">
         <span class="detail-row__label">{props.label}</span>
         <Show when={props.note}>
@@ -198,6 +191,7 @@ export default function BotPanel(props: BotPanelProps) {
   const [pendingPrimary, setPendingPrimary] = createSignal<boolean | null>(null);
   const [pendingManage, setPendingManage] = createSignal<boolean | null>(null);
   const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
+  const [thinkingPreference, setThinkingPreference] = createSignal<ThinkingLevel | null>(null);
   const botNotifications = createNotificationMuteToggle({
     muted: () => props.bot !== null && props.notificationMuted({ kind: "bot", bot: props.bot.id }),
     busy: () => props.bot !== null && props.notificationBusy({ kind: "bot", bot: props.bot.id }),
@@ -231,13 +225,18 @@ export default function BotPanel(props: BotPanelProps) {
   // changing the Bot's own absent choice.
   let thinkingRequest = 0;
   createEffect(
-    () => props.models.find((model) => model.is_default)?.id ?? null,
+    () => `${props.models.find((model) => model.is_default)?.id ?? ""}:${draft().model}`,
     (_id) => {
       const request = ++thinkingRequest;
       void props.commands
         .command<SpaceSettings>("space_settings")
         .then((answer) => {
-          if (request === thinkingRequest) setDefaultThinking(answer.default_thinking ?? null);
+          if (request === thinkingRequest) {
+            setDefaultThinking(answer.default_thinking ?? null);
+            setThinkingPreference(
+              answer.default_thinking_preference ?? answer.default_thinking ?? null,
+            );
+          }
         })
         .catch(() => {
           // The Model choice still works when this optional display read fails.
@@ -277,12 +276,23 @@ export default function BotPanel(props: BotPanelProps) {
   const targets = () => props.computers.filter((known) => known.id !== props.computer?.id);
   const chosen = () => inUse(props.models, draft().model);
   const levels = () => accepted(chosen());
+  function effectiveThinkingFor(modelId: string): ThinkingLevel | null {
+    if (modelId === "") return defaultThinking();
+    const model = props.models.find((known) => known.id === modelId);
+    if (!model?.thinks) return null;
+    const available = (model.thinking?.levels ?? []).map((option) => option.level);
+    if (available.length === 0) return null;
+    const wanted = thinkingPreference() ?? defaultThinking();
+    if (!wanted) return null;
+    return available.includes(wanted) ? wanted : (nearestLevel(available, wanted) ?? null);
+  }
   const hasDefault = () => props.models.some((model) => model.is_default);
   const modelGone = () =>
     draft().model !== "" && !props.models.some((known) => known.id === draft().model);
   const needsDefault = () => draft().model === "" && !hasDefault();
   const thinkingGap = createMemo(() => {
-    const wanted = (draft().thinking || defaultThinking()) as ThinkingLevel | null;
+    const wanted = (draft().thinking ||
+      effectiveThinkingFor(draft().model)) as ThinkingLevel | null;
     if (!wanted || !chosen() || levels().includes(wanted)) return null;
     if (wanted === "off" && levels().length === 0) return null;
     if (levels().length === 0) return { wanted, nearest: "off" as ThinkingLevel };
@@ -439,11 +449,10 @@ export default function BotPanel(props: BotPanelProps) {
 
   function thinkingName(bot: Bot): string {
     if (bot.thinking !== null) return t(`level.${bot.thinking}`);
-    return defaultThinking()
-      ? `${t("bot.model.default")} · ${t("bot.model.thinking.runsAt", {
-          level: t(`level.${defaultThinking() as ThinkingLevel}`),
-        })}`
-      : t("bot.model.default");
+    const effective = effectiveThinkingFor(bot.model ?? "");
+    if (!effective) return t("bot.model.default");
+    const runs = t("bot.model.thinking.runsAt", { level: t(`level.${effective}`) });
+    return bot.model === null ? `${t("bot.model.default")} · ${runs}` : runs;
   }
 
   // The skills and MCP servers the Bot has enabled, named by the Space's lists.
@@ -852,22 +861,12 @@ export default function BotPanel(props: BotPanelProps) {
                     )}
                   </Show>
                   <Show
-                    when={hasBotUsage(bot().usage)}
+                    when={bot().usage.since}
                     fallback={<p class="rows__empty">{t("bot.activity.usage.empty")}</p>}
                   >
                     <div class="bot-usage__groups">
                       <For each={USAGE_GROUPS}>
-                        {(group) => (
-                          <section
-                            class="bot-usage__group"
-                            aria-labelledby={`bot-usage-${group.key}`}
-                          >
-                            <h3 class="bot-section__sub" id={`bot-usage-${group.key}`}>
-                              {t(group.label)}
-                            </h3>
-                            <UsageCounts usage={bot().usage[group.key]} />
-                          </section>
-                        )}
+                        {(group) => <BotUsageGroup group={group} usage={bot().usage[group.key]} />}
                       </For>
                     </div>
                   </Show>
@@ -908,12 +907,17 @@ export default function BotPanel(props: BotPanelProps) {
                     </Row>
                     <Show when={(props.computer?.workspace ?? "") !== ""}>
                       <Row label={t("bot.computer.workspace")}>
-                        <span class="mono">{props.computer?.workspace}</span>
+                        <span class="mono detail-row__path" title={props.computer?.workspace}>
+                          {props.computer?.workspace}
+                        </span>
                       </Row>
                     </Show>
                     <Show when={props.computer?.space}>
-                      <Row label={t("bot.computer.space")}>
-                        <span>{t("bot.computer.space.yes")}</span>
+                      <Row label={t("bot.computer.space")} inline>
+                        <span class="detail-row__yes">
+                          <Icon name="check" size="sm" />
+                          {t("bot.computer.space.yes")}
+                        </span>
                       </Row>
                     </Show>
                   </div>
@@ -996,31 +1000,27 @@ export default function BotPanel(props: BotPanelProps) {
                     >
                       <div class="detail-list">
                         <Show when={fullOpen() || bot().full_access}>
-                          <Row label={t("bot.fullAccess.label")} note={t("bot.fullAccess.note")}>
-                            <label class="check">
-                              <input
-                                type="checkbox"
-                                name="full_access"
-                                checked={fullOn()}
-                                disabled={props.busy}
-                                onChange={(event) => {
-                                  // Turning it on asks first, and only where this
-                                  // Computer's daemon allows it. Turning it off never
-                                  // asks: what is on can always go off.
-                                  if (event.currentTarget.checked) {
-                                    if (fullOpen()) patch({ armedFull: true, fullWanted: true });
-                                  } else {
-                                    void fullAccess(false);
-                                  }
-                                }}
-                              />
-                              <span>
-                                {bot().full_access
-                                  ? t("bot.fullAccess.on")
-                                  : t("bot.fullAccess.off")}
-                              </span>
-                            </label>
-                          </Row>
+                          <CheckRow
+                            label={t("bot.fullAccess.label")}
+                            note={t("bot.fullAccess.note")}
+                            name="full_access"
+                            checked={fullOn()}
+                            status={
+                              bot().full_access ? t("bot.fullAccess.on") : t("bot.fullAccess.off")
+                            }
+                            disabled={props.busy}
+                            rowClass="detail-row"
+                            onChange={(checked) => {
+                              // Turning it on asks first, and only where this
+                              // Computer's daemon allows it. Turning it off never
+                              // asks: what is on can always go off.
+                              if (checked) {
+                                if (fullOpen()) patch({ armedFull: true, fullWanted: true });
+                              } else {
+                                void fullAccess(false);
+                              }
+                            }}
+                          />
                         </Show>
                         <Show when={!fullOpen() && !bot().full_access}>
                           <Row label={t("bot.fullAccess.label")}>
@@ -1172,57 +1172,60 @@ export default function BotPanel(props: BotPanelProps) {
                       <span>{ownerName()}</span>
                     </Row>
                     <Show when={isOwner()}>
-                      <Row label={t("bot.primary.label")} note={t("bot.primary.note")}>
-                        <label class="check">
-                          <input
-                            type="checkbox"
-                            name="bot_primary"
-                            aria-label={t("bot.primary.label")}
-                            checked={pendingPrimary() ?? bot().primary === true}
-                            disabled={props.busy}
-                            onChange={(event) => void setPrimary(event.currentTarget.checked)}
-                          />
-                        </label>
+                      <CheckRow
+                        label={t("bot.primary.label")}
+                        note={t("bot.primary.note")}
+                        name="bot_primary"
+                        checked={pendingPrimary() ?? bot().primary === true}
+                        status={
+                          (pendingPrimary() ?? bot().primary === true)
+                            ? t("settings.general.state.on")
+                            : t("settings.general.state.off")
+                        }
+                        disabled={props.busy}
+                        rowClass="detail-row"
+                        onChange={(checked) => void setPrimary(checked)}
+                      >
                         <Show when={settingsError() === "primary"}>
                           <p class="field__error" role="alert">
                             {t("bot.primary.error")}
                           </p>
                         </Show>
-                      </Row>
-                      <Row label={t("bot.manage.label")} note={t("bot.manage.note")}>
-                        <label class="check">
-                          <input
-                            type="checkbox"
-                            name="bot_manage_bots"
-                            aria-label={t("bot.manage.label")}
-                            checked={pendingManage() ?? bot().manage_bots}
-                            disabled={props.busy}
-                            onChange={(event) => void setManageBots(event.currentTarget.checked)}
-                          />
-                        </label>
+                      </CheckRow>
+                      <CheckRow
+                        label={t("bot.manage.label")}
+                        note={t("bot.manage.note")}
+                        name="bot_manage_bots"
+                        checked={pendingManage() ?? bot().manage_bots}
+                        status={
+                          (pendingManage() ?? bot().manage_bots)
+                            ? t("settings.general.state.on")
+                            : t("settings.general.state.off")
+                        }
+                        disabled={props.busy}
+                        rowClass="detail-row"
+                        onChange={(checked) => void setManageBots(checked)}
+                      >
                         <Show when={settingsError() === "manage"}>
                           <p class="field__error" role="alert">
                             {t("bot.manage.error")}
                           </p>
                         </Show>
-                      </Row>
+                      </CheckRow>
                     </Show>
-                    <Row label={t("notify.bot.label")} note={t("notify.bot.note")}>
-                      <label class="check">
-                        <input
-                          type="checkbox"
-                          name="bot_notifications"
-                          aria-label={t("notify.bot.switch", { name: bot().name })}
-                          checked={botNotifications.muted()}
-                          disabled={botNotifications.busy()}
-                          onChange={() => void botNotifications.toggle()}
-                        />
-                        <span>
-                          {botNotifications.muted()
-                            ? t("notify.scope.muted")
-                            : t("notify.scope.on")}
-                        </span>
-                      </label>
+                    <CheckRow
+                      label={t("notify.bot.label")}
+                      note={t("notify.bot.note")}
+                      name="bot_notifications"
+                      ariaLabel={t("notify.bot.switch", { name: bot().name })}
+                      checked={!botNotifications.muted()}
+                      status={
+                        botNotifications.muted() ? t("notify.scope.muted") : t("notify.scope.on")
+                      }
+                      disabled={botNotifications.busy()}
+                      rowClass="detail-row"
+                      onChange={() => void botNotifications.toggle()}
+                    >
                       <Show when={botNotifications.errorText()}>
                         {(message) => (
                           <p class="field__error" role="alert">
@@ -1230,7 +1233,7 @@ export default function BotPanel(props: BotPanelProps) {
                           </p>
                         )}
                       </Show>
-                    </Row>
+                    </CheckRow>
                   </div>
                 </section>
 
@@ -1244,7 +1247,7 @@ export default function BotPanel(props: BotPanelProps) {
                         model={draft().model}
                         modelName={props.bot?.model_name ?? undefined}
                         thinking={draft().thinking}
-                        defaultThinking={defaultThinking()}
+                        defaultThinking={effectiveThinkingFor(draft().model)}
                         levels={levels()}
                         busy={props.busy}
                         onModel={(model) => void pickModel(model)}

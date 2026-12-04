@@ -65,9 +65,14 @@ describe("dateTimeLabel", () => {
   it("uses the reader's date and a 24-hour time", () => {
     const at = new Date(2026, 0, 1, 9, 30).toISOString();
     expect(dateTimeLabel(at, "en-US")).toBe("Jan 1, 2026, 09:30");
-    expect(dateTimeLabel(at, "zh-CN")).toBe("2026年1月1日 09:30");
+    expect(dateTimeLabel(at, "zh-CN")).toBe("2026 年 1 月 1 日 09:30");
     const midnight = new Date(2026, 0, 1, 0, 0).toISOString();
     expect(dateTimeLabel(midnight, "en-US")).toBe("Jan 1, 2026, 00:00");
+  });
+
+  it("spaces Chinese date units and omits seconds", () => {
+    const at = new Date(2026, 11, 4, 23, 6, 59).toISOString();
+    expect(dateTimeLabel(at, "zh-CN")).toBe("2026 年 12 月 4 日 23:06");
   });
 
   it("does not invent a time for an invalid value", () => {

@@ -57,6 +57,13 @@ pub async fn run(workspace: Option<PathBuf>) -> Result<()> {
     // is a secret a Bot could read; refuse to serve when it cannot be cleaned.
     migrate_legacy_credential()?;
     let mut config = Config::load()?;
+    // Check the exact pairing we will serve, including on driver-install
+    // restarts. A desktop-side check could race a change to the saved file.
+    if let Some(expected) = std::env::var_os("NEHA_DESKTOP_SPACE_URL")
+        && expected != std::ffi::OsStr::new(&config.space_url)
+    {
+        anyhow::bail!("the Local Computer pairing belongs to another Space");
+    }
     // The saved origin is printed and sent; canonicalize and validate it
     // before either, so a stale file cannot put credentials or a query in a
     // terminal or in the Host header.

@@ -226,7 +226,7 @@ On Linux, a machine whose `bubblewrap` cannot start a sandbox does not serve as 
 
 ## Local screen viewing
 
-A paired Linux Computer with an accessible X11 display lets its owner watch from a remote browser. The desktop app checks both its own pairing and the CLI pairing for the open Space and shows the matched Computer’s viewing status. A daemon must advertise read-only viewing before Watch appears. See [Watch a Local Computer](screen.md#watch-a-local-computer) for the Chat controls and the scope of the shared picture.
+A paired Computer can offer its owner a read-only view of the Linux X11 display, the primary Windows desktop, or the primary macOS display (macOS 14 or later with Screen Recording permission). The desktop app checks both its own pairing and the CLI pairing for the open Space and shows the matched Computer’s viewing status. A daemon must advertise read-only viewing before Watch appears. See [Watch a Local Computer](screen.md#watch-a-local-computer) for setup and the scope of the shared picture.
 
 ## Local application control
 
@@ -251,15 +251,23 @@ The desktop app uses a different directory for the Local Computer it starts. It 
 | macOS | `~/Library/Application Support/Neha/computer/agent-desktop/1.4.0/` |
 | Windows | `%APPDATA%\Neha\computer\agent-desktop\1.4.0\` |
 
-From this repository, install the host's native archive with:
+When you enable the bundled Local Computer, the desktop app checks the installed files. If the driver is missing or damaged, it installs it in the background. Pairing, shell commands, and file access can start while it downloads. A newly installed driver takes effect when the Local Computer reconnects automatically. In the desktop app’s native **Neha → Settings** menu, you can see the installation status and retry a failed download. An installed driver still needs the operating-system permissions below.
+
+For a CLI daemon on Windows, open PowerShell in this repository and run:
+
+```powershell
+.\eng\agent-desktop\install.ps1
+```
+
+The script uses `NEHA_COMPUTER_HOME` or the Windows CLI default shown above. On macOS or Linux, set `NEHA_COMPUTER_HOME` to the CLI configuration directory and run:
 
 ```bash
 eng/agent-desktop/install.sh "${NEHA_COMPUTER_HOME:?set NEHA_COMPUTER_HOME}/agent-desktop/1.4.0"
 ```
 
-Set `NEHA_COMPUTER_HOME` to the CLI or desktop path in the tables when it is not already set. Use the desktop table for a Local Computer started by the desktop app. On Windows, run the installer from Git Bash, MSYS, or Cygwin with a POSIX-form path. The installer downloads the native v1.4.0 tarball from `vercel-labs/agent-desktop`, verifies its SHA-256 against [the pinned manifest](../eng/agent-desktop/checksums-v1.4.0.txt), and installs the executable with its helper where the platform archive supplies one. The upstream license is Apache-2.0. Do not substitute an FFI archive or the crates.io `agent-desktop` 0.1.3 package. [Distribution details](../eng/agent-desktop/README.md) record the release and checksum sources.
+All three installers download the native v1.4.0 tarball from `vercel-labs/agent-desktop`, verify its SHA-256 against [the pinned manifest](../eng/agent-desktop/checksums-v1.4.0.txt), and install the executable with its helper where the platform archive supplies one. The upstream license is Apache-2.0. [Distribution details](../eng/agent-desktop/README.md) record the release and checksum sources.
 
-The installer writes a `SHA256SUMS` receipt beside the native files and sets the installation directory and files to mode `0700`. Windows filesystems may not enforce POSIX mode bits. A missing driver, a checksum mismatch, or an unready backend leaves application control unavailable; Neha does not fall back to another driver.
+The installer writes a `SHA256SUMS` receipt beside the native files. On Unix the installation directory and native files have mode `0700`. A missing driver, a checksum mismatch, or an unready backend leaves application control unavailable.
 
 ### Permissions and launch path
 
@@ -284,7 +292,7 @@ When the driver is ready, the owner's Bot gets six tools:
 | `app_set_value` | Replaces a control value from the latest snapshot. |
 | `app_scroll` | Scrolls a control from the latest snapshot by 1 to 10 units. |
 
-There is no `app_key` tool in the first version. A Hosted Computer never offers these tools, and a User who does not own the Local Computer cannot use them.
+Shortcuts such as Enter and Ctrl+S are unavailable through `app_key`. The pinned driver’s `press` command targets an application or a live window ID. A window ID can change owners between a snapshot check and key delivery. The command cannot bind a key to the verified snapshot ref and process instance, so Neha cannot exclude its own windows on this path. Use a snapshot control such as a Submit button when the app offers one. Only the Local Computer’s owner can use the six tools.
 
 The first application-control action asks for approval with the reason `first_app_control`. Allow covers the rest of that run. Always allow creates rules for the six application tools only, limited to the same Bot, acting User, and Local Computer. Those rules do not authorize shell commands; shell approvals and rules remain separate.
 

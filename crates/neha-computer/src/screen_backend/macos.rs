@@ -1,0 +1,99 @@
+//! Read the primary display through ScreenCaptureKit. Only preflight TCC: the
+//! owner grants access in System Settings, never from a background probe.
+use core_foundation::{
+    base::{CFType, TCFType},
+    boolean::CFBoolean,
+    dictionary::{CFDictionary, CFDictionaryRef},
+    number::CFNumber,
+    string::CFString,
+};
+use screencapturekit::{
+    prelude::*,
+    screenshot_manager::{CGImageExt, SCScreenshotManager},
+    shareable_content::SCShareableContentInfo,
+};
+use std::io;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGMainDisplayID() -> u32;
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+}
+
+pub(super) fn permission() -> &'static str {
+    // This query has no arguments or ownership requirements and never prompts.
+    if unsafe { CGPreflightScreenCaptureAccess() } {
+        "granted"
+    } else {
+        "denied"
+    }
+}
+
+fn check_session() -> io::Result<()> {
+    if permission() != "granted" {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "screen_recording: denied",
+        ));
+    }
+    // The Copy rule transfers one reference to this dictionary. A background
+    // session can have no dictionary, and a switched-out login is off-console.
+    let raw = unsafe { CGSessionCopyCurrentDictionary() };
+    if !raw.is_null() {
+        let session: CFDictionary<CFString, CFType> =
+            unsafe { TCFType::wrap_under_create_rule(raw) };
+        let flag = |key: &str| {
+            session
+                .find(&CFString::new(key))
+                .map(|v| v.downcast::<CFBoolean>().map(bool::from))
+        };
+        // The lock key is absent in an unlocked session. Reject unknown types.
+        // sudo can change the effective user without changing the Aqua audit
+        // session or TCC grant. Never capture a different user's desktop.
+        let owner = session
+            .find(&CFString::new("kCGSSessionUserIDKey"))
+            .and_then(|value| value.downcast::<CFNumber>())
+            .and_then(|n| n.to_i64());
+        if owner == Some(i64::from(unsafe { libc::geteuid() }))
+            && flag("kCGSSessionOnConsoleKey") == Some(Some(true))
+            && matches!(flag("CGSSessionScreenIsLocked"), None | Some(Some(false)))
+        {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other("the screen is locked or unavailable"))
+}
+
+pub(super) fn capture() -> io::Result<crate::Picture> {
+    check_session()?;
+    // CGMainDisplayID takes no arguments; SCDisplay uses the same display ID.
+    let main = unsafe { CGMainDisplayID() };
+    let display = SCShareableContent::get()
+        .map_err(io::Error::other)?
+        .displays()
+        .into_iter()
+        .find(|display| display.display_id() == main)
+        .ok_or_else(|| io::Error::other("primary display unavailable"))?;
+    let filter = SCContentFilter::create()
+        .with_display(&display)
+        .with_excluding_windows(&[])
+        .build()
+        .map_err(io::Error::other)?;
+    let (width, height) = SCShareableContentInfo::for_filter(&filter)
+        .ok_or_else(|| io::Error::other("display dimensions unavailable"))?
+        .pixel_size();
+    let config = SCStreamConfiguration::new()
+        .with_width(width)
+        .with_height(height);
+    let image = SCScreenshotManager::capture_image(&filter, &config).map_err(io::Error::other)?;
+    check_session()?;
+    let rgb: Vec<u8> = image
+        .rgba_data()
+        .map_err(io::Error::other)?
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    crate::picture::encode_picture(&rgb, image.width() as u32, image.height() as u32)
+        .map_err(io::Error::other)
+}

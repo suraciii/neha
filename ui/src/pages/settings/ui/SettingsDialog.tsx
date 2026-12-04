@@ -48,7 +48,7 @@ import VaultSection from "./settings/VaultSection";
 
 // The glyph each section's row shows.
 const SECTION_ICON: Record<SettingsSection, string> = {
-  preferences: "sliders",
+  preferences: "contrast",
   models: "cpu",
   computers: "monitor",
   "space-computers": "monitor",

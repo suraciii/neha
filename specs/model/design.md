@@ -69,6 +69,7 @@ New Provider and Model metadata fields are optional additions to existing Events
 | Model overrides | Sparse explicit differences; an empty override set is omitted |
 | Model source | `Catalog { vendor, model }`, `Discovered`, `Fallback`, or `Legacy` |
 | Display metadata | Optional `display_name`, `status`, and `release_date`; `display_name` is omitted when it equals `name` |
+| Fallback disclosure | Optional `metadata_unavailable` is true when any capability used the conservative fallback |
 | Provider metadata | Optional `metadata_vendor` and `discovery_mode` |
 
 A resolved Model's source is `Catalog` for an exact Catalog match, `Discovered` for endpoint metadata, `Fallback` for defaults, and `Legacy` for an old custom record.
@@ -81,12 +82,14 @@ Legacy Models keep their replayed values until an explicit reset.
 
 A client that declares `MODEL_METADATA_CAPABILITY` (`model_metadata`) receives the new metadata fields. A client that does not receives the existing Provider and Model shape.
 
+A client that declares `MODEL_METADATA_FIELDS_CAPABILITY` (`model_metadata_fields`) also receives `metadata_unavailable` and per-field `field_sources`. A reader that declares only the first capability keeps the shape it was written for.
+
 For that older shape, `ProviderAdded` and `ProviderModelsUpdated` MUST omit these fields:
 
 | Scope | Omitted fields |
 | --- | --- |
 | Provider | `metadata_vendor`, `discovery_mode` |
-| Model | `source`, `overrides`, `display_name`, `status`, `release_date` |
+| Model | `source`, `overrides`, `display_name`, `status`, `release_date`, `metadata_unavailable` |
 
 Existing resolved Model fields remain present in both shapes.
 

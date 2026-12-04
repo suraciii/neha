@@ -551,6 +551,7 @@ code,
 }
 
 .input:focus-visible {
+  outline-offset: 0;
   border-color: var(--accent-2);
 }
 
@@ -902,25 +903,6 @@ code,
   color: var(--ink);
 }
 
-.roster__new-group {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex: none;
-  min-height: 34px;
-  margin: 0 var(--sp-4) var(--sp-2);
-  padding: 4px 10px;
-  border-radius: var(--r-sm);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.roster__new-group:hover {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
-}
-
 /* A bounded stack of the Group's actual User and Bot members. */
 .member-pictures {
   display: inline-flex;
@@ -1170,6 +1152,17 @@ code,
   min-width: 0;
 }
 
+/* The plus sits at the row's end, and its New menu opens under it, aligned to
+   the plus rather than to the row. */
+.roster__new-wrap {
+  margin-inline-start: auto;
+}
+
+.roster__menu.roster__menu--end {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+}
+
 .roster__account {
   display: grid;
   place-items: center;
@@ -1294,7 +1287,7 @@ code,
   gap: var(--sp-4);
   min-height: 0;
   overflow-y: auto;
-  padding: var(--sp-4) var(--sp-5) var(--sp-5);
+  padding: var(--sp-4) var(--sp-4) var(--sp-5);
 }
 
 .group-sheet__members {
@@ -1308,6 +1301,7 @@ code,
 
 .group-sheet__legend {
   margin-bottom: var(--sp-1);
+  padding: 0;
   color: var(--ink-3);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -1318,7 +1312,7 @@ code,
   align-items: center;
   gap: var(--sp-3);
   min-height: 44px;
-  padding: 6px 8px;
+  padding: 6px 0;
   border-radius: var(--r-sm);
   font-size: var(--text-md);
 }
@@ -1566,6 +1560,7 @@ code,
 }
 
 .create-bot__colour {
+  position: relative;
   width: 22px;
   height: 22px;
   padding: 0;
@@ -1580,8 +1575,41 @@ code,
     0 0 0 2px var(--raised),
     0 0 0 3.5px var(--ink);
 }
+
+/* On a phone the New Bot form is a sheet that rises from the bottom: the fields
+   scroll on their own, and the actions stay in reach under them. The keyboard
+   lowers the viewport, so the sheet fills what is left of it. */
+.dialog.roster-create {
+  display: flex;
+  flex-direction: column;
+  height: auto;
+  max-height: 100%;
+  align-self: end;
+  overflow: hidden;
+}
+
+.roster-create__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-1) var(--sp-4) var(--sp-4);
+}
+
+.roster-create__foot {
+  flex: none;
+  padding: var(--sp-3) var(--sp-4) calc(var(--sp-3) + var(--safe-bottom));
+  border-top: 1px solid var(--line-soft);
+}
+
+.roster-create__foot .roster__form-actions {
+  justify-content: flex-end;
+}
 .side-empty {
   padding: 22px 18px;
+}
+
+.settings-vault__empty {
+  padding-inline: 0;
 }
 
 .side-empty__title {
@@ -2503,20 +2531,80 @@ button.page-card:active {
   color: var(--accent);
 }
 
-/* The full-access switch: a native control, so focus and the answer stay the
-   platform's own. */
+/* One checkbox row: the label and note stay together, then the control keeps a
+   finger-sized target without letting the native box set the visual shape. */
+.check-row {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.check-row__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.check-row .chip {
+  justify-self: start;
+}
+
 .check {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: var(--text-sm);
+  width: fit-content;
+  min-width: 40px;
+  min-height: 40px;
+  font-size: var(--text-md);
+  cursor: pointer;
 }
 
 .check input {
+  appearance: none;
+  display: grid;
+  place-content: center;
   width: 18px;
   height: 18px;
+  margin: 0;
   flex: none;
-  accent-color: var(--accent);
+  border: 1.5px solid var(--control-line);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--attention-ink);
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-soft),
+    border-color 140ms var(--ease-soft);
+}
+
+.check input::before {
+  width: 4px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  content: "";
+  opacity: 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.check input:checked {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.check input:checked::before {
+  opacity: 1;
+}
+
+.check:has(input:disabled) {
+  color: var(--ink-4);
+  cursor: not-allowed;
+}
+
+.check input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* The risk a widening answer carries, in the attention color: it is the one
@@ -3503,6 +3591,11 @@ textarea.library__script__content {
   border-top: 1px solid var(--line);
 }
 
+.detail-row.detail-row--inline {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
 .detail-row__head {
   display: grid;
   gap: 2px;
@@ -3527,6 +3620,20 @@ textarea.library__script__content {
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: var(--text-md);
+}
+
+.detail-row__yes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.detail-row__path {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 /* A control that saves from its own row keeps the input and the action on one
@@ -3560,7 +3667,48 @@ textarea.library__script__content {
    paragraph, and the row has the width to give it. */
 .detail-row__value .btn {
   flex: none;
+  justify-self: start;
   white-space: nowrap;
+}
+
+/* A details checkbox keeps its label and control on the first line. The note
+   belongs to both, so it spans the row beneath them instead of making a third
+   stacked line beside the box. */
+.detail-row.check-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--sp-5);
+  align-items: center;
+}
+
+.detail-row.check-row .check-row__text {
+  display: contents;
+}
+
+.detail-row.check-row .row__name {
+  grid-column: 1;
+  grid-row: 1;
+  font-weight: 500;
+}
+
+.detail-row.check-row .check,
+.detail-row.check-row .chip {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+
+.detail-row.check-row .check-row__note,
+.detail-row.check-row .check-row__feedback {
+  grid-column: 1 / -1;
+}
+
+.detail-row.check-row .check-row__note {
+  grid-row: 2;
+  line-height: 1.45;
+}
+
+.detail-row.check-row .check-row__feedback {
+  grid-row: 3;
 }
 
 .detail-row .input {
@@ -3621,6 +3769,29 @@ textarea.library__script__content {
 
 .bot-usage__group .bot-section__sub {
   margin-top: 0;
+}
+
+.bot-usage__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: 40px;
+  padding: 0;
+  color: var(--ink-3);
+  font: inherit;
+  text-align: start;
+}
+
+.bot-usage__summary:hover {
+  color: var(--ink);
+}
+
+.bot-usage__summary span:last-child {
+  color: var(--ink-2);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .bot-usage__group .usage-counts__row:first-child {
@@ -4593,6 +4764,19 @@ textarea.library__script__content {
   color: var(--ink-4);
 }
 
+.row-action--danger {
+  color: var(--danger);
+}
+
+.row-action--danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.row-action--danger:disabled {
+  color: var(--ink-4);
+}
+
 .row-action .icon {
   color: var(--ink-4);
 }
@@ -5386,12 +5570,18 @@ textarea.library__script__content {
   .roster__sections {
     margin-inline: var(--sp-4);
   }
-  .roster__tab,
-  .roster__new-group {
-    min-height: 44px;
+  /* A finger needs 40px, so the swatches sit on a 40px pitch and each one's
+     hit area reaches 6px past its 28px dot. */
+  .create-bot__colours {
+    display: grid;
+    grid-template-columns: repeat(6, 28px);
+    gap: 12px;
+    justify-content: start;
   }
-  .roster__new-group {
-    width: 44px;
+  .create-bot__colour::before {
+    content: "";
+    position: absolute;
+    inset: -6px;
   }
   .member-pictures > * {
     border-color: var(--raised);
@@ -5431,6 +5621,11 @@ textarea.library__script__content {
   .bot-panel__tabs-wrap {
     width: 100%;
     padding-inline: var(--sp-3);
+  }
+  .bot-panel__tabs {
+    flex-wrap: wrap;
+    overflow: visible;
+    row-gap: 4px;
   }
   .bot-panel__tab {
     min-height: 40px;
@@ -5477,7 +5672,8 @@ textarea.library__script__content {
     display: flex;
     align-items: center;
     gap: 8px;
-    flex: 1;
+    flex: 0 1 auto;
+    max-width: 100%;
     min-width: 0;
     height: 44px;
     padding: 0 14px 0 6px;

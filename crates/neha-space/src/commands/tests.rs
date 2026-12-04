@@ -6,6 +6,7 @@ mod memory;
 mod oauth;
 mod page;
 mod plugins;
+mod provider_add;
 mod runs;
 mod test_support;
 mod vault;

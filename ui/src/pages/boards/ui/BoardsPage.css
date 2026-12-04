@@ -233,6 +233,43 @@
 }
 
 @media (max-width: 900px) {
+  .boards-page__head {
+    padding: 8px var(--sp-4) 6px;
+    border-bottom: 0;
+    background: transparent;
+  }
+
+  .boards-page__head .btn--quiet {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  .boards-page__head h1 {
+    font-size: var(--text-lg);
+  }
+
+  .boards-page__body {
+    padding: var(--sp-4);
+  }
+
+  .boards-page__empty {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    width: 100%;
+    min-height: 100%;
+    margin: 0;
+    text-align: left;
+  }
+
   .boards-page__layout {
     grid-template-columns: minmax(0, 1fr);
   }

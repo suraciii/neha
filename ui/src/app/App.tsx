@@ -543,6 +543,7 @@ export default function App() {
                       allTasksOpen={view() === "all-tasks"}
                       computers={chatState.computers}
                       canCreateBot={canCreateBot()}
+                      mobile={isMobile()}
                       onCreateBot={(name, computer, picture) => createBot(name, computer, picture)}
                       onPrimaryBot={(bot) => setPrimaryBot(bot)}
                       onChat={(chat) => {

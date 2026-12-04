@@ -122,6 +122,8 @@ fn recorded_model(
         display_name: model.display_name,
         status: model.status,
         release_date: model.release_date,
+        metadata_unavailable: model.metadata_unavailable,
+        field_sources: model.field_sources,
         is_default: default == Some(model.id),
     }
 }

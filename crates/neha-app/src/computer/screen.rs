@@ -27,8 +27,8 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use super::Config;
 use super::channel::{
-    CANCEL_GRACE, FrameContext, OUTBOUND_QUEUE_BYTES, Socket, release_bytes, socket_url,
-    socket_url_worker, within_byte_budget,
+    CANCEL_GRACE, FrameContext, OUTBOUND_QUEUE_BYTES, release_bytes, socket_url, socket_url_worker,
+    within_byte_budget,
 };
 
 /// What keeps one Bot's desktop alive: its viewers and screen actions.
@@ -379,15 +379,7 @@ pub(super) fn open_screen(
             // desktop keeps serving in the grace. A watcher holds none, so
             // this cannot release the controller's chord.
             viewer_departed(&desktops, &controls, &session);
-            let frame = match outcome {
-                Ok(()) => DeviceFrame::ScreenStopped {
-                    session: session.clone(),
-                },
-                Err(reason) => DeviceFrame::ScreenFailed {
-                    session: session.clone(),
-                    reason,
-                },
-            };
+            let frame = screen_finished(session.clone(), outcome);
             // The viewer's departure is the desktop's last activity, and it is
             // recorded before the viewer leaves the map: an idle check that is
             // already waiting must measure the interval from now, not from when
@@ -842,12 +834,19 @@ async fn serve_screen(
 trait ScreenStream: AsyncRead + AsyncWrite + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Unpin> ScreenStream for T {}
 
+fn screen_finished(session: String, outcome: Result<(), String>) -> DeviceFrame {
+    match outcome {
+        Ok(()) => DeviceFrame::ScreenStopped { session },
+        Err(reason) => DeviceFrame::ScreenFailed { session, reason },
+    }
+}
+
 /// Copies the picture one way and the viewer's client messages the other.
 ///
 /// The Space relays these bytes untouched; the desktop's VNC server is
 /// view-only, so what comes back from a viewer can only ask for more picture.
 async fn bridge_screen(
-    socket: Socket,
+    socket: tokio_tungstenite::WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
     desktop: impl ScreenStream,
     cancelled: &mut watch::Receiver<bool>,
     channel_stop: &mut watch::Receiver<bool>,
@@ -856,7 +855,10 @@ async fn bridge_screen(
     let (mut desktop_read, mut desktop_write) = tokio::io::split(desktop);
     let upstream = async {
         let mut buffer = vec![0u8; 64 * 1024];
-        while let Ok(read) = tokio::io::AsyncReadExt::read(&mut desktop_read, &mut buffer).await {
+        loop {
+            let read = tokio::io::AsyncReadExt::read(&mut desktop_read, &mut buffer)
+                .await
+                .map_err(|e| e.to_string())?;
             if read == 0
                 || ws_sink
                     .send(Message::Binary(buffer[..read].to_vec().into()))
@@ -866,30 +868,28 @@ async fn bridge_screen(
                 break;
             }
         }
+        Ok(())
     };
     let downstream = async {
         while let Some(Ok(message)) = ws_stream.next().await {
             match message {
                 Message::Binary(bytes) => {
-                    if tokio::io::AsyncWriteExt::write_all(&mut desktop_write, &bytes)
+                    tokio::io::AsyncWriteExt::write_all(&mut desktop_write, &bytes)
                         .await
-                        .is_err()
-                    {
-                        break;
-                    }
+                        .map_err(|e| e.to_string())?;
                 }
                 Message::Close(_) => break,
                 _ => {}
             }
         }
+        Ok(())
     };
     tokio::select! {
-        _ = cancelled.changed() => {},
-        _ = channel_stop.changed() => {},
-        _ = upstream => {},
-        _ = downstream => {},
+        _ = cancelled.changed() => Ok(()),
+        _ = channel_stop.changed() => Ok(()),
+        result = upstream => result,
+        result = downstream => result,
     }
-    Ok(())
 }
 
 /// Returns the WebSocket address one screen session reaches its Space through.
@@ -940,6 +940,53 @@ mod tests {
         DesktopActivity, Draining, SCREEN_IDLE_STOP, ScreenSession, Screens, close_screen,
         desktop_may_stop, retain_screen_task, retire_desktop_if_idle,
     };
+
+    #[tokio::test]
+    async fn the_bridge_reports_viewer_close_and_capture_failure_as_distinct_events() {
+        use std::{
+            io,
+            pin::Pin,
+            task::{Context, Poll},
+        };
+        use tokio::io::{AsyncRead, ReadBuf};
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+        struct Locked;
+        impl AsyncRead for Locked {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Poll::Ready(Err(io::Error::other("the screen is locked or unavailable")))
+            }
+        }
+        let (_stop, mut channel_stop) = tokio::sync::watch::channel(false);
+        let (close, mut cancelled) = tokio::sync::watch::channel(false);
+        let (stream, _viewer) = tokio::io::duplex(128);
+        let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+        let failure = super::bridge_screen(
+            socket,
+            tokio::io::join(Locked, tokio::io::sink()),
+            &mut cancelled,
+            &mut channel_stop,
+        )
+        .await;
+        assert!(
+            matches!(super::screen_finished("session".into(), failure), super::DeviceFrame::ScreenFailed { reason, .. } if reason.contains("locked"))
+        );
+
+        let (stream, _viewer) = tokio::io::duplex(128);
+        let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+        let (desktop, _capture) = tokio::io::duplex(128);
+        close.send(true).unwrap();
+        let stopped =
+            super::bridge_screen(socket, desktop, &mut cancelled, &mut channel_stop).await;
+        assert!(matches!(
+            super::screen_finished("session".into(), stopped),
+            super::DeviceFrame::ScreenStopped { .. }
+        ));
+    }
 
     #[test]
     fn closing_a_viewer_signals_it_and_keeps_its_entry_until_it_records_the_departure() {

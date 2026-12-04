@@ -10,8 +10,9 @@
 - JDK 21 and Android SDK Platform 36 with Build-Tools 36.0.0, for the Android shell under `apps/android`.
 - Docker, for the local S3 test store.
 - `bubblewrap` on Linux, for the sandbox that runs a Computer's shell commands, Local or Hosted.
+- Xcode with the macOS 14 SDK or later for the ScreenCaptureKit Swift bridge. The CLI deployment target is macOS 12.3 on Intel and Apple Silicon. Local Watch requires macOS 14.
 
-The workspace has no system-library dependencies. SQLite and aws-lc-sys compile C code that ships inside the crates, so a build needs a C compiler; aws-lc-sys also uses cmake for some targets and build configurations. The browser client's dependencies are installed from its committed lockfile.
+SQLite and aws-lc-sys compile C code that ships inside the crates, so a build needs a C compiler. aws-lc-sys also uses cmake for some targets and build configurations. The browser client's dependencies are installed from its committed lockfile.
 
 ## Commands
 

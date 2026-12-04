@@ -130,7 +130,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Provider connection | One card with Built-in catalog and Custom endpoint choices; vendor and key, or address, protocol, key, and Model; quiet Advanced and end-aligned actions | Chosen way, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Default Model picker | Default Model trigger, search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
-| Roster | The desktop app's Space chip, New Bot, New Group, Search entry, Chat rows followed by Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
+| Roster | The desktop app's Space chip, the New menu behind the plus, Search entry, Chat rows followed by Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
@@ -266,7 +266,7 @@ The reference's panel, dialog, and card values the client applies:
 | Settings list | Personal groups Preferences, Notifications, Vault, Personal Computers, and Account above Space, which groups General, Models, Space Computers, Members, and Invitations. Each group is one flat list with no nested subgroup. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
 | Settings section title | 16px semibold |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
-| New Bot sheet | Raised white sheet, 10px corner, the soft shadow alone; the create page's large front d20 preview, Roll again, name field, eleven die colours, Computer, Cancel, and ink primary action |
+| New Bot sheet | Wide roster: raised white card, 10px corner, the soft shadow alone. Phone: a sheet that rises from the bottom with the floating title pill and close circle; its fields scroll and the actions stay pinned. Both hold the large front d20 preview, Roll again, the name field, eleven die colours, the Computer choice, Cancel, and the ink primary action |
 | Account menu | Raised popover, 8px corner, the soft shadow alone, 13px rows |
 | App Card | Raised, 1px `--line`, 14px corner |
 
@@ -278,7 +278,7 @@ The reference's roster values the client applies:
 | Roster picture | Neha's d20, with its cream numeral: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
-| Roster top | One row with the account avatar at the left and the New Bot plus at the right. The desktop Space chip sits between them. Search follows directly below |
+| Roster top | One row with the account avatar at the left and the plus that opens the New menu at the right; the menu is the account menu's popover, aligned to the plus. The desktop Space chip sits between them. Search follows directly below |
 | Roster foot | Plugins is the only foot row |
 
 The reference's phone composition values the client applies at 900px and narrower:
@@ -351,7 +351,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
 | Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colours. The create page rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
-| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
+| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
 
 These rules are the contract. The exact values live in [styles.css](../../ui/src/app/styles.css). A change to a value that keeps these rules does not change this page.

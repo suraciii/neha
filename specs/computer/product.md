@@ -104,9 +104,9 @@ A Chat offers the Screen panel for a worker-backed Hosted desktop. The panel sho
 
 A Local Computer reports pixel screen capability, application-control readiness, and platform permissions separately in the Computer panel.
 
-Linux reports a pixel screen when its daemon can open the configured X11 display. Windows and macOS report no pixel screen.
+Linux reports a pixel screen when its daemon can open the configured X11 display. Windows and macOS report a screen when the daemon can capture the primary display of the unlocked session. On macOS, Watch requires macOS 14 or later and Screen Recording permission.
 
-The User who owns both the Bot and its Linux X11 Local Computer can choose Watch from another device. The whole Local display is visible.
+The User who owns both the Bot and its Local Computer can choose Watch from another device when the Computer offers a screen. The whole selected display is visible.
 
 I'm done ends that watch, and closing the last watch stops capture. The desktop app on the paired machine shows whether the screen is available or being watched.
 
@@ -248,7 +248,8 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 - A process-local Hosted Computer has no on-demand stop; it is always awake.
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
-- Local application control has no completed real-machine acceptance for Windows UIA, macOS AX/TCC, or Linux AT-SPI2. Windows and macOS display capture and Local remote control remain unavailable.
+- Local application control has no completed real-machine acceptance for Windows UIA, macOS AX/TCC, or Linux AT-SPI2.
+- Windows and macOS Local viewing still need physical-machine acceptance. Local remote control remains unavailable.
 - A Hosted Computer has no Vault credential yet.
 - A screen shows one display. Multiple displays are not specified.
 - The Computer is the security boundary. Bots on one Computer share its machine user, files, processes, and display access; a Bot's screen is separate for attention and control, not for security.

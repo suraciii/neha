@@ -1938,6 +1938,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         display_name: None,
         status: None,
         release_date: None,
+        metadata_unavailable: None,
+        field_sources: None,
         is_default: false,
     };
     let computer = |kind: &str| ComputerView {

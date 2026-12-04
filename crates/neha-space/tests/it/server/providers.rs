@@ -556,6 +556,157 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit() {
+    use axum::Router;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let catalog_body = json!({
+        "fake": {
+            "id": "fake",
+            "name": "Fake",
+            "npm": "@ai-sdk/openai-compatible",
+            "api": "http://127.0.0.1:9/v1",
+            "env": [],
+            "models": {
+                "hybrid": {
+                    "id": "hybrid",
+                    "name": "Hybrid",
+                    "tool_call": true,
+                    "limit": {"output": 100},
+                },
+            },
+        },
+    });
+    let catalog = Router::new().route(
+        "/api.json",
+        get(move || {
+            let body = catalog_body.clone();
+            async move { axum::Json(body) }
+        }),
+    );
+    let catalog_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let catalog_addr = catalog_listener.local_addr().unwrap();
+    let catalog_task = tokio::spawn(async move {
+        let _ = axum::serve(catalog_listener, catalog).await;
+    });
+    let failing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let endpoint = Router::new().route(
+        "/v1/models",
+        get({
+            let failing = failing.clone();
+            move || {
+                let failing = failing.clone();
+                async move {
+                    if failing.load(std::sync::atomic::Ordering::SeqCst) {
+                        (axum::http::StatusCode::SERVICE_UNAVAILABLE, "down").into_response()
+                    } else {
+                        axum::Json(json!({"data": [{
+                            "id": "hybrid",
+                            "context_window": 3456,
+                            "max_output_tokens": 100,
+                        }]}))
+                        .into_response()
+                    }
+                }
+            }
+        }),
+    );
+    let endpoint_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint_addr = endpoint_listener.local_addr().unwrap();
+    let endpoint_task = tokio::spawn(async move {
+        let _ = axum::serve(endpoint_listener, endpoint).await;
+    });
+    let (_dir, running, invite) = running_with_config(&format!(
+        "[catalog]\nurl = \"http://{catalog_addr}/api.json\"\nrefresh_hours = 24\n"
+    ))
+    .await;
+    let mut socket = admin_socket(&running, &invite).await;
+    command(&mut socket, Id::new(), CommandCall::CatalogRefresh).await;
+
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: Some("fake".to_owned()),
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: format!("http://{endpoint_addr}/v1"),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: true,
+            selected_models: Vec::new(),
+        }),
+    )
+    .await;
+    let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    assert_eq!(added["models"][0]["context_limit"], 3456);
+    assert_eq!(added["models"][0]["max_output"], 100);
+    assert_eq!(
+        added["models"][0]["source"],
+        json!({"kind": "catalog", "vendor": "fake", "model": "hybrid"})
+    );
+
+    failing.store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelSet(ModelSet {
+            model,
+            overrides: ModelOverrides {
+                reads_images: Some(true),
+                ..ModelOverrides::default()
+            },
+        }),
+    )
+    .await;
+    assert!(matches!(refused, Err((ErrorCode::Unavailable, _))));
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let unchanged = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(
+        unchanged["context_limit"], 3456,
+        "the refused edit wrote nothing"
+    );
+    failing.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelSet(ModelSet {
+            model,
+            overrides: ModelOverrides {
+                reads_images: Some(true),
+                ..ModelOverrides::default()
+            },
+        }),
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let edited = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(edited["context_limit"], 3456);
+    assert_eq!(edited["max_output"], 100);
+    assert_eq!(edited["reads_images"], true);
+
+    socket.close(None).await.unwrap();
+    endpoint_task.abort();
+    catalog_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh() {
     use axum::Router;
     use axum::routing::get;
@@ -2471,6 +2622,63 @@ async fn a_legacy_custom_model_keeps_its_values_when_refresh_discovers_it() {
         ]
     );
     assert_eq!(refreshed["source"], json!({"kind": "legacy"}));
+
+    // A single-field reset on a pristine legacy record restores only that
+    // field; its other recorded capabilities stay.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelReset {
+            model,
+            fields: vec![ModelOverrideField::ReadsImages],
+        },
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let reset = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(reset["reads_images"], false);
+    assert_eq!(reset["context_limit"], 1000, "other fields stay legacy");
+    assert_eq!(reset["tools"], true);
+    assert_eq!(reset["thinks"], true);
+
+    // With a different override still present, resetting the untouched
+    // context keeps its recorded value rather than the whole-model fallback.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelSet(ModelSet {
+            model,
+            overrides: ModelOverrides {
+                reads_images: Some(true),
+                ..ModelOverrides::default()
+            },
+        }),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelReset {
+            model,
+            fields: vec![ModelOverrideField::ContextLimit],
+        },
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let reset = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(reset["context_limit"], 128_000);
+    assert_eq!(reset["reads_images"], true, "the other override survives");
+    assert_eq!(reset["thinks"], true);
 
     socket.close(None).await.unwrap();
     endpoint.abort();

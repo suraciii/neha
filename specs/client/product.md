@@ -219,11 +219,11 @@ them. The installed browser client still does.
 
 The client has one roster and one main area.
 
-The avatar at the top left of the roster opens the account menu, and the plus at the top right opens **New Bot**. In the desktop app the Space chip shares this row.
+The avatar at the top left of the roster opens the account menu, and the plus at the top right opens the **New** menu. In the desktop app the Space chip shares this row.
 
 The search field sits directly below the header. The list scrolls between the field and the roster's foot and shows the Bots the User owns or can use in record order.
 
-A Space with no Provider, or with no default Model, offers no `+ New Bot` action.
+The New menu offers **New Bot** and **New Group**. A Space with no Provider, or with no default Model, offers no New Bot item, so the menu lists New Group alone. Escape closes the menu and returns the focus to the plus.
 
 | Row | What it opens |
 | --- | --- |
@@ -247,7 +247,7 @@ When the User has no Bots, the roster shows its empty state. When the roster lis
 
 The roster lists private Groups the User can read and every public Group below their Chats. A Group row shows its name, member pictures, latest Message, and the User's state for that Group.
 
-**New Group** opens a sheet that asks for a name, User and Bot members, and whether the Group is public. The member picker offers Users of the Space and Bots the caller can add. The Group opens after it is created.
+The New menu's **New Group** opens a sheet that asks for a name, User and Bot members, and whether the Group is public. The member picker offers Users of the Space and Bots the caller can add. The Group opens after it is created.
 
 A Group header names the Group and shows its view switch, member pictures, and state. Selecting the members control opens a sheet with User and Bot Grants, the `Everyone` role, and each Bot's subscription. The Group Owner and Users with `Manage` change Grants; a Bot's owner can remove its Bot.
 
@@ -399,7 +399,7 @@ The client's shortcuts are one set, and each shortcut runs the capability it nam
 
 The shortcuts in the table reach the page in the browsers the client supports; delivery is verified in Chrome, and the Firefox and Safari reservations are documented.
 
-Browsers reserve Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot takes Cmd/Ctrl+Alt+N; the roster's New Bot entry is the same action. On a Windows layout that puts AltGr on Ctrl+Alt, AltGr+N sends the same chord.
+Browsers reserve Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot takes Cmd/Ctrl+Alt+N; the New menu's New Bot item is the same action. On a Windows layout that puts AltGr on Ctrl+Alt, AltGr+N sends the same chord.
 
 A shortcut other than Cmd/Ctrl+K and Escape does not run while the focus is in a text field. Escape closes the top surface: Search, the Settings dialog, the Bot details panel, or the account menu.
 
@@ -493,7 +493,7 @@ The panel places the screen status beneath its header and the Computer's details
 
 A Chat offers its Bot's worker-backed Hosted desktop beside the Messages. The header opens and hides it.
 
-A remote Linux X11 Local Computer offers its owner Watch and I'm done. On the paired desktop the Local Computer panel shows the machine's screen and viewer status. It opens no viewer connection and loads no noVNC client for that screen.
+A remote Local Computer that advertises viewing offers its owner Watch and I'm done. On the paired desktop the Local Computer panel shows the machine's screen and viewer status. It opens no viewer connection and loads no noVNC client for that screen.
 
 What has a screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a display runs commands and files only, and which screen capability a Local Computer reports.
 
@@ -544,7 +544,9 @@ The roster offers **New Bot**: the User names the Bot, picks its colour on the c
 
 The Space keeps the rolled picture with the Bot, so a later name change does not change it. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
-The form opens in the roster below Search, with focus on the name beside the large front d20 preview. It holds Roll again, eleven die colours, and the Computer choice; Cancel returns focus to **New Bot**.
+On a wide viewport the form opens in the roster below Search, with focus on the name beside the large front d20 preview. It holds Roll again, eleven die colours, and the Computer choice; closing it returns focus to the plus.
+
+On a viewport 900 CSS pixels or narrower the form rises from the bottom as a sheet. Its fields scroll on their own while Cancel and Create stay in reach, and closing it returns focus to the plus.
 
 A new form opens on a fresh roll, and the roll is kept when the name or colour changes.
 
@@ -871,7 +873,7 @@ Opening the picker moves focus to its search field. Up and Down move the active 
 
 Closing the picker returns focus to the Default Model control. Escape closes the picker before it closes the Settings dialog. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
 
-Each Model row starts collapsed and shows its display name when that differs from its identifier. It also shows its source, default marker, deprecated mark, and `metadata unavailable` mark when its source is the conservative fallback.
+Each Model row starts collapsed and shows its display name when that differs from its identifier. It also shows its source, default marker, deprecated mark, and `metadata unavailable` mark when any of its fields uses the conservative fallback.
 
 Every Model, including a catalog Model, expands into a read-only resolved view that an Admin can edit. The editor shows context limit, max output, image support, tools, and thinking. Each field states its resolved value and source: catalog, endpoint, fallback, or custom.
 
@@ -994,7 +996,7 @@ A failed command keeps the record the client already shows. The client retries n
 
 ## Gaps
 
-- Local screen viewing requires Linux X11. Remote keyboard and mouse control currently require a worker-backed Hosted desktop.
+- Remote keyboard and mouse control requires a worker-backed Hosted desktop. Windows and macOS Local viewing still need physical-machine verification across lock and permission changes.
 - Per-permission Check again and Open system settings controls remain unimplemented.
 - Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.

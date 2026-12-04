@@ -124,7 +124,7 @@ describe("the phone Chat header", () => {
     expect(declaration(name, "display")).toBe("flex");
     expect(declaration(name, "flex")).toBe("1");
     expect(declaration(name, "min-width")).toBe("0");
-    expect(declaration(name, "min-height")).toBe("0");
+    expect(declaration(name, "min-height")).toBe("44px");
     expect(declaration(name, "padding")).toBe("0 14px 0 6px");
     expect(declaration(name, "border-radius")).toBe("999px");
     const titles = media(chat, PHONE, ".chat__titles");
@@ -637,8 +637,14 @@ describe("the phone sheets", () => {
     expect(declaration(back, "background")).toBe("var(--raised)");
     const identity = media(styles, PHONE, ".bot-panel .page__identity");
     expect(declaration(identity, "height")).toBe("44px");
+    expect(declaration(identity, "flex")).toBe("0 1 auto");
+    expect(declaration(identity, "max-width")).toBe("100%");
     expect(declaration(identity, "border-radius")).toBe("999px");
     expect(declaration(identity, "background")).toBe("var(--raised)");
+    const tabs = media(styles, PHONE, ".bot-panel__tabs");
+    expect(declaration(tabs, "flex-wrap")).toBe("wrap");
+    expect(declaration(tabs, "overflow")).toBe("visible");
+    expect(declaration(tabs, "row-gap")).toBe("4px");
     expect(declaration(media(styles, PHONE, ".bot-panel .page__identity .bav"), "--bav-size")).toBe(
       "32px",
     );
