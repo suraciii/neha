@@ -30,9 +30,9 @@ pub(crate) fn screen_answer_rules(
     state: &State,
     bot: Id,
     acting: Id,
-    tool: &str,
+    app_computer: Option<Id>,
 ) -> Vec<(Id, Option<&'static str>)> {
-    let family: &[&str] = if neha_loop::tools::APP_NAMES.contains(&tool) {
+    let family: &[&str] = if app_computer.is_some() {
         &neha_loop::tools::APP_NAMES
     } else {
         &SCREEN_NAMES
@@ -44,7 +44,11 @@ pub(crate) fn screen_answer_rules(
                 rule.bot == bot
                     && rule.user == acting
                     && rule.effect == RuleEffect::Allow
-                    && rule.screen
+                    && (if let Some(id) = app_computer {
+                        rule.app_computer == Some(id)
+                    } else {
+                        rule.screen
+                    })
                     && rule.tool == *tool
             });
             match active {
@@ -899,6 +903,7 @@ mod tests {
             skill: None,
             script: None,
             screen: false,
+            app_computer: None,
             seq: Seq::from_i64(1).unwrap(),
         }
     }
@@ -938,6 +943,7 @@ mod tests {
             skill: Some(skill),
             script: Some(script.to_owned()),
             screen: false,
+            app_computer: None,
             seq: Seq::from_i64(1).unwrap(),
         }
     }

@@ -5040,6 +5040,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 sharing: neha::record::ComputerSharing::Exclusive,
                 space: true,
                 screen: false,
+                app_control: false,
                 permissions: vec![],
                 asleep: true,
                 starting: false,

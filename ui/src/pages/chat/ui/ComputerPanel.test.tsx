@@ -35,6 +35,7 @@ const computer: Computer = {
   sharing: "exclusive",
   space: false,
   screen: false,
+  app_control: false,
   permissions: [],
   asleep: false,
   starting: false,
@@ -93,6 +94,22 @@ describe("ComputerPanel screen capability", () => {
       "The local screen is unavailable",
     );
     expect(screen.container.querySelector(".computer__note")).toBeNull();
+  });
+
+  it("shows Local app control readiness and its owner-only access", () => {
+    const screen = view({ kind: "local", app_control: true });
+    const apps = screen.container.querySelector(".computer__apps");
+    expect(apps?.textContent).toContain("App control");
+    expect(apps?.textContent).toContain("Available");
+    expect(apps?.textContent).toContain("Owner only");
+    expect(screen.container.querySelector(".screen")).toBeNull();
+  });
+
+  it("shows unavailable Local app control and hides the section for Hosted", () => {
+    const local = view({ kind: "local", app_control: false });
+    expect(local.container.querySelector(".computer__apps")?.textContent).toContain("Unavailable");
+    const hosted = view({ kind: "hosted", app_control: true });
+    expect(hosted.container.querySelector(".computer__apps")).toBeNull();
   });
 
   it("renders reported permission states without turning unknown into granted", () => {

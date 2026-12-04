@@ -15,7 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha_computer::resident::{deliver_file, open_delivery, read_for_run};
-use neha_computer::screen_backend::{LocalScreen, ScreenBackend};
+use neha_computer::screen_backend::LocalApps;
 use neha_computer::{
     ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, DesktopSettings, Desktops, DeviceFrame,
     HostFrame, LocalRuntime, MAX_CHANNEL_FRAME_BYTES, ToolOutput,
@@ -51,7 +51,7 @@ pub(super) struct FrameContext<'a> {
     pub(super) current: &'a Mutex<Option<Arc<LocalRuntime>>>,
     /// The desktops this channel started.
     pub(super) desktops: &'a Arc<Desktops>,
-    pub(super) local_screen: &'a LocalScreen,
+    pub(super) local_apps: &'a LocalApps,
     /// The screens viewers are watching, which keep a desktop busy.
     pub(super) screens: &'a Screens,
     /// The screens a User holds, whose input is injected and whose Bot's
@@ -186,12 +186,13 @@ pub(super) async fn connect_and_serve(
         .max_message_size(Some(MAX_CHANNEL_FRAME_BYTES))
         .max_frame_size(Some(MAX_CHANNEL_FRAME_BYTES));
     // Finish discovery before the Space starts its greeting deadline.
-    let local_screen = make_local_screen(worker);
+    let local_apps = make_local_apps(worker);
     let (apps, permissions) = if worker {
         (false, vec![])
     } else {
-        local_screen.probe().await
+        local_apps.probe().await
     };
+    let supports_screen = worker || local_screen_available().await;
     let (mut socket, _) =
         tokio_tungstenite::connect_async_with_config(request, Some(frame_limit), true)
             .await
@@ -211,7 +212,7 @@ pub(super) async fn connect_and_serve(
             supports_grants: Some(!worker),
             supports_full_access: Some(!worker),
             supports_cwd: Some(!worker),
-            supports_screen: Some(worker || apps),
+            supports_screen: Some(supports_screen),
             supports_app_control: apps,
             permissions,
             path_style: Some(if cfg!(windows) {
@@ -233,16 +234,7 @@ pub(super) async fn connect_and_serve(
     acknowledged.store(true, Ordering::Relaxed);
     println!("Connected to {}.", config.space_url);
 
-    serve_channel(
-        config,
-        hidden,
-        denied,
-        worker,
-        socket,
-        runtimes,
-        local_screen,
-    )
-    .await
+    serve_channel(config, hidden, denied, worker, socket, runtimes, local_apps).await
 }
 
 /// Waits for the Space's acknowledgement, ignoring heartbeats.
@@ -291,7 +283,7 @@ pub(super) async fn serve_channel(
     worker: bool,
     socket: Socket,
     runtimes: Runtimes,
-    local_screen: Arc<LocalScreen>,
+    local_apps: Arc<LocalApps>,
 ) -> Result<()> {
     let (sink, stream) = socket.split();
     let (stop, _) = watch::channel(false);
@@ -348,7 +340,7 @@ pub(super) async fn serve_channel(
         let controls = Arc::clone(&controls);
         let draining = Arc::clone(&draining);
         let desktops = Arc::clone(&desktops);
-        let local_screen = Arc::clone(&local_screen);
+        let local_apps = Arc::clone(&local_apps);
         let activities = Arc::clone(&activities);
         // The reader outlives the borrow of its caller, so it owns what a
         // screen start needs instead of borrowing it.
@@ -361,12 +353,28 @@ pub(super) async fn serve_channel(
         let mut stopped = stop.subscribe();
         async move {
             let mut stream = stream;
+            let mut probe = None;
+            let observe = |frame| -> Result<()> {
+                let text = serde_json::to_string(&frame)?;
+                let size = text.len();
+                if within_byte_budget(&outbound_bytes, OUTBOUND_QUEUE_BYTES, size)
+                    && answers.try_send((text, size)).is_err()
+                {
+                    release_bytes(&outbound_bytes, size);
+                }
+                Ok(())
+            };
             let result = loop {
                 let message = tokio::select! {
                     biased;
                     _ = stopped.changed() => break Err(anyhow::anyhow!(
                         "the channel writer stopped"
                     )),
+                    permissions = async { probe.as_mut().expect("pending probe").await }, if probe.is_some() => {
+                        probe = None;
+                        if let Err(error) = observe(DeviceFrame::Permissions { permissions }) { break Err(error); }
+                        continue;
+                    }
                     message = stream.next() => message,
                 };
                 match message {
@@ -374,29 +382,21 @@ pub(super) async fn serve_channel(
                         match serde_json::from_str::<HostFrame>(text.as_str()) {
                             // Observations run outside the action queue. Periodic
                             // queries must not pile up behind a long shell command.
-                            Ok(frame @ (HostFrame::Ping | HostFrame::QueryPermissions)) => {
-                                let answer = if frame == HostFrame::Ping {
-                                    DeviceFrame::Pong
-                                } else {
-                                    DeviceFrame::Permissions {
-                                        permissions: if worker {
-                                            vec![]
-                                        } else {
-                                            local_screen.permissions().await
-                                        },
-                                    }
-                                };
-                                let Ok(text) = serde_json::to_string(&answer) else {
-                                    break Err(anyhow::anyhow!(
-                                        "cannot write a channel observation"
-                                    ));
-                                };
-                                let size = text.len();
-                                if within_byte_budget(&outbound_bytes, OUTBOUND_QUEUE_BYTES, size)
-                                    && answers.try_send((text, size)).is_err()
-                                {
-                                    release_bytes(&outbound_bytes, size);
+                            Ok(HostFrame::Ping) => {
+                                if let Err(error) = observe(DeviceFrame::Pong) {
+                                    break Err(error);
                                 }
+                            }
+                            Ok(HostFrame::QueryPermissions) if worker => {
+                                if let Err(error) = observe(DeviceFrame::Permissions {
+                                    permissions: vec![],
+                                }) {
+                                    break Err(error);
+                                }
+                            }
+                            Ok(HostFrame::QueryPermissions) => {
+                                // Coalesce requests. Dropping this reader cancels its driver.
+                                probe.get_or_insert_with(|| Box::pin(local_apps.permissions()));
                             }
                             // A screen frame asks for a connection of its own,
                             // so it is answered here rather than executed.
@@ -409,7 +409,7 @@ pub(super) async fn serve_channel(
                                         runtimes: &screen_runtimes,
                                         current: &screen_current,
                                         desktops: &desktops,
-                                        local_screen: &local_screen,
+                                        local_apps: &local_apps,
                                         screens: &screens,
                                         controls: &controls,
                                         activities: &activities,
@@ -514,7 +514,7 @@ pub(super) async fn serve_channel(
         let controls = Arc::clone(&controls);
         let draining = Arc::clone(&draining);
         let desktops = Arc::clone(&desktops);
-        let local_screen = Arc::clone(&local_screen);
+        let local_apps = Arc::clone(&local_apps);
         let activities = Arc::clone(&activities);
         let stop = stop.clone();
         let mut stopped = stop.subscribe();
@@ -539,7 +539,7 @@ pub(super) async fn serve_channel(
                                 runtimes: &runtimes,
                                 current: &current,
                                 desktops: &desktops,
-                                    local_screen: &local_screen,
+                                    local_apps: &local_apps,
                                 screens: &screens,
                                 controls: &controls,
                                 activities: &activities,
@@ -750,7 +750,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             permissions: if worker {
                 vec![]
             } else {
-                context.local_screen.permissions().await
+                context.local_apps.permissions().await
             },
         },
         // A screen frame is answered on the screen's own connection, so the
@@ -895,12 +895,56 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
     }
 }
 
-fn make_local_screen(worker: bool) -> Arc<LocalScreen> {
+/// x11rb performs synchronous name resolution, authentication and server
+/// requests. A process boundary lets the daemon cancel *all* of that work,
+/// including an unresponsive server, without leaking a thread per reconnect.
+#[cfg(target_os = "linux")]
+async fn local_screen_available() -> bool {
+    use std::process::Stdio;
+    if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
+        return false;
+    }
+    let probe = tokio::process::Command::new("/proc/self/exe")
+        .args(["computer", "probe-screen"])
+        .env("TOKIO_WORKER_THREADS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
+    let mut child = match probe {
+        Ok(child) => child,
+        Err(error) => {
+            tracing::warn!(%error, "could not start the Local screen probe");
+            return false;
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+        Ok(Ok(status)) => status.success(),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "could not read the Local screen probe result");
+            false
+        }
+        Err(_) => {
+            // kill() also waits for the child, releasing its X11 connection.
+            let _ = child.kill().await;
+            tracing::warn!("the Local screen probe timed out; connecting without a screen");
+            false
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn local_screen_available() -> bool {
+    false
+}
+
+fn make_local_apps(worker: bool) -> Arc<LocalApps> {
     Arc::new(
         (!worker)
             .then(super::pairing::config_directory)
             .and_then(Result::ok)
-            .map(|path| LocalScreen::new(&path))
+            .map(|path| LocalApps::new(&path))
             .unwrap_or_default(),
     )
 }

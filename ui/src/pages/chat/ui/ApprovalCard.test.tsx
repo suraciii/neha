@@ -241,6 +241,41 @@ describe("ApprovalCard", () => {
     ]);
   });
 
+  it("names Local app control without borrowing Hosted screen or shell copy", () => {
+    const app = card({
+      ...firstUse,
+      tool: "app_click",
+      summary: "Click the Save button",
+      reason: "first_app_control",
+      lasting_scope: { app_control: { computer: "p1" } },
+    });
+    expect(element(app.container, ".approval__head").textContent).toContain(
+      "Allow Scout to operate apps on this Local Computer?",
+    );
+    expect(element(app.container, ".approval__reason").textContent).toBe(
+      "This asks to use app control on this Local Computer (Accessibility/AT-SPI).",
+    );
+    expect(element(app.container, ".approval__scope").textContent).toBe(
+      "Always allow covers: app control on this Local Computer",
+    );
+    expect(app.container.textContent).not.toContain("Hosted");
+    expect(app.container.textContent).not.toContain("shell");
+    expect(app.container.textContent).not.toContain("files");
+
+    const hosted = card({
+      ...firstUse,
+      tool: "screenshot",
+      reason: "first_screen_use",
+      lasting_scope: { screen: {} },
+    });
+    expect(element(hosted.container, ".approval__reason").textContent).toBe(
+      "Allow Scout to use screen tools on its Hosted Computer for this run?",
+    );
+    expect(element(hosted.container, ".approval__scope").textContent).toBe(
+      "Always allow covers: every action on this Bot's screen",
+    );
+  });
+
   it("shows a Space management card with its reason and lasting scope", () => {
     const create: Approval = {
       ...byRule,

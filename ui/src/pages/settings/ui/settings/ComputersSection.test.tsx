@@ -50,6 +50,7 @@ function makeComputer(overrides: Partial<Computer> = {}): Computer {
     sharing: "exclusive",
     space: false,
     screen: true,
+    app_control: false,
     permissions: [],
     asleep: false,
     starting: false,
@@ -235,6 +236,7 @@ describe("ComputersSection confirmations", () => {
           name: "Local",
           kind: "local",
           screen: true,
+          app_control: true,
           asleep: true,
           online: true,
           permissions: [
@@ -249,6 +251,7 @@ describe("ComputersSection confirmations", () => {
     const row = view.container.querySelector(".computer-rows .row");
     expect(row?.textContent).toContain("Online");
     expect(row?.textContent).not.toContain("Asleep");
+    expect(row?.textContent).toContain("App control · Available · Owner only");
     expect(
       within(row as HTMLElement).queryByRole("button", { name: "Open Scout desktop" }),
     ).toBeNull();
@@ -258,6 +261,13 @@ describe("ComputersSection confirmations", () => {
       "Permissions · Accessibility Unknown · Screen Recording Denied",
     );
     expect(onOpenDesktop).not.toHaveBeenCalled();
+  });
+
+  it("does not show app control for a Hosted Computer", () => {
+    const view = renderSection({ computers: [makeComputer({ app_control: true })] });
+    expect(view.container.querySelector(".computer-rows")?.textContent).not.toContain(
+      "App control",
+    );
   });
 
   it("keeps Stop unavailable for owner Computers in an always-on Space", () => {

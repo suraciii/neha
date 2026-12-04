@@ -244,17 +244,23 @@ A worker-backed Hosted Computer keeps one screen for each Bot that has one, with
 
 The v11 greeting reports `supports_screen`, optional `supports_app_control`, and a `permissions` list of `{kind, state}` observations.
 
-When the screen capability is absent, only a worker-backed Hosted Computer defaults to a screen. Missing permissions default to an empty list. `supports_app_control` defaults to false and belongs to the live connection; it adds no field to `ComputerView`.
+When the screen capability is absent, only a worker-backed Hosted Computer defaults to a screen. Missing permissions default to an empty list.
 
-The Space projects the current connection's observations as `ComputerView.screen` and `permissions`. A `query_permissions` frame requests a complete `permissions` frame to replace the observations on that connection. Disconnecting clears them.
+`supports_app_control` defaults to false. The screen and application-control capabilities are independent.
+
+The Space projects the current connection's observations as `ComputerView.screen`, `ComputerView.app_control`, and `permissions`. A `query_permissions` frame requests a complete `permissions` frame to replace the observations on that connection. Disconnecting clears them.
 
 A client that advertises `computer_changes` receives `computer_changed` with the Computer ID when its channel connects, disconnects, or reports different permissions. Only a client authorized to read that Computer directly or through a Bot receives the notice. Open panels reload their views through the same authorized queries.
 
-An asleep Hosted worker offers a screen so that watching can wake it. The Local backend reports a screen only when the pinned application driver reports a ready accessibility backend.
+An asleep Hosted worker offers a screen so that watching can wake it. The Local backend reports a pixel screen only when the Linux daemon opens the configured X11 display. A Local Computer on Windows or macOS reports no pixel screen.
 
-This capability does not provide a Local picture stream. The Space refuses a Local watch before opening a viewer session.
+This pixel capability does not provide a Local picture stream. The Space refuses a Local watch before opening a viewer session.
 
-The Local daemon bounds the driver readiness probe before opening its channel. If the driver is missing, misses the deadline, or reports an unready backend, the daemon connects with `supports_screen` false and `supports_app_control` false and reports its platform permissions.
+The Local daemon bounds X11 discovery and native driver readiness independently before opening its channel. A failed X11 probe sets `supports_screen` false.
+
+A missing or unready native driver sets `supports_app_control` false. Neither result changes the other.
+
+A newly granted operating-system permission takes effect only after the Local Computer reconnects and negotiates a new greeting. A permission refresh alone MUST NOT be treated as a new `supports_app_control` declaration.
 
 A screen's picture and its input take separate paths. The Computer serves the picture as a frame stream that accepts no input, so a client cannot move the pointer through it. A viewer's keyboard and mouse arrive separately, and the Computer injects them only while that viewer's User holds control.
 
@@ -302,11 +308,15 @@ The installer MUST keep each helper beside the executable. The Apache-2.0 distri
 
 The desktop shell supplies `<Electron userData>/computer` as this configuration directory. The CLI daemon's default directory is different.
 
-The Local application tool family is `app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_set_value`, and `app_scroll`. The Space MUST offer that family only when the acting User owns the Local Computer and the live connection declares `supports_app_control: true` and `supports_screen: true`.
+The Local application tool family is `app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_set_value`, and `app_scroll`. The Space MUST offer that family only when the acting User owns the Local Computer and the live connection declares `supports_app_control: true`. A pixel screen is not required.
 
 The permission list MUST contain exactly one `accessibility` or `atspi` entry whose state is `granted`. An empty relevant permission list MUST NOT enable these tools.
 
 A Hosted Computer MUST NOT offer or dispatch these tools. The first version has no `app_key` tool or `AppKey` command.
+
+The first App* action for a Bot, acting User, and Local Computer MUST ask with approval reason `first_app_control`. An Allow answer MUST cover the rest of that run.
+
+An Always allow answer MUST create Allow rules only for the six App* tools, scoped to the same Bot, acting User, and Local Computer. Those rules MUST NOT authorize shell commands or any other tool.
 
 The daemon MUST run the driver as an ordinary-integrity child process. On macOS it MUST use the Accessibility state reported by the driver.
 
@@ -335,6 +345,8 @@ A screen's actions and its picture share the Computer's control connection only 
 | macOS | `accessibility`, `screen_recording` |
 | Linux | `atspi`, `portal_screencast` |
 | Windows | `accessibility` |
+
+On Windows, the daemon emits an `accessibility` entry only for a ready, granted UIA backend; otherwise the list stays empty. Other platforms report `unknown` when they cannot observe a state.
 
 A Computer whose screen actions require no operating-system permission reports an empty list. An `unknown` state means the Computer could not observe the permission, or has not answered yet, and it is never a report of denial.
 

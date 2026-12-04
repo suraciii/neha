@@ -576,6 +576,7 @@ pub(super) fn ask(tool: &str, command_prefix: Option<&str>, path_prefix: Option<
         skill: None,
         script: None,
         screen: false,
+        app_computer: None,
         seq: Seq::from_i64(1).unwrap(),
     }
 }

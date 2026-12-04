@@ -121,7 +121,8 @@
 
 /* The platform permissions a Local Computer reports. They use the same quiet
    label-value rows as the Computer's details, without a second card shell. */
-.computer__permissions {
+.computer__permissions,
+.computer__apps {
   display: flex;
   flex-direction: column;
   gap: 6px;

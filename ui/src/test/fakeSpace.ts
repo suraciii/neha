@@ -277,6 +277,7 @@ const computer = {
   // A Local Computer declares no screen; the fake Space's Hosted Computer
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
+  app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
   starting: false,
@@ -299,6 +300,7 @@ const otherComputer = {
   sharing: "shared" as Computer["sharing"],
   space: false,
   screen: false,
+  app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
   starting: false,
@@ -321,6 +323,7 @@ const hostedComputer = {
   space: true,
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
+  app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
   starting: false,
@@ -1480,6 +1483,7 @@ export const space = {
     space.computer.workspace = "/w";
     space.computer.id = "p1";
     space.computer.screen = false;
+    space.computer.app_control = false;
     space.computer.permissions = [];
     space.computer.asleep = false;
     space.computer.starting = false;
@@ -1491,6 +1495,7 @@ export const space = {
     space.otherComputer.workspace = "/other";
     space.otherComputer.id = "p9";
     space.otherComputer.screen = false;
+    space.otherComputer.app_control = false;
     space.otherComputer.permissions = [];
     space.otherComputer.asleep = false;
     space.otherComputer.starting = false;
@@ -1506,6 +1511,7 @@ export const space = {
     space.hostedComputer.sharing = "shared";
     space.hostedComputer.space = true;
     space.hostedComputer.screen = true;
+    space.hostedComputer.app_control = false;
     space.hostedComputer.permissions = [];
     space.hostedComputer.online = true;
     space.hostedComputer.asleep = false;
@@ -3031,6 +3037,7 @@ export class FakeCommands {
           sharing: asked.sharing,
           space: false,
           screen: true,
+          app_control: false,
           permissions: [],
           asleep: space.computersCapability.desktops,
           starting: false,

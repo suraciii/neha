@@ -471,6 +471,9 @@ pub struct ComputerView {
     /// Whether this Computer has a screen backend.
     #[serde(default)]
     pub screen: bool,
+    /// Whether the Local Computer currently offers owner-only application control.
+    #[serde(default)]
+    pub app_control: bool,
     /// The connected machine's latest platform permission observations.
     #[serde(default)]
     pub permissions: Vec<PlatformPermission>,
@@ -1353,6 +1356,10 @@ pub struct RuleView {
     /// every start, so a rule from before the tag asks again.
     #[serde(default)]
     pub screen: bool,
+    /// The specific Local Computer an app-control consent covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app_computer: Option<Id>,
     /// The cursor of `rule.added`.
     pub seq: Seq,
 }
@@ -1748,6 +1755,8 @@ pub struct State {
     /// covers every later screen action of that run, so the record's decision
     /// is enough and no second card appears.
     pub screen_runs: HashSet<Id>,
+    /// Local application consent within an individual run.
+    pub app_control_runs: HashSet<Id>,
     /// The Model's replies per run, in the order the record holds them.
     pub replies: HashMap<Id, Vec<RunReply>>,
     /// Runs a Space start found interrupted and may recover. It is not part of

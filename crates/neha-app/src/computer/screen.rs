@@ -232,7 +232,7 @@ async fn screen_action(
     let output = if context.worker {
         context.desktops.perform(bot, command).await
     } else {
-        context.local_screen.perform(bot, command).await
+        context.local_apps.perform(bot, command).await
     };
     match output {
         Ok(ScreenOutput::Picture(picture)) => screenshot_result(picture),

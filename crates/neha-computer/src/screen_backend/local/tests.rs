@@ -73,17 +73,17 @@ impl Fixture {
         fs::write(self.install.join("refs.json"), json!({"inner":{"@e1":{"pid":pid,"process_instance":instance,"source_window_id":name}}}).to_string()).unwrap();
         fs::write(self.install.join("generation"), generation).unwrap();
     }
-    fn screen(&self) -> LocalScreen {
-        LocalScreen::new(self.root.path())
+    fn screen(&self) -> LocalApps {
+        LocalApps::new(self.root.path())
     }
 }
 
 #[tokio::test]
 async fn corrupt_absent_wrong_version_and_denied_drivers_fail_closed() {
-    assert!(!LocalScreen::default().supports_screen().await);
+    assert!(!LocalApps::default().probe().await.0);
     let fixture = Fixture::new();
     let screen = fixture.screen();
-    assert!(screen.supports_screen().await);
+    assert!(screen.probe().await.0);
     fixture.status("1.4.0", "denied");
     let (ready, reported) = screen.probe().await;
     assert!(!ready);
@@ -97,14 +97,14 @@ async fn corrupt_absent_wrong_version_and_denied_drivers_fail_closed() {
             .contains("permission")
     );
     fixture.status("1.3.1", "granted");
-    assert!(!screen.supports_screen().await);
+    assert!(!screen.probe().await.0);
     fixture.status("1.4.0", "granted");
     fs::write(
         fixture.install.join("agent-desktop-linux-clipboard-owner"),
         "damaged",
     )
     .unwrap();
-    assert!(!screen.supports_screen().await);
+    assert!(!screen.probe().await.0);
 }
 
 #[tokio::test]
@@ -164,6 +164,14 @@ async fn only_the_current_bots_verified_window_instance_receives_input() {
             .unwrap_err(),
         STALE
     );
+    fixture.status("1.4.0", "denied");
+    assert!(screen.perform_app("a", &snapshot("notes")).await.is_err());
+    fixture.status("1.4.0", "granted");
+    assert_eq!(
+        screen.perform_app("a", &click(target)).await.unwrap_err(),
+        STALE
+    );
+    screen.perform_app("a", &snapshot("notes")).await.unwrap();
     fixture.window("notes", 1, "reused-pid", "snap2");
     assert_eq!(
         screen.perform_app("a", &click(target)).await.unwrap_err(),

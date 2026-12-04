@@ -51,13 +51,28 @@ pub(super) async fn verify_installation(binary: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
-struct Group(i32);
-#[cfg(unix)]
-impl Drop for Group {
+/// Keeps a wait handle until the direct driver is reaped, including when
+/// the channel drops a pending status or action future.
+struct Driver(Option<tokio::process::Child>);
+
+impl Drop for Driver {
     fn drop(&mut self) {
-        // SAFETY: process_group(0) made the live child's PID its own group ID.
-        unsafe { libc::kill(-self.0, libc::SIGKILL) };
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        if let Some(pid) = child.id() {
+            #[cfg(unix)]
+            // SAFETY: the unreaped driver leads its own process group.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+            #[cfg(windows)]
+            let _ = pid;
+            let _ = child.start_kill();
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
     }
 }
 
@@ -77,12 +92,20 @@ pub(super) async fn call(
     text: Option<&str>,
 ) -> Result<Value, String> {
     let mut command = Command::new(binary);
+    // Inherit the real graphical session, but no upstream helper, session,
+    // tracing or delivery overrides from a caller environment.
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("AGENT_DESKTOP_")
+        {
+            command.env_remove(key);
+        }
+    }
     command
         .args(args)
         .env("AGENT_DESKTOP_HOME", home)
-        .env_remove("AGENT_DESKTOP_SESSION")
-        .env_remove("AGENT_DESKTOP_AGENT_ID")
-        .env_remove("AGENT_DESKTOP_MACOS_HELPER_PATH")
         .stdin(if text.is_some() {
             Stdio::piped()
         } else {
@@ -99,14 +122,14 @@ pub(super) async fn call(
         command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         crate::win32::JobObject::create().ok_or("unsupported: cannot contain desktop driver")?
     };
-    let mut child = command
+    let child = command
         .spawn()
         .map_err(|e| format!("unsupported: cannot start agent-desktop {VERSION}: {e}"))?;
-    let pid = child.id().ok_or("desktop driver exited before launch")?;
-    #[cfg(unix)]
-    let _group = Group(i32::try_from(pid).map_err(|_| "invalid driver pid")?);
+    let mut driver = Driver(Some(child));
+    let child = driver.0.as_mut().expect("spawned driver");
     #[cfg(windows)]
     {
+        let pid = child.id().ok_or("desktop driver exited before launch")?;
         let handle = child.raw_handle().ok_or("missing desktop driver handle")?;
         // SAFETY: the suspended child owns this valid process handle until wait.
         if !unsafe { job.assign(handle) } || !crate::win32::JobObject::resume_suspended_child(pid) {

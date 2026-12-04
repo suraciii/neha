@@ -98,6 +98,7 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   if (
     reason !== "first_use_local" &&
     reason !== "first_screen_use" &&
+    reason !== "first_app_control" &&
     reason !== "first_script_run" &&
     reason !== "first_mcp_call" &&
     reason !== "rule" &&

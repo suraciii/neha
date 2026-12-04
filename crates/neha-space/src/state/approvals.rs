@@ -225,6 +225,9 @@ pub(super) fn apply_decided(
         if !group && reason == ApprovalReason::FirstUseLocal {
             state.first_use_allowed.insert((bot, acting, computer));
         }
+        if !group && reason == ApprovalReason::FirstAppControl {
+            state.app_control_runs.insert(data.run);
+        }
         if !group && reason == ApprovalReason::FirstScreenUse {
             // The answer covers every later screen action of the run it was
             // given in, whether or not it also lasts. A lasting answer's
@@ -281,6 +284,7 @@ pub(super) fn apply_rule_added(
         skill: data.skill,
         script: data.script,
         screen: data.screen,
+        app_computer: data.app_computer,
         seq: event.seq,
     });
     Ok(())

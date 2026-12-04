@@ -452,7 +452,7 @@ pub mod test_support {
             runtimes: &runtimes.0,
             current,
             desktops: &desktops,
-            local_screen: &neha_computer::screen_backend::LocalScreen::default(),
+            local_apps: &neha_computer::screen_backend::LocalApps::default(),
             screens: &screens,
             controls: &controls.0,
             activities: &activities,

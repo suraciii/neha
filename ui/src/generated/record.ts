@@ -189,7 +189,7 @@ run: string, };
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "first_screen_use" | "rule" | "grant" | "first_script_run" | "first_mcp_call" | "space_management";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "first_script_run" | "first_mcp_call" | "space_management";
 
 /**
  * The data of `neha.approval.requested`.
@@ -365,7 +365,7 @@ script: string, } } | { "server": {
 /**
  * The server's name.
  */
-server: string, } } | { "screen": Record<symbol, never> } | { "grant": { 
+server: string, } } | { "screen": Record<symbol, never> } | { "app_control": { computer: string, } } | { "grant": { 
 /**
  * The folder, as the Space recorded it.
  */
@@ -1706,7 +1706,11 @@ script?: string | null,
  * Only such a rule covers a screen action. A rule that merely shares a
  * screen tool's name, such as an MCP server's tool, is not one.
  */
-screen?: boolean, };
+screen?: boolean, 
+/**
+ * The Local Computer whose owner granted this app-control rule.
+ */
+app_computer?: string, };
 
 /**
  * What a lasting rule does.

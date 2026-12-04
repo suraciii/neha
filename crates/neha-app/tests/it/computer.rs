@@ -1070,8 +1070,6 @@ async fn a_local_daemon_reports_only_its_platform_permissions() {
         &["atspi", "portal_screencast"]
     } else if cfg!(target_os = "macos") {
         &["accessibility", "screen_recording"]
-    } else if cfg!(windows) {
-        &["accessibility"]
     } else {
         &[]
     };

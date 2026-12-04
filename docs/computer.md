@@ -226,7 +226,7 @@ On Linux, a machine whose `bubblewrap` cannot start a sandbox does not serve as 
 
 ## Local application control
 
-A ready Local Computer lets its owner operate native application windows through the operating system's accessibility tree. The Bot uses refs from a snapshot instead of screen coordinates. Neha and its desktop, driver, and helper processes are not targets.
+A ready Local Computer lets its owner operate native application windows through the operating system's accessibility tree. The Bot uses refs from a snapshot instead of screen coordinates. Neha and its desktop, driver, and helper processes are not targets. Application control is independent of the Computer's pixel screen capability.
 
 ### Install the pinned driver
 
@@ -259,9 +259,13 @@ The installer writes a `SHA256SUMS` receipt beside the native files and sets the
 
 ### Permissions and launch path
 
-The owner grants the operating-system permission in the machine's own settings. Windows uses UI Automation and reports the permission as `accessibility`, macOS uses Accessibility, and Linux uses AT-SPI2. The Computer reports the driver's actual permission state and offers application tools only when the required permission is granted. An empty relevant permission list does not enable application control.
+The owner grants the operating-system permission in the machine's own settings. Windows uses UI Automation, macOS uses Accessibility, and Linux uses AT-SPI2. The Computer reports the driver's actual permission state and offers application tools only when the required permission is granted. An empty relevant permission list does not enable application control.
+
+Windows emits an `accessibility` permission only for a ready, granted UIA backend; otherwise its permission list stays empty. Other platforms report `unknown` when they cannot observe a state. The Computer panel projects `app_control` separately from `screen`, so a Local Computer can offer application tools while `screen` is false.
 
 On macOS, TCC attribution follows the responsible process that macOS identifies. The signed desktop app and a Terminal launch can name different responsible processes. Check the launch path you use, grant the process macOS names, and refresh the Computer's permissions. Neha does not promise that a grant for one process or launch path covers another.
+
+After you grant a newly missing operating-system permission, reconnect the Local Computer. Restart `neha computer run`, or restart the Local Computer from the desktop app, so the daemon probes the driver again and renegotiates `supports_app_control`. Refreshing the permission list alone does not update the greeting capability.
 
 ### What the Bot can use
 
@@ -277,6 +281,8 @@ When the driver is ready, the owner's Bot gets six tools:
 | `app_scroll` | Scrolls a control from the latest snapshot by 1 to 10 units. |
 
 There is no `app_key` tool in the first version. A Hosted Computer never offers these tools, and a User who does not own the Local Computer cannot use them.
+
+The first application-control action asks for approval with the reason `first_app_control`. Allow covers the rest of that run. Always allow creates rules for the six application tools only, limited to the same Bot, acting User, and Local Computer. Those rules do not authorize shell commands; shell approvals and rules remain separate.
 
 A ref is valid only for the Bot's latest snapshot generation of the same window process. Taking another snapshot replaces the old refs. If the window closes, restarts, changes process, or no longer matches the snapshot, the action fails as stale. List the windows and take a fresh snapshot before trying again.
 
@@ -295,9 +301,11 @@ For each platform, verify all of the following:
 1. List windows, take a snapshot, and use each of `app_click`, `app_type`, `app_set_value`, and `app_scroll` on a disposable application.
 2. Repeat the actions while the target window is unfocused and another application has focus. Record any backend that refuses background input; do not describe that platform as verified for background use.
 3. Confirm that Neha, Electron, the driver, and helper windows do not appear as targets and that a direct self-target action is refused.
-4. Deny the required operating-system permission. The Computer must report the denial and refuse application actions.
+4. Deny the required operating-system permission. The Computer must refuse application actions. It reports the denial where the platform exposes that state; Windows can keep the permission list empty.
 5. Close and restart the target window or process. Refs from the old snapshot must fail as stale.
 6. Confirm that a non-owner cannot use the tools and that a Hosted Computer never offers them.
+7. Confirm that `app_control` can be true while `screen` is false when the native accessibility backend is ready but no pixel screen is available.
+8. Grant a permission after an initial denial, reconnect, and confirm that `supports_app_control` is renegotiated. Confirm that `first_app_control` covers only the six app tools for the same Bot, acting User, and Local Computer.
 
 ## Moving a Bot
 
@@ -365,7 +373,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 | `computer reset` reports a run in progress | A queued, running, or waiting run blocks the reset. Wait for the run to end, then run `neha computer reset <computer-id>` again. |
 | A Computer shows offline | The daemon is not running, or it lost the Space. Start it with `neha computer run` and check its terminal; a reconnect prints a `computer.connect.failed` event on stderr. A daemon that speaks a different channel version is closed the same way: restart it with the matching `neha computer run`. |
 | A write is refused | The path is outside the Bot's Workspace, the folders its owner granted, and the run's `--cwd` directory. Write inside those, grant the folder, or answer the approval card that asks for it. Full access removes the fence. |
-| Application tools are missing | Install the pinned native driver at the Local Computer's `agent-desktop/1.4.0/` path, grant the required operating-system permission, and refresh the Computer's permissions. A Hosted Computer does not offer these tools. |
+| Application tools are missing | Install the pinned native driver at the Local Computer's `agent-desktop/1.4.0/` path and grant the required operating-system permission. Reconnect the Local Computer so it renegotiates `supports_app_control`; refreshing permissions alone is not enough. A Hosted Computer does not offer these tools. |
 | An application ref is stale | The window or process changed, or a newer snapshot replaced it. Run `app_windows` again and take a fresh `app_snapshot`. |
 
 [Building and verification](building.md#a-computer-sandbox) shows how to install `bubblewrap`.

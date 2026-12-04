@@ -130,6 +130,28 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </p>
       </Show>
 
+      <Show when={props.computer?.kind === "local"}>
+        <section class="computer__apps" aria-labelledby="computer-apps-title">
+          <h3 class="computer__section" id="computer-apps-title">
+            {t("computer.appControl.title")}
+          </h3>
+          <dl class="computer__facts">
+            <div class="computer__fact">
+              <dt>{t("computer.appControl.status")}</dt>
+              <dd>
+                {props.computer?.app_control === true
+                  ? t("computer.appControl.available")
+                  : t("computer.appControl.unavailable")}
+              </dd>
+            </div>
+            <div class="computer__fact">
+              <dt>{t("computer.appControl.access")}</dt>
+              <dd>{t("computer.appControl.ownerOnly")}</dd>
+            </div>
+          </dl>
+        </section>
+      </Show>
+
       <Show when={(props.computer?.permissions?.length ?? 0) > 0}>
         <section class="computer__permissions" aria-labelledby="computer-permissions-title">
           <h3 class="computer__section" id="computer-permissions-title">

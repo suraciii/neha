@@ -70,6 +70,7 @@ const computer: Computer = {
   sharing: "exclusive",
   space: false,
   screen: false,
+  app_control: false,
   permissions: [],
   asleep: false,
   starting: false,

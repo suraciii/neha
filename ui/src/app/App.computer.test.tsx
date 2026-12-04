@@ -87,7 +87,7 @@ describe("the Chat's Computer panel", () => {
     expect(element(view, ".computer__bot-name").textContent).toBe("Scout");
 
     // The facts sit under one quiet section label, as the reference's list does.
-    expect(element(view, ".computer__section").textContent).toBe("Details");
+    expect(view.getByText("Details")).toBeTruthy();
     // The facts are the record's, in the reader's words.
     expect(fact(view, "Name")).toBe("Workstation");
     expect(fact(view, "Kind")).toBe("Local Computer");
@@ -421,7 +421,7 @@ describe("the Chat's Computer panel", () => {
     expect(fact(view, "名称")).toBe("Workstation");
     expect(fact(view, "类型")).toBe("本地计算机");
     expect(fact(view, "共享方式")).toBe("共享");
-    expect(element(view, ".computer__section").textContent).toBe("详情");
+    expect(view.getByText("详情")).toBeTruthy();
     expect(element(view, ".computer__work-title").textContent).toBe("正在做的事");
     expect(stateText(view)).toBe("没有在运行");
     // Product terms stay in English in both locales.

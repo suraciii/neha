@@ -7,8 +7,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 
-use super::{PlatformPermission, ScreenBackend, ScreenCommand, ScreenOutput, cli};
-use crate::channel::ControlEvent;
+use super::{PlatformPermission, ScreenCommand, ScreenOutput, cli};
 
 const STALE: &str = "stale target: list windows and take a fresh snapshot";
 const SELF: &str = "refused: target belongs to Neha or its ownership cannot be verified";
@@ -38,12 +37,12 @@ struct Snapshot {
 
 /// One Local channel owns private ref stores. Dropping the channel invalidates its refs.
 #[derive(Default)]
-pub struct LocalScreen {
+pub struct LocalApps {
     installation: Option<(PathBuf, TempDir)>,
     snapshots: Mutex<HashMap<String, Snapshot>>,
 }
 
-impl LocalScreen {
+impl LocalApps {
     /// Opens the fixed installation under the daemon's hidden configuration directory.
     #[must_use]
     pub fn new(config: &Path) -> Self {
@@ -82,7 +81,13 @@ impl LocalScreen {
     /// Reads the platform's readiness and permission observations from the same status command.
     pub async fn probe(&self) -> (bool, Vec<PlatformPermission>) {
         let status = self.status().await.unwrap_or_default();
-        (ready(&status), permissions(&status["permissions"]))
+        let ready = ready(&status);
+        let permissions = if cfg!(windows) && !ready {
+            vec![]
+        } else {
+            permissions(&status["permissions"])
+        };
+        (ready, permissions)
     }
 
     async fn windows(&self) -> Result<Vec<Window>, String> {
@@ -105,6 +110,15 @@ impl LocalScreen {
         if !command.is_app() {
             return Err("unsupported: Local input requires a snapshot target".into());
         }
+        // Serialize replacement with uses of the prior generation. Invalidate
+        // it before any operation that could fail or be cancelled.
+        let mut replacing = if matches!(command, ScreenCommand::AppSnapshot { .. }) {
+            let mut snapshots = self.snapshots.lock().await;
+            snapshots.remove(bot);
+            Some(snapshots)
+        } else {
+            None
+        };
         let (binary, home) = self.paths()?;
         if !ready(&self.status().await?) {
             return Err("permission denied or accessibility service unavailable".into());
@@ -117,8 +131,7 @@ impl LocalScreen {
                 serde_json::to_value(windows).map_err(|e| e.to_string())
             }
             ScreenCommand::AppSnapshot { window } => {
-                let mut snapshots = self.snapshots.lock().await;
-                snapshots.remove(bot);
+                let snapshots = replacing.as_mut().expect("snapshot replacement guard");
                 let owner = self.window(window).await?;
                 let private = private_home(home).map_err(|e| e.to_string())?;
                 let data = cli::call(
@@ -278,6 +291,10 @@ fn permissions(report: &Value) -> Vec<PlatformPermission> {
     } else {
         &[]
     };
+    // P3-1 reported no Windows permissions when there was no app backend.
+    if cfg!(windows) && report["accessibility"]["state"] != "granted" {
+        return vec![];
+    }
     kinds
         .iter()
         .map(|&(kind, key)| PlatformPermission {
@@ -333,34 +350,20 @@ fn targetable(window: &Window, system: &System) -> bool {
     false
 }
 
-impl ScreenBackend for LocalScreen {
-    type Stream = tokio::io::DuplexStream;
-    async fn supports_screen(&self) -> bool {
-        self.probe().await.0
+impl LocalApps {
+    /// Returns the current app accessibility permissions for the live connection.
+    pub async fn permissions(&self) -> Vec<PlatformPermission> {
+        self.probe().await.1
     }
-    async fn permissions(&self) -> Vec<PlatformPermission> {
-        let Ok((binary, home)) = self.paths() else {
-            return permissions(&Value::Null);
-        };
-        if self.status().await.is_err() {
-            return permissions(&Value::Null);
-        }
-        permissions(
-            &cli::call(binary, home, &["permissions"], None)
-                .await
-                .unwrap_or_default(),
-        )
-    }
-    async fn perform(&self, bot: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
+    /// Performs one Bot action against its latest snapshot.
+    pub async fn perform(
+        &self,
+        bot: &str,
+        command: &ScreenCommand,
+    ) -> Result<ScreenOutput, String> {
         self.perform_app(bot, command)
             .await
             .map(|v| ScreenOutput::Text(v.to_string()))
-    }
-    fn inject(&self, _: &str, _: &[ControlEvent]) -> Result<(), String> {
-        Err("unsupported: Local viewer input".into())
-    }
-    async fn watch(&self, _: &str) -> Result<Self::Stream, String> {
-        Err("remote viewing of this Local screen is unavailable".into())
     }
 }
 

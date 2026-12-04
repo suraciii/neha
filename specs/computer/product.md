@@ -102,7 +102,11 @@ A Computer declares whether it has a screen. On a worker-backed Hosted Computer 
 
 A Chat offers the Screen panel for a worker-backed Hosted desktop. The panel shows the screen live, what the Bot is doing, and who has control.
 
-A Local Computer reports application-control readiness and platform permissions in the Computer panel. The capability appears only when the pinned native driver reports a ready accessibility backend and the required permission. It does not mean that the User can watch or take control of the Local screen.
+A Local Computer reports pixel screen capability, application-control readiness, and platform permissions separately in the Computer panel.
+
+Linux reports a pixel screen when its daemon can open the configured X11 display. Windows and macOS report no pixel screen.
+
+Application control can be ready without a pixel screen, and it does not let the User watch or take control of the Local screen.
 
 A Desktop's panel states Asleep, Setting up, or Awake. Its screen frame says that the Desktop is asleep or starting until the screen opens.
 
@@ -148,6 +152,12 @@ The Space refreshes a connected Computer’s permission observations.
 
 Only the owner of a Local Computer can use application control. The Bot gets `app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_set_value`, and `app_scroll` when the Computer's pinned native driver is ready and the required operating-system permission is granted. Windows reports that permission as `accessibility`.
 
+A Local Computer can offer application control while its pixel screen capability is false. The Computer panel shows the two capabilities independently.
+
+The first application-control action asks with the reason `first_app_control`. Allow covers the rest of that run.
+
+Always allow covers only the six application tools for that Bot, that acting User, and that Local Computer. Shell commands keep their own approvals and rules.
+
 A Hosted Computer never offers these tools. The first version has no `app_key` tool.
 
 The Bot lists windows, takes a snapshot of one window, and uses the qualified refs in that snapshot. A ref belongs to the Bot's latest snapshot and window process.
@@ -157,6 +167,8 @@ A new snapshot replaces the old one. A changed or missing window, process, or re
 Neha, its desktop app, and their driver or helper children are not targets. The Computer refuses a target whose process ownership it cannot verify.
 
 The machine's owner grants the operating-system permission in the machine's own settings. On macOS, the Accessibility grant belongs to the responsible process that macOS identifies. The signed desktop app and a Terminal launch can require separate checks; Neha does not promise that one launch's grant covers another.
+
+After the owner grants a newly missing permission, the Local Computer MUST reconnect before Neha negotiates application-control readiness again.
 
 Application control is not live viewing or control handoff. Background operation without focus depends on the platform backend and remains unverified until the real-machine checks pass.
 

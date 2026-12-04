@@ -719,22 +719,25 @@ impl ComputerLinks {
         }
     }
 
-    /// Whether this connection accepts app control for this Local Computer owner.
-    pub(crate) fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
-        computer.kind == "local"
-            && computer.owner == acting
-            && self.link(computer.id).is_some_and(|link| {
+    /// Whether the connected Local Computer currently offers application control.
+    pub fn app_control(&self, computer: Id, kind: &str) -> bool {
+        kind == "local"
+            && self.link(computer).is_some_and(|link| {
                 link.screen.lock().is_ok_and(|screen| {
                     let mut required = screen
                         .permissions
                         .iter()
                         .filter(|p| matches!(p.kind.as_str(), "accessibility" | "atspi"));
                     screen.apps
-                        && screen.available == Some(true)
                         && required.next().is_some_and(|p| p.state == "granted")
                         && required.next().is_none()
                 })
             })
+    }
+
+    /// Whether the acting account may operate this Computer's applications.
+    pub(crate) fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+        computer.owner == acting && self.app_control(computer.id, &computer.kind)
     }
 
     /// Only the isolated Hosted desktop serves live viewing and Bot actions.

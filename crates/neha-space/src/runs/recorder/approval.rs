@@ -102,11 +102,18 @@ pub(super) fn plan_approval(
     // A screen action runs only on the consent this run recorded, or on a lasting
     // rule the answer to that consent wrote. A rule that merely shares a screen
     // tool's name is no consent.
-    let screen_allowed = screen
-        && (state.screen_run_allowed(log.run)
+    let screen_allowed = if app_tool {
+        state.app_control_runs.contains(&log.run)
             || matching
                 .iter()
-                .any(|rule| rule.screen && rule.effect == RuleEffect::Allow));
+                .any(|r| r.app_computer == Some(computer) && r.effect == RuleEffect::Allow)
+    } else {
+        screen
+            && (state.screen_run_allowed(log.run)
+                || matching
+                    .iter()
+                    .any(|r| r.screen && r.effect == RuleEffect::Allow))
+    };
     let identity = script.as_ref().map(ScriptCall::identity);
     if screen_allowed {
         // An answer to this run's first screen use covers the rest of the run,
@@ -146,7 +153,9 @@ pub(super) fn plan_approval(
     let ask_rule_names_it = matching
         .iter()
         .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
-    let (reason, rule, ambiguous) = if screen {
+    let (reason, rule, ambiguous) = if app_tool {
+        (ApprovalReason::FirstAppControl, None, false)
+    } else if screen {
         // A screen action with no consent to run on asks again: the same consent
         // question every run, never a fall-through to a rule or the Hosted
         // Computer's early allow.
@@ -201,6 +210,7 @@ pub(super) fn plan_approval(
         }
         ApprovalReason::FirstUseLocal => None,
         ApprovalReason::FirstScreenUse => Some(ApprovalScope::Screen {}),
+        ApprovalReason::FirstAppControl => Some(ApprovalScope::AppControl { computer }),
         ApprovalReason::FirstScriptRun => lasting_scope_at(call, log.cwd.as_deref(), style),
         ApprovalReason::FirstMcpCall => None,
         ApprovalReason::SpaceManagement => None,

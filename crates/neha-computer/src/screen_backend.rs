@@ -24,9 +24,9 @@ pub trait ScreenBackend {
     type Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static;
 
     /// Whether this backend has a screen it can use.
-    fn supports_screen(&self) -> impl Future<Output = bool> + Send;
+    fn supports_screen(&self) -> bool;
     /// Reads the current platform permission observations.
-    fn permissions(&self) -> impl Future<Output = Vec<PlatformPermission>> + Send;
+    fn permissions(&self) -> Vec<PlatformPermission>;
     /// Takes a screenshot or performs one Bot action.
     fn perform(
         &self,
@@ -42,11 +42,11 @@ pub trait ScreenBackend {
 impl ScreenBackend for Desktops {
     type Stream = tokio::net::TcpStream;
 
-    async fn supports_screen(&self) -> bool {
+    fn supports_screen(&self) -> bool {
         true
     }
 
-    async fn permissions(&self) -> Vec<PlatformPermission> {
+    fn permissions(&self) -> Vec<PlatformPermission> {
         vec![]
     }
 
@@ -105,4 +105,78 @@ impl ScreenBackend for Desktops {
 
 mod cli;
 mod local;
-pub use local::LocalScreen;
+pub use local::LocalApps;
+
+/// The screen selected by the Local Computer's desktop session.
+pub struct LocalScreen {
+    display: Option<String>,
+}
+
+impl LocalScreen {
+    /// Selects the daemon's X11 display, when one is configured.
+    #[must_use]
+    pub fn from_environment() -> Self {
+        Self::new(std::env::var("DISPLAY").ok())
+    }
+
+    /// Selects a display explicitly, without changing the process environment.
+    #[must_use]
+    pub fn new(display: Option<String>) -> Self {
+        Self {
+            display: display.filter(|d| cfg!(target_os = "linux") && !d.is_empty()),
+        }
+    }
+
+    fn driver(&self) -> Result<ScreenDriver, String> {
+        ScreenDriver::open(
+            self.display
+                .as_deref()
+                .ok_or("this Computer has no screen")?,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+impl ScreenBackend for LocalScreen {
+    type Stream = tokio::io::DuplexStream;
+
+    fn supports_screen(&self) -> bool {
+        self.driver().is_ok()
+    }
+
+    fn permissions(&self) -> Vec<PlatformPermission> {
+        let kinds: &[&str] = if cfg!(target_os = "linux") {
+            &["atspi", "portal_screencast"]
+        } else if cfg!(target_os = "macos") {
+            &["accessibility", "screen_recording"]
+        } else {
+            &[]
+        };
+        kinds
+            .iter()
+            .map(|kind| PlatformPermission {
+                kind: (*kind).into(),
+                state: "unknown".into(),
+            })
+            .collect()
+    }
+
+    async fn perform(&self, _: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
+        if matches!(command, ScreenCommand::Screenshot) {
+            self.driver()?
+                .picture()
+                .map(ScreenOutput::Picture)
+                .map_err(|e| e.to_string())
+        } else {
+            Err("Local desktop actions require a verified application target".into())
+        }
+    }
+
+    fn inject(&self, _: &str, _: &[ControlEvent]) -> Result<(), String> {
+        Err("Local input requires a verified application target".into())
+    }
+
+    async fn watch(&self, _: &str) -> Result<Self::Stream, String> {
+        Err("remote viewing of this Local screen is unavailable".into())
+    }
+}
