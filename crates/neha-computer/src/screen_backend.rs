@@ -105,8 +105,12 @@ impl ScreenBackend for Desktops {
 
 mod cli;
 mod local;
+#[cfg(target_os = "macos")]
+mod macos;
 mod rfb;
 mod watch;
+#[cfg(windows)]
+mod windows;
 pub use local::LocalApps;
 pub use watch::LocalWatch;
 
@@ -116,7 +120,7 @@ pub struct LocalScreen {
 }
 
 impl LocalScreen {
-    /// Selects the daemon's X11 display, when one is configured.
+    /// Selects the session's primary screen (the configured display on X11).
     #[must_use]
     pub fn from_environment() -> Self {
         Self::new(std::env::var("DISPLAY").ok())
@@ -126,10 +130,11 @@ impl LocalScreen {
     #[must_use]
     pub fn new(display: Option<String>) -> Self {
         Self {
-            display: display.filter(|d| cfg!(target_os = "linux") && !d.is_empty()),
+            display: display.filter(|d| !d.is_empty()),
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn driver(&self) -> Result<ScreenDriver, String> {
         ScreenDriver::open(
             self.display
@@ -138,13 +143,38 @@ impl LocalScreen {
         )
         .map_err(|e| e.to_string())
     }
+
+    /// Checks the current desktop in the disposable `probe-screen` process.
+    pub fn probe(&self) -> std::io::Result<()> {
+        #[cfg(target_os = "linux")]
+        return self.driver().map(drop).map_err(std::io::Error::other);
+        #[cfg(not(target_os = "linux"))]
+        self.picture().map(drop)
+    }
+
+    fn picture(&self) -> std::io::Result<Picture> {
+        #[cfg(target_os = "linux")]
+        let picture = self
+            .driver()
+            .map_err(std::io::Error::other)?
+            .picture()
+            .map_err(std::io::Error::other)?;
+        #[cfg(windows)]
+        let picture = windows::capture()?;
+        #[cfg(target_os = "macos")]
+        let picture = macos::capture()?;
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+        return Err(std::io::Error::other("screen capture is unavailable"));
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        watch::visible_picture(picture)
+    }
 }
 
 impl ScreenBackend for LocalScreen {
     type Stream = LocalWatch;
 
     fn supports_screen(&self) -> bool {
-        self.driver().is_ok()
+        self.probe().is_ok()
     }
 
     fn permissions(&self) -> Vec<PlatformPermission> {
@@ -159,15 +189,24 @@ impl ScreenBackend for LocalScreen {
             .iter()
             .map(|kind| PlatformPermission {
                 kind: (*kind).into(),
-                state: "unknown".into(),
+                state: {
+                    #[cfg(target_os = "macos")]
+                    if *kind == "screen_recording" {
+                        macos::permission()
+                    } else {
+                        "unknown"
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    "unknown"
+                }
+                .into(),
             })
             .collect()
     }
 
     async fn perform(&self, _: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
         if matches!(command, ScreenCommand::Screenshot) {
-            self.driver()?
-                .picture()
+            self.picture()
                 .map(ScreenOutput::Picture)
                 .map_err(|e| e.to_string())
         } else {
@@ -180,11 +219,6 @@ impl ScreenBackend for LocalScreen {
     }
 
     async fn watch(&self, _: &str) -> Result<Self::Stream, String> {
-        LocalWatch::open(
-            self.display
-                .as_deref()
-                .ok_or("this Computer has no screen")?,
-        )
-        .map_err(|e| e.to_string())
+        LocalWatch::open(self.display.as_deref()).map_err(|e| e.to_string())
     }
 }

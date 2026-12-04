@@ -2,13 +2,17 @@
 
 A Bot on a worker-backed Hosted Computer has a screen of its own: a desktop and a browser, with that Bot's own browser profile. The Chat shows that screen in a panel, so you can see what the Bot is doing and take over when it needs you.
 
-A Local Computer's panel shows whether its daemon can access a screen and lists the desktop permissions it reports. On Linux, the daemon checks the X11 display named by `DISPLAY` when it connects. A missing or inaccessible display reports no screen. macOS and Windows currently report no screen. An `unknown` permission means Neha has not checked its state.
+A Local Computer's panel shows whether its daemon can access a screen and lists the desktop permissions it reports. An `unknown` permission means Neha has not checked its state.
 
 A Hosted Computer the Space runs inside its own process has no screen: it has no container to run a desktop in.
 
 ## Watch a Local Computer
 
-On another device, open a Bot you own on your Linux X11 Local Computer and choose **Watch**. You see the machine’s shared display, including windows outside the Bot. The same account must own both the Bot and the Computer. **I’m done** closes your watch. Closing the last viewer stops capture.
+On another device, open a Bot you own on your Local Computer and choose **Watch**. You see the machine’s shared display, including windows outside the Bot. The same account must own both the Bot and the Computer. **I’m done** closes your watch. Closing the last viewer stops capture.
+
+The daemon checks the screen when it connects. On Linux it uses the X11 display named by `DISPLAY`. On Windows it needs the primary display of an active, unlocked interactive desktop. On macOS 14 or later, enable Screen Recording for the process that launches Neha in **System Settings → Privacy & Security**. The daemon checks permission without opening a prompt. Reconnect it after granting access.
+
+A failed capture or an all-black frame ends the watch. Unlock the desktop and reopen **Watch**. Windows secure-desktop transitions, mixed-DPI displays, and macOS permission changes during a watch still need verification on physical machines.
 
 The desktop app on the paired machine shows whether its screen is available or being watched. A Local watch is read-only. Keyboard, mouse and clipboard messages are discarded, and watching leaves the Bots running.
 
@@ -46,7 +50,7 @@ The Bot then sees a JPEG of its desktop, kept with the action that took it. Its 
 
 ## What the panel does not do yet
 
-- Windows and macOS Local Computers cannot stream their display yet. Remote control of a Local display is unavailable on every platform.
+- Local viewing is read-only on every platform.
 - A screen shows one display; multiple displays are not specified.
 - Typing Chinese or another composed script into a controlled screen is not available yet: the panel sends the keys a keyboard would send, and an input method's composed text does not reach the desktop. Ask the Bot to type such text with its own screen tool.
 - Nothing carries the clipboard between your machine and a screen.

@@ -898,16 +898,17 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
     }
 }
 
-/// x11rb performs synchronous name resolution, authentication and server
-/// requests. A process boundary lets the daemon cancel *all* of that work,
-/// including an unresponsive server, without leaking a thread per reconnect.
-#[cfg(target_os = "linux")]
+/// A process boundary lets the daemon cancel a stalled native display probe.
 async fn local_screen_available() -> bool {
     use std::process::Stdio;
+    #[cfg(target_os = "linux")]
     if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
         return false;
     }
-    let probe = tokio::process::Command::new("/proc/self/exe")
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let probe = tokio::process::Command::new(exe)
         .args(["computer", "probe-screen"])
         .env("TOKIO_WORKER_THREADS", "1")
         .stdin(Stdio::null())
@@ -929,17 +930,12 @@ async fn local_screen_available() -> bool {
             false
         }
         Err(_) => {
-            // kill() also waits for the child, releasing its X11 connection.
+            // kill() also waits for the child, releasing its native resources.
             let _ = child.kill().await;
             tracing::warn!("the Local screen probe timed out; connecting without a screen");
             false
         }
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn local_screen_available() -> bool {
-    false
 }
 
 fn make_local_apps(worker: bool) -> Arc<LocalApps> {

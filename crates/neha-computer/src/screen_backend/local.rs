@@ -299,9 +299,11 @@ fn permissions(report: &Value) -> Vec<PlatformPermission> {
         .iter()
         .map(|&(kind, key)| PlatformPermission {
             kind: kind.into(),
-            state: match report[key]["state"].as_str() {
-                Some("granted") => "granted",
-                Some("denied") => "denied",
+            state: match (kind, report[key]["state"].as_str()) {
+                #[cfg(target_os = "macos")]
+                ("screen_recording", _) => super::macos::permission(),
+                (_, Some("granted")) => "granted",
+                (_, Some("denied")) => "denied",
                 _ => "unknown",
             }
             .into(),

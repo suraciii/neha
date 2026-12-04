@@ -195,13 +195,20 @@ jobs:
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Exercise the macOS Local Computer fence
         run: 'cargo test --locked -p neha-computer --lib local::'
+      - name: Probe and request a frame without Screen Recording access
+        run: |
+          cargo build --locked --bin neha
+          dir=$(mktemp -d /private/tmp/neha-watch.XXXXXX)
+          chmod 755 "$dir"
+          cp target/debug/neha eng/test_headless_watch.py "$dir/"
+          sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
 
   # Windows-only code is checked after merge.
   windows:
     name: Windows check
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -223,6 +230,24 @@ jobs:
 
       - name: Test the Windows runtime
         run: cargo test --locked -p neha-computer --test it --all-features
+
+      - name: Probe and request a frame in noninteractive Session 0
+        shell: pwsh
+        run: |
+          cargo build --locked --bin neha
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $argsForProbe = '"{0}" "{1}"' -f (Resolve-Path eng/test_headless_watch.py), (Resolve-Path target/debug/neha.exe)
+          $action = New-ScheduledTaskAction -Execute (Get-Command python.exe).Source -Argument $argsForProbe
+          $task = Register-ScheduledTask -TaskName NehaHeadlessWatch -Action $action -User SYSTEM
+          try {
+            $task | Start-ScheduledTask
+            $limit = (Get-Date).AddMinutes(1)
+            do {
+              Start-Sleep -Milliseconds 500
+              $info = $task | Get-ScheduledTaskInfo
+            } while ($info.LastTaskResult -in @(267009, 267011) -and (Get-Date) -lt $limit)
+            if ($info.LastTaskResult -ne 0) { throw "Headless probe exited $($info.LastTaskResult)" }
+          } finally { $task | Unregister-ScheduledTask -Confirm:$false }
 
   # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
   # promise with the oldest toolchain the manifest names. Like the Windows
