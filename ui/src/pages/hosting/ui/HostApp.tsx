@@ -514,7 +514,6 @@ export default function HostApp() {
     setInvitations,
     invitationQuota,
     setInvitationQuota,
-    generated,
     setGenerated,
     copied,
     setCopied,

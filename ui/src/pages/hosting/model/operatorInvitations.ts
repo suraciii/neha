@@ -98,7 +98,7 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
             {},
           );
           if (!answer || typeof answer.url !== "string" || !answer.url) {
-            throw new HostError("host.error.generic");
+            throw new HostError(t("host.error.generic"));
           }
           setGeneratedSpaceInvitation({ ...answer, spaceName: space.name });
           deps.setNotice(t("host.space_invite.generated"));
