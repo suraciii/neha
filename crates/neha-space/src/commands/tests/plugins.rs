@@ -1043,24 +1043,14 @@ async fn the_admin_installs_a_package_from_a_directory() {
         json!([skill.id]),
         "the package names the skill it brought"
     );
-    assert!(
-        page.events
-            .iter()
-            .find(|event| event.kind == EventKind::SkillAdded)
-            .unwrap()
-            .data
-            .get("references")
-            .is_none()
-    );
-    assert!(
-        page.events
-            .iter()
-            .find(|event| event.kind == EventKind::SkillAdded)
-            .unwrap()
-            .data
-            .get("assets")
-            .is_none()
-    );
+    let added = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::SkillAdded)
+        .unwrap();
+    assert_eq!(added.version, 1, "a skill without companions keeps v1");
+    assert!(added.data.get("references").is_none());
+    assert!(added.data.get("assets").is_none());
     assert_eq!(
         page.events[0].data["source_identity"],
         json!(crate::plugins::directory_source_identity(
@@ -1899,6 +1889,81 @@ async fn package_removal_serializes_with_rule_addition() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn package_removal_rechecks_the_admins_role_after_waiting() {
+    let mut space = TestSpace::open().await;
+    let owner = account(true);
+    let admin = account(true);
+    space
+        .record(
+            Id::new(),
+            "users",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": "Owner", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(admin.id),
+                    json!({"display_name": "Admin", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::UserUpdated,
+                    Author::User(owner.id),
+                    json!({"user": admin.id, "role": "admin"}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let (plugin, server, _) = install_one_server_package(&mut space, admin.id).await;
+    bind_upgrade_components(&space, admin.id, &[server], &[]).await;
+    let context = space.context();
+    let command = Id::new();
+    let (reached, release) = super::super::plugins::remove_role_pause::pause_for_test(command);
+    let mut remove = Box::pin(super::super::plugin_remove(
+        &context,
+        &admin,
+        command,
+        "remove".to_owned(),
+        plugin,
+    ));
+    tokio::select! {
+        _ = reached.notified() => {}
+        _ = &mut remove => panic!("the package removal did not pause"),
+    }
+    super::super::user_set_role(
+        &context,
+        &owner,
+        Id::new(),
+        "demote".to_owned(),
+        admin.id,
+        neha::role::Role::Member,
+    )
+    .await
+    .unwrap();
+    release.notify_one();
+    assert_eq!(refused(remove.await).code(), ErrorCode::Forbidden);
+
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    assert!(
+        page.events
+            .iter()
+            .all(|event| event.kind != EventKind::PluginRemoved)
+    );
+    assert!(
+        page.events
+            .iter()
+            .all(|event| event.kind != EventKind::RuleRemoved)
+    );
+    let state = space.state.lock().unwrap();
+    assert_eq!(state.plugins.len(), 1);
+    assert_eq!(state.rules.len(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "2.0.0");
@@ -2071,6 +2136,17 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         .home
         .plugins_dir()
         .join(format!("weekly.tools@{first_digest}"));
+    let first_page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    assert_eq!(
+        first_page
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::SkillAdded)
+            .unwrap()
+            .version,
+        2,
+        "a skill with companions records the versioned payload"
+    );
 
     write_upgrade_package_source(
         &space,

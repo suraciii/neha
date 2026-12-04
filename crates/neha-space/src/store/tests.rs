@@ -1281,18 +1281,22 @@ async fn an_event_that_does_not_fit_its_schema_is_rejected() {
     extra.data["surprise"] = serde_json::json!(true);
     let mut wrong_type = draft(EventKind::ProviderAdded);
     wrong_type.data["models"][0]["context_limit"] = serde_json::json!("many");
-    let mut future = draft(EventKind::MessageAdded);
-    future.version = 2;
     let mut bad_author = draft(EventKind::RunStarted);
     bad_author.author = Author::User(Id::new());
 
-    for invalid in [missing, extra, wrong_type, future, bad_author] {
+    for invalid in [missing, extra, wrong_type, bad_author] {
         let error = store.append(request(vec![invalid])).await;
         assert!(
             matches!(error, Err(StoreError::InvalidEvent(_))),
             "the record accepted invalid data"
         );
     }
+    assert!(matches!(
+        store
+            .append(request(vec![draft(EventKind::MessageAdded).at_version(2)]))
+            .await,
+        Err(StoreError::UpgradeRequired { .. })
+    ));
     assert_eq!(store.last_seq().await.unwrap(), before);
 }
 
@@ -1320,6 +1324,38 @@ async fn an_old_skill_addition_without_companions_replays() {
     assert_eq!(collector.0[0].kind, EventKind::SkillAdded);
     assert!(collector.0[0].data.get("references").is_none());
     assert!(collector.0[0].data.get("assets").is_none());
+}
+
+#[tokio::test]
+async fn skill_added_v2_replays_and_a_future_version_requires_an_upgrade() {
+    let (_dir, home, store) = open().await;
+    let mut current = draft(EventKind::SkillAdded);
+    current.data["references"] = serde_json::json!([
+        {"name": "runbook.md", "sha256": "a".repeat(64)}
+    ]);
+    store
+        .append(request(vec![current.at_version(2)]))
+        .await
+        .unwrap();
+    let mut collector = Collector(Vec::new());
+    store.replay(&mut collector).await.unwrap();
+    assert_eq!(collector.0.len(), 1);
+    assert_eq!(collector.0[0].version, 2);
+
+    let future = draft(EventKind::SkillAdded).at_version(3);
+    assert!(matches!(
+        store.append(request(vec![future.clone()])).await,
+        Err(StoreError::UpgradeRequired { .. })
+    ));
+    let mut connection = connect_raw(&home).await;
+    sqlx::query("UPDATE events SET version = 3 WHERE seq = 1")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.events_from(Seq::ZERO, 10).await,
+        Err(StoreError::UpgradeRequired { .. })
+    ));
 }
 
 #[tokio::test]

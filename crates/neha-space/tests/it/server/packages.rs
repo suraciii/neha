@@ -392,6 +392,101 @@ async fn a_package_upgrade_keeps_approved_server_and_skill_rules_effective() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pending_approval_cannot_outlive_its_removed_server() {
+    let (mcp_url, _log, mcp_task) = fake_mcp_server_tool(
+        "search",
+        |_| json!({"content": [{"type": "text", "text": "ok"}]}),
+    )
+    .await;
+    let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
+    let mcp_json = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {
+            "docs": {"type": "streamable-http", "url": mcp_url},
+        },
+    })
+    .to_string();
+    let tarball = plugin_tarball(&[
+        (
+            "reports-plugin/plugin.json",
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"reports","version":"1.0.0"}"#,
+        ),
+        ("reports-plugin/mcp.json", &mcp_json),
+    ]);
+    let (archive, archive_task) = serve_plugin_archive(tarball).await;
+    let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
+    let (_home, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: format!("{archive}/repo@{commit}"),
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    let server: Id = serde_json::from_value(installed["servers"][0]["server"].clone()).unwrap();
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__reports-docs__search", json!({"query": "old"})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut socket, run).await["approval"].clone())
+            .unwrap();
+
+    command(&mut socket, Id::new(), CommandCall::PluginRemove { plugin }).await;
+    let (code, _message) = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+
+    let page = running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100)
+        .await
+        .unwrap();
+    assert!(
+        page.events
+            .iter()
+            .all(|event| event.kind != EventKind::RuleAdded)
+    );
+    let mut replayed = neha_space::state::State::default();
+    running
+        .test_fields()
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    assert!(replayed.rules.is_empty());
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    mcp_task.abort();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_admin_previews_and_reads_one_package_page() {
     let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
     let mcp_json = json!({

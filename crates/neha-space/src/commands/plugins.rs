@@ -1050,6 +1050,43 @@ pub(crate) mod rule_cleanup_pause {
     }
 }
 
+/// Test-only pauses before package removal takes its role lock.
+#[cfg(feature = "test-support")]
+pub(crate) mod remove_role_pause {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use neha::id::Id;
+    use tokio::sync::Notify;
+
+    type Pause = (Arc<Notify>, Arc<Notify>);
+    static PAUSES: Mutex<Option<HashMap<Id, Pause>>> = Mutex::new(None);
+
+    /// Installs a pause before one removal's role check.
+    #[allow(dead_code)]
+    pub(crate) fn pause_for_test(command: Id) -> Pause {
+        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        PAUSES
+            .lock()
+            .expect("plugin removal role pause lock")
+            .get_or_insert_with(HashMap::new)
+            .insert(command, pause.clone());
+        pause
+    }
+
+    /// Waits before the command acquires `roles`.
+    pub(crate) async fn before_roles(command: Id) {
+        let pause = PAUSES
+            .lock()
+            .ok()
+            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
+    }
+}
+
 /// Installs a package from a source the Admin allowed.
 ///
 /// The source is read before any lock is taken and before the install decides
@@ -1437,11 +1474,15 @@ pub(super) async fn install_read(
                 skill_event_data(skill, id, plugin, files),
             ));
         } else {
-            skill_drafts.push(EventDraft::new(
+            let mut draft = EventDraft::new(
                 EventKind::SkillAdded,
                 Author::User(account.id),
                 skill_event_data(skill, id, plugin, files),
-            ));
+            );
+            if !files.references.is_empty() || !files.assets.is_empty() {
+                draft = draft.at_version(2);
+            }
+            skill_drafts.push(draft);
         }
     }
     let removed_skill_ids: Vec<Id> = old_skills
@@ -1768,9 +1809,17 @@ pub(super) async fn plugin_remove(
     if !account.is_admin {
         return Err(ApiError::forbidden("only the Admin removes a package"));
     }
+    #[cfg(feature = "test-support")]
+    remove_role_pause::before_roles(command_id).await;
+    // Role changes take their own lock; holding it from the check through the
+    // append makes the role that admitted the command the role that writes it.
+    // The global order is `roles` -> `library` -> `approvals`, matching member
+    // disposal and Bot deletion; no holder of `approvals` takes the other two.
+    let _roles = context.roles.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         let _library = context.library.lock().await;
         let failures = finish_recorded_cleanup(context, command_id).await;
+        require_still_administers(context, account, "only the Admin removes a package")?;
         return Ok(warned_replay(outcome, &failures));
     }
     // A removal takes skills away, so it takes the same lock a skill change
@@ -1778,8 +1827,10 @@ pub(super) async fn plugin_remove(
     let _library = context.library.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         let failures = finish_recorded_cleanup(context, command_id).await;
+        require_still_administers(context, account, "only the Admin removes a package")?;
         return Ok(warned_replay(outcome, &failures));
     }
+    require_still_administers(context, account, "only the Admin removes a package")?;
     // Package removal deletes rules in the same append. Serialize with rule
     // changes using the same `library` -> `approvals` order as Bot deletion.
     let _decisions = context.approvals.lock().await;

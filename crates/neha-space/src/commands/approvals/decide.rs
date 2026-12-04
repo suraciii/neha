@@ -372,6 +372,14 @@ pub(crate) async fn approval_decide(
         }
     } else if let Some(rule) = lasting_rule {
         let derived = recorded_derived_rule(&view, path_style)?;
+        ensure_lasting_target_exists(
+            context.state,
+            view.bot,
+            view.acting,
+            derived.server,
+            derived.skill,
+            derived.script.as_deref(),
+        )?;
         result["rule"] = json!(rule);
         // The ask rule the User just answered is obsolete only when the
         // derived allow rule covers everything the ask rule covered; a
@@ -548,4 +556,40 @@ pub(crate) async fn approval_decide(
         queued: vec![view.bot],
         events: appended.events,
     })
+}
+
+/// Refuses a lasting rule whose package component left while the card waited.
+fn ensure_lasting_target_exists(
+    state: &std::sync::Mutex<State>,
+    bot: Id,
+    acting: Id,
+    server: Option<Id>,
+    skill: Option<Id>,
+    script: Option<&str>,
+) -> Result<(), ApiError> {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    if let Some(server) = server
+        && !state
+            .mcps_of(bot, acting)
+            .iter()
+            .any(|known| known.server == server)
+    {
+        return Err(ApiError::invalid_argument(
+            "the approved MCP server is no longer available to this Bot",
+        ));
+    }
+    if let Some(skill) = skill {
+        let known = state
+            .skills_of(bot)
+            .into_iter()
+            .find(|known| known.id == skill);
+        if known.as_ref().is_none_or(|known| {
+            script.is_some_and(|script| !known.scripts.iter().any(|known| known.name == script))
+        }) {
+            return Err(ApiError::invalid_argument(
+                "the approved Skill or script is no longer available to this Bot",
+            ));
+        }
+    }
+    Ok(())
 }

@@ -289,6 +289,13 @@ impl EventDraft {
         }
     }
 
+    /// Uses a specific supported version of the kind's payload.
+    #[must_use]
+    pub fn at_version(mut self, version: u16) -> Self {
+        self.version = version;
+        self
+    }
+
     /// Records the User a Bot acts for.
     #[must_use]
     pub fn acting(mut self, user: Id) -> Self {
@@ -548,10 +555,13 @@ pub const KIND_VERSION: u16 = 1;
 pub const FULL_ACCESS_CONSENT_VERSION: u16 = 1;
 
 impl EventKind {
-    /// Returns the version of this kind this build writes.
+    /// Returns the maximum version of this kind this build reads and writes.
     #[must_use]
     pub const fn supported_version(self) -> u16 {
-        KIND_VERSION
+        match self {
+            Self::SkillAdded => 2,
+            _ => KIND_VERSION,
+        }
     }
 
     /// Decodes and validates a kind's data.
@@ -1054,7 +1064,7 @@ fn decode<T: serde::de::DeserializeOwned>(data: &serde_json::Value) -> Result<T,
 impl EventDraft {
     /// Checks the kind, version, author, and data before the record holds it.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        if self.version != self.kind.supported_version() {
+        if self.version > self.kind.supported_version() {
             return Err(EventDataError::Version(self.version));
         }
         self.kind.validate_author(self.author, self.acting)?;

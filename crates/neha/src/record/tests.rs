@@ -69,6 +69,39 @@ fn a_package_source_identity_is_optional_and_bounded() {
 }
 
 #[test]
+fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
+    let data = serde_json::json!({
+        "skill": Id::new(),
+        "library": "space",
+        "name": "weekly-report",
+        "description": "Write the weekly report.",
+        "body": "Collect and summarize.",
+        "scripts": [],
+        "references": [{"name": "runbook.md", "sha256": "a".repeat(64)}],
+    });
+    let author = Author::User(Id::new());
+    assert_eq!(EventKind::SkillAdded.supported_version(), 2);
+    assert_eq!(EventKind::PluginUpdated.supported_version(), 1);
+    assert!(
+        EventDraft::new(EventKind::SkillAdded, author, data.clone())
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        EventDraft::new(EventKind::SkillAdded, author, data.clone())
+            .at_version(2)
+            .validate()
+            .is_ok()
+    );
+    assert!(matches!(
+        EventDraft::new(EventKind::SkillAdded, author, data)
+            .at_version(3)
+            .validate(),
+        Err(EventDataError::Version(3))
+    ));
+}
+
+#[test]
 fn a_notification_mute_is_written_only_by_the_user_it_names() {
     let user = Id::new();
     let draft = EventDraft::new(
