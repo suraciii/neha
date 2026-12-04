@@ -82,6 +82,12 @@ describe("i18n", () => {
     expect(t("settings.people.firstBot")).toBe("First Bot");
     expect(t("bot.computer.hostedNote")).toContain("沙箱");
     expect(t("bot.computer.hostedNote")).toContain("Workspace");
+    expect(t("integrations.bots")).toBe("Bot");
+    expect(t("skills.bots")).toBe("Bot");
+    expect(t("chat.approval.reason.spaceManagement")).toBe("这个动作会管理你的 Bot 与群组。");
+    expect(t("settings.vault.bots.all")).toBe("Bot：全部");
+    expect(t("settings.vault.bots.chosen", { names: "Nova" })).toBe("Bot：Nova");
+    expect(t("settings.vault.field.bots")).toBe("Bot");
   });
 
   it("names high-risk Settings confirmations and their consequences", () => {
