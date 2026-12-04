@@ -12,6 +12,7 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import Brand from "@/shared/ui/Brand";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import { createAdminActions } from "../model/adminActions";
 import { call, HostError } from "../model/hostApi";
 import { invitationTime } from "../model/hostFormat";
 import {
@@ -25,14 +26,7 @@ import {
   spaceReturnFromLocation,
   tookReturnAttempt,
 } from "../model/hostLocation";
-import type {
-  Account,
-  AdminAccount,
-  AdminSpace,
-  AdminTab,
-  Space,
-  SpaceMember,
-} from "../model/hostTypes";
+import type { Account, Space, SpaceMember } from "../model/hostTypes";
 import AdminView from "./AdminView";
 import JoinView from "./JoinView";
 import ResetView from "./ResetView";
@@ -468,11 +462,6 @@ export default function HostApp() {
     null,
   );
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
-  const [adminAccounts, setAdminAccounts] = createSignal<AdminAccount[]>([]);
-  const [adminSpaces, setAdminSpaces] = createSignal<AdminSpace[]>([]);
-  const [adminTab, setAdminTab] = createSignal<AdminTab>("invitations");
-  const [armedAccount, setArmedAccount] = createSignal<string | null>(null);
-  const [armedSpace, setArmedSpace] = createSignal<string | null>(null);
   const [admin, setAdmin] = createSignal(isAdminLocation());
   const [resetting, setResetting] = createSignal(isResetLocation());
   const [returnSpaceId, setReturnSpaceId] = createSignal(spaceReturnFromLocation());
@@ -525,6 +514,31 @@ export default function HostApp() {
   const [emailVerificationError, setEmailVerificationError] = createSignal<string | null>(null);
 
   const account = () => config()?.account ?? null;
+  const {
+    adminAccounts,
+    setAdminAccounts,
+    adminSpaces,
+    setAdminSpaces,
+    adminTab,
+    armedAccount,
+    setArmedAccount,
+    armedSpace,
+    setArmedSpace,
+    loadAdminAccounts,
+    loadAdminSpaces,
+    selectAdminTab,
+    protectedAccount,
+    toggleAccount,
+    toggleSpace,
+    restoreSpace,
+  } = createAdminActions({
+    busy,
+    withBusy,
+    account,
+    setSpaces,
+    setNotice,
+    setError,
+  });
   const ownedSpaceCount = () =>
     spaces().filter((space) => space.owner_account_id === account()?.id).length;
 
@@ -604,16 +618,6 @@ export default function HostApp() {
   async function loadInvitations() {
     const value = await call<{ invitations: Invitation[] }>("GET", "/api/host/invitations");
     setInvitations(value.invitations);
-  }
-
-  async function loadAdminAccounts() {
-    const value = await call<{ accounts: AdminAccount[] }>("GET", "/api/host/admin/accounts");
-    setAdminAccounts(value.accounts);
-  }
-
-  async function loadAdminSpaces() {
-    const value = await call<{ spaces: AdminSpace[] }>("GET", "/api/host/admin/spaces");
-    setAdminSpaces(value.spaces);
   }
 
   async function loadAccountData(value: Account, availableSpaces?: Space[]) {
@@ -901,105 +905,6 @@ export default function HostApp() {
         setCopied(false);
       }
       setNotice(t("host.operator.revoked"));
-    });
-  }
-
-  function selectAdminTab(tab: AdminTab) {
-    setAdminTab(tab);
-    setArmedAccount(null);
-    setArmedSpace(null);
-  }
-
-  function protectedAccount(value: AdminAccount): boolean {
-    return value.is_operator || value.id === account()?.id;
-  }
-
-  function toggleAccount(value: AdminAccount) {
-    if (busy() || protectedAccount(value)) return;
-    if (armedAccount() !== value.id) {
-      setArmedAccount(value.id);
-      return;
-    }
-    const disabled = value.status !== "disabled";
-    void withBusy(async () => {
-      setArmedAccount(null);
-      const updated = await call<AdminAccount>(
-        "PATCH",
-        `/api/host/admin/accounts/${encodeURIComponent(value.id)}`,
-        { disabled },
-      );
-      setAdminAccounts((current) =>
-        current.map((entry) => (entry.id === updated.id ? updated : entry)),
-      );
-      setNotice(
-        t(disabled ? "host.admin.accounts.disabled" : "host.admin.accounts.resumed", {
-          email: updated.email,
-        }),
-      );
-    });
-  }
-
-  function toggleSpace(value: AdminSpace) {
-    if (busy() || (value.status !== "active" && value.status !== "disabled")) return;
-    if (armedSpace() !== value.id) {
-      setArmedSpace(value.id);
-      return;
-    }
-    const disabled = value.status !== "disabled";
-    void withBusy(async () => {
-      setArmedSpace(null);
-      const updated = await call<AdminSpace>(
-        "PATCH",
-        `/api/host/admin/spaces/${encodeURIComponent(value.id)}`,
-        { disabled },
-      );
-      setAdminSpaces((current) =>
-        current.map((entry) => (entry.id === updated.id ? updated : entry)),
-      );
-      setSpaces((current) =>
-        current.map((entry) =>
-          entry.id === updated.id ? { ...entry, status: updated.status } : entry,
-        ),
-      );
-      setNotice(
-        t(disabled ? "host.admin.spaces.disabled" : "host.admin.spaces.resumed", {
-          name: updated.name,
-        }),
-      );
-    });
-  }
-
-  function restoreSpace(value: AdminSpace) {
-    if (busy() || value.status !== "deleted") return;
-    if (armedSpace() !== value.id) {
-      setArmedSpace(value.id);
-      return;
-    }
-    void withBusy(async () => {
-      setArmedSpace(null);
-      try {
-        await call("POST", `/api/host/admin/spaces/${encodeURIComponent(value.id)}/restore`);
-      } catch (reason) {
-        if (reason instanceof HostError && reason.status === 404) {
-          setError(t("host.admin.spaces.restore_expired"));
-          try {
-            await loadAdminSpaces();
-          } catch {
-            // Keep the expired-retention message actionable if the refresh fails.
-          }
-          return;
-        }
-        throw reason;
-      }
-      setAdminSpaces((current) =>
-        current.map((entry) =>
-          entry.id === value.id ? { ...entry, status: "active", deleted_at: undefined } : entry,
-        ),
-      );
-      setSpaces((current) =>
-        current.map((entry) => (entry.id === value.id ? { ...entry, status: "active" } : entry)),
-      );
-      setNotice(t("host.admin.spaces.restored", { name: value.name }));
     });
   }
 
