@@ -26,6 +26,30 @@ public class SpaceListTest {
     }
 
     @Test
+    public void sameHostnameDifferentPortsReplaceTheSavedOrigin() {
+        SpaceList list = new SpaceList();
+        list.add("http://localhost:7612");
+        list.add("https://other.example.com");
+
+        assertTrue(list.add("http://localhost:7613/invite#secret"));
+        assertEquals(
+            Arrays.asList("http://localhost:7613", "https://other.example.com"),
+            list.origins()
+        );
+        assertEquals("http://localhost:7613", list.activeOrigin());
+    }
+
+    @Test
+    public void sameHostnameDifferentSchemesAlsoShareOneSavedSpace() {
+        SpaceList list = new SpaceList();
+        list.add("http://localhost:7612");
+
+        assertTrue(list.add("https://localhost:7613"));
+        assertEquals(Collections.singletonList("https://localhost:7613"), list.origins());
+        assertEquals("https://localhost:7613", list.activeOrigin());
+    }
+
+    @Test
     public void switchSelectsOnlyASavedOrigin() {
         SpaceList list = new SpaceList();
         list.add("https://first.example.com");
@@ -35,6 +59,21 @@ public class SpaceListTest {
         assertEquals("https://second.example.com", list.activeOrigin());
         assertTrue(list.switchTo("HTTPS://FIRST.EXAMPLE.COM:443/chat"));
         assertEquals("https://first.example.com", list.activeOrigin());
+    }
+
+    @Test
+    public void switchReplacesThePortOfASavedHostname() {
+        SpaceList list = new SpaceList();
+        list.add("http://localhost:7612");
+        list.add("https://other.example.com");
+        list.switchTo("https://other.example.com");
+
+        assertTrue(list.switchTo("http://localhost:7613"));
+        assertEquals(
+            Arrays.asList("http://localhost:7613", "https://other.example.com"),
+            list.origins()
+        );
+        assertEquals("http://localhost:7613", list.activeOrigin());
     }
 
     @Test
@@ -84,6 +123,9 @@ public class SpaceListTest {
         assertTrue(list.add("HTTPS://SPACE-19.EXAMPLE.COM:443/chat"));
         assertEquals(20, list.origins().size());
         assertEquals("https://space-19.example.com", list.activeOrigin());
+        assertTrue(list.add("https://space-19.example.com:8443/chat"));
+        assertEquals(20, list.origins().size());
+        assertEquals("https://space-19.example.com:8443", list.activeOrigin());
     }
 
     @Test
@@ -109,6 +151,23 @@ public class SpaceListTest {
         SpaceList restored = SpaceList.fromJson(list.toJson());
         assertEquals(list.origins(), restored.origins());
         assertNull(restored.activeOrigin());
+    }
+
+    @Test
+    public void jsonDeduplicatesHostnamesAndMapsTheOldActiveOriginToItsReplacement() {
+        SpaceList restored = SpaceList.fromJson(
+            "{\"origins\":[" +
+                "\"http://localhost:7612\"," +
+                "\"https://other.example.com\"," +
+                "\"http://localhost:7613\"" +
+                "],\"active\":\"http://localhost:7612\"}"
+        );
+
+        assertEquals(
+            Arrays.asList("http://localhost:7613", "https://other.example.com"),
+            restored.origins()
+        );
+        assertEquals("http://localhost:7613", restored.activeOrigin());
     }
 
     @Test

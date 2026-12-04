@@ -106,6 +106,52 @@ public class SpaceAddressTest {
     }
 
     @Test
+    public void hostnameIdentityIgnoresPortAndScheme() {
+        assertEquals("space.example.com", SpaceAddress.hostnameOf("https://space.example.com:8443/chat"));
+        assertEquals("space.example.com", SpaceAddress.hostnameOf("https://space.example.com/chat"));
+        assertEquals("localhost", SpaceAddress.hostnameOf("http://localhost:7612"));
+        assertEquals("localhost", SpaceAddress.hostnameOf("https://localhost:7613"));
+    }
+
+    @Test
+    public void labelShowsTheHostnameAndAnyNonDefaultPort() {
+        assertEquals("space.example.com", SpaceAddress.labelOf("https://space.example.com:443/"));
+        assertEquals("space.example.com:8443", SpaceAddress.labelOf("https://space.example.com:8443/chat"));
+        assertEquals("[::1]:7612", SpaceAddress.labelOf("http://[::1]:7612/"));
+    }
+
+    @Test
+    public void sameDocumentAllowsAnInvitationFragmentButNotAPathChangeOrRetry() {
+        assertTrue(
+            SpaceAddress.sameDocument(
+                "https://space.example.com/",
+                "https://space.example.com/#invite-secret"
+            )
+        );
+        assertTrue(
+            SpaceAddress.sameDocument(
+                "https://space.example.com/invite?lang=zh",
+                "https://space.example.com/invite?lang=zh#invite-secret"
+            )
+        );
+        assertFalse(
+            SpaceAddress.sameDocument(
+                "https://space.example.com/",
+                "https://space.example.com/invite#invite-secret"
+            )
+        );
+        assertFalse(
+            SpaceAddress.sameDocument(
+                "https://space.example.com/",
+                "https://second.example.com/#invite-secret"
+            )
+        );
+        assertFalse(
+            SpaceAddress.sameDocument("https://space.example.com/", "https://space.example.com/")
+        );
+    }
+
+    @Test
     public void canonicalLocalRedirectIsTheOneAcceptedHostChange() {
         assertTrue(
             SpaceAddress.canonicalLocalRedirect(
@@ -123,6 +169,40 @@ public class SpaceAddressTest {
             SpaceAddress.canonicalLocalRedirect(
                 "https://space.example.com",
                 "http://neha-0a1b2c.localhost:7612/"
+            )
+        );
+    }
+
+    @Test
+    public void canonicalLocalRedirectRequiresHttpAndValidMatchingPorts() {
+        assertFalse(
+            SpaceAddress.canonicalLocalRedirect(
+                "http://127.0.0.1:7612",
+                "https://neha-0a1b2c.localhost:7612/"
+            )
+        );
+        assertFalse(
+            SpaceAddress.canonicalLocalRedirect(
+                "https://127.0.0.1:7612",
+                "http://neha-0a1b2c.localhost:7612/"
+            )
+        );
+        assertFalse(
+            SpaceAddress.canonicalLocalRedirect(
+                "http://127.0.0.1:7612",
+                "http://neha-0a1b2c.localhost:65536/"
+            )
+        );
+        assertFalse(
+            SpaceAddress.canonicalLocalRedirect(
+                "http://127.0.0.1:65536",
+                "http://neha-0a1b2c.localhost:65536/"
+            )
+        );
+        assertTrue(
+            SpaceAddress.canonicalLocalRedirect(
+                "http://127.0.0.1",
+                "http://neha-0a1b2c.localhost:80/"
             )
         );
     }

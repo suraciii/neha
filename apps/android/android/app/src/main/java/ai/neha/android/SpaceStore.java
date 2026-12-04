@@ -8,14 +8,16 @@ import android.content.SharedPreferences;
  *
  * <p>The ordered list and its active origin live in one JSON string so the
  * plain-Java list owns migration, normalization, deduplication, and limits.
- * Reading through SharedPreferences on each call also lets the Activity's
- * canonical-local redirect and the plugin observe the same current value.
+ * Every read-modify-write uses one process-wide lock because the plugin and the
+ * Activity can reach this store from different threads.
  */
 final class SpaceStore {
 
     private static final String FILE = "neha.space";
     private static final String KEY_SPACES = "spaces";
     private static final String KEY_ORIGIN = "origin";
+    private static final int MAX_JSON_LENGTH = 64 * 1024;
+    private static final Object LOCK = new Object();
 
     private final SharedPreferences preferences;
 
@@ -24,8 +26,50 @@ final class SpaceStore {
     }
 
     SpaceList spaces() {
-        String saved = preferences.getString(KEY_SPACES, null);
-        if (saved != null) {
+        synchronized (LOCK) {
+            return read();
+        }
+    }
+
+    boolean add(String address) {
+        synchronized (LOCK) {
+            SpaceList list = read();
+            if (!list.add(address)) return false;
+            save(list);
+            return true;
+        }
+    }
+
+    boolean switchTo(String origin) {
+        synchronized (LOCK) {
+            SpaceList list = read();
+            if (!list.switchTo(origin)) return false;
+            save(list);
+            return true;
+        }
+    }
+
+    boolean forget(String origin) {
+        synchronized (LOCK) {
+            SpaceList list = read();
+            if (!list.forget(origin)) return false;
+            save(list);
+            return true;
+        }
+    }
+
+    boolean replaceOrigin(String previous, String canonical) {
+        synchronized (LOCK) {
+            SpaceList list = read();
+            if (!list.replace(previous, canonical)) return false;
+            save(list);
+            return true;
+        }
+    }
+
+    private SpaceList read() {
+        String saved = safeString(KEY_SPACES);
+        if (saved != null && saved.length() <= MAX_JSON_LENGTH) {
             try {
                 return SpaceList.fromJson(saved);
             } catch (IllegalArgumentException ignored) {
@@ -33,37 +77,19 @@ final class SpaceStore {
                 // there is nothing recoverable.
             }
         }
-        SpaceList migrated = SpaceList.fromLegacy(preferences.getString(KEY_ORIGIN, null));
+        SpaceList migrated = SpaceList.fromLegacy(safeString(KEY_ORIGIN));
         save(migrated);
         return migrated;
     }
 
-    boolean add(String address) {
-        SpaceList list = spaces();
-        if (!list.add(address)) return false;
-        save(list);
-        return true;
-    }
-
-    boolean switchTo(String origin) {
-        SpaceList list = spaces();
-        if (!list.switchTo(origin)) return false;
-        save(list);
-        return true;
-    }
-
-    boolean forget(String origin) {
-        SpaceList list = spaces();
-        if (!list.forget(origin)) return false;
-        save(list);
-        return true;
-    }
-
-    boolean replaceOrigin(String previous, String canonical) {
-        SpaceList list = spaces();
-        if (!list.replace(previous, canonical)) return false;
-        save(list);
-        return true;
+    private String safeString(String key) {
+        try {
+            return preferences.getString(key, null);
+        } catch (ClassCastException ignored) {
+            // Another value may have occupied the key in an older or damaged
+            // install. Treat it as absent rather than crashing on launch.
+            return null;
+        }
     }
 
     private void save(SpaceList list) {

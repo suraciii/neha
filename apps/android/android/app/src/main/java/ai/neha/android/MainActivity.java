@@ -192,10 +192,10 @@ public class MainActivity extends BridgeActivity {
             boolean sameSpace = nextOrigin != null && nextOrigin.equals(committedOrigin);
             if (!sameSpace) {
                 // A new origin must not inherit the previous Space's committed
-                // page, history, or handoff state. Cookies and DOM storage stay
-                // in Android's jar, so each Space keeps its own session.
+                // page or handoff state. History is cleared only after the new
+                // origin commits. Cookies and DOM storage stay in Android's
+                // jar, so each Space keeps its own session.
                 space.stopLoading();
-                space.clearHistory();
                 committedSpaceUrl = null;
                 lastSpaceUrl = null;
                 spaceCommitted = false;
@@ -205,7 +205,7 @@ public class MainActivity extends BridgeActivity {
             // Keep the address or previous page visible until the Space has a
             // committed first frame. Showing an empty WebView first is the
             // white flash the user sees when entering a Space.
-            boolean sameDocument = sameSpace && sameDocument(committedSpaceUrl, url);
+            boolean sameDocument = sameSpace && SpaceAddress.sameDocument(committedSpaceUrl, url);
             if (spaceCommitted || sameDocument) {
                 local.setVisibility(View.GONE);
                 space.setVisibility(View.VISIBLE);
@@ -297,26 +297,13 @@ public class MainActivity extends BridgeActivity {
         return spaceRequested && isSpaceAddress(url);
     }
 
-    private static boolean sameDocument(String current, String next) {
-        if (current == null || next == null) return false;
-        // Only an already committed document may hand over immediately. A
-        // failed document can retain the same URL in a hidden WebView, and a
-        // retry must keep the local error page until the new request commits.
-        if (current.equals(next)) return false;
-        return documentUrl(current).equals(documentUrl(next));
-    }
-
-    private static String documentUrl(String value) {
-        int fragment = value.indexOf('#');
-        return fragment >= 0 ? value.substring(0, fragment) : value;
-    }
-
     /** Cancels the Space handoff before a bundled local screen takes over. */
     private void leaveSpace() {
         spaceRequested = false;
         pendingSpaceUrl = null;
         spaceCommitted = false;
-        committedSpaceUrl = null;
+        // Keep the committed address: returning to the same document with only
+        // a new invitation fragment may not produce another commit callback.
         if (space != null) {
             space.stopLoading();
             space.setVisibility(View.GONE);
@@ -361,8 +348,14 @@ public class MainActivity extends BridgeActivity {
         if (!isPendingSpace(url)) return;
         runOnUiThread(() -> {
             if (space == null || local == null) return;
+            boolean changedSpace = !SpaceAddress.sameOrigin(committedSpaceUrl, url);
             spaceCommitted = true;
             committedSpaceUrl = url;
+            if (changedSpace) {
+                // The new document is now the current history entry, so this
+                // removes the previous Space without clearing the one we show.
+                space.clearHistory();
+            }
             space.setVisibility(View.VISIBLE);
             local.setVisibility(View.GONE);
             ViewCompat.requestApplyInsets(space);

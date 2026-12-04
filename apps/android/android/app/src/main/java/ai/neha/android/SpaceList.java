@@ -8,8 +8,10 @@ import java.util.List;
  * The Spaces saved on this device, in the order they were added.
  *
  * <p>This class is plain Java: the list, its active origin, migration, and
- * serialization are unit-tested without Android or an HTTP stack. The origin is
- * the only address retained; an invitation page is opened once and never saved.
+ * serialization are unit-tested without Android or an HTTP stack. A hostname is
+ * the saved Space's identity because Android's CookieManager shares cookies
+ * across ports and schemes. The full origin is retained for navigation; an
+ * invitation page is opened once and never saved.
  */
 final class SpaceList {
 
@@ -65,8 +67,8 @@ final class SpaceList {
         list.active = null;
         if (savedActive != null) {
             try {
-                String origin = normalize(savedActive);
-                if (list.origins.contains(origin)) list.active = origin;
+                int index = list.indexOfHost(normalize(savedActive));
+                if (index >= 0) list.active = list.origins.get(index);
             } catch (IllegalArgumentException ignored) {
                 // An active origin that is not saved is not a usable selection.
             }
@@ -74,10 +76,13 @@ final class SpaceList {
         return list;
     }
 
-    /** Adds an origin, or activates it without duplicating or reordering it. */
+    /** Adds a hostname, or replaces its full origin without moving the row. */
     boolean add(String address) {
         String origin = normalize(address);
-        if (!origins.contains(origin)) {
+        int index = indexOfHost(origin);
+        if (index >= 0) {
+            origins.set(index, origin);
+        } else {
             if (origins.size() >= MAX_SPACES) return false;
             origins.add(origin);
         }
@@ -85,10 +90,12 @@ final class SpaceList {
         return true;
     }
 
-    /** Selects only an origin already present in the saved list. */
+    /** Selects a saved hostname, replacing its origin when the port changes. */
     boolean switchTo(String address) {
         String origin = normalize(address);
-        if (!origins.contains(origin)) return false;
+        int index = indexOfHost(origin);
+        if (index < 0) return false;
+        origins.set(index, origin);
         active = origin;
         return true;
     }
@@ -96,8 +103,10 @@ final class SpaceList {
     /** Forgets an origin. Forgetting the active origin leaves no selection. */
     boolean forget(String address) {
         String origin = normalize(address);
-        if (!origins.remove(origin)) return false;
-        if (origin.equals(active)) active = null;
+        int index = indexOfHost(origin);
+        if (index < 0) return false;
+        String removed = origins.remove(index);
+        if (removed.equals(active)) active = null;
         return true;
     }
 
@@ -109,12 +118,14 @@ final class SpaceList {
     boolean replace(String previous, String next) {
         String from = normalize(previous);
         String to = normalize(next);
-        int index = origins.indexOf(from);
+        int index = indexOfHost(from);
         if (index < 0) return false;
-        if (from.equals(to)) return true;
+        String current = origins.get(index);
+        if (current.equals(to)) return true;
 
-        boolean wasActive = from.equals(active);
-        if (origins.contains(to)) {
+        boolean wasActive = current.equals(active);
+        int targetIndex = indexOfHost(to);
+        if (targetIndex >= 0 && targetIndex != index) {
             origins.remove(index);
             if (wasActive) active = to;
         } else {
@@ -150,6 +161,15 @@ final class SpaceList {
 
     private static String normalize(String address) {
         return SpaceAddress.parse(address).origin();
+    }
+
+    private int indexOfHost(String origin) {
+        String host = SpaceAddress.hostnameOf(origin);
+        if (host == null) return -1;
+        for (int index = 0; index < origins.size(); index++) {
+            if (host.equals(SpaceAddress.hostnameOf(origins.get(index)))) return index;
+        }
+        return -1;
     }
 
     private static void quote(StringBuilder output, String value) {

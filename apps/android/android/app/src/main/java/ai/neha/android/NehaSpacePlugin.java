@@ -108,7 +108,9 @@ public class NehaSpacePlugin extends Plugin {
             return;
         }
         SpaceList list = store.spaces();
-        boolean removedActive = origin.equals(list.activeOrigin());
+        String active = list.activeOrigin();
+        boolean removedActive = active != null
+            && SpaceAddress.hostnameOf(origin).equals(SpaceAddress.hostnameOf(active));
         if (!store.forget(origin)) {
             call.reject("That Space is not saved on this device.");
             return;
@@ -175,8 +177,7 @@ public class NehaSpacePlugin extends Plugin {
     }
 
     private static String label(String origin) {
-        String host = Uri.parse(origin).getHost();
-        return host == null || host.isEmpty() ? origin : host;
+        return SpaceAddress.labelOf(origin);
     }
 
     private boolean isLocal(Uri url) {
