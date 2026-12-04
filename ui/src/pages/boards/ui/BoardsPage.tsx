@@ -190,10 +190,13 @@ export default function BoardsPage(props: BoardsPageProps) {
   const [actionBusy, setActionBusy] = createSignal(false);
   const [form, setForm] = createSignal<{ board?: BoardView } | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal<string | null>(null);
+  const [editFocus, setEditFocus] = createSignal<string | null>(null);
   let boardGeneration = 0;
   let taskGeneration = 0;
+  let page: HTMLElement | undefined;
   let newBoardTrigger: HTMLButtonElement | undefined;
   let formTrigger: HTMLButtonElement | undefined;
+  let retryTrigger: HTMLButtonElement | undefined;
 
   const groupNames = createMemo(() =>
     Object.fromEntries(props.groups().map((group) => [group.id, group.name])),
@@ -249,13 +252,13 @@ export default function BoardsPage(props: BoardsPageProps) {
     }
   }
 
-  async function loadBoards() {
+  async function loadBoards(): Promise<boolean> {
     const current = ++boardGeneration;
     setLoading(true);
     setError(null);
     try {
       const answer = await props.commands.command<BoardView[]>("board_list");
-      if (current !== boardGeneration) return;
+      if (current !== boardGeneration) return false;
       const rows = Array.isArray(answer) ? answer : [];
       setBoards(rows);
       setSelectedBoard((chosen) =>
@@ -268,9 +271,11 @@ export default function BoardsPage(props: BoardsPageProps) {
         setTasks([]);
         setError(null);
       }
+      return true;
     } catch (reason) {
-      if (current !== boardGeneration) return;
+      if (current !== boardGeneration) return false;
       setError(messageFor(reason));
+      return false;
     } finally {
       if (current === boardGeneration) setLoading(false);
     }
@@ -304,6 +309,17 @@ export default function BoardsPage(props: BoardsPageProps) {
     },
   );
 
+  createEffect(
+    () => [editFocus(), !loading() && !error(), boards(), selectedBoard()] as const,
+    ([board, ready]) => {
+      if (board === null || !ready) return;
+      const trigger = page?.querySelector<HTMLButtonElement>(`[data-board-edit="${board}"]`);
+      if (!trigger) return;
+      trigger.focus();
+      setEditFocus(null);
+    },
+  );
+
   async function attach(group: string, board: string | null) {
     if (actionBusy()) return;
     setActionBusy(true);
@@ -333,9 +349,16 @@ export default function BoardsPage(props: BoardsPageProps) {
   }
 
   async function savedBoard(result: BoardFormResult) {
-    await loadBoards();
-    setSelectedBoard(result.board);
+    const editing = form()?.board !== undefined;
     setForm(null);
+    const refreshed = await loadBoards();
+    if (!refreshed) {
+      retryTrigger?.focus();
+      return;
+    }
+    setSelectedBoard(result.board);
+    if (editing) setEditFocus(result.board);
+    else (formTrigger?.isConnected ? formTrigger : newBoardTrigger)?.focus();
   }
 
   function openForm(next: { board?: BoardView }, trigger: HTMLButtonElement) {
@@ -347,6 +370,7 @@ export default function BoardsPage(props: BoardsPageProps) {
     <Show when={props.section() !== null}>
       <section
         class="boards-page"
+        ref={page}
         aria-label={props.section() === "boards" ? t("boards.title") : t("all.title")}
       >
         <header class="boards-page__head">
@@ -378,6 +402,7 @@ export default function BoardsPage(props: BoardsPageProps) {
                 <button
                   class="btn btn--quiet"
                   type="button"
+                  ref={retryTrigger}
                   onClick={() =>
                     props.section() === "boards" ? void loadBoards() : void loadTasks({})
                   }
@@ -465,6 +490,7 @@ export default function BoardsPage(props: BoardsPageProps) {
                             <button
                               class="btn btn--quiet"
                               type="button"
+                              data-board-edit={board().board}
                               onClick={(event) => openForm({ board: board() }, event.currentTarget)}
                             >
                               {t("boards.edit")}
