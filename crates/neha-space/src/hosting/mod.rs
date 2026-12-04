@@ -531,10 +531,13 @@ impl Hosting {
     /// transfer, where no runtime is available to reconcile from.
     async fn sync_directory_offline(&self, space: &HostSpace) -> Result<(), HostingError> {
         let path = self.space_path(space.id);
-        if !path.is_dir() {
+        if !path.exists() {
             // A Space with no Record yet has nothing to reconcile; its host
             // row is the only authority until the first open creates the home.
             return Ok(());
+        }
+        if !path.is_dir() {
+            return Err(HostingError::DirectoryUnavailable);
         }
         let home = Home::resolve(path)?;
         let store = crate::store::Store::open(&home).await?;

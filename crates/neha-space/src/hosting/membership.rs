@@ -36,11 +36,24 @@ impl Hosting {
         if space.owner_account_id == account.id {
             return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
         }
-        // A stale non-Owner may leave: the host commit is followed by cleanup,
-        // which opens the Space and refuses the current Owner. A directory
-        // read failure therefore leaves cleanup pending rather than granting
-        // access. A stale Owner is refused above from the host row.
-        if let Ok(()) = self.refresh_directory_for(&space).await {
+        // A disabled Space has no runtime to verify the Record later, so its
+        // directory must be readable now. An active Space is checked again
+        // under its role lock in `depart_member`; a failed read there returns
+        // `space_directory_unavailable` before any Host credential changes.
+        if space.status == "disabled" {
+            if !self.space_path(space.id).is_dir() {
+                return Err(HostingError::DirectoryUnavailable);
+            }
+            self.refresh_directory_for(&space).await?;
+            let space = self
+                .store
+                .space(id)
+                .await?
+                .ok_or(HostingError::NotFound("no such Space"))?;
+            if space.owner_account_id == account.id {
+                return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
+            }
+        } else if let Ok(()) = self.refresh_directory_for(&space).await {
             let space = self
                 .store
                 .space(id)
