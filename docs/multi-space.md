@@ -307,8 +307,9 @@ keeps the address sealed, and ends every old Session, invitation, handoff, and
 Worker token, and every Local Computer must pair again; everyone signs in
 again, and hosted Workers are recreated when the Space runs.
 
-After the seven days the row and directory are gone and restore answers 404.
-An Operator may release a sealed address with
+A Space that was paused when it was deleted comes back active; pause it again
+if needed. After the seven days the row and directory are gone and restore
+answers 404. An Operator may release a sealed address with
 `neha operator address release <address>`. While a retained Space still holds
 the address, release does not make it reusable; after purge it does. Releasing
 an address does not restore anything.
