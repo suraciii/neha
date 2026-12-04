@@ -4355,11 +4355,15 @@ export class FakeCommands {
         // it or names it explicitly here.
         type UnsupportedCommandName =
           | "group_threads_list"
+          | "catalog_show"
           | "computer_add"
           | "conversation_list"
           | "mcp_sign_in_finish"
+          | "model_reset"
+          | "model_set"
           | "plugin_install_pinned"
           | "plugin_preview"
+          | "provider_preview"
           | "control_release"
           | "vault_set";
         const unsupported: UnsupportedCommandName = name;

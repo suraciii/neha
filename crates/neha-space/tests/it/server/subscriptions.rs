@@ -742,6 +742,8 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:9/v1".to_owned(),
             api_key: "sk-test".to_owned(),
@@ -1019,6 +1021,59 @@ async fn event_payloads_follow_the_readers_capabilities() {
     current.close(None).await.unwrap();
     late_legacy.close(None).await.unwrap();
     late_current.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_metadata_follows_the_readers_capability() {
+    let (_dir, running, invite) = running().await;
+    let (mut admin_socket, token) = admin(&running, &invite).await;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    let mut legacy = open_socket(&running, &token).await;
+    let mut current = open_socket_with(
+        &running,
+        &token,
+        &[neha::surface::MODEL_METADATA_CAPABILITY],
+    )
+    .await;
+    assert!(subscribe_events(&mut legacy, before).await.is_empty());
+    assert!(subscribe_events(&mut current, before).await.is_empty());
+
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::ProviderConnect(ProviderConnect {
+            vendor: "openai".to_owned(),
+            api_key: "sk-test".to_owned(),
+            base_url: None,
+            protocol: None,
+            thinking: None,
+        }),
+    )
+    .await;
+
+    let legacy_event = next_live_event(&mut legacy, neha::record::EventKind::ProviderAdded).await;
+    assert!(
+        legacy_event.data.get("discovery_mode").is_none(),
+        "an older reader does not see the new Provider field"
+    );
+    assert!(
+        legacy_event.data["models"][0].get("source").is_none(),
+        "an older reader does not see the new Model fields"
+    );
+
+    let current_event = next_live_event(&mut current, neha::record::EventKind::ProviderAdded).await;
+    assert_eq!(current_event.data["discovery_mode"], "catalog");
+    assert_eq!(current_event.data["models"][0]["source"]["kind"], "catalog");
+    assert!(
+        current_event.data["models"][0]["overrides"].is_null(),
+        "a catalog-only Model states no override"
+    );
+
+    admin_socket.close(None).await.unwrap();
+    legacy.close(None).await.unwrap();
+    current.close(None).await.unwrap();
     running.shutdown().await;
 }
 

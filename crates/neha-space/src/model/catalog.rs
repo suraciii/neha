@@ -467,9 +467,10 @@ impl Catalog {
                 let name = if name.is_empty() { id.clone() } else { name };
                 let models = models
                     .into_iter()
-                    .map(|(key, model)| {
+                    .filter_map(|(key, value)| {
+                        let model = serde_json::from_value::<WireModel>(value).ok()?;
                         let model = model.into_catalog_model(key);
-                        (model.id.clone(), model)
+                        Some((model.id.clone(), model))
                     })
                     .collect();
                 let provider = CatalogProvider {
@@ -870,7 +871,8 @@ struct WireProvider {
     #[serde(default)]
     doc: Option<String>,
     #[serde(default)]
-    models: BTreeMap<String, WireModel>,
+    /// Kept raw so one malformed model does not reject the whole catalog.
+    models: BTreeMap<String, serde_json::Value>,
 }
 
 /// One provider's models on the wire.
@@ -1377,6 +1379,71 @@ mod tests {
         assert_eq!(provider.models["absent"].max_output, 8_192);
         assert_eq!(provider.models["zero"].context_limit, 128_000);
         assert_eq!(provider.models["zero"].max_output, 8_192);
+    }
+
+    #[test]
+    fn malformed_models_are_skipped_individually() {
+        let catalog = catalog_from(
+            r#"{
+                "vendor": {
+                    "id": "vendor",
+                    "name": "Vendor",
+                    "npm": "@ai-sdk/openai",
+                    "env": [],
+                    "models": {
+                        "good": {
+                            "id": "good",
+                            "name": "Good",
+                            "modalities": {"input": ["text", "image"]},
+                            "limit": {"context": 200000, "output": 32000},
+                            "future_field": {"ignored": true}
+                        },
+                        "bad-limit": {
+                            "id": "bad-limit",
+                            "limit": {"context": "large"}
+                        },
+                        "bad-shape": null
+                    }
+                },
+                "empty": {
+                    "id": "empty",
+                    "name": "Empty",
+                    "npm": "@ai-sdk/openai",
+                    "models": {"bad": false}
+                },
+                "other": {
+                    "id": "other",
+                    "name": "Other",
+                    "npm": "@ai-sdk/openai",
+                    "models": {"only": {"id": "only", "name": "Only", "tool_call": true}}
+                }
+            }"#,
+        );
+
+        assert_eq!(catalog.provider_count(), 3);
+        assert_eq!(catalog.model_count(), 2);
+        let vendor = catalog.provider("vendor").unwrap();
+        assert_eq!(
+            vendor.models.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["good"]
+        );
+        let good = &vendor.models["good"];
+        assert_eq!(good.name, "Good");
+        assert_eq!(good.context_limit, 200_000);
+        assert_eq!(good.max_output, 32_000);
+        assert!(good.reads_images);
+        assert!(catalog.provider("empty").unwrap().models.is_empty());
+        assert_eq!(
+            catalog.provider("other").unwrap().models["only"].name,
+            "Only"
+        );
+    }
+
+    #[test]
+    fn malformed_provider_data_still_rejects_the_catalog() {
+        let error = Catalog::from_json(br#"{"vendor": {"models": []}}"#).unwrap_err();
+
+        assert!(error.starts_with("it is not a provider map:"), "{error}");
     }
 
     #[test]

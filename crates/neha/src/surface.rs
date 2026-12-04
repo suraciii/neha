@@ -44,6 +44,14 @@ pub const PACKAGE_REPORT_CAPABILITY: &str = "package_report";
 /// Bot set to `off` arrives as the level clear an older vocabulary knows.
 pub const THINKING_CAPABILITY: &str = "thinking";
 
+/// The capability a caller names to read the Model metadata added with the
+/// catalog-first configuration: a Model's source, sparse overrides, display
+/// name, lifecycle status, and release date.
+///
+/// A caller that does not name it receives the Provider event shape written
+/// before those fields existed. The recorded event keeps them either way.
+pub const MODEL_METADATA_CAPABILITY: &str = "model_metadata";
+
 /// The capability a caller names to read the picture a Bot was created with.
 ///
 /// A caller that does not name it receives the create shape written before the
@@ -258,6 +266,14 @@ pub enum CommandCall {
     },
     /// Lists every Provider the catalog knows.
     CatalogList,
+    /// Shows the Models a catalog vendor would resolve to, without writing.
+    CatalogShow {
+        /// The catalog vendor id, such as `deepseek`.
+        vendor: String,
+        /// The protocol to resolve the Models for; absent uses the vendor's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<ProviderProtocol>,
+    },
     /// Shows the catalog's cache state.
     CatalogStatus,
     /// Fetches the catalog again.
@@ -285,6 +301,18 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         levels: Option<Vec<ThinkingLevelInput>>,
     },
+    /// States fields of one Model, leaving every other field inherited.
+    ModelSet(ModelSet),
+    /// Clears stated fields of one Model, restoring what it inherits.
+    ModelReset {
+        /// The Model to reset.
+        model: Id,
+        /// The fields to clear; empty clears every field.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<ModelOverrideField>,
+    },
+    /// Resolves a Provider's Models without writing a Provider or a key.
+    ProviderPreview(ProviderPreview),
     /// Adds a real Computer the User just paired.
     ComputerAdd {
         /// The pairing code the machine showed.
@@ -1177,7 +1205,15 @@ pub struct ProviderAdd {
     /// The API key, which the Space stores encrypted.
     pub api_key: String,
     /// The Models this Provider offers, empty only when discovery is asked.
+    ///
+    /// A client written before sparse declarations existed sends this list and
+    /// every value in it is read as the Admin's explicit choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelSpec>,
+    /// The Models a current client declares, with only the fields the Admin
+    /// states. It is mutually exclusive with `models` and `discover`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declarations: Vec<ModelDeclaration>,
     /// The Model the Space uses by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
@@ -1187,6 +1223,12 @@ pub struct ProviderAdd {
     /// A catalog vendor, when the Models should come from the catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
+    /// A catalog vendor whose metadata a custom endpoint's Models inherit.
+    ///
+    /// The Provider stays custom: its Models come from the endpoint, but each
+    /// Model name is looked up in this vendor's catalog entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_vendor: Option<String>,
     /// Ask the Provider for its Models instead of naming them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discover: bool,
@@ -1219,6 +1261,42 @@ pub struct ProviderUpdate {
     pub provider: Id,
     /// The API key, which the Space stores encrypted.
     pub api_key: String,
+}
+
+/// The parameters of `provider_preview`.
+///
+/// The command resolves what a connection would write and stores nothing, not
+/// even the API key. A discovery preview uses the key for the one `/models`
+/// request only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProviderPreview {
+    /// The endpoint's base address.
+    pub base_url: String,
+    /// The protocol the endpoint speaks.
+    pub protocol: ProviderProtocol,
+    /// The API key, used only when `discover` asks the endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// A catalog vendor whose metadata the Models inherit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_vendor: Option<String>,
+    /// The Models the Admin names, when discovery is not asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelDeclaration>,
+    /// Ask the endpoint for its Model list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discover: bool,
+}
+
+/// The parameters of `model_set`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ModelSet {
+    /// The Model to change.
+    pub model: Id,
+    /// The fields the Admin states. An absent field keeps inheriting.
+    pub overrides: ModelOverrides,
 }
 
 /// A provider protocol the Space can speak.
@@ -1456,6 +1534,117 @@ pub struct ModelSpec {
     /// materializes it against its protocol's default values.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thinking_levels: Vec<ThinkingLevel>,
+}
+
+/// One Model's sparse override of the values it otherwise inherits.
+///
+/// An absent field inherits the catalog, the endpoint's discovery answer, or
+/// the conservative default, in that order. An explicit value is the Admin's
+/// decision and survives a Provider refresh.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ModelOverrides {
+    /// The context window in tokens, when the Admin states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_limit: Option<u32>,
+    /// The largest reply in tokens, when the Admin states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output: Option<u32>,
+    /// Whether the Model reads images, when the Admin states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads_images: Option<bool>,
+    /// Whether the Model calls tools, when the Admin states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
+    /// The Model's thinking levels, when the Admin states them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingOverride>,
+}
+
+impl ModelOverrides {
+    /// Returns whether the Admin stated no field.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.context_limit.is_none()
+            && self.max_output.is_none()
+            && self.reads_images.is_none()
+            && self.tools.is_none()
+            && self.thinking.is_none()
+    }
+}
+
+/// What an Admin states about a Model's thinking levels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ThinkingOverride {
+    /// The Model does not think.
+    Disabled,
+    /// The complete mapping the Provider API receives for each level.
+    Mapping(Thinking),
+}
+
+/// The fields one Model reset may clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ModelOverrideField {
+    /// The context window.
+    ContextLimit,
+    /// The largest reply.
+    MaxOutput,
+    /// Whether the Model reads images.
+    ReadsImages,
+    /// Whether the Model calls tools.
+    Tools,
+    /// The thinking levels.
+    Thinking,
+}
+
+/// Where the values of one Model came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModelSource {
+    /// The catalog entry the Model was resolved from.
+    Catalog {
+        /// The catalog vendor.
+        vendor: String,
+        /// The catalog Model id.
+        model: String,
+    },
+    /// The endpoint's `/models` answer.
+    Discovered,
+    /// The conservative values of a Model no metadata names.
+    Fallback,
+    /// A record written before sources existed. Its values stay custom until
+    /// an Admin resets a field.
+    Legacy,
+}
+
+/// How a Provider learns its Model list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderDiscoveryMode {
+    /// The catalog vendor's Models.
+    Catalog,
+    /// The endpoint's `/models` answer.
+    Discover,
+    /// The Models the Admin named.
+    Named,
+}
+
+/// One Model a new client declares when it connects a Provider.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ModelDeclaration {
+    /// The model name the Provider expects.
+    pub name: String,
+    /// The fields the Admin states; the rest inherit.
+    #[serde(default, skip_serializing_if = "ModelOverrides::is_empty")]
+    pub overrides: ModelOverrides,
 }
 
 /// The default for capabilities every Model had before they were recorded.
@@ -2262,14 +2451,14 @@ mod tests {
                 context_limit: 128_000,
                 max_output: 8_192,
                 reads_images: false,
-
                 thinks: false,
                 tools: true,
                 thinking: None,
                 thinking_levels: Vec::new(),
             }],
+            declarations: Vec::new(),
+            metadata_vendor: None,
             default_model: Some("test-model".to_owned()),
-
             thinking: None,
             vendor: None,
             discover: false,

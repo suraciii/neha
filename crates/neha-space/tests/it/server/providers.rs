@@ -322,6 +322,351 @@ async fn the_catalog_refreshes_and_uses_its_cache() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn catalog_metadata_is_previewed_inherited_and_overridden() {
+    let (base, catalog_task) = fake_catalog().await;
+    let (_dir, running, invite) = running_with_config(&format!(
+        "[catalog]\nurl = \"{base}\"\nrefresh_hours = 24\n"
+    ))
+    .await;
+    let mut socket = admin_socket(&running, &invite).await;
+    command(&mut socket, Id::new(), CommandCall::CatalogRefresh).await;
+
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::CatalogShow {
+            vendor: "fake".to_owned(),
+            protocol: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["vendor"], "fake");
+    assert_eq!(shown["protocol"], "chat_completions");
+    let models = shown["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2);
+    let tool = models
+        .iter()
+        .find(|model| model["name"] == "fake-tool")
+        .unwrap();
+    assert_eq!(tool["context_limit"], 1000);
+    assert_eq!(tool["max_output"], 100);
+    assert_eq!(tool["display_name"], "Fake Tool");
+    assert_eq!(tool["release_date"], "2026-01-01");
+    assert_eq!(
+        tool["source"],
+        json!({"kind": "catalog", "vendor": "fake", "model": "fake-tool"})
+    );
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::ProviderList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "showing a catalog vendor writes nothing"
+    );
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderPreview(ProviderPreview {
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            protocol: ProviderProtocol::ChatCompletions,
+            api_key: None,
+            metadata_vendor: Some("fake".to_owned()),
+            models: vec![ModelDeclaration {
+                name: "fake-tool".to_owned(),
+                overrides: ModelOverrides {
+                    context_limit: Some(2000),
+                    ..ModelOverrides::default()
+                },
+            }],
+            discover: false,
+        }),
+    )
+    .await;
+    assert_eq!(preview["models"][0]["context_limit"], 2000);
+    assert_eq!(preview["models"][0]["max_output"], 100);
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::ProviderList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "previewing a custom Provider writes nothing"
+    );
+
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            declarations: vec![ModelDeclaration {
+                name: "fake-tool".to_owned(),
+                overrides: ModelOverrides {
+                    context_limit: Some(2000),
+                    ..ModelOverrides::default()
+                },
+            }],
+            metadata_vendor: Some("fake".to_owned()),
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: false,
+        }),
+    )
+    .await;
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+    let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(providers[0]["metadata_vendor"], "fake");
+    assert_eq!(providers[0]["discovery_mode"], "named");
+
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let inherited = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(inherited["context_limit"], 2000);
+    assert_eq!(inherited["max_output"], 100);
+    assert_eq!(inherited["display_name"], "Fake Tool");
+    assert_eq!(inherited["release_date"], "2026-01-01");
+    assert_eq!(inherited["overrides"]["context_limit"], 2000);
+    assert_eq!(
+        inherited["source"],
+        json!({"kind": "catalog", "vendor": "fake", "model": "fake-tool"})
+    );
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelSet(ModelSet {
+            model,
+            overrides: ModelOverrides {
+                max_output: Some(50),
+                ..ModelOverrides::default()
+            },
+        }),
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let edited = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(edited["context_limit"], 2000);
+    assert_eq!(edited["max_output"], 50);
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelReset {
+            model,
+            fields: vec![ModelOverrideField::ContextLimit],
+        },
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let reset = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(reset["context_limit"], 1000, "the catalog value returns");
+    assert_eq!(reset["max_output"], 50, "the other override survives");
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelReset {
+            model,
+            fields: Vec::new(),
+        },
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let reset = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(reset["max_output"], 100);
+    assert!(reset["overrides"].is_null(), "the overrides are gone");
+    assert_eq!(reset["provider"], json!(provider));
+
+    socket.close(None).await.unwrap();
+    catalog_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh() {
+    use axum::Router;
+    use axum::routing::get;
+
+    let (catalog_base, catalog_task) = fake_catalog().await;
+    let endpoint = Router::new().route(
+        "/v1/models",
+        get(|| async {
+            axum::Json(json!({"data": [
+                {
+                    "id": "fake-tool",
+                    "name": "Endpoint Tool",
+                    "context_window": 5000,
+                    "max_output_tokens": 500,
+                },
+                {
+                    "id": "new-model",
+                    "context_window": 7000,
+                    "max_output_tokens": 700,
+                },
+            ]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, endpoint).await;
+    });
+    let (_dir, running, invite) = running_with_config(&format!(
+        "[catalog]\nurl = \"{catalog_base}\"\nrefresh_hours = 24\n"
+    ))
+    .await;
+    let mut socket = admin_socket(&running, &invite).await;
+    command(&mut socket, Id::new(), CommandCall::CatalogRefresh).await;
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderPreview(ProviderPreview {
+            base_url: format!("http://{addr}/v1"),
+            protocol: ProviderProtocol::ChatCompletions,
+            api_key: Some("sk-test".to_owned()),
+            metadata_vendor: Some("fake".to_owned()),
+            models: Vec::new(),
+            discover: true,
+        }),
+    )
+    .await;
+    let preview_models = preview["models"].as_array().unwrap();
+    assert_eq!(preview_models.len(), 2);
+    assert_eq!(preview_models[0]["context_limit"], 1000);
+    assert_eq!(preview_models[0]["max_output"], 100);
+    assert_eq!(preview_models[0]["source"]["kind"], "catalog");
+    assert_eq!(preview_models[1]["context_limit"], 7000);
+    assert_eq!(preview_models[1]["max_output"], 700);
+    assert_eq!(preview_models[1]["source"]["kind"], "discovered");
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::ProviderList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "a discovery preview writes nothing"
+    );
+
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: Some("fake".to_owned()),
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: format!("http://{addr}/v1"),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: true,
+        }),
+    )
+    .await;
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+    let new_model: Id = added["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["name"] == "new-model")
+        .map(|model| serde_json::from_value(model["id"].clone()).unwrap())
+        .unwrap();
+    assert_eq!(
+        added["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["name"] == "fake-tool")
+            .unwrap()["context_limit"],
+        1000,
+        "the named catalog wins over the endpoint"
+    );
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(providers[0]["discovery_mode"], "discover");
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelSet(ModelSet {
+            model: new_model,
+            overrides: ModelOverrides {
+                context_limit: Some(8000),
+                ..ModelOverrides::default()
+            },
+        }),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRefresh { provider },
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let refreshed = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == json!(new_model))
+        .unwrap();
+    assert_eq!(refreshed["context_limit"], 8000);
+    assert_eq!(
+        refreshed["source"]["kind"], "discovered",
+        "the override keeps the endpoint as the source"
+    );
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelReset {
+            model: new_model,
+            fields: vec![ModelOverrideField::ContextLimit],
+        },
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let reset = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == json!(new_model))
+        .unwrap();
+    assert_eq!(reset["context_limit"], 7000);
+
+    socket.close(None).await.unwrap();
+    endpoint_task.abort();
+    catalog_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_provider_write_waits_for_the_bot_selection_lock() {
     use axum::Router;
     use axum::routing::get;
@@ -333,6 +678,8 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),
@@ -393,6 +740,8 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             &mut provider_socket,
             Id::new(),
             CommandCall::ProviderAdd(ProviderAdd {
+                declarations: Vec::new(),
+                metadata_vendor: None,
                 protocol: ProviderProtocol::ChatCompletions,
                 base_url: format!("http://{addr}/v1"),
                 api_key: "sk-test".to_owned(),
@@ -472,6 +821,8 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),
@@ -506,6 +857,8 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
     // A second Provider's Model becomes the default; Scout keeps `high`, and
     // its next request is refused before a Model call.
     let plain = CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url: "http://127.0.0.1:2/v1".to_owned(),
         api_key: "sk-test".to_owned(),
@@ -828,6 +1181,8 @@ async fn a_provider_discovers_and_refreshes_its_models() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
@@ -2366,13 +2721,15 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_catalog_vendors_thinking_values_are_not_editable() {
+async fn a_catalog_vendors_thinking_values_can_be_overridden_and_reset() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
     let added = command(
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::OpenAiResponses,
             base_url: "https://api.openai.com/v1".to_owned(),
             api_key: "sk-test".to_owned(),
@@ -2385,7 +2742,9 @@ async fn a_catalog_vendors_thinking_values_are_not_editable() {
     )
     .await;
     let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
-    let refused = try_command(
+    let original = added["models"][0]["thinking"].clone();
+
+    command(
         &mut socket,
         Id::new(),
         CommandCall::ModelThinkingSet {
@@ -2403,10 +2762,49 @@ async fn a_catalog_vendors_thinking_values_are_not_editable() {
         },
     )
     .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let edited = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(
+        edited["thinking"],
+        json!({"levels": [
+            {"level": "off", "api": null},
+            {"level": "high", "api": "high"},
+        ]})
+    );
+    assert_eq!(
+        edited["overrides"]["thinking"],
+        json!({"mode": "mapping", "levels": [
+            {"level": "off", "api": null},
+            {"level": "high", "api": "high"},
+        ]}),
+        "the catalog Model records the Admin's override"
+    );
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelReset {
+            model,
+            fields: vec![ModelOverrideField::Thinking],
+        },
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let reset = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(reset["thinking"], original, "reset returns to the catalog");
     assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("catalog vendor")),
-        "{refused:?}"
+        reset["overrides"]["thinking"].is_null(),
+        "the override is gone"
     );
 
     socket.close(None).await.unwrap();
@@ -2434,6 +2832,8 @@ async fn a_manual_refresh_keeps_an_admins_thinking_values() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
@@ -2639,6 +3039,8 @@ async fn a_provider_without_discovery_is_declared_manually() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
@@ -2702,6 +3104,8 @@ async fn a_responses_provider_refreshes_its_discovered_models() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::OpenAiResponses,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
@@ -2911,6 +3315,8 @@ async fn a_default_model_change_is_left_to_the_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),

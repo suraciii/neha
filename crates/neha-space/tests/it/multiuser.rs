@@ -2385,6 +2385,8 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
 
 fn group_provider_add(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),

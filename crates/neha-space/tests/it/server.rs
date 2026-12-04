@@ -116,8 +116,9 @@ use neha::record::{Author, ComputerSharing, EventDraft, EventKind, InFlightMode}
 use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
-    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, ProviderUpdate, Thinking,
-    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
+    ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSpec, ProviderAdd,
+    ProviderConnect, ProviderPreview, ProviderProtocol, ProviderUpdate, Thinking, ThinkingApi,
+    ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
 };
 use neha::vault::{VaultBots, VaultKind};
 use serde_json::Value;
@@ -880,6 +881,8 @@ async fn command_with_events(
 
 fn provider_add(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
@@ -905,6 +908,8 @@ fn provider_add(base_url: String) -> CommandCall {
 /// The `ProviderAdd` that connects one Model that reads images.
 fn provider_add_images(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
@@ -939,6 +944,8 @@ fn provider_add_reading_and_text(base_url: String) -> CommandCall {
         thinking: None,
     };
     CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
@@ -963,6 +970,8 @@ fn provider_add_two(base_url: String) -> CommandCall {
         thinking_levels: Vec::new(),
     };
     CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
@@ -982,6 +991,8 @@ fn provider_add_on(
     thinking: Option<ThinkingLevel>,
 ) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol,
         base_url,
         api_key: "sk-test".to_owned(),
@@ -1947,6 +1958,8 @@ fn chat_text_reply(text: &str) -> String {
 /// The `ProviderAdd` that connects one Model with the given limits.
 fn provider_add_limits(base_url: String, context_limit: u32, max_output: u32) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
@@ -1969,6 +1982,8 @@ fn provider_add_limits(base_url: String, context_limit: u32, max_output: u32) ->
 
 fn provider_add_models(base_url: String, models: Vec<ModelSpec>) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
@@ -2195,6 +2210,8 @@ fn mapped_provider_add(
 ) -> CommandCall {
     let default_model = Some(model.name.clone());
     CommandCall::ProviderAdd(ProviderAdd {
+        declarations: Vec::new(),
+        metadata_vendor: None,
         protocol,
         base_url,
         api_key: "sk-test".to_owned(),

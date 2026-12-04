@@ -9,7 +9,7 @@ use neha::id::Id;
 use neha::record::EventKind;
 use neha::surface::{
     BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MAX_FRAME_BYTES,
-    ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    MODEL_METADATA_CAPABILITY, ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
@@ -293,6 +293,29 @@ pub(crate) fn project_event(
         && !capabilities.contains(BOT_MANAGEMENT_CAPABILITY)
     {
         data.remove("manage_bots");
+    }
+    // The catalog-first metadata was added to Provider events after the base
+    // vocabulary. A reader that did not name the capability still decodes the
+    // shape it published; the current client reads these fields.
+    if !capabilities.contains(MODEL_METADATA_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
+        )
+    {
+        data.remove("metadata_vendor");
+        data.remove("discovery_mode");
+        if let Some(models) = data.get_mut("models").and_then(Value::as_array_mut) {
+            for model in models {
+                if let Some(model) = model.as_object_mut() {
+                    model.remove("source");
+                    model.remove("overrides");
+                    model.remove("display_name");
+                    model.remove("status");
+                    model.remove("release_date");
+                }
+            }
+        }
     }
     if capabilities.contains(THINKING_CAPABILITY) {
         return event;

@@ -95,6 +95,7 @@ fn recorded_model(
     provider: Id,
     protocol: Option<neha::surface::ProviderProtocol>,
     default: Option<Id>,
+    source: neha::surface::ModelSource,
 ) -> ModelView {
     let thinking = resolved_thinking(&model, protocol);
     let thinking_levels = if thinking.is_some() {
@@ -116,6 +117,11 @@ fn recorded_model(
         tools: model.tools,
         thinking,
         thinking_levels,
+        source: Some(model.source.unwrap_or(source)),
+        overrides: model.overrides,
+        display_name: model.display_name,
+        status: model.status,
+        release_date: model.release_date,
         is_default: default == Some(model.id),
     }
 }
@@ -123,6 +129,11 @@ fn recorded_model(
 /// Applies a Provider and the catalogue it was created with.
 pub(super) fn apply_added(state: &mut State, data: ProviderAdded) -> Result<(), String> {
     let protocol = recorded_protocol(&data.protocol);
+    let catalog_vendor = data.vendor.clone();
+    let metadata_vendor = data.metadata_vendor.clone();
+    // Absence is the legacy shape: a reader that predates the field infers
+    // discovery from it, and the writer keeps it absent for compatibility.
+    let discovery_mode = data.discovery_mode;
     state.providers.insert(
         data.provider,
         ProviderView {
@@ -130,6 +141,8 @@ pub(super) fn apply_added(state: &mut State, data: ProviderAdded) -> Result<(), 
             protocol: data.protocol,
             base_url: data.base_url,
             vendor: data.vendor,
+            metadata_vendor,
+            discovery_mode,
         },
     );
     if data.default_model.is_some() {
@@ -139,7 +152,17 @@ pub(super) fn apply_added(state: &mut State, data: ProviderAdded) -> Result<(), 
         state.default_thinking = data.thinking;
     }
     for model in data.models {
-        let view = recorded_model(model, data.provider, protocol, data.default_model);
+        let source = model
+            .source
+            .clone()
+            .unwrap_or_else(|| match &catalog_vendor {
+                Some(vendor) => neha::surface::ModelSource::Catalog {
+                    vendor: vendor.clone(),
+                    model: model.name.clone(),
+                },
+                None => neha::surface::ModelSource::Legacy,
+            });
+        let view = recorded_model(model, data.provider, protocol, data.default_model, source);
         state.models.insert(view.id, view);
     }
     Ok(())
@@ -187,8 +210,22 @@ pub(super) fn apply_models_updated(
         .providers
         .get(&data.provider)
         .and_then(|provider| recorded_protocol(&provider.protocol));
+    let catalog_vendor = state
+        .providers
+        .get(&data.provider)
+        .and_then(|provider| provider.vendor.clone());
     for model in data.models {
-        let view = recorded_model(model, data.provider, protocol, data.default_model);
+        let source = model
+            .source
+            .clone()
+            .unwrap_or_else(|| match &catalog_vendor {
+                Some(vendor) => neha::surface::ModelSource::Catalog {
+                    vendor: vendor.clone(),
+                    model: model.name.clone(),
+                },
+                None => neha::surface::ModelSource::Legacy,
+            });
+        let view = recorded_model(model, data.provider, protocol, data.default_model, source);
         state.models.insert(view.id, view);
     }
     Ok(())

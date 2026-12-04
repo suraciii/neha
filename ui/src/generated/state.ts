@@ -2,7 +2,7 @@
 import type { PathStyle } from "./folder";
 import type { Role } from "./identity";
 import type { ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution, ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupRole, Handoff, MemoryKind, MemoryScope, MemorySourceKind, PlanEntry, QuestionDecision, QuestionInput, RuleEffect, RunOrigin, RunStatus, RunWaitReason, StandingOutcome, StandingTrigger, TakeoverAnswer, TaskState } from "./record";
-import type { BotPicture, BotResponseMode, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, ModelOverrides, ModelSource, ProviderDiscoveryMode, Thinking, ThinkingLevel } from "./surface";
 import type { Usage } from "./usage";
 
 /**
@@ -879,6 +879,26 @@ thinking: Thinking | null,
  */
 thinking_levels: Array<ThinkingLevel>, 
 /**
+ * Where the values came from.
+ */
+source?: ModelSource | null, 
+/**
+ * The fields an Admin stated instead of inheriting.
+ */
+overrides?: ModelOverrides | null, 
+/**
+ * The metadata's human-readable name, when it differs from `name`.
+ */
+display_name?: string | null, 
+/**
+ * The metadata's lifecycle status, such as `deprecated`.
+ */
+status?: string | null, 
+/**
+ * The metadata's release date.
+ */
+release_date?: string | null, 
+/**
  * Whether it is the Space's default.
  */
 is_default: boolean, };
@@ -919,7 +939,15 @@ base_url: string,
 /**
  * The catalog vendor it came from, when it had a preset.
  */
-vendor: string | null, };
+vendor: string | null, 
+/**
+ * A catalog vendor whose metadata its custom Models inherit.
+ */
+metadata_vendor?: string | null, 
+/**
+ * How it learned its Models.
+ */
+discovery_mode?: ProviderDiscoveryMode | null, };
 
 /**
  * One Question a Bot asked the acting User.

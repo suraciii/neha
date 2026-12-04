@@ -1653,6 +1653,8 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),
@@ -1820,6 +1822,8 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),

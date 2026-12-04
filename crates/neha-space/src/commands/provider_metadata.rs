@@ -1,0 +1,1439 @@
+//! The catalog-first Provider and Model commands.
+//!
+//! Every Model value is resolved when it is written: an explicit override wins,
+//! then the catalog entry a connection names, then the endpoint's discovery
+//! answer, then a conservative default. The record keeps the resolved values
+//! and the sparse choices that produced them, so a Run never reads the catalog
+//! and a refresh can re-apply the choices to a newer catalog.
+
+use std::collections::{HashMap, HashSet};
+
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind};
+use neha::surface::{
+    ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSource, ModelSpec,
+    ProviderAdd, ProviderConnect, ProviderDiscoveryMode, ProviderPreview, ProviderProtocol,
+    Thinking, ThinkingLevel, ThinkingOverride,
+};
+use serde_json::{Value, json};
+
+use crate::identity::Account;
+use crate::model::catalog::Catalog;
+use crate::model::{DiscoveredModel, DiscoveryError, discover_models};
+use crate::server::ApiError;
+use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
+
+use super::providers::{catalog_error, checked_thinking, with_primary_bot_offer};
+use super::{
+    CommandContext, Outcome, append, existing, existing_outcome, json_error, provider_protocol,
+    recorded_outcome,
+};
+
+/// The context window a Model gets when no source names one.
+const FALLBACK_CONTEXT_LIMIT: u32 = 128_000;
+/// The reply limit a Model gets when no source names one.
+const FALLBACK_MAX_OUTPUT: u32 = 8_192;
+
+/// One Model with every inherited and stated field resolved.
+#[derive(Clone, Debug, PartialEq)]
+struct ResolvedModel {
+    name: String,
+    context_limit: u32,
+    max_output: u32,
+    reads_images: bool,
+    tools: bool,
+    thinking: Option<Thinking>,
+    display_name: Option<String>,
+    status: Option<String>,
+    release_date: Option<String>,
+    source: ModelSource,
+    overrides: ModelOverrides,
+}
+
+impl ResolvedModel {
+    fn thinks(&self) -> bool {
+        self.thinking.as_ref().is_some_and(Thinking::is_thinking)
+    }
+}
+
+/// What one Provider write will record.
+#[derive(Clone, Debug)]
+struct ProviderPlan {
+    protocol: ProviderProtocol,
+    base_url: String,
+    vendor: Option<String>,
+    metadata_vendor: Option<String>,
+    discovery_mode: ProviderDiscoveryMode,
+    /// A legacy `models` list keeps the field absent, so an older reader sees
+    /// the shape it published; refresh infers discovery from the absence.
+    legacy_compat: bool,
+    models: Vec<ResolvedModel>,
+    default_model: Option<String>,
+}
+
+/// The Provider and the values a write records beside its Models.
+struct ProviderWrite {
+    provider: Id,
+    plan: ProviderPlan,
+    api_key: String,
+    thinking: Option<ThinkingLevel>,
+}
+
+/// The fields a custom Provider connection declares.
+#[derive(Clone, Debug)]
+struct CustomPlan {
+    protocol: ProviderProtocol,
+    base_url: String,
+    api_key: String,
+    metadata_vendor: Option<String>,
+    declarations: Vec<ModelDeclaration>,
+    legacy_models: Vec<ModelSpec>,
+    discover: bool,
+    default_model: Option<String>,
+}
+
+pub(super) async fn provider_add(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ProviderAdd,
+) -> Result<Outcome, ApiError> {
+    validate_add(&arguments)?;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.provider_writes.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let provider = Id::new();
+    let plan = if let Some(vendor) = &arguments.vendor {
+        catalog_plan(
+            context,
+            provider,
+            vendor,
+            Some(arguments.base_url.clone()),
+            Some(arguments.protocol),
+        )
+        .await?
+    } else {
+        custom_plan(
+            context,
+            provider,
+            CustomPlan {
+                protocol: arguments.protocol,
+                base_url: arguments.base_url,
+                api_key: arguments.api_key.clone(),
+                metadata_vendor: arguments.metadata_vendor,
+                declarations: arguments.declarations,
+                legacy_models: arguments.models,
+                discover: arguments.discover,
+                default_model: arguments.default_model,
+            },
+        )
+        .await?
+    };
+    drop(_provider_write);
+    let outcome = record_provider(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        ProviderWrite {
+            provider,
+            plan,
+            api_key: arguments.api_key,
+            thinking: arguments.thinking,
+        },
+    )
+    .await?;
+    with_primary_bot_offer(context, account, outcome).await
+}
+
+pub(super) async fn provider_connect(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ProviderConnect,
+) -> Result<Outcome, ApiError> {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.provider_writes.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let provider = Id::new();
+    let plan = catalog_plan(
+        context,
+        provider,
+        &arguments.vendor,
+        arguments.base_url,
+        arguments.protocol,
+    )
+    .await?;
+    drop(_provider_write);
+    let outcome = record_provider(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        ProviderWrite {
+            provider,
+            plan,
+            api_key: arguments.api_key,
+            thinking: arguments.thinking,
+        },
+    )
+    .await?;
+    with_primary_bot_offer(context, account, outcome).await
+}
+
+fn validate_add(arguments: &ProviderAdd) -> Result<(), ApiError> {
+    let named = !arguments.models.is_empty() || !arguments.declarations.is_empty();
+    if arguments.discover && named {
+        return Err(ApiError::invalid_argument(
+            "a Provider either names its Models or discovers them, not both",
+        ));
+    }
+    if !arguments.models.is_empty() && !arguments.declarations.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "a Provider declares its Models once, not in two lists",
+        ));
+    }
+    if arguments.vendor.is_some() && (named || arguments.discover) {
+        return Err(ApiError::invalid_argument(
+            "a catalog vendor takes its Models from the catalog",
+        ));
+    }
+    if arguments.vendor.is_some() && arguments.metadata_vendor.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a catalog vendor is already the metadata source",
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves one Model from the four layers.
+fn resolve_model(
+    name: &str,
+    catalog: Option<(&str, &crate::model::catalog::CatalogModel)>,
+    discovered: Option<&DiscoveredModel>,
+    overrides: &ModelOverrides,
+    protocol: ProviderProtocol,
+) -> Result<ResolvedModel, ApiError> {
+    if overrides.context_limit == Some(0) {
+        return Err(ApiError::invalid_argument(
+            "a Model's context window must be positive",
+        ));
+    }
+    if overrides.max_output == Some(0) {
+        return Err(ApiError::invalid_argument(
+            "a Model's largest reply must be positive",
+        ));
+    }
+    let context_limit = overrides
+        .context_limit
+        .or_else(|| catalog.map(|(_, model)| model.context_limit))
+        .or_else(|| discovered.and_then(|model| model.context_limit))
+        .unwrap_or(FALLBACK_CONTEXT_LIMIT);
+    let max_output = overrides
+        .max_output
+        .or_else(|| catalog.map(|(_, model)| model.max_output))
+        .or_else(|| discovered.and_then(|model| model.max_output))
+        .unwrap_or(FALLBACK_MAX_OUTPUT);
+    let reads_images = overrides
+        .reads_images
+        .or_else(|| catalog.map(|(_, model)| model.reads_images))
+        .unwrap_or(false);
+    let tools = overrides
+        .tools
+        .or_else(|| catalog.map(|(_, model)| model.tool_call))
+        .unwrap_or(true);
+    let thinking = match &overrides.thinking {
+        Some(ThinkingOverride::Disabled) => None,
+        Some(ThinkingOverride::Mapping(mapping)) => {
+            Some(checked_thinking(mapping.levels.clone(), protocol)?)
+        }
+        None => catalog.and_then(|(_, model)| model.thinking_for(protocol)),
+    };
+    let display_name = catalog
+        .map(|(_, model)| model.name.clone())
+        .or_else(|| discovered.and_then(|model| model.display_name.clone()))
+        .filter(|display| display != name);
+    let (status, release_date) = catalog
+        .map(|(_, model)| (model.status.clone(), model.release_date.clone()))
+        .unwrap_or((None, None));
+    let source = match catalog {
+        Some((vendor, model)) => ModelSource::Catalog {
+            vendor: vendor.to_owned(),
+            model: model.id.clone(),
+        },
+        None if discovered.is_some() => ModelSource::Discovered,
+        None => ModelSource::Fallback,
+    };
+
+    Ok(ResolvedModel {
+        name: name.to_owned(),
+        context_limit,
+        max_output,
+        reads_images,
+        tools,
+        thinking,
+        display_name,
+        status,
+        release_date,
+        source,
+        overrides: overrides.clone(),
+    })
+}
+
+/// Resolves every Model of a catalog vendor.
+async fn catalog_plan(
+    context: &CommandContext<'_>,
+    _provider: Id,
+    vendor: &str,
+    base_url: Option<String>,
+    protocol: Option<ProviderProtocol>,
+) -> Result<ProviderPlan, ApiError> {
+    let catalog = context
+        .catalog
+        .catalog()
+        .await
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let provider = catalog.provider(vendor).ok_or_else(|| {
+        ApiError::invalid_argument(format!("the catalog has no vendor {vendor:?}"))
+    })?;
+    let protocol = protocol.or_else(|| provider.protocol()).ok_or_else(|| {
+        ApiError::invalid_argument(format!(
+            "the catalog vendor {vendor:?} speaks no protocol Neha implements"
+        ))
+    })?;
+    let base_url = base_url
+        .filter(|url| !url.trim().is_empty())
+        .or_else(|| provider.base_url())
+        .ok_or_else(|| {
+            ApiError::invalid_argument(format!(
+                "the catalog vendor {vendor:?} names no usable base URL; pass --base-url"
+            ))
+        })?;
+    if base_url.contains("${") {
+        return Err(ApiError::invalid_argument(
+            "the base URL still contains a catalog template; pass the resolved --base-url",
+        ));
+    }
+    let models = provider
+        .models
+        .values()
+        .map(|model| {
+            resolve_model(
+                &model.id,
+                Some((vendor, model)),
+                None,
+                &ModelOverrides::default(),
+                protocol,
+            )
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    if models.is_empty() {
+        return Err(ApiError::invalid_argument(format!(
+            "the catalog vendor {vendor:?} names no usable Models"
+        )));
+    }
+    let default_model = provider.default_model_name();
+    if default_model.is_none() {
+        return Err(ApiError::invalid_argument(format!(
+            "the catalog vendor {vendor:?} names no Model that can call tools"
+        )));
+    }
+
+    Ok(ProviderPlan {
+        protocol,
+        base_url,
+        vendor: Some(vendor.to_owned()),
+        metadata_vendor: None,
+        discovery_mode: ProviderDiscoveryMode::Catalog,
+        legacy_compat: false,
+        models,
+        default_model,
+    })
+}
+
+/// Resolves the Models of a custom Provider connection.
+async fn custom_plan(
+    context: &CommandContext<'_>,
+    _provider: Id,
+    input: CustomPlan,
+) -> Result<ProviderPlan, ApiError> {
+    let catalog = if let Some(vendor) = &input.metadata_vendor {
+        let catalog = context
+            .catalog
+            .catalog()
+            .await
+            .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+        if catalog.provider(vendor).is_none() {
+            return Err(ApiError::invalid_argument(format!(
+                "the catalog has no vendor {vendor:?}"
+            )));
+        }
+        Some(catalog)
+    } else {
+        None
+    };
+
+    let legacy_compat =
+        !input.discover && input.declarations.is_empty() && !input.legacy_models.is_empty();
+    let (declarations, discovered, discovery_mode) = if input.discover {
+        if input.api_key.trim().is_empty() {
+            return Err(ApiError::invalid_argument(
+                "discovery needs the Provider's API key",
+            ));
+        }
+        let discovered = discover_models(&input.base_url, &input.api_key, input.protocol)
+            .await
+            .map_err(discovery_error)?;
+        let declarations = discovered
+            .iter()
+            .map(|model| ModelDeclaration {
+                name: model.name.clone(),
+                overrides: ModelOverrides::default(),
+            })
+            .collect();
+        (
+            declarations,
+            Some(discovered),
+            ProviderDiscoveryMode::Discover,
+        )
+    } else if !input.declarations.is_empty() {
+        (input.declarations, None, ProviderDiscoveryMode::Named)
+    } else if !input.legacy_models.is_empty() {
+        (
+            input
+                .legacy_models
+                .iter()
+                .map(|model| ModelDeclaration {
+                    name: model.name.clone(),
+                    overrides: legacy_overrides(model, input.protocol),
+                })
+                .collect(),
+            None,
+            // An older client's Provider refreshed by listing the endpoint;
+            // keep that behavior so its manual declaration becomes overrides
+            // on top of what the endpoint reports.
+            ProviderDiscoveryMode::Discover,
+        )
+    } else {
+        return Err(ApiError::invalid_argument(
+            "a Provider needs at least one Model",
+        ));
+    };
+
+    let mut seen = HashSet::new();
+    for declaration in &declarations {
+        if !seen.insert(declaration.name.clone()) {
+            return Err(ApiError::invalid_argument(format!(
+                "the Model {:?} is declared twice",
+                declaration.name
+            )));
+        }
+    }
+
+    let discovered_by_name: HashMap<&str, &DiscoveredModel> = discovered
+        .as_ref()
+        .map(|models| {
+            models
+                .iter()
+                .map(|model| (model.name.as_str(), model))
+                .collect()
+        })
+        .unwrap_or_default();
+    let models = declarations
+        .iter()
+        .map(|declaration| {
+            let catalog_model = input.metadata_vendor.as_deref().and_then(|vendor| {
+                catalog
+                    .as_deref()
+                    .and_then(|catalog| catalog.provider(vendor))
+                    .and_then(|provider| provider.models.get(&declaration.name))
+                    .map(|model| (vendor, model))
+            });
+            resolve_model(
+                &declaration.name,
+                catalog_model,
+                discovered_by_name.get(declaration.name.as_str()).copied(),
+                &declaration.overrides,
+                input.protocol,
+            )
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+
+    // A named default the Provider no longer offers falls back to the same
+    // rule a fresh connection uses. The CLI normalizes the name it sends; an
+    // older client's stale name must not turn a usable Provider into a refusal.
+    let default_model = match input.default_model {
+        Some(name) if models.iter().any(|model| model.name == name) => {
+            let model = models
+                .iter()
+                .find(|model| model.name == name)
+                .expect("checked above");
+            if !model.tools {
+                return Err(ApiError::invalid_argument(
+                    "the default Model cannot call tools, so a Bot cannot use it",
+                ));
+            }
+            Some(name)
+        }
+        _ => Some(choose_default(&models)?),
+    };
+
+    Ok(ProviderPlan {
+        protocol: input.protocol,
+        base_url: input.base_url,
+        vendor: None,
+        metadata_vendor: input.metadata_vendor,
+        discovery_mode,
+        legacy_compat,
+        models,
+        default_model,
+    })
+}
+
+fn legacy_overrides(model: &ModelSpec, protocol: ProviderProtocol) -> ModelOverrides {
+    let thinking = if let Some(mapping) = &model.thinking {
+        Some(ThinkingOverride::Mapping(mapping.clone()))
+    } else if model.thinks {
+        let defaults = Thinking::defaults(protocol);
+        let mapping = if model.thinking_levels.is_empty() {
+            defaults
+        } else {
+            defaults.restrict(&model.thinking_levels)
+        };
+        Some(ThinkingOverride::Mapping(mapping))
+    } else {
+        Some(ThinkingOverride::Disabled)
+    };
+    ModelOverrides {
+        context_limit: Some(model.context_limit),
+        max_output: Some(model.max_output),
+        reads_images: Some(model.reads_images),
+        tools: Some(model.tools),
+        thinking,
+    }
+}
+
+fn choose_default(models: &[ResolvedModel]) -> Result<String, ApiError> {
+    let usable: Vec<&ResolvedModel> = models.iter().filter(|model| model.tools).collect();
+    if usable.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "the Provider names no Model that can call tools",
+        ));
+    }
+    let active: Vec<&ResolvedModel> = usable
+        .iter()
+        .copied()
+        .filter(|model| model.status.as_deref() != Some("deprecated"))
+        .collect();
+    let pool = if active.is_empty() { usable } else { active };
+    if let Some(newest) = pool
+        .iter()
+        .filter(|model| model.release_date.is_some())
+        .max_by(|left, right| {
+            left.release_date
+                .cmp(&right.release_date)
+                .then_with(|| left.name.cmp(&right.name))
+        })
+    {
+        return Ok(newest.name.clone());
+    }
+    Ok(pool[0].name.clone())
+}
+
+fn discovery_error(error: DiscoveryError) -> ApiError {
+    match error {
+        DiscoveryError::Transport => ApiError::unavailable(error.to_string()),
+        _ => ApiError::invalid_argument(error.to_string()),
+    }
+}
+
+/// Records a Provider and its encrypted key.
+async fn record_provider(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    write: ProviderWrite,
+) -> Result<Outcome, ApiError> {
+    let ProviderWrite {
+        provider,
+        plan,
+        api_key,
+        thinking,
+    } = write;
+    let entries: Vec<(ModelView, Value)> = plan
+        .models
+        .iter()
+        .map(|model| {
+            let view = resolved_view(Id::new(), provider, model, false);
+            (view.clone(), recorded_model_view(&view))
+        })
+        .collect();
+    let default_index = plan
+        .default_model
+        .as_ref()
+        .and_then(|name| plan.models.iter().position(|model| &model.name == name))
+        .unwrap_or(0);
+    let default_view = entries
+        .get(default_index)
+        .map(|(view, _)| view.clone())
+        .ok_or_else(|| ApiError::invalid_argument("the default Model is not declared"))?;
+    let default_model = entries
+        .get(default_index)
+        .map(|(view, _)| json!(view.id))
+        .ok_or_else(|| ApiError::invalid_argument("the default Model is not declared"))?;
+    let mut models = Vec::with_capacity(entries.len());
+    for (mut view, data) in entries {
+        view.is_default = view.id == default_view.id;
+        models.push(data);
+    }
+    let _decisions = context.approvals.lock().await;
+    if !default_view.tools {
+        return Err(ApiError::invalid_argument(
+            "the Model cannot call tools, so a Bot cannot use it",
+        ));
+    }
+    let protocol = serde_json::to_value(plan.protocol).map_err(json_error)?;
+    let thinking = thinking.or(Some(ThinkingLevel::Medium));
+    let data = json!({
+        "provider": provider,
+        "protocol": protocol,
+        "base_url": plan.base_url,
+        "models": models,
+        "default_model": default_model,
+        "thinking": thinking,
+        "vendor": plan.vendor,
+        "metadata_vendor": plan.metadata_vendor,
+        "discovery_mode": (!plan.legacy_compat).then_some(plan.discovery_mode),
+    });
+    let result = json!({
+        "provider": provider,
+        "protocol": plan.protocol,
+        "base_url": plan.base_url,
+        "models": models,
+        "default_model": plan.default_model,
+    });
+    context
+        .secrets
+        .store_provider_key(provider, &api_key)
+        .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
+    let draft = EventDraft::new(EventKind::ProviderAdded, Author::User(account.id), data);
+    let _commit = context.provider_commit.lock().await;
+    let appended = match append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            context.secrets.discard_provider_key(provider);
+            return Err(error);
+        }
+    };
+    if appended.existing {
+        context.secrets.discard_provider_key(provider);
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+fn resolved_view(id: Id, provider: Id, model: &ResolvedModel, is_default: bool) -> ModelView {
+    ModelView {
+        id,
+        provider,
+        name: model.name.clone(),
+        context_limit: model.context_limit,
+        max_output: model.max_output,
+        reads_images: model.reads_images,
+        thinks: model.thinks(),
+        tools: model.tools,
+        thinking: model.thinking.clone(),
+        thinking_levels: legacy_thinking_levels(model.thinking.as_ref()),
+        source: Some(model.source.clone()),
+        overrides: (!model.overrides.is_empty()).then(|| model.overrides.clone()),
+        display_name: model.display_name.clone(),
+        status: model.status.clone(),
+        release_date: model.release_date.clone(),
+        is_default,
+    }
+}
+
+/// Serializes one Model as a Provider event entry.
+pub(super) fn recorded_model_view(view: &ModelView) -> Value {
+    let mut value = json!({
+        "id": view.id,
+        "name": view.name,
+        "context_limit": view.context_limit,
+        "max_output": view.max_output,
+        "reads_images": view.reads_images,
+        "thinks": view.thinks,
+        "tools": view.tools,
+        "thinking": view.thinking,
+        "thinking_levels": view.thinking_levels,
+    });
+    if let Some(source) = &view.source {
+        value["source"] = serde_json::to_value(source).unwrap_or(Value::Null);
+    }
+    if let Some(overrides) = &view.overrides
+        && !overrides.is_empty()
+    {
+        value["overrides"] = serde_json::to_value(overrides).unwrap_or(Value::Null);
+    }
+    if let Some(display_name) = &view.display_name {
+        value["display_name"] = json!(display_name);
+    }
+    if let Some(status) = &view.status {
+        value["status"] = json!(status);
+    }
+    if let Some(release_date) = &view.release_date {
+        value["release_date"] = json!(release_date);
+    }
+    value
+}
+
+/// Refreshes a Provider's Model list in its recorded mode.
+pub(super) async fn provider_refresh(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    provider: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.provider_writes.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let (view, api_key, old_models) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .providers
+            .get(&provider)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Provider"))?;
+        let api_key = context
+            .secrets
+            .provider_key(provider)
+            .map_err(|_| ApiError::internal("the Provider key is missing"))?;
+        let old: Vec<ModelView> = state
+            .models
+            .values()
+            .filter(|model| model.provider == provider)
+            .cloned()
+            .collect();
+        (view, api_key, old)
+    };
+    let protocol = provider_protocol(&view)?;
+    let mode = view.discovery_mode.unwrap_or_else(|| {
+        if view.vendor.is_some() {
+            ProviderDiscoveryMode::Catalog
+        } else {
+            ProviderDiscoveryMode::Discover
+        }
+    });
+    let catalog = catalog_for(context, &view).await?;
+    let old_by_name: HashMap<&str, &ModelView> = old_models
+        .iter()
+        .map(|model| (model.name.as_str(), model))
+        .collect();
+    let default_before = old_models
+        .iter()
+        .find(|model| model.is_default)
+        .map(|model| model.name.clone());
+
+    let models = match mode {
+        ProviderDiscoveryMode::Catalog => {
+            let vendor = view.vendor.as_deref().ok_or_else(|| {
+                ApiError::invalid_argument("the catalog Provider names no vendor")
+            })?;
+            let catalog = catalog
+                .as_deref()
+                .ok_or_else(|| ApiError::invalid_argument("the catalog is unavailable"))?;
+            let entry = catalog.provider(vendor).ok_or_else(|| {
+                ApiError::invalid_argument(format!("the catalog has no vendor {vendor:?}"))
+            })?;
+            entry
+                .models
+                .values()
+                .map(|model| {
+                    let overrides = old_by_name
+                        .get(model.id.as_str())
+                        .and_then(|old| old.overrides.clone())
+                        .unwrap_or_default();
+                    resolve_model(&model.id, Some((vendor, model)), None, &overrides, protocol)
+                })
+                .collect::<Result<Vec<_>, ApiError>>()?
+        }
+        ProviderDiscoveryMode::Discover => {
+            let discovered = discover_models(&view.base_url, &api_key, protocol)
+                .await
+                .map_err(discovery_error)?;
+            discovered
+                .iter()
+                .map(|model| {
+                    let overrides = old_by_name
+                        .get(model.name.as_str())
+                        .and_then(|old| old.overrides.clone())
+                        .unwrap_or_default();
+                    let catalog_model = view.metadata_vendor.as_deref().and_then(|vendor| {
+                        catalog
+                            .as_deref()
+                            .and_then(|catalog| catalog.provider(vendor))
+                            .and_then(|provider| provider.models.get(&model.name))
+                            .map(|entry| (vendor, entry))
+                    });
+                    resolve_model(
+                        &model.name,
+                        catalog_model,
+                        Some(model),
+                        &overrides,
+                        protocol,
+                    )
+                })
+                .collect::<Result<Vec<_>, ApiError>>()?
+        }
+        ProviderDiscoveryMode::Named => old_models
+            .iter()
+            .map(|old| refresh_named(old, &view, catalog.as_deref(), protocol))
+            .collect::<Result<Vec<_>, ApiError>>()?,
+    };
+    if models.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "the Provider listed no Models; keep the current ones",
+        ));
+    }
+    // A Provider that did not hold the Space's default must not take it away
+    // from the Provider that does. Only a Provider that was the default keeps
+    // (or replaces) its mark.
+    let default_name = if default_before.is_some() {
+        Some(
+            default_before
+                .filter(|name| models.iter().any(|model| &model.name == name))
+                .or_else(|| choose_default(&models).ok())
+                .ok_or_else(|| {
+                    ApiError::invalid_argument("the Provider names no Model that can call tools")
+                })?,
+        )
+    } else {
+        None
+    };
+    let entries: Vec<(ModelView, Value)> = models
+        .iter()
+        .map(|model| {
+            let id = old_by_name
+                .get(model.name.as_str())
+                .map_or_else(Id::new, |old| old.id);
+            let view = resolved_view(
+                id,
+                provider,
+                model,
+                default_name.as_deref() == Some(model.name.as_str()),
+            );
+            (view.clone(), recorded_model_view(&view))
+        })
+        .collect();
+    let default_id = default_name.as_deref().and_then(|name| {
+        entries
+            .iter()
+            .find(|(view, _)| view.name == name)
+            .map(|(view, _)| json!(view.id))
+    });
+    let default_view = default_name.as_deref().and_then(|name| {
+        entries
+            .iter()
+            .find(|(view, _)| view.name == name)
+            .map(|(view, _)| view)
+    });
+    let _decisions = context.approvals.lock().await;
+    if let Some(view) = default_view
+        && !view.tools
+    {
+        return Err(ApiError::invalid_argument(
+            "the new default Model cannot call tools, so a Bot cannot use it",
+        ));
+    }
+    let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
+    append_models_updated(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        provider,
+        models,
+        default_id,
+    )
+    .await
+}
+
+fn refresh_named(
+    old: &ModelView,
+    provider: &ProviderView,
+    catalog: Option<&Catalog>,
+    protocol: ProviderProtocol,
+) -> Result<ResolvedModel, ApiError> {
+    if matches!(old.source, Some(ModelSource::Legacy)) {
+        return Ok(resolved_from_view(old));
+    }
+    let vendor = old
+        .source
+        .as_ref()
+        .and_then(|source| match source {
+            ModelSource::Catalog { vendor, .. } => Some(vendor.clone()),
+            _ => None,
+        })
+        .or_else(|| provider.metadata_vendor.clone())
+        .or_else(|| provider.vendor.clone());
+    let catalog_model = vendor.as_deref().and_then(|vendor| {
+        catalog
+            .and_then(|catalog| catalog.provider(vendor))
+            .and_then(|provider| provider.models.get(&old.name))
+            .map(|model| (vendor, model))
+    });
+    let overrides = old.overrides.clone().unwrap_or_default();
+    let mut resolved = resolve_model(&old.name, catalog_model, None, &overrides, protocol)?;
+    resolved.source = old.source.clone().unwrap_or(ModelSource::Fallback);
+    resolved.display_name = resolved.display_name.or_else(|| old.display_name.clone());
+    Ok(resolved)
+}
+
+fn resolved_from_view(old: &ModelView) -> ResolvedModel {
+    ResolvedModel {
+        name: old.name.clone(),
+        context_limit: old.context_limit,
+        max_output: old.max_output,
+        reads_images: old.reads_images,
+        tools: old.tools,
+        thinking: old.thinking.clone(),
+        display_name: old.display_name.clone(),
+        status: old.status.clone(),
+        release_date: old.release_date.clone(),
+        source: old.source.clone().unwrap_or(ModelSource::Legacy),
+        overrides: old.overrides.clone().unwrap_or_default(),
+    }
+}
+
+async fn catalog_for(
+    context: &CommandContext<'_>,
+    provider: &ProviderView,
+) -> Result<Option<std::sync::Arc<Catalog>>, ApiError> {
+    if provider.vendor.is_none() && provider.metadata_vendor.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(context.catalog.catalog().await.map_err(|error| {
+        ApiError::invalid_argument(error.to_string())
+    })?))
+}
+
+fn merge_overrides(base: &ModelOverrides, patch: &ModelOverrides) -> ModelOverrides {
+    ModelOverrides {
+        context_limit: patch.context_limit.or(base.context_limit),
+        max_output: patch.max_output.or(base.max_output),
+        reads_images: patch.reads_images.or(base.reads_images),
+        tools: patch.tools.or(base.tools),
+        thinking: patch.thinking.clone().or_else(|| base.thinking.clone()),
+    }
+}
+
+fn clear_overrides(base: &ModelOverrides, fields: &[ModelOverrideField]) -> ModelOverrides {
+    let mut next = base.clone();
+    if fields.is_empty() {
+        return ModelOverrides::default();
+    }
+    for field in fields {
+        match field {
+            ModelOverrideField::ContextLimit => next.context_limit = None,
+            ModelOverrideField::MaxOutput => next.max_output = None,
+            ModelOverrideField::ReadsImages => next.reads_images = None,
+            ModelOverrideField::Tools => next.tools = None,
+            ModelOverrideField::Thinking => next.thinking = None,
+        }
+    }
+    next
+}
+
+pub(super) async fn model_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    set: ModelSet,
+) -> Result<Outcome, ApiError> {
+    edit_model(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        set.model,
+        Edit::Set(set.overrides),
+    )
+    .await
+}
+
+pub(super) async fn model_reset(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    model: Id,
+    fields: Vec<ModelOverrideField>,
+) -> Result<Outcome, ApiError> {
+    edit_model(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        model,
+        Edit::Reset(fields),
+    )
+    .await
+}
+
+enum Edit {
+    Set(ModelOverrides),
+    Reset(Vec<ModelOverrideField>),
+}
+
+async fn edit_model(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    model: Id,
+    edit: Edit,
+) -> Result<Outcome, ApiError> {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.provider_writes.lock().await;
+    let _decisions = context.approvals.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let (selected, provider_view) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let selected = state
+            .models
+            .get(&model)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Model"))?;
+        let provider_id = selected.provider;
+        let provider_view = state
+            .providers
+            .get(&provider_id)
+            .cloned()
+            .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
+        (selected, provider_view)
+    };
+    let provider_id = selected.provider;
+    let protocol = provider_protocol(&provider_view)?;
+    let catalog = catalog_for(context, &provider_view).await?;
+    let discovered = if matches!(selected.source, Some(ModelSource::Discovered)) {
+        discovered_base(context, &provider_view, &selected.name, protocol).await
+    } else {
+        None
+    };
+    let (provider, models, default_model) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let base = selected.overrides.clone().unwrap_or_default();
+        let overrides = match &edit {
+            Edit::Set(patch) => merge_overrides(&base, patch),
+            Edit::Reset(fields) => clear_overrides(&base, fields),
+        };
+        let mut resolved = resolve_edit(
+            &selected,
+            &provider_view,
+            catalog.as_deref(),
+            discovered.as_ref(),
+            &overrides,
+            protocol,
+        )?;
+        if resolved.source == ModelSource::Legacy && overrides.is_empty() {
+            resolved = match catalog_model(&selected, &provider_view, catalog.as_deref()) {
+                Some((vendor, entry)) => resolve_model(
+                    &selected.name,
+                    Some((&vendor, entry)),
+                    None,
+                    &overrides,
+                    protocol,
+                )?,
+                None => resolved,
+            };
+        }
+        let edited = resolved_view(selected.id, provider_id, &resolved, selected.is_default);
+        let default_id = state
+            .models
+            .values()
+            .find(|view| view.is_default)
+            .map(|view| view.id);
+        let mut provider_models: Vec<&ModelView> = state
+            .models
+            .values()
+            .filter(|view| view.provider == provider_id)
+            .collect();
+        provider_models.sort_by_key(|view| view.id);
+        let models: Vec<Value> = provider_models
+            .iter()
+            .map(|view| {
+                if view.id == model {
+                    recorded_model_view(&edited)
+                } else {
+                    recorded_model_view(view)
+                }
+            })
+            .collect();
+        let default_model =
+            default_id.filter(|default| provider_models.iter().any(|view| view.id == *default));
+        if default_model == Some(model) && !edited.tools {
+            return Err(ApiError::invalid_argument(
+                "the default Model cannot call tools, so a Bot cannot use it",
+            ));
+        }
+        (provider_id, models, default_model)
+    };
+    append_models_updated(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        provider,
+        models,
+        default_model.map(|id| json!(id)),
+    )
+    .await
+}
+
+fn resolve_edit(
+    selected: &ModelView,
+    provider: &ProviderView,
+    catalog: Option<&Catalog>,
+    discovered: Option<&DiscoveredModel>,
+    overrides: &ModelOverrides,
+    protocol: ProviderProtocol,
+) -> Result<ResolvedModel, ApiError> {
+    if let Some((vendor, model)) = catalog_model(selected, provider, catalog) {
+        return resolve_model(
+            &selected.name,
+            Some((&vendor, model)),
+            None,
+            overrides,
+            protocol,
+        );
+    }
+    let current = DiscoveredModel {
+        name: selected.name.clone(),
+        display_name: selected.display_name.clone(),
+        context_limit: Some(selected.context_limit),
+        max_output: Some(selected.max_output),
+    };
+    let base = discovered.unwrap_or(&current);
+    let mut resolved = resolve_model(&selected.name, None, Some(base), overrides, protocol)?;
+    resolved.source = selected.source.clone().unwrap_or(ModelSource::Fallback);
+    resolved.display_name = discovered
+        .and_then(|model| model.display_name.clone())
+        .or_else(|| selected.display_name.clone())
+        .or(resolved.display_name);
+    Ok(resolved)
+}
+
+/// Reads a discovered Model's endpoint values again, so resetting an override
+/// restores what the endpoint reported rather than the overridden value.
+async fn discovered_base(
+    context: &CommandContext<'_>,
+    provider: &ProviderView,
+    name: &str,
+    protocol: ProviderProtocol,
+) -> Option<DiscoveredModel> {
+    let api_key = context.secrets.provider_key(provider.id).ok()?;
+    discover_models(&provider.base_url, &api_key, protocol)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|model| model.name == name)
+}
+
+fn catalog_model<'a>(
+    selected: &ModelView,
+    provider: &ProviderView,
+    catalog: Option<&'a Catalog>,
+) -> Option<(String, &'a crate::model::catalog::CatalogModel)> {
+    let catalog = catalog?;
+    let vendor = match &selected.source {
+        Some(ModelSource::Catalog { vendor, .. }) => vendor.clone(),
+        _ => provider
+            .metadata_vendor
+            .as_deref()
+            .or(provider.vendor.as_deref())?
+            .to_owned(),
+    };
+    let provider = catalog.provider(&vendor)?;
+    let model = provider.models.get(&selected.name)?;
+    Some((vendor, model))
+}
+
+pub(super) async fn model_thinking_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    model: Id,
+    levels: Option<Vec<neha::surface::ThinkingLevelInput>>,
+) -> Result<Outcome, ApiError> {
+    let (protocol, catalog_backed, had_mapping) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let selected = state
+            .models
+            .get(&model)
+            .ok_or_else(|| ApiError::not_found("no such Model"))?;
+        let provider = state
+            .providers
+            .get(&selected.provider)
+            .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
+        let catalog_backed = provider.vendor.is_some()
+            || provider.metadata_vendor.is_some()
+            || matches!(selected.source, Some(ModelSource::Catalog { .. }));
+        (
+            provider_protocol(provider)?,
+            catalog_backed,
+            selected.thinking.is_some(),
+        )
+    };
+    let overrides = match levels {
+        Some(levels) => {
+            let options = levels
+                .into_iter()
+                .map(|input| {
+                    Ok(neha::surface::ThinkingOption {
+                        level: input.level,
+                        api: super::providers::thinking_api_value(protocol, input.api)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, ApiError>>()?;
+            ModelOverrides {
+                thinking: Some(ThinkingOverride::Mapping(checked_thinking(
+                    options, protocol,
+                )?)),
+                ..ModelOverrides::default()
+            }
+        }
+        None if catalog_backed => {
+            return model_reset(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                model,
+                vec![ModelOverrideField::Thinking],
+            )
+            .await;
+        }
+        None if had_mapping => ModelOverrides {
+            thinking: Some(ThinkingOverride::Mapping(Thinking::defaults(protocol))),
+            ..ModelOverrides::default()
+        },
+        None => {
+            return model_reset(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                model,
+                vec![ModelOverrideField::Thinking],
+            )
+            .await;
+        }
+    };
+    model_set(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        ModelSet { model, overrides },
+    )
+    .await
+}
+
+/// Shows what a catalog vendor would write, without writing.
+pub(super) async fn catalog_show(
+    context: &CommandContext<'_>,
+    vendor: String,
+    protocol: Option<ProviderProtocol>,
+) -> Result<Outcome, ApiError> {
+    let catalog = context.catalog.catalog().await.map_err(catalog_error)?;
+    let provider = catalog.provider(&vendor).ok_or_else(|| {
+        ApiError::invalid_argument(format!("the catalog has no vendor {vendor:?}"))
+    })?;
+    let protocol = protocol.or_else(|| provider.protocol()).ok_or_else(|| {
+        ApiError::invalid_argument(format!(
+            "the catalog vendor {vendor:?} speaks no protocol Neha implements"
+        ))
+    })?;
+    let models = provider
+        .models
+        .values()
+        .map(|model| {
+            resolve_model(
+                &model.id,
+                Some((&vendor, model)),
+                None,
+                &ModelOverrides::default(),
+                protocol,
+            )
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    Ok(Outcome {
+        committed: None,
+        result: json!({
+            "vendor": vendor,
+            "protocol": protocol,
+            "base_url": provider.base_url(),
+            "models": models.iter().map(preview_model).collect::<Vec<Value>>(),
+            "default_model": provider.default_model_name(),
+        }),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Resolves a custom connection without writing it.
+pub(super) async fn provider_preview(
+    context: &CommandContext<'_>,
+    preview: ProviderPreview,
+) -> Result<Outcome, ApiError> {
+    if preview.discover && !preview.models.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "a preview either names its Models or discovers them, not both",
+        ));
+    }
+    let plan = custom_plan(
+        context,
+        Id::new(),
+        CustomPlan {
+            protocol: preview.protocol,
+            base_url: preview.base_url,
+            api_key: preview.api_key.unwrap_or_default(),
+            metadata_vendor: preview.metadata_vendor,
+            declarations: preview.models,
+            legacy_models: Vec::new(),
+            discover: preview.discover,
+            default_model: None,
+        },
+    )
+    .await?;
+    Ok(Outcome {
+        committed: None,
+        result: json!({
+            "protocol": plan.protocol,
+            "base_url": plan.base_url,
+            "metadata_vendor": plan.metadata_vendor,
+            "discovery_mode": plan.discovery_mode,
+            "models": plan.models.iter().map(preview_model).collect::<Vec<Value>>(),
+            "default_model": plan.default_model,
+        }),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+fn preview_model(model: &ResolvedModel) -> Value {
+    let mut value = json!({
+        "name": model.name,
+        "context_limit": model.context_limit,
+        "max_output": model.max_output,
+        "reads_images": model.reads_images,
+        "thinks": model.thinks(),
+        "tools": model.tools,
+        "thinking": model.thinking,
+        "thinking_levels": legacy_thinking_levels(model.thinking.as_ref()),
+        "source": model.source,
+    });
+    if !model.overrides.is_empty() {
+        value["overrides"] = serde_json::to_value(&model.overrides).unwrap_or(Value::Null);
+    }
+    if let Some(display_name) = &model.display_name {
+        value["display_name"] = json!(display_name);
+    }
+    if let Some(status) = &model.status {
+        value["status"] = json!(status);
+    }
+    if let Some(release_date) = &model.release_date {
+        value["release_date"] = json!(release_date);
+    }
+    value
+}
+
+async fn append_models_updated(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    provider: Id,
+    models: Vec<Value>,
+    default_model: Option<Value>,
+) -> Result<Outcome, ApiError> {
+    let data = json!({
+        "provider": provider,
+        "models": models,
+        "default_model": default_model,
+    });
+    let result = json!({"provider": provider, "models": models});
+    let _commit = context.provider_commit.lock().await;
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::ProviderModelsUpdated,
+            Author::User(account.id),
+            data,
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
