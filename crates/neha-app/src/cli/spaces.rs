@@ -4,9 +4,10 @@ use std::io::{BufRead, IsTerminal as _, Write};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
+use neha::time::Timestamp;
 
 use crate::client;
-use crate::host::{self, HostCredential, HostSpace, HostSpaceMember};
+use crate::host::{self, HostCredential, HostSpace, HostSpaceInvitation, HostSpaceMember};
 
 #[derive(Subcommand)]
 pub(super) enum SpaceCommand {
@@ -29,6 +30,12 @@ pub(super) enum SpaceCommand {
     Invite {
         /// The Space address or identifier from `neha space list`.
         space: String,
+        /// List invitation metadata instead of creating one.
+        #[arg(long, conflicts_with = "revoke")]
+        list: bool,
+        /// Revoke the invitation with this identifier.
+        #[arg(long, value_name = "ID", conflicts_with = "list")]
+        revoke: Option<String>,
     },
     /// List the active Members of a Space you own.
     Members {
@@ -111,7 +118,11 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
         SpaceCommand::List => list().await,
         SpaceCommand::Create { name, address } => create(&name, address.as_deref()).await,
         SpaceCommand::Use { space } => open(&space).await,
-        SpaceCommand::Invite { space } => invite(&space).await,
+        SpaceCommand::Invite {
+            space,
+            list,
+            revoke,
+        } => invite(&space, list, revoke.as_deref()).await,
         SpaceCommand::Members { space } => members(&space).await,
         SpaceCommand::Member { command } => member(command).await,
         SpaceCommand::Accept {
@@ -186,9 +197,47 @@ async fn open(target: &str) -> Result<()> {
     Ok(())
 }
 
-async fn invite(target: &str) -> Result<()> {
+async fn invite(target: &str, list: bool, revoke: Option<&str>) -> Result<()> {
     let credential = HostCredential::load()?;
     let spaces = host::spaces(&credential).await?;
+    if list {
+        let space = owned_space(&credential, &spaces, target)?;
+        let invitations = host::space_invitations(&credential, &space.id).await?;
+        let stdout = std::io::stdout();
+        let mut output = stdout.lock();
+        write_space_invitations(&mut output, &invitations)?;
+        return Ok(());
+    }
+    if let Some(invitation_id) = revoke {
+        let space = owned_space(&credential, &spaces, target)?;
+        let id: neha::id::Id = invitation_id
+            .parse()
+            .context("the invitation identifier is not valid")?;
+        host::revoke_space_invitation(&credential, &space.id, &id.to_string())
+            .await
+            .map_err(|error| match error.downcast_ref::<host::HostRefusal>() {
+                Some(refusal) if refusal.is_not_found() => anyhow::anyhow!(
+                    "no invitation with identifier {} belongs to {}; run `neha space invite {} --list`",
+                    crate::cli::escape_text(invitation_id),
+                    crate::cli::escape_text(&space.name),
+                    crate::cli::escape_text(&space.address)
+                ),
+                Some(refusal) if refusal.is_space_invitation_not_pending() => {
+                    anyhow::anyhow!(
+                        "invitation {} is no longer pending; run `neha space invite {} --list` for its current state",
+                        crate::cli::escape_text(invitation_id),
+                        crate::cli::escape_text(&space.address)
+                    )
+                }
+                _ => error,
+            })?;
+        println!(
+            "Revoked invitation {id} from {} ({}).",
+            crate::cli::escape_text(&space.name),
+            crate::cli::escape_text(&space.address)
+        );
+        return Ok(());
+    }
     let space = pick(&spaces, target)?;
     let url = host::create_space_invitation(&credential, &space.id).await?;
     println!("Invitation: {url}");
@@ -197,6 +246,42 @@ async fn invite(target: &str) -> Result<()> {
         crate::cli::escape_text(&space.name)
     );
     Ok(())
+}
+
+fn write_space_invitations(
+    output: &mut impl Write,
+    invitations: &[HostSpaceInvitation],
+) -> Result<()> {
+    if invitations.is_empty() {
+        writeln!(output, "No invitations yet.")?;
+        return Ok(());
+    }
+    writeln!(
+        output,
+        "{:<40} {:<9} {:<27} {:<27} {:<40} {:<27} {:<27}",
+        "ID", "STATUS", "CREATED", "EXPIRES", "CREATED BY", "USED", "REVOKED"
+    )?;
+    for invitation in invitations {
+        let used = invitation.used_at.map(instant).unwrap_or_default();
+        let revoked = invitation.revoked_at.map(instant).unwrap_or_default();
+        writeln!(
+            output,
+            "{:<40} {:<9} {:<27} {:<27} {:<40} {:<27} {:<27}",
+            crate::cli::escape_text(&invitation.id),
+            crate::cli::escape_text(&invitation.status),
+            instant(invitation.created_at),
+            instant(invitation.expires_at),
+            crate::cli::escape_text(&invitation.created_by),
+            used,
+            revoked
+        )?;
+    }
+    Ok(())
+}
+
+fn instant(microseconds: i64) -> String {
+    Timestamp::from_microseconds(microseconds)
+        .map_or_else(|| "unknown".to_owned(), |at| at.to_string())
 }
 
 async fn members(target: &str) -> Result<()> {
@@ -281,7 +366,7 @@ fn owned_space<'a>(
     let space = pick(spaces, target)?;
     if space.owner_account_id != credential.account.id {
         bail!(
-            "only the Space Owner can manage Members in {} ({}); this Account is not its Owner",
+            "only the Space Owner can manage Members or invitations in {} ({}); this Account is not its Owner",
             crate::cli::escape_text(&space.name),
             crate::cli::escape_text(&space.address)
         );
@@ -846,8 +931,9 @@ mod tests {
     use clap::Parser as _;
 
     use super::{
-        HostSpace, HostSpaceMember, MemberCommand, SpaceCommand, confirm_space_delete,
-        confirm_space_leave, confirm_space_member_remove, invitation_token, pick_member,
+        HostSpace, HostSpaceInvitation, HostSpaceMember, MemberCommand, SpaceCommand,
+        confirm_space_delete, confirm_space_leave, confirm_space_member_remove, invitation_token,
+        pick_member, write_space_invitations,
     };
     use crate::cli::{Cli, Top};
 
@@ -963,6 +1049,80 @@ mod tests {
     }
 
     #[test]
+    fn space_invite_list_revoke_and_create_parse_without_ambiguity() {
+        let command = Cli::try_parse_from(["neha", "space", "invite", "work", "--list"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Invite { space, list: true, revoke: None }
+            } if space == "work"
+        ));
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "space",
+            "invite",
+            "work",
+            "--revoke",
+            "invitation-id",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Invite { space, list: false, revoke: Some(id) }
+            } if space == "work" && id == "invitation-id"
+        ));
+
+        let command = Cli::try_parse_from(["neha", "space", "invite", "work"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Invite { space, list: false, revoke: None }
+            } if space == "work"
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "neha", "space", "invite", "work", "--list", "--revoke", "id"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn space_invitation_output_lists_metadata_and_never_a_token() {
+        let invitations = ["pending", "used", "expired", "revoked"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, status)| HostSpaceInvitation {
+                id: format!("invitation-{index}"),
+                created_by: "owner-account".to_owned(),
+                created_at: 1_700_000_000_000_000 + index as i64,
+                expires_at: 1_700_000_900_000_000 + index as i64,
+                used_at: (status == "used").then_some(1_700_000_001_000_000),
+                revoked_at: (status == "revoked").then_some(1_700_000_002_000_000),
+                status: status.to_owned(),
+            })
+            .collect::<Vec<_>>();
+        let mut output = Vec::new();
+        write_space_invitations(&mut output, &invitations).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("ID"));
+        assert!(output.contains("STATUS"));
+        for (index, status) in ["pending", "used", "expired", "revoked"].iter().enumerate() {
+            assert!(output.contains(&format!("invitation-{index}")), "{output}");
+            assert!(output.contains(status), "{output}");
+        }
+        assert!(!output.contains("token"), "{output}");
+        assert!(!output.contains("secret"), "{output}");
+    }
+
+    #[test]
     fn a_member_target_resolves_an_account_id_before_a_case_insensitive_email() {
         let members = vec![
             HostSpaceMember {
@@ -1064,7 +1224,11 @@ mod tests {
         assert!(matches!(
             command,
             Top::Space {
-                command: SpaceCommand::Invite { space }
+                command: SpaceCommand::Invite {
+                    space,
+                    list: false,
+                    revoke: None
+                }
             } if space == "work"
         ));
 

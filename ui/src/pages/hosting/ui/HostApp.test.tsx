@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
+import { dateTimeLabel } from "@/shared/lib/format";
 import HostApp from "./HostApp";
 
 interface TestAccount {
@@ -33,6 +34,16 @@ interface TestSpaceMember {
   display_name: string;
   role: string;
   joined_at: number;
+}
+
+interface TestSpaceInvitation {
+  id: string;
+  created_by: string;
+  created_at: number;
+  expires_at: number;
+  used_at: number | null;
+  revoked_at: number | null;
+  status: "pending" | "used" | "expired" | "revoked";
 }
 
 const locationDescriptor = Object.getOwnPropertyDescriptor(window, "location");
@@ -129,6 +140,14 @@ function mockHostApi(options: {
   spaceMemberRemoveCode?: string;
   spaceMemberRemoveFailure?: Error;
   spaceMemberRemoveGate?: Promise<void>;
+  spaceInvitations?: TestSpaceInvitation[];
+  spaceInvitationsStatus?: number;
+  spaceInvitationsFailure?: Error;
+  spaceInvitationsGate?: Promise<void>;
+  spaceInviteRevokeStatus?: number;
+  spaceInviteRevokeCode?: string;
+  spaceInviteRevokeFailure?: Error;
+  spaceInviteRevokeGate?: Promise<void>;
   spaceRestoreStatus?: number;
   spaceRestoreFailure?: Error;
   spaceRestoreGate?: Promise<void>;
@@ -153,6 +172,7 @@ function mockHostApi(options: {
   let accounts = options.accounts ?? [];
   let spaces = options.spaces ?? [];
   let members = options.spaceMembers ?? [];
+  let spaceInvitations = options.spaceInvitations ?? [];
   let emailVerificationFailures = options.emailVerificationFailures ?? 0;
   const spaceInviteAcceptStatuses = [...(options.spaceInviteAcceptStatuses ?? [])];
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -300,6 +320,40 @@ function mockHostApi(options: {
           (status === 403 ? "forbidden" : status === 404 ? "not_found" : "refused"),
       );
     }
+    if (path.startsWith("/api/host/spaces/") && path.endsWith("/space-invitations")) {
+      if (options.spaceInvitationsFailure) throw options.spaceInvitationsFailure;
+      await options.spaceInvitationsGate;
+      if (options.spaceInvitationsStatus) {
+        return failure(options.spaceInvitationsStatus, "the invitation list is not available");
+      }
+      return answer({ invitations: spaceInvitations });
+    }
+    if (path.startsWith("/api/host/spaces/") && path.endsWith("/revoke") && method === "POST") {
+      if (options.spaceInviteRevokeFailure) throw options.spaceInviteRevokeFailure;
+      await options.spaceInviteRevokeGate;
+      const status = options.spaceInviteRevokeStatus ?? 204;
+      if (status === 204) {
+        const id = decodeURIComponent(
+          path.slice("/api/host/spaces/".length, -"/revoke".length).split("/")[1] ?? "",
+        );
+        spaceInvitations = spaceInvitations.map((entry) =>
+          entry.id === id
+            ? { ...entry, status: "revoked", revoked_at: 1_700_000_002_000_000 }
+            : entry,
+        );
+        return new Response(null, { status: 204 });
+      }
+      return failure(
+        status,
+        status === 404
+          ? "no such invitation"
+          : status === 409
+            ? "the invitation is no longer pending"
+            : "the invitation could not be revoked",
+        options.spaceInviteRevokeCode ??
+          (status === 404 ? "not_found" : status === 409 ? "invitation_not_pending" : "refused"),
+      );
+    }
     if (path.startsWith("/api/host/spaces/") && path.endsWith("/invitations")) {
       return answer({
         url: options.spaceInvitationUrl ?? "http://localhost:3000/space-invite#space-secret",
@@ -311,6 +365,7 @@ function mockHostApi(options: {
           expires_at: 1_700_000_900_000_000,
           used_at: null,
           used_by: null,
+          revoked_at: null,
         },
       });
     }
@@ -745,7 +800,7 @@ describe("HostApp invitations", () => {
   });
 });
 
-describe("HostApp Space invitations", () => {
+describe("HostApp Space invitation management", () => {
   const account: TestAccount = {
     id: "account-1",
     email: "owner@example.test",
@@ -1716,6 +1771,7 @@ describe("HostApp Space leaving", () => {
     name: string;
     options: { spaceLeaveStatus?: number; spaceLeaveFailure?: Error };
     message: string;
+    clearsConfirmation?: boolean;
   }> = [
     {
       name: "403",
@@ -2096,6 +2152,371 @@ describe("HostApp Space members", () => {
     expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
     expect(dialog.textContent).toContain("无法撤销");
     expect(dialog.textContent).toContain("新的邀请才能回来");
+  });
+});
+
+describe("HostApp Space invitations", () => {
+  const account: TestAccount = {
+    id: "account-1",
+    email: "owner@example.test",
+    email_verified: true,
+    display_name: "Owner",
+    is_operator: false,
+    space_quota: 2,
+  };
+  const space: TestAdminSpace = {
+    id: "space-1",
+    owner_account_id: account.id,
+    address: "work",
+    name: "Work",
+    owner_email: account.email,
+    status: "active",
+  };
+  const createdAt = 1_700_000_000_000_000;
+  const expiresAt = 1_700_000_900_000_000;
+  const pending: TestSpaceInvitation = {
+    id: "invitation-pending",
+    created_by: account.id,
+    created_at: createdAt,
+    expires_at: expiresAt,
+    used_at: null,
+    revoked_at: null,
+    status: "pending",
+  };
+  const used: TestSpaceInvitation = {
+    ...pending,
+    id: "invitation-used",
+    used_at: createdAt + 1_000_000,
+    status: "used",
+  };
+  const expired: TestSpaceInvitation = {
+    ...pending,
+    id: "invitation-expired",
+    expires_at: createdAt + 1_000_000,
+    status: "expired",
+  };
+  const revoked: TestSpaceInvitation = {
+    ...pending,
+    id: "invitation-revoked",
+    revoked_at: createdAt + 2_000_000,
+    status: "revoked",
+  };
+
+  function invitationRow(container: HTMLElement, id: string): HTMLLIElement {
+    return required(
+      [...container.querySelectorAll<HTMLLIElement>("li.host__space-invitation")].find((row) =>
+        row.textContent?.includes(id),
+      ),
+      `the invitation row ${id} is missing`,
+    );
+  }
+
+  function openInvitationsDialog(container: HTMLElement) {
+    const trigger = required(
+      buttonByText(spaceRowByText(container, space.name), "Invitations"),
+      "the Invitations action is missing",
+    );
+    flush(() => fireEvent.click(trigger));
+    const dialog = required(
+      container.querySelector<HTMLElement>('[role="dialog"]'),
+      "the Space invitations dialog is missing",
+    );
+    return { trigger, dialog };
+  }
+
+  async function openLoadedInvitationsDialog(container: HTMLElement) {
+    const opened = openInvitationsDialog(container);
+    await waitFor(() => expect(opened.dialog.textContent).toContain(pending.id));
+    return opened;
+  }
+
+  it("shows the Owner a named Invitations action and loads metadata without tokens", async () => {
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 2,
+      spaces: [space],
+      spaceInvitations: [pending, used, expired, revoked],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const action = required(
+      buttonByText(spaceRowByText(view.container, space.name), "Invitations"),
+      "the Invitations action is missing",
+    );
+    expect(action.getAttribute("aria-label")).toBe("Manage invitations of Work");
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/space-invitations"))).toBe(
+      false,
+    );
+
+    const { dialog } = await openLoadedInvitationsDialog(view.container);
+    expect(dialog.textContent).toContain("Invitations of Work");
+    expect(invitationRow(dialog, pending.id).textContent).toContain("Pending");
+    expect(invitationRow(dialog, used.id).textContent).toContain("Used");
+    expect(invitationRow(dialog, expired.id).textContent).toContain("Expired");
+    expect(invitationRow(dialog, revoked.id).textContent).toContain("Revoked");
+    const created = dateTimeLabel(new Date(createdAt / 1_000).toISOString(), "en-US");
+    const expires = dateTimeLabel(new Date(expiresAt / 1_000).toISOString(), "en-US");
+    expect(invitationRow(dialog, pending.id).textContent).toContain(`Created ${created}`);
+    expect(invitationRow(dialog, pending.id).textContent).toContain(`Expires ${expires}`);
+    expect(dialog.textContent).not.toContain("space-secret");
+    expect(dialog.textContent).not.toContain("token");
+    expect(dialog.querySelector("input")).toBeNull();
+    expect(buttonByText(invitationRow(dialog, used.id), "Revoke")).toBeUndefined();
+    expect(buttonByText(invitationRow(dialog, expired.id), "Revoke")).toBeUndefined();
+    expect(buttonByText(invitationRow(dialog, revoked.id), "Revoke")).toBeUndefined();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        required(
+          [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+            (button) => button.getAttribute("aria-label") === "Close invitations",
+          ),
+          "the close action is missing",
+        ),
+      ),
+    );
+  });
+
+  it("does not offer invitation management to a non-Owner", async () => {
+    const member: TestAccount = {
+      ...account,
+      id: "member-account",
+      email: "member@example.test",
+      display_name: "Member",
+    };
+    mockHostApi({
+      account: member,
+      quota: 1,
+      spaces: [{ ...space, owner_account_id: account.id }],
+      spaceInvitations: [pending],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(buttonByText(spaceRowByText(view.container, space.name), "Invitations")).toBeUndefined();
+  });
+
+  it("confirms revoke, sends Origin once, and keeps the revoked row visible", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 2,
+      spaces: [space],
+      spaceInvitations: [pending, used],
+      spaceInviteRevokeGate: gate,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const { dialog } = await openLoadedInvitationsDialog(view.container);
+    const revoke = required(
+      buttonByText(invitationRow(dialog, pending.id), "Revoke"),
+      "the Revoke action is missing",
+    );
+    flush(() => fireEvent.click(revoke));
+    const cancel = required(buttonByText(dialog, "Cancel"), "the Cancel action is missing");
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(dialog.textContent).toContain("The link stops working immediately");
+    expect(dialog.textContent).toContain("cannot be undone");
+    const confirm = required(
+      buttonByText(dialog, "Confirm revoke"),
+      "the Confirm revoke action is missing",
+    );
+    flush(() => fireEvent.click(confirm));
+    const busy = required(buttonByText(dialog, "Revoking…"), "the busy revoke action is missing");
+    expect(busy.disabled).toBe(true);
+    expect(dialog.getAttribute("aria-busy")).toBe("true");
+    flush(() => fireEvent.click(busy));
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/revoke"))).toHaveLength(1);
+    release?.();
+
+    await waitFor(() => expect(invitationRow(dialog, pending.id).textContent).toContain("Revoked"));
+    expect(buttonByText(invitationRow(dialog, pending.id), "Revoke")).toBeUndefined();
+    expect(view.container.textContent).toContain("Invitation invitation-pending was revoked.");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/spaces/space-1/space-invitations/invitation-pending/revoke",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Origin: window.location.origin },
+        body: undefined,
+      }),
+    );
+  });
+
+  it("shows loading, empty, and failed states with a retry", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 2,
+      spaces: [space],
+      spaceInvitations: [],
+      spaceInvitationsGate: gate,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const { dialog } = openInvitationsDialog(view.container);
+    expect(dialog.textContent).toContain("Loading invitations…");
+    release?.();
+    await waitFor(() =>
+      expect(dialog.textContent).toContain("No invitations yet. Use Invite to create one."),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/spaces/space-1/space-invitations",
+      expect.objectContaining({ method: "GET", credentials: "same-origin", body: undefined }),
+    );
+
+    cleanup();
+    vi.restoreAllMocks();
+    const failedFetch = mockHostApi({
+      account,
+      quota: 2,
+      spaces: [space],
+      spaceInvitationsFailure: new TypeError("Failed to fetch"),
+    });
+    const failedView = render(() => <HostApp />);
+    await waitFor(() =>
+      expect(failedView.getByRole("heading", { name: "Your Spaces" })).toBeTruthy(),
+    );
+    const failed = openInvitationsDialog(failedView.container);
+    await waitFor(() =>
+      expect(failed.dialog.textContent).toContain("Invitations could not be loaded. Try again."),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(failed.dialog, "Try again"), "the retry action is missing"),
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        failedFetch.mock.calls.filter(([url]) => String(url).endsWith("/space-invitations")),
+      ).toHaveLength(2),
+    );
+  });
+
+  const failures: Array<{
+    name: string;
+    options: {
+      spaceInviteRevokeStatus?: number;
+      spaceInviteRevokeFailure?: Error;
+    };
+    message: string;
+    clearsConfirmation?: boolean;
+  }> = [
+    {
+      name: "403",
+      options: { spaceInviteRevokeStatus: 403 },
+      message: "Only the Space Owner can revoke invitations.",
+    },
+    {
+      name: "404",
+      options: { spaceInviteRevokeStatus: 404 },
+      message: "This invitation is no longer available. The list has been refreshed.",
+      clearsConfirmation: true,
+    },
+    {
+      name: "409",
+      options: { spaceInviteRevokeStatus: 409 },
+      message: "This invitation is no longer pending. The list has been refreshed.",
+      clearsConfirmation: true,
+    },
+    {
+      name: "network failure",
+      options: { spaceInviteRevokeFailure: new TypeError("Failed to fetch") },
+      message: "The invitation could not be revoked. Try again.",
+    },
+  ];
+
+  it.each(failures)(
+    "keeps the dialog and row after a $name",
+    async ({ options, message, clearsConfirmation }) => {
+      mockHostApi({
+        account,
+        quota: 2,
+        spaces: [space],
+        spaceInvitations: [pending],
+        ...options,
+      });
+      const view = render(() => <HostApp />);
+
+      await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+      const { dialog } = await openLoadedInvitationsDialog(view.container);
+      flush(() =>
+        fireEvent.click(
+          required(
+            buttonByText(invitationRow(dialog, pending.id), "Revoke"),
+            "the Revoke action is missing",
+          ),
+        ),
+      );
+      flush(() =>
+        fireEvent.click(
+          required(buttonByText(dialog, "Confirm revoke"), "the Confirm revoke action is missing"),
+        ),
+      );
+
+      await waitFor(() => expect(dialog.textContent).toContain(message));
+      expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(invitationRow(dialog, pending.id).textContent).toContain("Pending");
+      expect(view.container.textContent).not.toContain("was revoked");
+      if (clearsConfirmation) {
+        expect(buttonByText(dialog, "Confirm revoke")).toBeUndefined();
+        expect(document.activeElement?.getAttribute("aria-label")).toBe("Close invitations");
+        return;
+      }
+      const confirm = required(
+        buttonByText(dialog, "Confirm revoke"),
+        "the Confirm revoke action is missing",
+      );
+      await waitFor(() => expect(confirm.disabled).toBe(false));
+      expect(document.activeElement).toBe(confirm);
+    },
+  );
+
+  it("localizes invitation states and revocation in Chinese", async () => {
+    setLocale("zh-CN");
+    mockHostApi({
+      account,
+      quota: 2,
+      spaces: [space],
+      spaceInvitations: [pending, revoked],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "你的 Spaces" })).toBeTruthy());
+    const action = required(
+      buttonByText(spaceRowByText(view.container, space.name), "邀请"),
+      "the localized Invitations action is missing",
+    );
+    expect(action.getAttribute("aria-label")).toBe("管理 Work 的邀请");
+    flush(() => fireEvent.click(action));
+    const dialog = required(
+      view.container.querySelector<HTMLElement>('[role="dialog"]'),
+      "the localized invitations dialog is missing",
+    );
+    await waitFor(() => expect(dialog.textContent).toContain(pending.id));
+    expect(dialog.textContent).toContain("Work 的邀请");
+    expect(invitationRow(dialog, pending.id).textContent).toContain("待使用");
+    expect(invitationRow(dialog, revoked.id).textContent).toContain("已撤销");
+    expect(invitationRow(dialog, pending.id).textContent).toContain("创建于");
+    expect(invitationRow(dialog, pending.id).textContent).toContain("过期时间");
+    flush(() =>
+      fireEvent.click(
+        required(
+          buttonByText(invitationRow(dialog, pending.id), "撤销"),
+          "the localized Revoke action is missing",
+        ),
+      ),
+    );
+    expect(dialog.textContent).toContain("链接将立即失效");
+    expect(dialog.textContent).toContain("无法恢复");
   });
 });
 

@@ -515,6 +515,92 @@ async fn signing_out_a_browser_clears_its_cookie() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn signing_out_one_space_keeps_other_sessions() {
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let first_token = joined["token"].as_str().unwrap().to_owned();
+    let second = login_client(&running, "Ada", "cli", "desk").await;
+    let second_token = second["token"].as_str().unwrap().to_owned();
+    let client = reqwest::Client::new();
+
+    let out = client
+        .post(format!("{}/api/logout/space", running.url()))
+        .bearer_auth(&first_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        out.json::<serde_json::Value>().await.unwrap(),
+        json!({"signed_out": true})
+    );
+    let first = client
+        .get(format!("{}/api/me", running.url()))
+        .bearer_auth(&first_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let other = client
+        .get(format!("{}/api/me", running.url()))
+        .bearer_auth(&second_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), reqwest::StatusCode::OK);
+
+    let refused = client
+        .post(format!("{}/api/logout/space", running.url()))
+        .bearer_auth(&second_token)
+        .json(&json!({"all": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+    for path in ["/api/logout", "/api/logout/space"] {
+        let refused = client
+            .post(format!("{}{path}", running.url()))
+            .bearer_auth(&second_token)
+            .json(&json!({"scope": "space"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            refused.status(),
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "{path} must not accept an unknown scope field"
+        );
+    }
+    let other = client
+        .get(format!("{}/api/me", running.url()))
+        .bearer_auth(&second_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), reqwest::StatusCode::OK);
+
+    // The ordinary path keeps its current-session sign-out.
+    let out = client
+        .post(format!("{}/api/logout", running.url()))
+        .bearer_auth(&second_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), reqwest::StatusCode::OK);
+    let other = client
+        .get(format!("{}/api/me", running.url()))
+        .bearer_auth(&second_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_member_joining_a_space_with_a_model_receives_neha() {
     let (_dir, running, invite) = running().await;
     let mut owner = admin_socket(&running, &invite).await;

@@ -108,10 +108,10 @@ A Space page MUST NOT navigate outside its Space's origin, except the narrow
 loopback-to-canonical-`*.localhost` redirect a local Space uses for its browser
 host, and the deployment root's `/login` page that names that Space.
 
-**Remove** removes the saved entry and clears the Space cookies visible for its
-origin, keeping the deployment root session every saved Space shares. It never
-sends a Space logout, because the delegated logout ends the root session for all
-Spaces, and it never leaves or deletes the Space.
+**Remove** sends `POST /api/logout/space`, which ends only this Space's
+credential, then removes the saved entry and clears the Space cookies visible for
+its origin. It keeps the deployment root session every saved
+Space shares, and it never leaves or deletes the Space.
 
 The shell MAY read the local Space's `HttpOnly` cookie from its own Electron
 session to ask the Space for a Local Computer ticket after sign-in. It sends the

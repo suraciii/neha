@@ -69,9 +69,10 @@ Renaming sets this computer's label, and clearing it falls back to the Account
 name, then the host. The label stays in the app's own list and never changes the
 Space's record.
 
-**Remove from this app** asks first, removes the entry, and clears the cookies
-this app holds for that origin. It keeps the deployment root session that the
-other saved Spaces share, so it does not leave or delete the Space. The Local
+**Remove from this app** asks first, asks the Space to end this computer's
+Space session, removes the entry, and clears the Space cookies it can see. It
+keeps the deployment root session that the other saved Spaces share, so it does
+not leave or delete the Space. The Local
 Space entry offers no Remove and no rename.
 
 The window title names the Space: `Acme — Neha`, and `(2) Acme — Neha` while two

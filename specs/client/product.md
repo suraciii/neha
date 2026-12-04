@@ -60,7 +60,9 @@ A Space Owner can delete a Space after typing its name. The page says that servi
 
 The `/admin` Spaces view lists active, paused, and deleted Spaces with their deletion time. A deleted Space offers Restore after a confirmation that says old Sessions, invitations, handoffs, Local Computer pairings, and Worker tokens end.
 
-A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. An existing Account signs in; a new person MAY create an Account from the same page, with an email code when delivery is configured.
+A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. **Invitations** lists each invitation's identifier, creator, creation and expiry times, and `pending`, `used`, `expired`, or `revoked` state; it never shows a token.
+
+The Owner MAY revoke a pending invitation after a confirmation, and the link stops working immediately. An existing Account signs in; a new person MAY create an Account from the same page, with an email code when delivery is configured.
 
 Both confirm the Space and Member role, and join. A person who already belongs joins without using the link.
 
@@ -94,7 +96,7 @@ Rows keep the order the User first added them; a newly synced Space appends.
 | --- | --- | --- |
 | A Space's row | **Your Spaces** and **Spaces** | Opens that Space; **Spaces** marks the Space on screen |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
-| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app** and that it does not leave or delete the Space |
+| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it signs this computer out when the Space answers, and that it does not leave or delete the Space |
 | **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation link, and opens that Space's sign-in page or invitation page |
 | **This computer** | **Your Spaces** and **Spaces**, while this computer has no Local Space | Starts a Local Space on this computer and opens its invitation or sign-in page |
 
@@ -117,9 +119,10 @@ to this computer and never changes the Space's record.
 The Local Space's label is fixed at **This computer**. Its row offers neither
 Rename nor Remove.
 
-Removing forgets the Space on this computer and clears the cookies it can see
-for that Space. It keeps the deployment root session that the other saved Spaces
-share, and it never leaves or deletes the Space. The Space stays hidden from the
+Removing asks the Space to end this computer's Space session, then forgets the
+entry and clears the Space cookies it can see. It keeps the deployment root
+session that the other saved Spaces share, and it never leaves or deletes the
+Space. The Space stays hidden from the
 Account catalog until the User adds it again.
 
 Remove is not Leave Space and not Delete Space.
@@ -177,8 +180,8 @@ Back closes an open Add another form or Remove confirmation before it leaves
 the app.
 
 A Space switched to keeps the WebView's cookie session. Remove signs this device
-out with a best-effort `POST /api/logout`, clears the host-only `Path=/` cookies
-it can see, and forgets the local entry even when sign-out fails or cannot be
+out with a best-effort `POST /api/logout/space`, clears the Space cookies it can
+see, and forgets the local entry even when sign-out fails or cannot be
 confirmed.
 
 Remove does not promise to clear cookies on other paths, such as an MCP sign-in

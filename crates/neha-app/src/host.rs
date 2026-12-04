@@ -102,6 +102,25 @@ pub struct HostSpaceMember {
     pub role: String,
 }
 
+/// One Space invitation's Owner-facing metadata, without its token.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HostSpaceInvitation {
+    /// The immutable invitation identifier.
+    pub id: String,
+    /// The Space Owner who made it.
+    pub created_by: String,
+    /// When it was created, in microseconds since the Unix epoch.
+    pub created_at: i64,
+    /// When it stops being valid, in microseconds since the Unix epoch.
+    pub expires_at: i64,
+    /// When an Account consumed it.
+    pub used_at: Option<i64>,
+    /// When the Space Owner revoked it.
+    pub revoked_at: Option<i64>,
+    /// `pending`, `used`, `expired`, or `revoked`.
+    pub status: String,
+}
+
 /// The public facts a Space invitation reveals before it is accepted.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SpaceInvitationInfo {
@@ -627,6 +646,9 @@ pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<bool> 
 
 #[cfg(test)]
 mod tests {
+    use axum::http::{HeaderMap, StatusCode};
+    use serde_json::json;
+
     use super::*;
 
     #[tokio::test]
@@ -667,6 +689,74 @@ mod tests {
                 .await
                 .expect("the leave")
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn space_invitation_client_lists_metadata_and_revokes_with_origin() {
+        let app = axum::Router::new()
+            .route(
+                "/api/host/spaces/space-1/space-invitations",
+                axum::routing::get(|headers: HeaderMap| async move {
+                    assert_eq!(headers.get(COOKIE).unwrap(), "neha_host=root-token");
+                    axum::Json(json!({
+                        "invitations": [{
+                            "id": "invitation-1",
+                            "created_by": "owner-1",
+                            "created_at": 1,
+                            "expires_at": 2,
+                            "used_at": null,
+                            "revoked_at": null,
+                            "status": "pending",
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/api/host/spaces/space-1/space-invitations/invitation-1/revoke",
+                axum::routing::post(|headers: HeaderMap| async move {
+                    assert_eq!(headers.get(COOKIE).unwrap(), "neha_host=root-token");
+                    let host = headers
+                        .get(axum::http::header::HOST)
+                        .unwrap()
+                        .to_str()
+                        .unwrap();
+                    assert_eq!(
+                        headers.get(ORIGIN).unwrap().to_str().unwrap(),
+                        format!("http://{host}")
+                    );
+                    StatusCode::NO_CONTENT
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let url = format!("http://{}", listener.local_addr().expect("an address"));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = HostCredential {
+            url: url.clone(),
+            token: "root-token".to_owned(),
+            account: HostAccount {
+                id: "owner-1".to_owned(),
+                email: "owner@example.com".to_owned(),
+                email_verified: true,
+                display_name: "Owner".to_owned(),
+                is_operator: false,
+                space_quota: 1,
+            },
+        };
+
+        let invitations = space_invitations(&credential, "space-1")
+            .await
+            .expect("the invitation list");
+        assert_eq!(invitations.len(), 1);
+        assert_eq!(invitations[0].id, "invitation-1");
+        assert_eq!(invitations[0].status, "pending");
+        revoke_space_invitation(&credential, "space-1", "invitation-1")
+            .await
+            .expect("the revoke");
         server.abort();
     }
 }
@@ -780,6 +870,58 @@ pub async fn create_space_invitation(credential: &HostCredential, id: &str) -> R
         .as_str()
         .context("the deployment did not answer with an invitation link")
         .map(str::to_owned)
+}
+
+/// Lists a Space's invitation metadata for its Owner.
+pub async fn space_invitations(
+    credential: &HostCredential,
+    id: &str,
+) -> Result<Vec<HostSpaceInvitation>> {
+    let response = client()
+        .get(format!(
+            "{}/api/host/spaces/{id}/space-invitations",
+            credential.url
+        ))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    let invitations = body["invitations"]
+        .as_array()
+        .context("no invitations in the answer")?;
+    invitations
+        .iter()
+        .cloned()
+        .map(|invitation| serde_json::from_value(invitation).context("an invitation does not fit"))
+        .collect()
+}
+
+/// Revokes one unused Space invitation for its Owner.
+pub async fn revoke_space_invitation(
+    credential: &HostCredential,
+    id: &str,
+    invitation_id: &str,
+) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/spaces/{id}/space-invitations/{invitation_id}/revoke",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
 }
 
 /// Looks up the public facts behind a Space invitation token.
@@ -1057,6 +1199,16 @@ pub(crate) struct HostRefusal {
 }
 
 impl HostRefusal {
+    /// Whether the requested Space or invitation does not exist for this Owner.
+    pub(crate) fn is_not_found(&self) -> bool {
+        self.status == reqwest::StatusCode::NOT_FOUND
+    }
+
+    /// Whether the invitation was already used or revoked.
+    pub(crate) fn is_space_invitation_not_pending(&self) -> bool {
+        self.status == reqwest::StatusCode::CONFLICT && self.code == "invitation_not_pending"
+    }
+
     /// Whether an Account already uses the requested email.
     pub(crate) fn is_account_exists(&self) -> bool {
         self.status == reqwest::StatusCode::CONFLICT && self.code == "account_exists"

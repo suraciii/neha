@@ -22,7 +22,7 @@ use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 pub const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// How long a logically deleted Space remains restorable on disk.
 pub const DELETED_SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -72,6 +72,9 @@ pub enum HostError {
     /// An Account invitation is not valid for this request.
     #[error("{0}")]
     Invitation(&'static str),
+    /// A Space invitation has already been used or revoked.
+    #[error("the invitation is no longer pending")]
+    InvitationNotPending,
     /// A previous Membership still awaits Space-side cleanup.
     #[error("the previous Membership is still being cleaned up; try again")]
     MembershipCleanupPending,
@@ -236,6 +239,41 @@ pub struct HostSpaceInvitation {
     pub used_at: Option<i64>,
     /// The Account that consumed it.
     pub used_by: Option<Id>,
+    /// When the Owner revoked it.
+    pub revoked_at: Option<i64>,
+}
+
+/// The lifecycle of one Space invitation.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceInvitationStatus {
+    /// Unused, unrevoked, and unexpired.
+    Pending,
+    /// Consumed by an Account.
+    Used,
+    /// Its lifetime ended before consumption.
+    Expired,
+    /// Withdrawn by the Space Owner.
+    Revoked,
+}
+
+/// The Owner-facing metadata of one Space invitation, without its token.
+#[derive(Clone, Debug, Serialize)]
+pub struct HostSpaceInvitationSummary {
+    /// The invitation identifier.
+    pub id: Id,
+    /// The Space Owner who made it.
+    pub created_by: Id,
+    /// When it was made.
+    pub created_at: i64,
+    /// When it stops being valid.
+    pub expires_at: i64,
+    /// When an Account consumed it.
+    pub used_at: Option<i64>,
+    /// When the Owner revoked it.
+    pub revoked_at: Option<i64>,
+    /// The invitation's current lifecycle.
+    pub status: SpaceInvitationStatus,
 }
 
 impl HostSpaceInvitation {
@@ -254,7 +292,20 @@ impl HostSpaceInvitation {
             used_by: used_by
                 .map(|id| id.parse().map_err(|_| sqlx::Error::RowNotFound))
                 .transpose()?,
+            revoked_at: row.try_get("revoked_at")?,
         })
+    }
+
+    fn status(&self, now: i64) -> SpaceInvitationStatus {
+        if self.revoked_at.is_some() {
+            SpaceInvitationStatus::Revoked
+        } else if self.used_at.is_some() {
+            SpaceInvitationStatus::Used
+        } else if self.expires_at <= now {
+            SpaceInvitationStatus::Expired
+        } else {
+            SpaceInvitationStatus::Pending
+        }
     }
 }
 
@@ -1748,8 +1799,8 @@ impl HostStore {
             .ok_or_else(|| HostError::Invitation("the invitation lifetime is too long"))?;
         let inserted = sqlx::query(
             "INSERT INTO space_invitations \
-             (id, token_hash, space_id, created_by, created_at, expires_at) \
-             SELECT ?, ?, ?, ?, ?, ? \
+             (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at) \
+             SELECT ?, ?, ?, ?, ?, ?, NULL \
              WHERE EXISTS (SELECT 1 FROM spaces WHERE id = ? AND owner_account_id = ?)",
         )
         .bind(id.to_string())
@@ -1776,8 +1827,71 @@ impl HostStore {
                 expires_at,
                 used_at: None,
                 used_by: None,
+                revoked_at: None,
             },
         ))
+    }
+
+    /// Returns one Space's invitation metadata, newest first. The bearer token
+    /// and its hash never leave the database.
+    pub async fn list_space_invitations(
+        &self,
+        space_id: Id,
+    ) -> Result<Vec<HostSpaceInvitationSummary>, HostError> {
+        let rows = sqlx::query(space_invitations_query(
+            "WHERE space_id = ? ORDER BY created_at DESC, id",
+        ))
+        .bind(space_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        let now = Timestamp::now().as_microseconds();
+        rows.iter()
+            .map(HostSpaceInvitation::from_row)
+            .map(|invitation| {
+                let invitation = invitation?;
+                Ok(HostSpaceInvitationSummary {
+                    id: invitation.id,
+                    created_by: invitation.created_by,
+                    created_at: invitation.created_at,
+                    expires_at: invitation.expires_at,
+                    used_at: invitation.used_at,
+                    revoked_at: invitation.revoked_at,
+                    status: invitation.status(now),
+                })
+            })
+            .collect()
+    }
+
+    /// Revokes one unused invitation in a Space. Expired invitations may also
+    /// be marked revoked; used and already-revoked invitations are refused.
+    pub async fn revoke_space_invitation(
+        &self,
+        space_id: Id,
+        invitation_id: Id,
+    ) -> Result<bool, HostError> {
+        let revoked = sqlx::query(
+            "UPDATE space_invitations SET revoked_at = ? \
+             WHERE id = ? AND space_id = ? AND used_at IS NULL AND revoked_at IS NULL",
+        )
+        .bind(Timestamp::now().as_microseconds())
+        .bind(invitation_id.to_string())
+        .bind(space_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if revoked.rows_affected() != 0 {
+            return Ok(true);
+        }
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM space_invitations WHERE id = ? AND space_id = ?")
+                .bind(invitation_id.to_string())
+                .bind(space_id.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        if exists.is_some() {
+            Err(HostError::InvitationNotPending)
+        } else {
+            Ok(false)
+        }
     }
 
     /// Returns one Space invitation without its bearer token, whether it is
@@ -1807,9 +1921,10 @@ impl HostStore {
         let now = Timestamp::now().as_microseconds();
         let row = sqlx::query(
             "SELECT i.id, i.space_id, i.created_by, i.created_at, i.expires_at, i.used_at, \
-                    i.used_by FROM space_invitations i \
+                     i.used_by, i.revoked_at FROM space_invitations i \
              JOIN spaces s ON s.id = i.space_id AND s.status = 'active' \
-             WHERE i.token_hash = ? AND i.used_at IS NULL AND i.expires_at > ?",
+             WHERE i.token_hash = ? AND i.used_at IS NULL AND i.revoked_at IS NULL \
+                   AND i.expires_at > ?",
         )
         .bind(token_hash.as_slice())
         .bind(now)
@@ -1846,8 +1961,8 @@ impl HostStore {
     ) -> Result<Option<(Id, Id, i64, bool)>, HostError> {
         let token_hash = hash_token(token);
         let row = sqlx::query(
-            "SELECT space_id, created_by, expires_at, used_at \
-             FROM space_invitations WHERE token_hash = ?",
+            "SELECT space_id, created_by, expires_at, used_at, revoked_at \
+             FROM space_invitations WHERE token_hash = ? AND revoked_at IS NULL",
         )
         .bind(token_hash.as_slice())
         .fetch_optional(&self.pool)
@@ -1890,6 +2005,11 @@ impl HostStore {
                     "the invitation is not valid or has expired",
                 ))?;
             let mut invitation = HostSpaceInvitation::from_row(&row)?;
+            if invitation.revoked_at.is_some() {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
             let space_status: Option<String> =
                 sqlx::query_scalar("SELECT status FROM spaces WHERE id = ? AND status = 'active'")
                     .bind(invitation.space_id.to_string())
@@ -1955,7 +2075,8 @@ impl HostStore {
             .await?;
             let consumed = sqlx::query(
                 "UPDATE space_invitations SET used_at = ?, used_by = ? \
-                 WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+                 WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL \
+                       AND expires_at > ?",
             )
             .bind(now)
             .bind(account_id.to_string())
@@ -2020,6 +2141,11 @@ impl HostStore {
                     "the invitation is not valid or has expired",
                 ))?;
             let invitation = HostSpaceInvitation::from_row(&row)?;
+            if invitation.revoked_at.is_some() {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
             let space_status: Option<String> =
                 sqlx::query_scalar("SELECT status FROM spaces WHERE id = ? AND status = 'active'")
                     .bind(invitation.space_id.to_string())
@@ -2087,7 +2213,8 @@ impl HostStore {
             .await?;
             let consumed = sqlx::query(
                 "UPDATE space_invitations SET used_at = ?, used_by = ? \
-                 WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+                 WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL \
+                       AND expires_at > ?",
             )
             .bind(now)
             .bind(id.to_string())
@@ -2839,6 +2966,26 @@ impl HostStore {
         }))
     }
 
+    /// Ends every credential for one host session in one Space, leaving the
+    /// root session and the same host session's other Spaces signed in.
+    pub async fn revoke_space_session(&self, space: Id, host_session: Id) -> Result<(), HostError> {
+        let mut connection = self.pool.begin().await?;
+        sqlx::query("DELETE FROM space_sessions WHERE space_id = ? AND host_session_id = ?")
+            .bind(space.to_string())
+            .bind(host_session.to_string())
+            .execute(&mut *connection)
+            .await?;
+        // A handoff that has not been exchanged yet would mint a fresh Space
+        // credential after the sign-out. Consumed handoffs are already dead.
+        sqlx::query("DELETE FROM handoffs WHERE space_id = ? AND host_session_id = ?")
+            .bind(space.to_string())
+            .bind(host_session.to_string())
+            .execute(&mut *connection)
+            .await?;
+        connection.commit().await?;
+        Ok(())
+    }
+
     /// Stores the one-time token that creates the first Operator.
     pub async fn create_operator_token(
         &self,
@@ -2909,7 +3056,7 @@ const SPACE_COLUMNS: &str = "id, address, name, owner_account_id, status, create
 
 /// The columns every `HostSpaceInvitation` read expects.
 const SPACE_INVITATION_COLUMNS: &str =
-    "id, space_id, created_by, created_at, expires_at, used_at, used_by";
+    "id, space_id, created_by, created_at, expires_at, used_at, used_by, revoked_at";
 
 fn accounts_query(rest: &'static str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!("SELECT {ACCOUNT_COLUMNS} FROM accounts {rest}"))
@@ -3003,6 +3150,17 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
             .execute(&mut *transaction)
             .await?;
         }
+        if version < 9 {
+            let columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('space_invitations')")
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            if !columns.iter().any(|column| column == "revoked_at") {
+                sqlx::query("ALTER TABLE space_invitations ADD COLUMN revoked_at INTEGER")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
@@ -3058,7 +3216,8 @@ const SCHEMA: [&str; 15] = [
          PRIMARY KEY(space_id, account_id))",
     "CREATE TABLE IF NOT EXISTS space_invitations (\
          id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
-         created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT)",
+         created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
+         revoked_at INTEGER)",
     "CREATE INDEX IF NOT EXISTS spaces_owner ON spaces(owner_account_id, status)",
     "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
     "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
@@ -3945,6 +4104,89 @@ mod tests {
                 .expect("the invitation")
                 .expect("the consumed invitation")
                 .3
+        );
+    }
+
+    #[tokio::test]
+    async fn a_v8_database_keeps_invitations_and_revocation_closes_the_member_slot() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", false, 1)
+            .await
+            .expect("the Owner");
+        let member = store
+            .create_account("member@example.com", "Member", "hash", false, 1)
+            .await
+            .expect("the Member");
+        let space_id = neha::id::Id::new();
+        store
+            .reserve_space(space_id, "shared", "Shared", owner.id, 1, None)
+            .await
+            .expect("the Space");
+        store
+            .activate_space(space_id)
+            .await
+            .expect("the active Space");
+        let (token, invitation) = store
+            .create_space_invitation(owner.id, space_id, Duration::from_secs(60))
+            .await
+            .expect("the invitation");
+        store.pool.close().await;
+
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(directory.path().join("host/host.db"));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("the v8 database");
+        sqlx::query("ALTER TABLE space_invitations DROP COLUMN revoked_at")
+            .execute(&pool)
+            .await
+            .expect("the v8 invitation table");
+        sqlx::query("PRAGMA user_version = 8")
+            .execute(&pool)
+            .await
+            .expect("the v8 version");
+        pool.close().await;
+
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the migrated store");
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the schema version");
+        assert_eq!(version, super::SCHEMA_VERSION);
+        let preserved = store
+            .space_invitation(&token)
+            .await
+            .expect("the preserved invitation")
+            .expect("the invitation row");
+        assert_eq!(preserved.id, invitation.id);
+        assert_eq!(preserved.revoked_at, None);
+        assert!(
+            store
+                .revoke_space_invitation(space_id, invitation.id)
+                .await
+                .unwrap()
+        );
+        assert!(store.live_space_invitation(&token).await.unwrap().is_none());
+        assert!(store.space_invitation_info(&token).await.unwrap().is_none());
+        assert!(matches!(
+            store.accept_space_invitation(&token, member.id).await,
+            Err(HostError::Invitation(_))
+        ));
+        assert!(
+            store
+                .space_membership(space_id, member.id)
+                .await
+                .expect("the Membership")
+                .is_none(),
+            "a revoked invitation must not consume a Member slot"
         );
     }
 

@@ -1,7 +1,17 @@
-import { createEffect, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+} from "solid-js";
 import { locale, t } from "@/shared/i18n";
+import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel } from "@/shared/lib/format";
 import Brand from "@/shared/ui/Brand";
+import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { call, HostError } from "../model/hostApi";
 import type { Account, Space, SpaceMember } from "../model/hostTypes";
@@ -48,6 +58,17 @@ interface SpaceInvitation {
   expires_at: number;
   used_at: number | null;
   used_by: string | null;
+  revoked_at: number | null;
+}
+
+interface SpaceInvitationSummary {
+  id: string;
+  created_by: string;
+  created_at: number;
+  expires_at: number;
+  used_at: number | null;
+  revoked_at: number | null;
+  status: SpaceInvitationStatus;
 }
 
 interface CreatedSpaceInvitation {
@@ -77,6 +98,7 @@ interface AcceptedInvitation {
 }
 
 type InvitationStatus = "pending" | "used" | "expired";
+type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked";
 type AdminTab = "invitations" | "accounts" | "spaces";
 type SpaceInviteMode = "login" | "register";
 
@@ -94,6 +116,13 @@ const invitationStatusKeys = {
   expired: "host.operator.status.expired",
 } as const;
 
+const spaceInvitationStatusKeys = {
+  pending: "host.space_invitations.status.pending",
+  used: "host.space_invitations.status.used",
+  expired: "host.space_invitations.status.expired",
+  revoked: "host.space_invitations.status.revoked",
+} as const;
+
 function invitationStatus(invitation: Invitation): InvitationStatus {
   if (invitation.used_at !== null) return "used";
   if (invitation.expires === true || invitation.expires_at <= Date.now() * 1_000) return "expired";
@@ -103,6 +132,31 @@ function invitationStatus(invitation: Invitation): InvitationStatus {
 function invitationTime(microseconds: number): string {
   const date = new Date(Math.floor(microseconds / 1_000));
   return Number.isNaN(date.getTime()) ? "" : dateTimeLabel(date.toISOString(), locale());
+}
+
+function isSpaceInvitationSummary(value: unknown): value is SpaceInvitationSummary {
+  if (!value || typeof value !== "object") return false;
+  const invitation = value as Partial<SpaceInvitationSummary>;
+  return (
+    typeof invitation.id === "string" &&
+    typeof invitation.created_by === "string" &&
+    typeof invitation.created_at === "number" &&
+    Number.isFinite(invitation.created_at) &&
+    typeof invitation.expires_at === "number" &&
+    Number.isFinite(invitation.expires_at) &&
+    (invitation.used_at === null ||
+      (typeof invitation.used_at === "number" && Number.isFinite(invitation.used_at))) &&
+    (invitation.revoked_at === null ||
+      (typeof invitation.revoked_at === "number" && Number.isFinite(invitation.revoked_at))) &&
+    (invitation.status === "pending" ||
+      invitation.status === "used" ||
+      invitation.status === "expired" ||
+      invitation.status === "revoked")
+  );
+}
+
+function spaceInvitationStatusLabel(status: SpaceInvitationStatus): string {
+  return t(spaceInvitationStatusKeys[status]);
 }
 
 function statusLabel(status: string): string {
@@ -170,6 +224,301 @@ function inviteTokenFromLocation(): string {
 
 function spaceInviteTokenFromLocation(): string {
   return isSpaceInviteLocation() ? hashTokenFromLocation() : "";
+}
+
+interface SpaceInvitationsDialogProps {
+  space: Space;
+  viewerId: string | undefined;
+  restoreFocus: HTMLButtonElement | undefined;
+  onClose: () => void;
+  onRevoked: (invitation: SpaceInvitationSummary) => void;
+}
+
+function SpaceInvitationsDialog(props: SpaceInvitationsDialogProps) {
+  const [invitations, setInvitations] = createSignal<SpaceInvitationSummary[] | null>(null);
+  const [loading, setLoading] = createSignal(true);
+  const [loadFailed, setLoadFailed] = createSignal(false);
+  const [armedInvitation, setArmedInvitation] = createSignal<string | null>(null);
+  const [revokingId, setRevokingId] = createSignal<string | null>(null);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  let panel: HTMLDivElement | undefined;
+  let closeButton: HTMLButtonElement | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
+  let confirmButton: HTMLButtonElement | undefined;
+  let armedTrigger: HTMLButtonElement | undefined;
+  let alive = true;
+  const titleId = createUniqueId();
+  const hintId = createUniqueId();
+  const errorId = createUniqueId();
+  const restore = props.restoreFocus;
+
+  function close() {
+    if (revokingId() === null) props.onClose();
+  }
+
+  function keydown(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (revokingId() !== null) return;
+    if (armedInvitation()) {
+      cancelRevoke();
+      return;
+    }
+    close();
+  }
+
+  onSettled(() => {
+    closeButton?.focus();
+    void loadInvitations();
+    return holdFocusIn({ panel: () => panel, fallback: () => closeButton });
+  });
+
+  onCleanup(() => {
+    alive = false;
+    if (restore?.isConnected) restore.focus();
+  });
+
+  async function loadInvitations() {
+    setLoading(true);
+    setLoadFailed(false);
+    try {
+      const answer = await call<{ invitations: unknown }>(
+        "GET",
+        `/api/host/spaces/${encodeURIComponent(props.space.id)}/space-invitations`,
+      );
+      if (!alive) return;
+      if (
+        !answer ||
+        !Array.isArray(answer.invitations) ||
+        !answer.invitations.every(isSpaceInvitationSummary)
+      ) {
+        throw new HostError(t("host.error.generic"));
+      }
+      setInvitations(answer.invitations);
+    } catch {
+      if (alive) setLoadFailed(true);
+    } finally {
+      if (alive) setLoading(false);
+    }
+  }
+
+  function armRevoke(invitation: SpaceInvitationSummary, trigger: HTMLButtonElement) {
+    if (loading() || revokingId() !== null || invitation.status !== "pending") return;
+    armedTrigger = trigger;
+    setActionError(null);
+    setArmedInvitation(invitation.id);
+    queueMicrotask(() => cancelButton?.focus());
+  }
+
+  function cancelRevoke() {
+    if (revokingId() !== null) return;
+    const trigger = armedTrigger;
+    setArmedInvitation(null);
+    setActionError(null);
+    queueMicrotask(() => {
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+      else closeButton?.focus();
+    });
+  }
+
+  async function revoke(invitation: SpaceInvitationSummary) {
+    if (revokingId() !== null || armedInvitation() !== invitation.id) return;
+    setRevokingId(invitation.id);
+    setActionError(null);
+    try {
+      await call(
+        "POST",
+        `/api/host/spaces/${encodeURIComponent(props.space.id)}/space-invitations/${encodeURIComponent(invitation.id)}/revoke`,
+      );
+      if (!alive) return;
+      setInvitations(
+        (current) =>
+          current?.map((entry) =>
+            entry.id === invitation.id
+              ? { ...entry, status: "revoked", revoked_at: Date.now() * 1_000 }
+              : entry,
+          ) ?? current,
+      );
+      setArmedInvitation(null);
+      props.onRevoked(invitation);
+      queueMicrotask(() => closeButton?.focus());
+    } catch (reason) {
+      if (!alive) return;
+      if (reason instanceof HostError && reason.status === 403) {
+        setActionError(t("host.space_invitations.forbidden"));
+      } else if (reason instanceof HostError && reason.status === 404) {
+        setArmedInvitation(null);
+        setActionError(t("host.space_invitations.not_found"));
+        void loadInvitations();
+      } else if (
+        reason instanceof HostError &&
+        reason.status === 409 &&
+        reason.code === "invitation_not_pending"
+      ) {
+        setArmedInvitation(null);
+        setActionError(t("host.space_invitations.not_pending"));
+        void loadInvitations();
+      } else {
+        setActionError(t("host.space_invitations.failed"));
+      }
+      queueMicrotask(() => {
+        if (armedInvitation() === null) closeButton?.focus();
+        else confirmButton?.focus();
+      });
+    } finally {
+      if (alive) setRevokingId(null);
+    }
+  }
+
+  return (
+    <div class="dialog-layer">
+      <div
+        class="dialog host__space-invitations"
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-busy={loading() || revokingId() !== null ? "true" : "false"}
+        onKeyDown={keydown}
+      >
+        <div class="dialog__head">
+          <h2 class="dialog__title" id={titleId}>
+            {t("host.space_invitations.title", { name: props.space.name })}
+          </h2>
+          <button
+            ref={closeButton}
+            class="dialog__close"
+            type="button"
+            aria-label={t("host.space_invitations.close")}
+            disabled={revokingId() !== null}
+            onClick={close}
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </div>
+        <div class="host__space-invitations__body">
+          <Show when={loading() && invitations() === null}>
+            <p class="host__muted" role="status">
+              {t("host.space_invitations.loading")}
+            </p>
+          </Show>
+          <Show when={loadFailed()}>
+            <div class="host__space-invitations__error">
+              <p role="alert">{t("host.space_invitations.load_failed")}</p>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                onClick={() => void loadInvitations()}
+                disabled={loading()}
+              >
+                {t("host.space_invitations.retry")}
+              </button>
+            </div>
+          </Show>
+          <Show when={!loading() && !loadFailed() && invitations()?.length === 0}>
+            <p class="host__muted">{t("host.space_invitations.empty")}</p>
+          </Show>
+          <Show when={invitations()?.length ? invitations() : null}>
+            {(rows) => (
+              <ul
+                class="host__space-invitations-list"
+                aria-label={t("host.space_invitations.title", { name: props.space.name })}
+              >
+                <For each={rows()}>
+                  {(invitation) => (
+                    <li class="host__space-invitation">
+                      <div class="host__space-invitation-main">
+                        <div class="host__space-invitation-heading">
+                          <strong class="mono">{invitation.id}</strong>
+                          <span class="host__badge">
+                            {spaceInvitationStatusLabel(invitation.status)}
+                          </span>
+                        </div>
+                        <span class="host__space-invitation-time">
+                          {t("host.space_invitations.created", {
+                            time: invitationTime(invitation.created_at),
+                          })}
+                        </span>
+                        <span class="host__space-invitation-time">
+                          {t("host.space_invitations.creator", {
+                            creator:
+                              invitation.created_by === props.viewerId
+                                ? t("host.space_invitations.you")
+                                : invitation.created_by,
+                          })}
+                        </span>
+                        <span class="host__space-invitation-time">
+                          {t("host.space_invitations.expires", {
+                            time: invitationTime(invitation.expires_at),
+                          })}
+                        </span>
+                      </div>
+                      <Show when={invitation.status === "pending"}>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("host.space_invitations.revoke_aria", {
+                            id: invitation.id,
+                          })}
+                          disabled={loading() || revokingId() !== null}
+                          onClick={(event) => armRevoke(invitation, event.currentTarget)}
+                        >
+                          {t("host.space_invitations.revoke")}
+                        </button>
+                      </Show>
+                      <Show when={armedInvitation() === invitation.id}>
+                        <fieldset class="inline-confirm">
+                          <legend class="inline-confirm__hint" id={hintId}>
+                            {t("host.space_invitations.revoke_hint")}
+                          </legend>
+                          <div class="inline-confirm__actions">
+                            <button
+                              ref={cancelButton}
+                              class="btn btn--quiet"
+                              type="button"
+                              aria-describedby={hintId}
+                              disabled={revokingId() !== null}
+                              onClick={cancelRevoke}
+                            >
+                              {t("common.cancel")}
+                            </button>
+                            <button
+                              ref={confirmButton}
+                              class="btn btn--danger"
+                              type="button"
+                              aria-label={t("host.space_invitations.revoke_confirm_aria", {
+                                id: invitation.id,
+                              })}
+                              aria-describedby={`${hintId}${actionError() ? ` ${errorId}` : ""}`}
+                              disabled={revokingId() !== null}
+                              onClick={() => void revoke(invitation)}
+                            >
+                              <Icon name="alert" size="sm" />
+                              {revokingId() === invitation.id
+                                ? t("host.space_invitations.revoking")
+                                : t("host.space_invitations.revoke_confirm")}
+                            </button>
+                          </div>
+                        </fieldset>
+                      </Show>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            )}
+          </Show>
+          <Show when={actionError()}>
+            {(message) => (
+              <p class="field__error" id={errorId} role="alert">
+                {message()}
+              </p>
+            )}
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function HostApp() {
@@ -268,6 +617,7 @@ export default function HostApp() {
   let spaceDeleteTrigger: HTMLButtonElement | undefined;
   let spaceLeaveTrigger: HTMLButtonElement | undefined;
   let spaceMembersTrigger: HTMLButtonElement | undefined;
+  let spaceInvitationsTrigger: HTMLButtonElement | undefined;
 
   const [spaceName, setSpaceName] = createSignal("");
   const [spaceAddress, setSpaceAddress] = createSignal("");
@@ -276,6 +626,7 @@ export default function HostApp() {
   const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
   const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
   const [viewingMembers, setViewingMembers] = createSignal<Space | null>(null);
+  const [viewingInvitations, setViewingInvitations] = createSignal<Space | null>(null);
 
   function resetEmailVerification() {
     setEmailCode("");
@@ -303,6 +654,8 @@ export default function HostApp() {
         setAdminSpaces([]);
         setArmedAccount(null);
         setArmedSpace(null);
+        setViewingMembers(null);
+        setViewingInvitations(null);
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t("host.error.generic"));
@@ -489,8 +842,12 @@ export default function HostApp() {
       setArmedRevoke(null);
       setAdminAccounts([]);
       setAdminSpaces([]);
+      setViewingMembers(null);
+      setViewingInvitations(null);
       setArmedAccount(null);
       setArmedSpace(null);
+      setViewingMembers(null);
+      setViewingInvitations(null);
     });
   }
 
@@ -1240,6 +1597,20 @@ export default function HostApp() {
     if (busy() || !ownsSpace(space)) return;
     spaceMembersTrigger = trigger;
     setViewingMembers(space);
+  }
+
+  function requestSpaceInvitations(space: Space, trigger: HTMLButtonElement) {
+    if (busy() || !ownsSpace(space)) return;
+    spaceInvitationsTrigger = trigger;
+    setViewingInvitations(space);
+  }
+
+  function spaceInvitationRevoked(invitation: SpaceInvitationSummary) {
+    if (generatedSpaceInvitation()?.invitation.id === invitation.id) {
+      setGeneratedSpaceInvitation(null);
+      setSpaceInvitationCopied(false);
+    }
+    setNotice(t("host.space_invitations.revoked", { id: invitation.id }));
   }
 
   function spaceMemberRemoved(space: Space, member: SpaceMember, cleanupPending = false) {
@@ -2491,6 +2862,19 @@ export default function HostApp() {
                                 <button
                                   class="btn btn--quiet"
                                   type="button"
+                                  onClick={(event) =>
+                                    requestSpaceInvitations(space, event.currentTarget)
+                                  }
+                                  disabled={busy()}
+                                  aria-label={t("host.space_invitations.aria", {
+                                    name: space.name,
+                                  })}
+                                >
+                                  {t("host.space_invitations.action")}
+                                </button>
+                                <button
+                                  class="btn btn--quiet"
+                                  type="button"
                                   onClick={(event) => generateSpaceInvitation(space, event)}
                                   disabled={busy() || space.status !== "active"}
                                   aria-label={t("host.space_invite.invite_aria", {
@@ -3039,6 +3423,17 @@ export default function HostApp() {
             restoreFocus={spaceMembersTrigger}
             onClose={() => setViewingMembers(null)}
             onRemoved={spaceMemberRemoved}
+          />
+        )}
+      </Show>
+      <Show when={viewingInvitations()}>
+        {(space) => (
+          <SpaceInvitationsDialog
+            space={space()}
+            viewerId={account()?.id}
+            restoreFocus={spaceInvitationsTrigger}
+            onClose={() => setViewingInvitations(null)}
+            onRevoked={spaceInvitationRevoked}
           />
         )}
       </Show>

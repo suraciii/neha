@@ -35,10 +35,21 @@ impl SpaceServer {
             .await
             .map_err(identity_error)?
         {
-            if let Some((_, auth)) = self.auth_mode.delegated() {
-                if !self
-                    .host_session_active(authenticated.account.id, authenticated.session.id)
-                    .await?
+            if let Some((space_id, auth)) = self.auth_mode.delegated() {
+                // The local row can outlive a host-side revoke. Check the exact
+                // token digest, not just any live credential for this host
+                // session, so a later re-entry cannot revive the old token.
+                let Some(identity) = auth
+                    .resolve_token(space_id, token)
+                    .await
+                    .map_err(delegated_error)?
+                else {
+                    return Ok(None);
+                };
+                if identity.host_session_id != authenticated.session.id
+                    || !self
+                        .host_session_active(authenticated.account.id, authenticated.session.id)
+                        .await?
                 {
                     return Ok(None);
                 }
@@ -223,6 +234,19 @@ impl SpaceServer {
             .await
             .map_err(delegated_error)?;
         let _ = self.identity.forget_session(session).await;
+
+        Ok(())
+    }
+
+    /// Ends one host session's credentials in this Space without signing the
+    /// Account out of the deployment or any other Space.
+    pub(crate) async fn revoke_space_session(&self, session: Id) -> Result<(), ApiError> {
+        let Some((space_id, auth)) = self.auth_mode.delegated() else {
+            return Ok(());
+        };
+        auth.revoke_space_session(space_id, session)
+            .await
+            .map_err(delegated_error)?;
 
         Ok(())
     }
