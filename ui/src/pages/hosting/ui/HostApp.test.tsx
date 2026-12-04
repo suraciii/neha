@@ -1346,7 +1346,7 @@ describe("HostApp Space deletion", () => {
     expect(first.dialog.textContent).toContain("stops the Space immediately");
     expect(first.dialog.textContent).toContain("frees one Space from your quota");
     expect(first.dialog.textContent).toContain("address stays reserved");
-    expect(first.dialog.textContent).toContain("permanently deleted after 7 days");
+    expect(first.dialog.textContent).toContain("an Operator may restore it within 7 days");
     const name = inputBySelector(first.dialog, "#host-space-delete-name");
     await waitFor(() => expect(document.activeElement).toBe(name));
 
@@ -1424,7 +1424,7 @@ describe("HostApp Space deletion", () => {
     ).toBe(false);
     expect(view.container.textContent).toContain("0 of 2 Spaces");
     expect(view.container.textContent).toContain(
-      "Work was deleted. Its data will be permanently removed after 7 days.",
+      "Work was deleted. An Operator may restore it within 7 days; after that its data is removed.",
     );
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("heading", { name: "Your Spaces" })),
