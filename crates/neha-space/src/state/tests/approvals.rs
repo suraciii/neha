@@ -1,0 +1,703 @@
+//! Approval, rule and screen-consent replay tests.
+
+use super::*;
+
+#[test]
+fn an_older_rule_shape_projects_and_grants_no_script_authority() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let mut state = State::default();
+    let created = |kind, data, seq| event(kind, Author::User(owner), data, seq);
+    state
+        .apply(&created(
+            EventKind::ComputerCreated,
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&created(
+            EventKind::BotCreated,
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&created(
+            EventKind::ChatCreated,
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            3,
+        ))
+        .unwrap();
+
+    // A record written before skill rules named a script may hold a rule
+    // for the whole tool. It must still project, and it must match no
+    // script call: an upgrade never makes a Space unreadable.
+    let legacy = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RuleAdded,
+            Author::User(owner),
+            owner,
+            serde_json::json!({
+                "rule": legacy,
+                "bot": bot,
+                "user": owner,
+                "effect": "allow",
+                "tool": "run_skill_script",
+                "command_prefix": null,
+                "path_prefix": null,
+            }),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(state.rules.len(), 1);
+    assert!(state.rules[0].skill.is_none());
+
+    // A call the Model got wrong, and a call to a skill the Bot does not
+    // have, are recorded as actions without failing the projection and
+    // without counting as a run.
+    let run = Id::new();
+    let run_data = serde_json::json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": Id::new(),
+        "message": Id::new(),
+    });
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            run_data.clone(),
+            5,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            run_data,
+            6,
+        ))
+        .unwrap();
+    let start = |action, arguments, seq| {
+        acted_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": "run_skill_script",
+                "arguments": arguments,
+            }),
+            seq,
+        )
+    };
+    state
+        .apply(&start(Id::new(), serde_json::json!({"surprise": true}), 7))
+        .unwrap();
+    state
+        .apply(&start(
+            Id::new(),
+            serde_json::json!({"skill": "missing", "script": "s.sh"}),
+            8,
+        ))
+        .unwrap();
+    assert!(
+        state.script_runs.is_empty(),
+        "a call that never runs marks no first run"
+    );
+}
+
+#[test]
+fn a_screen_consent_is_rebuilt_from_its_decision() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let approval = Id::new();
+    let mut record = Vec::new();
+    let mut state = State::default();
+    apply_recorded(
+        &mut state,
+        &mut record,
+        event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            1,
+        ),
+    );
+    apply_recorded(
+        &mut state,
+        &mut record,
+        event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            2,
+        ),
+    );
+    apply_recorded(
+        &mut state,
+        &mut record,
+        event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            3,
+        ),
+    );
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            run_data(chat, bot, run),
+            4,
+        ),
+    );
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            run_data(chat, bot, run),
+            5,
+        ),
+    );
+    let mut asked = approval_requested(chat, bot, computer, owner, run, approval);
+    asked["reason"] = serde_json::json!("first_screen_use");
+    asked["tool"] = serde_json::json!("screenshot");
+    asked["lasting_scope"] = serde_json::json!("every action on this Bot's screen");
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            asked,
+            6,
+        ),
+    );
+    let mut decided = approval_decided(run, approval, true, owner);
+    decided["lasting"] = serde_json::json!(true);
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(owner),
+            owner,
+            decided,
+            7,
+        ),
+    );
+    let screen_rule = Id::new();
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::RuleAdded,
+            Author::User(owner),
+            owner,
+            serde_json::json!({
+                "rule": screen_rule,
+                "bot": bot,
+                "user": owner,
+                "effect": "allow",
+                "tool": "screenshot",
+                "screen": true,
+            }),
+            8,
+        ),
+    );
+    let plain_rule = Id::new();
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::RuleAdded,
+            Author::User(owner),
+            owner,
+            serde_json::json!({
+                "rule": plain_rule,
+                "bot": bot,
+                "user": owner,
+                "effect": "allow",
+                "tool": "screenshot",
+            }),
+            9,
+        ),
+    );
+
+    assert!(
+        state.screen_run_allowed(run),
+        "the answer to the first screen use covers its run"
+    );
+    let tagged = state
+        .rules
+        .iter()
+        .find(|rule| rule.rule == screen_rule)
+        .unwrap();
+    assert!(tagged.screen, "the consent's rule is tagged");
+    let plain = state
+        .rules
+        .iter()
+        .find(|rule| rule.rule == plain_rule)
+        .unwrap();
+    assert!(
+        !plain.screen,
+        "a rule that merely shares the tool name is no screen rule"
+    );
+
+    // A restart replays the same events into the same decisions.
+    let mut rebuilt = State::default();
+    for event in &record {
+        rebuilt.apply(event).unwrap();
+    }
+    assert!(rebuilt.screen_run_allowed(run));
+    assert_eq!(
+        rebuilt
+            .rules
+            .iter()
+            .map(|rule| (rule.rule, rule.screen))
+            .collect::<Vec<_>>(),
+        state
+            .rules
+            .iter()
+            .map(|rule| (rule.rule, rule.screen))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn an_approval_must_name_its_runs_bot_and_chat() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let mut state = State::default();
+    let created = |kind, data, seq| event(kind, Author::User(owner), data, seq);
+    state
+        .apply(&created(
+            EventKind::ComputerCreated,
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&created(
+            EventKind::BotCreated,
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&created(
+            EventKind::ChatCreated,
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            3,
+        ))
+        .unwrap();
+    let bot_author = Author::Bot(bot);
+    let run_data = serde_json::json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": Id::new(),
+        "message": Id::new(),
+    });
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot_author,
+            owner,
+            run_data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            bot_author,
+            owner,
+            run_data,
+            5,
+        ))
+        .unwrap();
+    let approval = Id::new();
+    let action = Id::new();
+    let requested = |named_bot: Id, named_chat: Id| {
+        serde_json::json!({
+            "approval": approval,
+            "run": run,
+            "bot": named_bot,
+            "computer": computer,
+            "chat": named_chat,
+            "acting": owner,
+            "action": action,
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "shell",
+            "arguments": {"command": "true"},
+            "summary": "shell: true",
+            "reason": "rule",
+            "rule": null,
+            "lasting_scope": null,
+            "cautions": ["not_undoable"],
+        })
+    };
+    assert!(
+        state
+            .apply(&event(
+                EventKind::ApprovalRequested,
+                bot_author,
+                requested(Id::new(), chat),
+                6,
+            ))
+            .is_err(),
+        "an approval for another Bot is refused"
+    );
+    assert!(
+        state
+            .apply(&event(
+                EventKind::ApprovalRequested,
+                bot_author,
+                requested(bot, Id::new()),
+                6,
+            ))
+            .is_err(),
+        "an approval for another Chat is refused"
+    );
+    state
+        .apply(&event(
+            EventKind::ApprovalRequested,
+            bot_author,
+            requested(bot, chat),
+            6,
+        ))
+        .unwrap();
+
+    // The acting User answers; nobody else.
+    let decided = serde_json::json!({
+        "approval": approval,
+        "run": run,
+        "allow": true,
+        "lasting": false,
+        "user": Id::new(),
+    });
+    let other = Id::new();
+    assert!(
+        state
+            .apply(&acted_event(
+                EventKind::ApprovalDecided,
+                Author::User(other),
+                other,
+                decided,
+                7,
+            ))
+            .is_err(),
+        "only the acting User decides"
+    );
+    assert!(
+        state
+            .apply(&acted_event(
+                EventKind::RuleAdded,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "rule": Id::new(),
+                    "bot": Id::new(),
+                    "user": owner,
+                    "effect": "ask",
+                    "tool": "shell",
+                }),
+                8,
+            ))
+            .is_err(),
+        "a rule needs an existing Bot"
+    );
+
+    // An ambiguous approval is a guard, not a rule hit.
+    let mut confused = requested(bot, chat);
+    confused["approval"] = serde_json::json!(Id::new());
+    confused["ambiguous"] = serde_json::json!(true);
+    confused["rule"] = serde_json::json!(Id::new());
+    assert!(
+        state
+            .apply(&event(
+                EventKind::ApprovalRequested,
+                bot_author,
+                confused,
+                9,
+            ))
+            .is_err(),
+        "an ambiguous approval names no rule"
+    );
+
+    // First use never carries the ambiguity flag.
+    let mut first_use = requested(bot, chat);
+    first_use["approval"] = serde_json::json!(Id::new());
+    first_use["reason"] = serde_json::json!("first_use_local");
+    first_use["ambiguous"] = serde_json::json!(true);
+    assert!(
+        state
+            .apply(&event(
+                EventKind::ApprovalRequested,
+                bot_author,
+                first_use,
+                10,
+            ))
+            .is_err(),
+        "a first use is not an ambiguous rule ask"
+    );
+}
+
+#[test]
+fn an_approval_carries_the_directory_its_run_works_in() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let mut state = State::default();
+    let created = |kind, data, seq| event(kind, Author::User(owner), data, seq);
+    state
+        .apply(&created(
+            EventKind::ComputerCreated,
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&created(
+            EventKind::BotCreated,
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&created(
+            EventKind::ChatCreated,
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            3,
+        ))
+        .unwrap();
+
+    let bot_author = Author::Bot(bot);
+    // Queues one run, records the directory it works in when the run named
+    // one, starts it, and asks for an approval inside it.
+    let ask = |state: &mut State, run: Id, working_dir: Option<&str>, seq: i64| {
+        let run_data = serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": Id::new(),
+            "message": Id::new(),
+        });
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                bot_author,
+                owner,
+                run_data.clone(),
+                seq,
+            ))
+            .unwrap();
+        if let Some(working_dir) = working_dir {
+            state
+                .apply(&acted_event(
+                    EventKind::RunContext,
+                    bot_author,
+                    owner,
+                    serde_json::json!({
+                        "run": run,
+                        "working_dir": working_dir,
+                        "writable": true,
+                    }),
+                    seq + 1,
+                ))
+                .unwrap();
+        }
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                bot_author,
+                owner,
+                run_data,
+                seq + 2,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ApprovalRequested,
+                bot_author,
+                owner,
+                serde_json::json!({
+                    "approval": Id::new(),
+                    "run": run,
+                    "bot": bot,
+                    "computer": computer,
+                    "chat": chat,
+                    "acting": owner,
+                    "action": Id::new(),
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-1",
+                    "tool": "shell",
+                    "arguments": {"command": "true"},
+                    "summary": "shell: true",
+                    "reason": "rule",
+                    "rule": null,
+                    "lasting_scope": null,
+                    "cautions": ["not_undoable"],
+                }),
+                seq + 3,
+            ))
+            .unwrap();
+    };
+
+    // A record from before runs named a directory has none to project.
+    ask(&mut state, Id::new(), None, 4);
+    assert_eq!(state.approvals[0].cwd, None);
+
+    // The directory the run named is the one its card shows.
+    ask(&mut state, Id::new(), Some("/work/logs"), 8);
+    assert_eq!(
+        state.approvals[1].cwd.as_deref(),
+        Some("/work/logs"),
+        "the card names where the run works"
+    );
+}
+
+#[test]
+fn a_rule_can_be_removed_by_its_bots_owner() {
+    let owner = Id::new();
+    let maker = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let rule = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            3,
+        ))
+        .unwrap();
+    // Another User made the rule; the Bot's owner removes it. The removal
+    // names the remover, so it need not equal the maker.
+    state
+        .apply(&acted_event(
+            EventKind::RuleAdded,
+            Author::User(maker),
+            maker,
+            serde_json::json!({
+                "rule": rule,
+                "bot": bot,
+                "user": maker,
+                "effect": "ask",
+                "tool": "shell",
+            }),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RuleRemoved,
+            Author::User(owner),
+            owner,
+            serde_json::json!({"rule": rule, "bot": bot, "user": owner}),
+            5,
+        ))
+        .unwrap();
+    assert!(state.rules.iter().all(|view| view.rule != rule));
+}
