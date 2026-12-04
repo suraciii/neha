@@ -50,6 +50,10 @@ pub(super) use shell::SCRIPT_FD;
 #[cfg(not(any(windows, target_os = "macos")))]
 use shell::probe_bwrap;
 pub use shell::{MAX_COMMAND_BYTES, probe_hosted};
+#[cfg(windows)]
+pub(crate) fn reconcile_grants(bot_folder: &Path, current: &[String]) {
+    windows_sandbox::reconcile_grants(bot_folder, current);
+}
 use shell::{find_bwrap, validate_hosted_mounts};
 
 use fs::{is_symlink_error, open_directory_path, open_write_root, path_within};
@@ -129,9 +133,11 @@ pub struct LocalRuntime {
     /// directory descriptor so a later path swap cannot redirect a write, and
     /// no root sits inside `root`. Unix shells mount only the roots that pass
     /// their own scan, and an inner root stays a candidate because an outer
-    /// root the scan refuses must not take it down too. Windows file tools use
-    /// these handles directly; its shell fence does not include them.
+    /// root the scan refuses must not take it down too.
     write_roots: Vec<(PathBuf, std::fs::File)>,
+    /// Canonical request roots also present in the owner's current grants.
+    #[cfg(windows)]
+    standing_roots: Vec<PathBuf>,
     /// The directory a run works in. It is where relative paths resolve and
     /// where the shell starts; without full access it is also a file-tool write
     /// root.
@@ -276,6 +282,8 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
+            #[cfg(windows)]
+            standing_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -377,6 +385,8 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: true,
             write_roots: Vec::new(),
+            #[cfg(windows)]
+            standing_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -412,6 +422,8 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: true,
             write_roots: Vec::new(),
+            #[cfg(windows)]
+            standing_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -625,6 +637,8 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
+            #[cfg(windows)]
+            standing_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -695,6 +709,8 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
+            #[cfg(windows)]
+            standing_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -787,8 +803,18 @@ impl LocalRuntime {
         grants: &[String],
         cwd: Option<&str>,
     ) -> Result<Self, RuntimeError> {
+        self.with_request_access(full_access, grants, cwd, grants)
+    }
+
+    pub(crate) fn with_request_access(
+        &self,
+        full_access: bool,
+        roots: &[String],
+        cwd: Option<&str>,
+        current_grants: &[String],
+    ) -> Result<Self, RuntimeError> {
         let mut runtime = self.reopened()?;
-        runtime.apply_machine_access(full_access, grants, cwd)?;
+        runtime.apply_machine_access(full_access, roots, cwd, current_grants)?;
         Ok(runtime)
     }
 
@@ -818,6 +844,8 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
+            #[cfg(windows)]
+            standing_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(env)),
             cli_dir: self.cli_dir.clone(),
@@ -830,6 +858,7 @@ impl LocalRuntime {
         full_access: bool,
         grants: &[String],
         cwd: Option<&str>,
+        _current_grants: &[String],
     ) -> Result<(), RuntimeError> {
         let cwd = match cwd {
             Some(directory) => Some(self.open_run_directory(directory, full_access)?),
@@ -843,7 +872,20 @@ impl LocalRuntime {
         }
 
         let mut roots = Vec::new();
+        #[cfg(windows)]
+        let canonical_grants = std::cell::LazyCell::new(|| {
+            _current_grants
+                .iter()
+                .filter_map(|name| open_write_root(name).ok().map(|(path, _)| path))
+                .collect::<Vec<_>>()
+        });
         for grant in grants {
+            #[cfg(windows)]
+            if neha::folder::PathStyle::Windows.is_drive_root(grant) {
+                return Err(RuntimeError::Access(
+                    "a write root cannot be a drive root".into(),
+                ));
+            }
             // The Space already trimmed the grant at the edge where the owner
             // typed it and folds the path without touching component names
             // (`logs ` and `logs` stay two folders). Trimming again here would
@@ -870,6 +912,14 @@ impl LocalRuntime {
                     "the granted folder contains a hidden path: {}",
                     root.display()
                 )));
+            }
+            #[cfg(windows)]
+            if _current_grants
+                .iter()
+                .any(|current| current.eq_ignore_ascii_case(grant))
+                || canonical_grants.contains(&root)
+            {
+                self.standing_roots.push(root.clone());
             }
             roots.push((root, file));
         }
@@ -1136,6 +1186,8 @@ pub mod test_support {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
+            #[cfg(windows)]
+            standing_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: None,

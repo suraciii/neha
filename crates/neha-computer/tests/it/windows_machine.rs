@@ -23,7 +23,7 @@ fn create_junction(link: &std::path::Path, target: &std::path::Path) {
     assert!(link.exists(), "the test junction does not exist");
 }
 
-fn short_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(super) fn short_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
@@ -70,7 +70,7 @@ async fn a_windows_machine_reads_and_lists_the_whole_machine() {
 }
 
 #[tokio::test]
-async fn windows_grants_and_cwd_are_file_tool_write_roots_only() {
+async fn windows_file_tools_write_in_grants_and_cwd() {
     let workspace = tempfile::tempdir().unwrap();
     let grant = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
@@ -94,19 +94,6 @@ async fn windows_grants_and_cwd_are_file_tool_write_roots_only() {
         });
         assert_eq!(write.await.status, ActionStatus::Succeeded, "{path:?}");
     }
-    let shell_file = workspace.path().join("shell.txt");
-    let shell = runtime
-        .execute(Action::Shell {
-            command: format!(
-                "[IO.File]::WriteAllText({}, 'shell-root'); try {{ [IO.File]::WriteAllText({}, 'shell-grant') }} catch {{ Write-Output 'grant-denied' }}; try {{ [IO.File]::WriteAllText({}, 'shell-cwd') }} catch {{ Write-Output 'cwd-denied' }}",
-                ps_quote(&shell_file),
-                ps_quote(&grant_file),
-                ps_quote(&cwd_file),
-            ),
-        })
-        .await;
-    assert_eq!(shell.status, ActionStatus::Succeeded, "{shell:?}");
-    assert_eq!(std::fs::read_to_string(shell_file).unwrap(), "shell-root");
     assert_eq!(std::fs::read_to_string(&grant_file).unwrap(), "file-tool");
     assert_eq!(std::fs::read_to_string(&cwd_file).unwrap(), "file-tool");
 
@@ -115,15 +102,7 @@ async fn windows_grants_and_cwd_are_file_tool_write_roots_only() {
         content: "outside".to_owned(),
     });
     assert_eq!(write.await.status, ActionStatus::Failed);
-    let shell = runtime
-        .execute(Action::Shell {
-            command: format!(
-                "try {{ [IO.File]::WriteAllText({}, 'outside') }} catch {{ Write-Output 'denied' }}",
-                ps_quote(&outside_file),
-            ),
-        })
-        .await;
-    assert!(!outside_file.exists(), "{shell:?}");
+    assert!(!outside_file.exists());
 }
 
 #[tokio::test]

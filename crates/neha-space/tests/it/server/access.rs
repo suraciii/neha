@@ -573,6 +573,7 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
+            current_grants: None,
             full_access: false,
             // The pinned grant, then the one-time grant that answers the
             // card for the action the User allowed.
@@ -591,6 +592,7 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
+            current_grants: None,
             full_access: true,
             write_roots: Vec::new(),
         },
@@ -682,6 +684,7 @@ async fn a_restored_run_replays_its_pinned_access() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
+            current_grants: None,
             full_access: false,
             write_roots: vec!["/data/shared".to_owned(), "/tmp".to_owned()],
         },
@@ -1938,6 +1941,94 @@ async fn a_hosted_bot_refuses_file_access_changes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn windows_actions_refresh_persistent_grants_during_a_run() {
+    let (_dir, running, invite) = running().await;
+    let (socket, token) = admin(&running, &invite).await;
+    let grant = r"C:\Shared";
+    let cwd = r"C:\Work";
+    let mut local = local_bot_with_access(
+        &running,
+        socket,
+        token,
+        machine_token_n(97),
+        vec![
+            tool("write_file", json!({"path": "one.txt", "content": "1"})),
+            tool(
+                "write_file",
+                json!({"path": r"C:\Once\two.txt", "content": "2"}),
+            ),
+            text("done"),
+        ],
+        windows_access(true, true),
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        bot_update(local.bot, None, None, Some(grant), None),
+    )
+    .await;
+    let run = run_of(&submit_in(&mut local.socket, local.chat, "write", cwd).await);
+    let first = approval_for_run(&mut local.socket, run).await;
+    let approval = serde_json::from_value(first["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    let (_, _, first) = answer_next_action_with_access(&mut local.device, "wrote").await;
+    assert_eq!(first.current_grants, Some(vec![grant.to_owned()]));
+
+    let once = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(once["reason"], "grant");
+    // File transfers on the same channel carry no persistent-grant update.
+    let link = running.test_fields().links.link(local.computer).unwrap();
+    let delivery = neha_computer::channel::AccessFrame::default();
+    tokio::join!(
+        async {
+            link.read(100, local.bot, "one.txt", None, &delivery).await;
+            link.write(101, local.bot, "copy.txt", Vec::new(), &delivery)
+                .await;
+        },
+        async {
+            for _ in 0..2 {
+                let (id, access) = match next_host_frame(&mut local.device).await {
+                    HostFrame::Read { id, access, .. } | HostFrame::Write { id, access, .. } => {
+                        (id, access)
+                    }
+                    other => panic!("expected a File transfer, got {other:?}"),
+                };
+                assert_eq!(access.current_grants, None);
+                send_device(
+                    &mut local.device,
+                    DeviceFrame::Bytes {
+                        id,
+                        bytes: String::new(),
+                    },
+                )
+                .await;
+            }
+        }
+    );
+    let approval = serde_json::from_value(once["approval"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        bot_update(local.bot, None, None, None, Some(grant)),
+    )
+    .await;
+    decide_approval(&mut local.socket, approval, true, false).await;
+    let (_, _, second) = answer_next_action_with_access(&mut local.device, "wrote").await;
+    assert_eq!(second.write_roots, [grant, cwd, r"C:\Once"]);
+    assert_eq!(second.current_grants, Some(Vec::new()));
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_managed_windows_computer_refuses_cwd_without_grant_cards() {
     let (_dir, running, invite) = running().await;
     let (socket, token) = admin(&running, &invite).await;
@@ -1993,7 +2084,8 @@ async fn a_managed_windows_computer_refuses_cwd_without_grant_cards() {
     );
     let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
     decide_approval(&mut local.socket, approval, true, false).await;
-    answer_next_action(&mut local.device, "wrote").await;
+    let (_, _, access) = answer_next_action_with_access(&mut local.device, "wrote").await;
+    assert_eq!(access.current_grants, Some(Vec::new()));
     assert_eq!(
         wait_run(&mut local.socket, run).await["status"],
         "succeeded"

@@ -258,6 +258,9 @@ jobs:
       - name: Test the Windows runtime
         run: cargo test --locked -p neha-computer --test it --all-features
 
+      - name: Test Windows Local grant updates on the daemon channel
+        run: cargo test --locked -p neha-app --lib --all-features windows_screen_action_reconciles_grants_after_file_transfers
+
       - name: Probe and request a frame in noninteractive Session 0
         shell: pwsh
         run: |

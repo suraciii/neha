@@ -780,6 +780,16 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             traceparent,
             screen_generation,
         } => {
+            #[cfg(windows)]
+            if !worker
+                && let Err(message) = neha_computer::resident::reconcile_action_grants(
+                    &config.workspace,
+                    &bot,
+                    &access,
+                )
+            {
+                return DeviceFrame::Failed { id, message };
+            }
             // A screen action belongs to the daemon, which owns the desktops:
             // it never reaches a Bot's shell runtime.
             if let neha_computer::channel::WireAction::Screen { command } = &action {
@@ -1015,6 +1025,128 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{OUTBOUND_QUEUE_BYTES, PICTURE_NOT_SENT, queue_answer};
+
+    #[cfg(all(windows, feature = "test-support"))]
+    #[tokio::test]
+    async fn windows_screen_action_reconciles_grants_after_file_transfers() {
+        use crate::computer::test_support::{config, empty_runtimes, execute_frame};
+        use neha_computer::channel::AccessFrame;
+        use neha_computer::screen_driver::ScreenCommand;
+        use neha_computer::{HostFrame, WireAction};
+        use std::process::Command;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("shared");
+        std::fs::create_dir(&root).unwrap();
+        let acl = |args: &[&str]| {
+            let output = Command::new("icacls.exe")
+                .arg(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            output.stdout
+        };
+        let user = Command::new("whoami.exe").output().unwrap();
+        assert!(user.status.success());
+        let owner = format!("{}:(OI)(CI)F", String::from_utf8_lossy(&user.stdout).trim());
+        acl(&["/grant:r", &owner]);
+        acl(&["/inheritance:r"]);
+        // icacls prints the Bot capability SID even when its surrounding
+        // account name is localized. The integrity label and deny ACE stay.
+        let bot_sids = || {
+            String::from_utf8_lossy(&acl(&[]))
+                .split(|c: char| !(c.is_ascii_digit() || c == '-' || c == 'S'))
+                .filter(|sid| sid.starts_with("S-1-4-"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert!(bot_sids().is_empty());
+
+        let bot = neha::id::Id::new().to_string();
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(workspace.join(&bot)).unwrap();
+        let config = config(workspace);
+        let runtimes = empty_runtimes();
+        let current = std::sync::Mutex::new(None);
+        let execute = |frame| execute_frame(&config, &[], &[], &runtimes, &current, frame);
+        let action = |id, action, access| HostFrame::Action {
+            id,
+            bot: bot.clone(),
+            action,
+            access,
+            working_dir: None,
+            env: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        };
+        let roots = vec![root.to_str().unwrap().to_owned()];
+        let standing = AccessFrame {
+            full_access: false,
+            write_roots: roots.clone(),
+            current_grants: Some(roots),
+        };
+        let answer = execute(action(
+            1,
+            WireAction::Shell {
+                command: "exit 0".into(),
+            },
+            standing,
+        ))
+        .await;
+        assert!(
+            matches!(
+                answer,
+                DeviceFrame::Result {
+                    status: ActionStatus::Succeeded,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        let granted = bot_sids();
+        assert_eq!(granted.len(), 1, "the shell installs its Bot capability");
+
+        let empty = AccessFrame {
+            current_grants: Some(vec![]),
+            ..Default::default()
+        };
+        let path = String::from("copy.txt");
+        execute(HostFrame::Write {
+            id: 2,
+            bot: bot.clone(),
+            path: path.clone(),
+            bytes: String::new(),
+            access: empty.clone(),
+        })
+        .await;
+        execute(HostFrame::Read {
+            id: 3,
+            bot: bot.clone(),
+            path,
+            working_dir: None,
+            access: empty.clone(),
+        })
+        .await;
+        assert_eq!(
+            bot_sids(),
+            granted,
+            "File transfers retain the standing grant"
+        );
+
+        execute(action(
+            4,
+            WireAction::Screen {
+                command: ScreenCommand::Screenshot,
+            },
+            empty,
+        ))
+        .await;
+        assert!(
+            bot_sids().is_empty(),
+            "the Screen Action revokes the standing grant"
+        );
+    }
 
     /// A succeeded screenshot result, with or without its picture.
     fn screenshot(with_picture: bool) -> DeviceFrame {

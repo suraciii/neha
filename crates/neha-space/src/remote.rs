@@ -407,6 +407,7 @@ mod tests {
             runtime
                 .with_working_dir("/data/work")
                 .with_access(neha_computer::channel::AccessFrame {
+                    current_grants: None,
                     full_access: false,
                     write_roots: vec!["/data/shared".to_owned(), "/data/work".to_owned()],
                 })
@@ -438,6 +439,7 @@ mod tests {
         assert_eq!(
             access,
             neha_computer::channel::AccessFrame {
+                current_grants: None,
                 full_access: false,
                 write_roots: vec![
                     "/data/shared".to_owned(),
@@ -472,6 +474,7 @@ mod tests {
         assert_eq!(
             access,
             neha_computer::channel::AccessFrame {
+                current_grants: None,
                 full_access: false,
                 write_roots: vec!["/data/shared".to_owned(), "/data/work".to_owned()],
             },
@@ -708,6 +711,7 @@ mod tests {
         // The run's pinned access crosses with every File request, so a read
         // that verifies an interrupted write sees what that write could reach.
         let access = neha_computer::channel::AccessFrame {
+            current_grants: None,
             full_access: true,
             write_roots: vec!["/data/shared".to_owned()],
         };

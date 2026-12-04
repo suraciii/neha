@@ -85,11 +85,16 @@ pub struct AccessFrame {
     /// Extra folders the owner granted for writing, as absolute paths.
     #[serde(default)]
     pub write_roots: Vec<String>,
+    /// The Bot's current persistent folder grants on this Computer. A Windows
+    /// Local Action carries the complete list, including an empty list after
+    /// revocation. An absent list makes no statement about persistent grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_grants: Option<Vec<String>>,
 }
 
 impl AccessFrame {
     fn is_default(&self) -> bool {
-        !self.full_access && self.write_roots.is_empty()
+        !self.full_access && self.write_roots.is_empty() && self.current_grants.is_none()
     }
 }
 
@@ -688,6 +693,7 @@ mod tests {
                     path: "/home/me/.config/neha/session".to_owned(),
                     working_dir: None,
                     access: super::AccessFrame {
+                        current_grants: None,
                         full_access: true,
                         write_roots: Vec::new(),
                     },
@@ -723,6 +729,7 @@ mod tests {
                     path: "out/report.bin".to_owned(),
                     bytes: "aGVsbG8".to_owned(),
                     access: super::AccessFrame {
+                        current_grants: None,
                         full_access: false,
                         write_roots: vec!["/data/shared".to_owned()],
                     },
@@ -1112,6 +1119,7 @@ mod tests {
             read,
             HostFrame::Read {
                 access: super::AccessFrame {
+                    current_grants: None,
                     full_access: false,
                     ref write_roots,
                 },
@@ -1130,6 +1138,7 @@ mod tests {
             write,
             HostFrame::Write {
                 access: super::AccessFrame {
+                    current_grants: None,
                     full_access: false,
                     ref write_roots,
                 },
