@@ -71,6 +71,25 @@ pub fn is_multi_space() -> bool {
     MULTI_SPACE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The fixed refusal a deployment that cannot host local processes gives.
+pub const STDIO_REFUSAL: &str = "this deployment allows only remote HTTP MCP servers; stdio MCP servers require a Local or \
+     non-containerized Standalone Space";
+
+/// Returns whether this Space may install and run local stdio processes.
+///
+/// `containerized` is the Space's Worker-runtime mode. Multi-Space hosting and
+/// containerized Standalone or Cluster Spaces keep no supported local-process
+/// sandbox, so neither may install or launch a stdio MCP server.
+#[must_use]
+pub fn stdio_allowed(containerized: bool) -> bool {
+    stdio_allowed_for(containerized, is_multi_space())
+}
+
+/// The deployment rule without the process-wide hosting observation.
+fn stdio_allowed_for(containerized: bool, multi_space: bool) -> bool {
+    !containerized && !multi_space
+}
+
 /// How long one handoff code lives.
 const HANDOFF_TTL: Duration = Duration::from_secs(120);
 /// How long the first Operator's initialization token lives.

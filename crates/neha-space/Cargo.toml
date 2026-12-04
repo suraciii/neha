@@ -22,6 +22,7 @@ hmac = "0.13"
 eventsource-stream = "0.2"
 flate2 = "1"
 tar = "0.4"
+tempfile = "3"
 futures-util.workspace = true
 libc = "0.2"
 neha = { path = "../neha" }
@@ -64,7 +65,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 hkdf = "0.13"
 tower = { version = "0.5", features = ["util"] }
 tracing-subscriber.workspace = true
-tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tokio-tungstenite = "0.30"
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }

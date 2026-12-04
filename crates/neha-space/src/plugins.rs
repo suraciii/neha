@@ -59,9 +59,9 @@
 //!   the relative text, so it stays meaningful when the home moves. The roots
 //!   the placeholders name do not exist while a package is only read, and a
 //!   synthetic stand-in would make containment depend on the stand-in's shape:
-//!   the install expands the stored expression against the roots it publishes
-//!   and skips a directory that leaves them, and the launch repeats that
-//!   decision against the roots it finds. Any other `${...}` text is not a
+//!   the install expands the stored expression against the root shape a launch
+//!   will use and skips a directory that leaves it, and the launch repeats that
+//!   decision against its extraction. Any other `${...}` text is not a
 //!   placeholder the client expands, so it names a directory with that literal
 //!   name and is kept as written.
 //!
@@ -70,9 +70,15 @@
 //! `engines`. Those fields are display data: one this module refuses is
 //! reported in [`Package::skipped`] and the rest of the package still loads.
 
+mod archive;
 mod source;
 mod validate;
 
+pub(crate) use archive::{
+    PackageExtraction, decode as decode_stored_archive, encode as encode_stored_archive,
+    executable_paths as package_executable_paths, materialize as materialize_package,
+    planned_root as planned_package_root,
+};
 #[cfg(test)]
 pub use source::read_directory;
 pub use source::{

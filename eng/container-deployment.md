@@ -68,6 +68,8 @@ data/
 
 Each worker mounts only `workspaces/<computer-id>` at `/workspace`. It mounts no other part of the Space home. The Bots assigned to one Hosted Computer share that mount, each working in its own `<bot-id>` directory, so several Bots can share one Computer and its worker. A backup of the data directory therefore contains the record, the secrets, and every Hosted Computer's Workspace root with each Bot's directory.
 
+Installed Plugin Package archives live in the File store under `plugins/<digest>.tar.gz`, in `blobs` for local storage or in the configured S3 prefix. The Space creates no installed-package directory under its home. A containerized Standalone or Cluster Space refuses `stdio` MCP installation and launch; only a Local or non-containerized Standalone Space can extract and run one.
+
 The Supervisor receives the Workspace path relative to the deployment data directory. A single-Space deployment mounts `data/workspaces` read-only at `/workspaces`; a multi-Space deployment mounts `data/spaces` read-only at `/spaces`. It resolves the real directory there (so a symlink cannot leave the Workspace tree), and maps the verified relative path onto its `NEHA_HOST_DATA_DIR` to produce the Docker bind source. It never receives an arbitrary host path from the Space and never passes another Space's home to a worker. The Supervisor is trusted deployment infrastructure; its read-only mount can see the Space homes it must resolve.
 
 SQLite stays on a local filesystem. Do not place the data directory on NFS, SMB, or a network filesystem.

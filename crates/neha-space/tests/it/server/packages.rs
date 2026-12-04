@@ -604,6 +604,123 @@ async fn the_admin_previews_and_reads_one_package_page() {
     running.shutdown().await;
 }
 
+/// Installs a display-rich Package, removes its source, and reads the page
+/// again after a real Space restart.
+async fn package_restart_case(config: &str, storage: Option<S3Storage>) {
+    let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
+    let manifest = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        "name": "reports",
+        "version": "1.2.0",
+        "description": "Weekly reports",
+        "extensions": {"ai.neha": {"icon": "icon.png", "preview": "preview.svg"}},
+    })
+    .to_string();
+    let mcp = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {
+            "docs": {"type": "streamable-http", "url": "https://mcp.example.com/docs"},
+        },
+    })
+    .to_string();
+    let tarball = plugin_tarball_bytes(&[
+        ("reports-plugin/plugin.json", manifest.as_bytes()),
+        ("reports-plugin/icon.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
+        (
+            "reports-plugin/preview.svg",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        ),
+        ("reports-plugin/mcp.json", mcp.as_bytes()),
+        (
+            "reports-plugin/skills/weekly-report/SKILL.md",
+            b"---\nname: weekly-report\ndescription: Write the weekly report.\n---\nCollect and summarize.",
+        ),
+    ]);
+    let (archive, archive_task) = serve_plugin_archive(tarball).await;
+    let config = format!("{config}[plugins]\nsources = [\"{archive}/\"]\n");
+    let (dir, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let source = format!("{archive}/repo@{commit}");
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: source.clone(),
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    let digest = installed["digest"].as_str().unwrap().to_owned();
+    let reinstalled = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall { source },
+    )
+    .await;
+    assert_eq!(reinstalled["digest"], json!(digest));
+    let before = command(&mut socket, Id::new(), CommandCall::PluginDetail { plugin }).await;
+    assert_eq!(before["digest"], json!(digest));
+    assert!(
+        before["icon"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert!(
+        before["preview"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/svg+xml;base64,")
+    );
+    assert_eq!(before["skills"][0]["name"], json!("weekly-report"));
+    assert!(!dir.path().join("plugins").exists());
+    let object_len = running
+        .test_fields()
+        .blobs
+        .get_plugin_archive(&digest)
+        .await
+        .unwrap()
+        .len() as u64;
+
+    socket.close(None).await.unwrap();
+    archive_task.abort();
+    running.shutdown().await;
+    if let Some(storage) = &storage {
+        assert_eq!(
+            test_s3::objects(storage).await,
+            [(format!("plugins/{digest}.tar.gz"), object_len)]
+        );
+    }
+
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
+    let token = sign_in(&restarted, "Ada").await;
+    let mut socket = open_socket(&restarted, &token).await;
+    let after = command(&mut socket, Id::new(), CommandCall::PluginDetail { plugin }).await;
+    assert_eq!(after["digest"], json!(digest));
+    assert_eq!(after["icon"], before["icon"]);
+    assert_eq!(after["preview"], before["preview"]);
+    assert_eq!(after["skills"], before["skills"]);
+    assert_eq!(after["description"], json!("Weekly reports"));
+    assert!(!dir.path().join("plugins").exists());
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installed_package_survives_a_local_restart_without_a_package_directory() {
+    package_restart_case("", None).await;
+}
+
+#[test]
+fn an_installed_package_survives_an_s3_restart_without_a_package_directory() {
+    test_s3::block_on(async {
+        let Some(storage) = test_s3::storage() else {
+            return;
+        };
+        package_restart_case(&s3_config(&storage), Some(storage)).await;
+    });
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_calls_a_package_stdio_server_and_records_its_card() {
@@ -612,8 +729,9 @@ async fn a_bot_calls_a_package_stdio_server_and_records_its_card() {
         return;
     };
     let commit = "4d1e2a9b8c7f6e5d4c3b2a190817263544556677";
-    let (_dir, running, mut socket, archive_task, data, _plugin, local, broken) =
+    let (dir, running, mut socket, archive_task, data, _plugin, local, broken) =
         install_stdio_package(commit, stdio_plugin_tarball()).await;
+    assert!(!dir.path().join("plugins").exists());
 
     // The list names the transport and the launch configuration, reports
     // the launchable server as connected, and says why the unresolvable one

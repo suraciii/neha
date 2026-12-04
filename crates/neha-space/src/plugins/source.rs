@@ -430,10 +430,10 @@ pub fn read_directory(
     read_portable_root(&root, skipped)
 }
 
-/// Reads an installed package from the directory the Space published for it.
+/// Reads an installed package from a legacy directory an earlier build published.
 ///
-/// The root is the Space's own `<home>/plugins/<name>@<digest>`, pinned by the
-/// digest the record keeps, so the caller established containment when it
+/// The root is a legacy `<home>/plugins/<name>@<digest>`, pinned by the digest
+/// the record keeps, so the caller established containment when that build
 /// published the bytes: this reader does not consult the install allow list. On
 /// Linux it walks the tree through opened descriptors like the install path;
 /// elsewhere it canonicalizes each candidate and refuses one that leaves the

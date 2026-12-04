@@ -161,17 +161,6 @@ fn a_malformed_server_declaration_is_left_out_of_the_run() {
     )));
 }
 
-/// Writes one executable file, creating its directory.
-fn write_executable(path: &std::path::Path) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, b"#!/bin/sh\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-}
-
 /// A path's components below its filesystem root: the text a textual
 /// placeholder expansion contributes when a placeholder stands for that
 /// path.
@@ -363,12 +352,10 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     let admin = account(true);
     let reader = account(false);
     let server = Id::new();
-    let digest = "c".repeat(64);
-    let package = record_stdio_package(
+    let _digest = record_stdio_package(
         &space,
         admin.id,
         "stdio.tools",
-        &digest,
         server,
         json!({
             "command": "./bin/server",
@@ -386,8 +373,6 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         }),
     )
     .await;
-    let executable = package.join("bin").join("server");
-    write_executable(&executable);
     let data = space.home.plugin_data_dir("stdio.tools");
     std::fs::create_dir_all(&data).unwrap();
     space
@@ -411,6 +396,8 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     let spec = super::super::stdio_spec(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         Id::new(),
         reader.id,
@@ -418,15 +405,17 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     )
     .await
     .expect("the package's launch configuration resolves");
+    let package_root = spec.plugin_root.clone();
     assert_eq!(
-        spec.command, executable,
+        spec.command,
+        package_root.join("bin").join("server"),
         "a relative command resolves against the package's directory"
     );
     assert_eq!(
         spec.args,
         [
             "--root".to_owned(),
-            format!("{}/config.json", package.display()),
+            format!("{}/config.json", package_root.display()),
             "--data".to_owned(),
             format!("{}/work", data.display()),
             "--other".to_owned(),
@@ -436,7 +425,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     );
     assert_eq!(
         spec.env.get("CONFIG").map(String::as_str),
-        Some(format!("{}/config.json", package.display()).as_str())
+        Some(format!("{}/config.json", package_root.display()).as_str())
     );
     assert_eq!(
         spec.env.get("DATA").map(String::as_str),
@@ -451,7 +440,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         !spec.cwd.exists(),
         "resolving a specification writes nothing; the launcher creates the directory safely"
     );
-    assert_eq!(spec.plugin_root, package);
+    assert_eq!(spec.plugin_root, package_root);
     assert_eq!(spec.plugin_data, data);
     assert_eq!(
         spec.space_home.as_path(),
@@ -463,11 +452,18 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         Some("personal-token"),
         "the acting User's credential wins over the Space's"
     );
+    drop(spec);
+    assert!(
+        !package_root.exists(),
+        "dropping the specification removes its extraction"
+    );
 
     // Another account reads the Space's credential.
     let spec = super::super::stdio_spec(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         Id::new(),
         admin.id,
@@ -484,6 +480,8 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     let error = super::super::stdio_spec(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         Id::new(),
         admin.id,
@@ -507,6 +505,8 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     let error = super::super::stdio_spec(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         Id::new(),
         reader.id,
@@ -526,6 +526,8 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     let spec = super::super::stdio_spec(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         Id::new(),
         reader.id,
@@ -561,6 +563,8 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     let error = super::super::stdio_spec(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         Id::new(),
         reader.id,
@@ -569,6 +573,80 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     .await
     .expect_err("a package the Space no longer holds cannot launch");
     assert!(error.contains("no longer installed"), "{error}");
+}
+
+#[tokio::test]
+async fn a_containerized_space_refuses_a_recorded_stdio_launch() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let server = Id::new();
+    record_stdio_package(
+        &space,
+        admin.id,
+        "stdio.tools",
+        server,
+        json!({"command": "./bin/server"}),
+    )
+    .await;
+    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+    let error = super::super::stdio_spec(
+        &space.state,
+        &space.home,
+        &space.blobs,
+        true,
+        &space.secrets,
+        Id::new(),
+        admin.id,
+        &view,
+    )
+    .await
+    .expect_err("a containerized Space cannot launch stdio");
+    assert_eq!(error, crate::hosting::STDIO_REFUSAL);
+
+    let mut context = space.context();
+    context.workers = true;
+    let row = super::super::mcp_view(&context, view, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(row["connected"], json!(false));
+    assert_eq!(row["reason"], json!(crate::hosting::STDIO_REFUSAL));
+    let tools = super::super::mcp_tools(&context, &admin, server)
+        .await
+        .unwrap();
+    assert_eq!(tools.result["reason"], json!(crate::hosting::STDIO_REFUSAL));
+}
+
+#[tokio::test]
+async fn a_stdio_launch_refuses_a_record_name_that_differs_from_the_manifest() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let server = Id::new();
+    record_stdio_package(
+        &space,
+        admin.id,
+        "stdio.tools",
+        server,
+        json!({"command": "./bin/server"}),
+    )
+    .await;
+    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+
+    for name in ["../escape", "nested/name"] {
+        space.state.lock().unwrap().plugins[0].name = name.to_owned();
+        let error = super::super::stdio_spec(
+            &space.state,
+            &space.home,
+            &space.blobs,
+            false,
+            &space.secrets,
+            Id::new(),
+            admin.id,
+            &view,
+        )
+        .await
+        .expect_err("a restored record cannot redirect the extraction or data path");
+        assert!(error.contains("names another package"), "{error}");
+    }
 }
 
 /// A pending legacy import freezes MCP reads, writes, and member cleanup.
@@ -1009,13 +1087,12 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     let context = space.context();
 
     // A server whose working directory is the package root, which the
-    // install published: a launch can start it.
+    // launch extracts: a launch can start it.
     let server = Id::new();
-    let package = record_stdio_package(
+    let _digest = record_stdio_package(
         &space,
         admin.id,
         "stdio.tools",
-        &"d".repeat(64),
         server,
         json!({
             "command": "./bin/server",
@@ -1023,13 +1100,7 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
         }),
     )
     .await;
-    let started = package.join("started");
-    write_executable(&package.join("bin").join("server"));
-    std::fs::write(
-        package.join("bin").join("server"),
-        format!("#!/bin/sh\ntouch '{}'\n", started.display()),
-    )
-    .unwrap();
+    let started = space.home.plugin_data_dir("stdio.tools").join("started");
     std::fs::create_dir_all(space.home.plugin_data_dir("stdio.tools")).unwrap();
     let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
 
@@ -1049,20 +1120,18 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
         "listing a server builds the launch but starts nothing"
     );
 
-    // A working directory that hangs from the package root is published by
-    // the install: a first launch cannot create it, so a missing one leaves
+    // A working directory that hangs from the package root is extracted for
+    // the launch: a first launch cannot create it, so a missing one leaves
     // the row unconnected instead of substituting the package root.
     let missing = Id::new();
-    let missing_package = record_stdio_package(
+    let _missing_digest = record_stdio_package(
         &space,
         admin.id,
         "stdio.missing",
-        &"e".repeat(64),
         missing,
         json!({"command": "./bin/server", "cwd": "missing"}),
     )
     .await;
-    write_executable(&missing_package.join("bin").join("server"));
     std::fs::create_dir_all(space.home.plugin_data_dir("stdio.missing")).unwrap();
     let view = space.state.lock().unwrap().mcp(missing).cloned().unwrap();
     let row = super::super::mcp_view(&context, view, admin.id)
@@ -1086,16 +1155,14 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     // yet: the first launch creates it safely, so the probe checks only the
     // components that are there and writes nothing.
     let data = Id::new();
-    let data_package = record_stdio_package(
+    let _data_digest = record_stdio_package(
         &space,
         admin.id,
         "stdio.data",
-        &"f".repeat(64),
         data,
         json!({"command": "./bin/server", "cwd": "work", "data_cwd": true}),
     )
     .await;
-    write_executable(&data_package.join("bin").join("server"));
     let plugin_data = space.home.plugin_data_dir("stdio.data");
     std::fs::create_dir_all(&plugin_data).unwrap();
     let view = space.state.lock().unwrap().mcp(data).cloned().unwrap();
@@ -1146,8 +1213,22 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
 
     // A command this machine cannot execute leaves the row unconnected,
     // with the fixed reason a client can show.
-    std::fs::remove_file(package.join("bin").join("server")).unwrap();
-    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+    let missing_command = Id::new();
+    record_stdio_package(
+        &space,
+        admin.id,
+        "stdio.missing-command",
+        missing_command,
+        json!({"command": "./bin/not-present"}),
+    )
+    .await;
+    let view = space
+        .state
+        .lock()
+        .unwrap()
+        .mcp(missing_command)
+        .cloned()
+        .unwrap();
     let row = super::super::mcp_view(&context, view, admin.id)
         .await
         .unwrap();
@@ -1200,7 +1281,6 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
         &space,
         owner,
         "stdio.tools",
-        &"e".repeat(64),
         server,
         json!({"command": "neha-no-such-mcp-server-program"}),
     )
@@ -1246,6 +1326,8 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
     let offered = super::super::offered_tools(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         bot,
         owner,
@@ -1448,16 +1530,14 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
     let admin = account(true);
     let user = account(false);
     let server = Id::new();
-    let package = record_stdio_package(
+    let _digest = record_stdio_package(
         &space,
         admin.id,
         "stdio.tools",
-        &"9".repeat(64),
         server,
         json!({"command": "./bin/server"}),
     )
     .await;
-    write_executable(&package.join("bin").join("server"));
     std::fs::create_dir_all(space.home.plugin_data_dir("stdio.tools")).unwrap();
     let context = space.context();
     let attach = |scope: neha::record::McpScope, credential: Option<&str>| neha::surface::McpAdd {
@@ -1604,6 +1684,8 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
     let spec = super::super::stdio_spec(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         Id::new(),
         user.id,
@@ -2244,6 +2326,8 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
     let offered = super::super::offered_tools(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         bot,
         owner,
@@ -2465,6 +2549,8 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
     let offered = super::super::offered_tools(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         bot,
         owner,
@@ -2572,6 +2658,8 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
     let offered = super::super::offered_tools(
         &space.state,
         &space.home,
+        &space.blobs,
+        false,
         &space.secrets,
         bot,
         owner,
@@ -2921,17 +3009,69 @@ async fn an_mcp_answer_scrubs_each_field_once_so_the_marker_does_not_nest() {
     assert_eq!(result.error, None);
 }
 
-/// Records one installed package whose published directory a test may
-/// write, with one stdio server on it, and answers that directory.
+/// Records one installed package with one stdio server and a stored archive.
 async fn record_stdio_package(
     space: &TestSpace,
     admin: Id,
     name: &str,
-    digest: &str,
     server: Id,
-    configuration: Value,
-) -> std::path::PathBuf {
+    mut configuration: Value,
+) -> String {
     let plugin = Id::new();
+    if configuration.get("type").is_none() {
+        configuration["type"] = json!("stdio");
+    }
+    let mut package_configuration = configuration.clone();
+    if let Some(fields) = package_configuration.as_object_mut() {
+        fields.remove("data_cwd");
+        if let Some(cwd) = fields.get("cwd").and_then(Value::as_str)
+            && !cwd.starts_with("./")
+            && !cwd.starts_with("${PLUGIN_ROOT}")
+            && !cwd.starts_with("${PLUGIN_DATA}")
+        {
+            let root = if configuration.get("data_cwd").and_then(Value::as_bool) == Some(true) {
+                "${PLUGIN_DATA}"
+            } else {
+                "${PLUGIN_ROOT}"
+            };
+            fields.insert("cwd".to_owned(), json!(format!("{root}/{cwd}")));
+        }
+    }
+    let mcp = json!({
+        "$schema": crate::plugins::MCP_SCHEMA,
+        "mcpServers": {"local": package_configuration},
+    });
+    let files = std::collections::BTreeMap::from([
+        (
+            "plugin.json".to_owned(),
+            format!(
+                "{{\"$schema\":\"{}\",\"name\":\"{name}\",\"version\":\"1.0.0\"}}",
+                crate::plugins::PLUGIN_SCHEMA
+            )
+            .into_bytes(),
+        ),
+        ("mcp.json".to_owned(), mcp.to_string().into_bytes()),
+        (
+            "bin/server".to_owned(),
+            b"#!/bin/sh\nprintf started > \"$PLUGIN_DATA/started\"\n".to_vec(),
+        ),
+    ]);
+    let package = crate::plugins::validate(&files).unwrap();
+    assert_eq!(package.servers.len(), 1, "{:?}", package.skipped);
+    let digest = crate::plugins::digest(&files);
+    let archive = crate::plugins::encode_stored_archive(
+        &files,
+        &crate::plugins::package_executable_paths(&package.servers),
+    )
+    .unwrap();
+    space
+        .blobs
+        .put_plugin_archive(&digest, &archive)
+        .await
+        .unwrap();
+    if let Some(fields) = configuration.as_object_mut() {
+        fields.remove("type");
+    }
     let mut data = json!({
         "server": server,
         "name": format!("{}-local", name.replace('.', "-")),
@@ -2956,7 +3096,7 @@ async fn record_stdio_package(
                         "plugin": plugin,
                         "name": name,
                         "version": "1.0.0",
-                        "digest": digest,
+                        "digest": digest.clone(),
                         "source": format!("https://example.com/acme/{name}@abc1234"),
                         "servers": [server],
                         "skills": [],
@@ -2968,7 +3108,7 @@ async fn record_stdio_package(
         )
         .await;
 
-    space.home.plugins_dir().join(format!("{name}@{digest}"))
+    digest
 }
 
 /// A server whose declarations exercise the same visibility and secrecy rules
@@ -3304,7 +3444,6 @@ async fn mcp_tools_uses_the_sandboxed_stdio_discovery_path() {
         &space,
         admin.id,
         "stdio.tools",
-        &"d".repeat(64),
         server,
         json!({"command": "neha-no-such-mcp-server-program"}),
     )

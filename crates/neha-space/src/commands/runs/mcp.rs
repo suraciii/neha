@@ -234,18 +234,29 @@ impl RedactingRuntime<'_> {
                 // A stdio server may need a credential or may not: the process
                 // decides. A Vault credential is passed as the token when one
                 // exists, and the launch happens either way.
-                let spec = match stdio_spec(
-                    self.state,
-                    self.home,
-                    secrets,
-                    self.bot,
-                    self.acting,
-                    &server,
-                )
-                .await
+                // The Package fetch and extraction share the action's budget
+                // with the process, handshake, call, and app read.
+                let deadline = StdioDeadline::after(STDIO_CALL_TIMEOUT);
+                let spec = match deadline
+                    .run(async {
+                        stdio_spec(
+                            self.state,
+                            self.home,
+                            self.blobs,
+                            self.plane
+                                .as_ref()
+                                .is_some_and(|plane| plane.worker_runtime.is_some()),
+                            secrets,
+                            self.bot,
+                            self.acting,
+                            &server,
+                        )
+                        .await
+                    })
+                    .await
                 {
-                    Ok(spec) => spec,
-                    Err(reason) => {
+                    Ok(Ok(spec)) => spec,
+                    Ok(Err(reason)) => {
                         return self.refused(
                             scrubbed,
                             format!(
@@ -254,13 +265,15 @@ impl RedactingRuntime<'_> {
                             ),
                         );
                     }
+                    Err(_) => {
+                        return ActionResult::failed(format!(
+                            "the MCP server {:?} did not answer {model_name:?}: the MCP server \
+                             did not answer in time",
+                            server.name
+                        ));
+                    }
                 };
                 let credential = spec.credential.clone();
-                // One action, one budget: the deadline is computed here, before
-                // the start, and the app read later in the same action runs
-                // under what is left of it. A timeout drops the client, which
-                // kills the child.
-                let deadline = StdioDeadline::after(STDIO_CALL_TIMEOUT);
                 let call = deadline
                     .run(async {
                         let mut client = crate::stdio::StdioClient::start(spec)

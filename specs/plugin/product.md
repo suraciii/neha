@@ -69,6 +69,8 @@ A Package outside the Space's supported Neha version range is refused. The repor
 
 An install names the digest and source that the preview showed. A Package that changed either is refused.
 
+Neha stores the verified Package archive in the Space's File store. The installed Package needs no local package directory, and its details remain readable after a restart or a Cluster node change.
+
 ## Updating and removing
 
 Installing a Package with an existing name updates it in place. A server keeps its identity only when its connection identity is unchanged; a Skill keeps its identity when its name is unchanged.
@@ -134,6 +136,8 @@ An Admin MAY update, disable, enable, or remove the Package there. A custom Skil
 ## Code on a Computer
 
 A reference that starts a program on a Computer counts as code. A Skill's script is such a reference, and it runs as one of the Bot's actions under the Bot's Approvals; a Package brings no other.
+
+A Package's `stdio` MCP server runs only in a Local Space or a non-containerized Standalone Space. Multi-Space, containerized Standalone, and Cluster Spaces refuse the install and any later launch.
 
 ## Cards
 

@@ -129,6 +129,8 @@ pub(crate) async fn resume_run(
         let offered = offered_tools(
             state,
             home,
+            blobs,
+            plane.worker_runtime.is_some(),
             secrets,
             run.bot,
             run.acting,
@@ -195,6 +197,8 @@ pub(crate) async fn resume_run(
     let recovered_offered = offered_tools(
         state,
         home,
+        blobs,
+        plane.worker_runtime.is_some(),
         secrets,
         run.bot,
         run.acting,

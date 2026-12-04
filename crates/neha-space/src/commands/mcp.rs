@@ -6,8 +6,8 @@
 //! specification lives here too, so discovery, a listing, and a call resolve a
 //! package's roots by one rule.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -15,8 +15,10 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, McpTransport};
 use serde_json::{Value, json};
 
+use crate::blobs::Blobs;
 use crate::home::Home;
 use crate::identity::Account;
+use crate::plugins::{PackageExtraction, materialize_package, package_executable_paths};
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::state::{McpServerView, RemovedMcpView, State};
@@ -85,19 +87,16 @@ impl StdioDeadline {
     }
 }
 
-/// Where one projected stdio server's package lives, and the launch
-/// configuration the record keeps.
-///
-/// A stdio server is one a package brought: the record names the package by
-/// its identifier, and the package's name and digest name the directory the
-/// install published. A server whose package is no longer installed cannot be
-/// launched.
-fn stdio_locations(
-    state: &Mutex<State>,
-    home: &Home,
-    server: &McpServerView,
-) -> Result<(neha::record::StdioServer, PathBuf, PathBuf), String> {
-    let stdio = server
+/// The recorded launch configuration and the Package that owns it.
+struct StdioLocations {
+    recorded: neha::record::StdioServer,
+    name: String,
+    digest: String,
+}
+
+/// Finds the installed Package that owns one projected stdio server.
+fn stdio_locations(state: &Mutex<State>, server: &McpServerView) -> Result<StdioLocations, String> {
+    let recorded = server
         .stdio()
         .ok_or_else(|| "the MCP server is not a stdio server".to_owned())?;
     let plugin = server
@@ -114,10 +113,41 @@ fn stdio_locations(
             .ok_or_else(|| "the MCP server's package is no longer installed".to_owned())?;
         (view.name.clone(), view.digest.clone())
     };
-    let plugin_root = home.plugins_dir().join(format!("{name}@{digest}"));
-    let plugin_data = home.plugin_data_dir(&name);
 
-    Ok((stdio, plugin_root, plugin_data))
+    Ok(StdioLocations {
+        recorded,
+        name,
+        digest,
+    })
+}
+
+/// Reads one installed Package and extracts the copy one launch will use.
+///
+/// The archive stays in the File store. The temporary root and its ownership
+/// guard travel with the specification into the stdio client, which drops the
+/// process before the copy.
+async fn installed_stdio_package(
+    state: &Mutex<State>,
+    blobs: &Blobs,
+    containerized: bool,
+    server: &McpServerView,
+) -> Result<(StdioLocations, PathBuf, Arc<PackageExtraction>), String> {
+    if !crate::hosting::stdio_allowed(containerized) {
+        return Err(crate::hosting::STDIO_REFUSAL.to_owned());
+    }
+    let locations = stdio_locations(state, server)?;
+    let files = super::plugins::read_installed_archive(blobs, &locations.digest)
+        .await
+        .map_err(|error| error.to_string())?;
+    let package = crate::plugins::validate(&files)
+        .map_err(|_| "the installed copy of the package cannot be prepared".to_owned())?;
+    if package.manifest.name != locations.name {
+        return Err("the installed copy of the package names another package".to_owned());
+    }
+    let (root, guard) = materialize_package(&files, &package_executable_paths(&package.servers))
+        .map_err(|_| "the installed copy of the package cannot be prepared".to_owned())?;
+
+    Ok((locations, root, guard))
 }
 
 /// Where one recorded stdio server starts.
@@ -132,11 +162,11 @@ fn stdio_locations(
 /// record is read.
 ///
 /// The install runs this before registering a package's stdio server, with the
-/// roots it publishes, and skips a server whose directory leaves them: the
+/// root shape a launch will use, and skips a server whose directory leaves it: the
 /// loader kept the expression because it could not know those roots. The launch
 /// runs it again for the server it is about to start. A missing data-rooted
 /// directory is the first launch's to create safely; the launch refuses a
-/// missing package-rooted one, because the install published it.
+/// missing package-rooted one, because the launch extraction did not create it.
 ///
 /// # Errors
 ///
@@ -185,10 +215,11 @@ pub(super) async fn selected_mcp_credential(
 /// Resolves one stdio server's launch specification against the Space's home.
 ///
 /// The record keeps the package's symbolic form: the command is resolved
-/// against the directory the install published, and the two roots replace the
-/// placeholders in the arguments and the environment. Nothing is cached: a
-/// discovery and a call each resolve from the record and the Vault as they are
-/// now, and the specification is one use of one client.
+/// against the temporary directory extracted for this launch, and the two
+/// roots replace the placeholders in the arguments and the environment.
+/// Nothing is cached: a discovery and a call each resolve from the stored
+/// archive, the record, and the Vault as they are now. The specification is one
+/// use of one client.
 ///
 /// The credential is the one a call would find: the acting User's personal one
 /// wins over the Space's. A credential that cannot be read is not an absent
@@ -199,15 +230,17 @@ pub(super) async fn selected_mcp_credential(
 pub(super) async fn stdio_spec(
     state: &Mutex<State>,
     home: &Home,
+    blobs: &Blobs,
+    containerized: bool,
     secrets: &Secrets,
     _bot: Id,
     acting: Id,
     server: &McpServerView,
 ) -> Result<crate::stdio::StdioSpec, String> {
-    if crate::hosting::is_multi_space() {
-        return Err("hosted Spaces allow only remote HTTP MCP servers".to_owned());
-    }
-    let (recorded, plugin_root, plugin_data) = stdio_locations(state, home, server)?;
+    let (locations, plugin_root, guard) =
+        installed_stdio_package(state, blobs, containerized, server).await?;
+    let plugin_data = home.plugin_data_dir(&locations.name);
+    let StdioLocations { recorded, .. } = locations;
     let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
         .map_err(|error| error.to_string())?;
     // A launch is refused before it starts anything when this machine's sandbox
@@ -235,7 +268,7 @@ pub(super) async fn stdio_spec(
     // mounts. A data-rooted directory is the package's own, and a first launch
     // may name one that does not exist yet: the launcher creates it safely,
     // one component at a time, when it starts the server. The package root is
-    // published by the install and must already be there.
+    // extracted for this launch and must already be there.
     let cwd = recorded_working_directory(&recorded, &plugin_root, &plugin_data)?;
     let credential = selected_mcp_credential(secrets, server.server, acting)
         .await
@@ -250,6 +283,7 @@ pub(super) async fn stdio_spec(
         plugin_data,
         space_home: home.root().to_path_buf(),
         credential,
+        package_guard: Some(guard),
     })
 }
 
@@ -263,15 +297,14 @@ pub(super) async fn stdio_spec(
 /// listing checks the components that are already there and writes nothing. A
 /// component that exists but is not a directory inside the data root leaves the
 /// row unconnected with the launch's fixed reason.
-fn stdio_launchable(
-    state: &Mutex<State>,
-    home: &Home,
+async fn stdio_launchable(
+    context: &CommandContext<'_>,
     server: &McpServerView,
 ) -> Result<(), String> {
-    if crate::hosting::is_multi_space() {
-        return Err("hosted Spaces allow only remote HTTP MCP servers".to_owned());
-    }
-    let (recorded, plugin_root, plugin_data) = stdio_locations(state, home, server)?;
+    let (locations, plugin_root, guard) =
+        installed_stdio_package(context.state, context.blobs, context.workers, server).await?;
+    let plugin_data = context.home.plugin_data_dir(&locations.name);
+    let StdioLocations { recorded, .. } = locations;
     let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
         .map_err(|error| error.to_string())?;
     if !crate::stdio::sandbox_smoke() {
@@ -280,12 +313,13 @@ fn stdio_launchable(
     let probe = crate::stdio::StdioSpec {
         command,
         args: Vec::new(),
-        env: BTreeMap::new(),
+        env: std::collections::BTreeMap::new(),
         cwd: recorded_working_directory(&recorded, &plugin_root, &plugin_data)?,
         plugin_root,
         plugin_data,
-        space_home: home.root().to_path_buf(),
+        space_home: context.home.root().to_path_buf(),
         credential: None,
+        package_guard: Some(guard),
     };
     crate::stdio::check_launch(&probe).map_err(|error| error.to_string())
 }
@@ -295,8 +329,7 @@ fn stdio_launchable(
 /// A stdio server is never started to answer this: its launch is checked, and
 /// a call starts it. An HTTP server is asked over the network, as before.
 async fn mcp_view_reachable(
-    state: &Mutex<State>,
-    home: &Home,
+    context: &CommandContext<'_>,
     server: &McpServerView,
     credential: &str,
 ) -> bool {
@@ -307,7 +340,7 @@ async fn mcp_view_reachable(
                 .is_ok(),
             None => false,
         },
-        McpTransport::Stdio => stdio_launchable(state, home, server).is_ok(),
+        McpTransport::Stdio => stdio_launchable(context, server).await.is_ok(),
     }
 }
 
@@ -749,8 +782,7 @@ pub(super) async fn mcp_add(
             .store_mcp_credential(existing.server, user, &credential)
             .await
             .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
-        let connected =
-            mcp_view_reachable(context.state, context.home, &existing, &credential).await;
+        let connected = mcp_view_reachable(context, &existing, &credential).await;
         let draft = EventDraft::new(
             EventKind::McpServerUpdated,
             Author::User(account.id),
@@ -1018,7 +1050,7 @@ async fn mcp_attach_space_credential(
         .store_mcp_credential(existing.server, user, &credential)
         .await
         .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
-    let connected = mcp_view_reachable(context.state, context.home, &existing, &credential).await;
+    let connected = mcp_view_reachable(context, &existing, &credential).await;
     let draft = EventDraft::new(
         EventKind::McpServerUpdated,
         Author::User(account.id),
@@ -1152,7 +1184,7 @@ async fn mcp_reader_connection(
         },
         // A stdio server needs no credential to run: the process decides
         // whether it wants one, and the Vault's is passed when it holds one.
-        McpTransport::Stdio => stdio_launchable(context.state, context.home, server),
+        McpTransport::Stdio => stdio_launchable(context, server).await,
     };
     let reason = connection.as_ref().err().cloned();
 
@@ -1296,7 +1328,7 @@ pub(super) async fn mcp_connect(
         .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
     // A credential that is present but refused is not connected; the answer
     // says what a call would find, the same way `mcp_list` does.
-    let connected = mcp_view_reachable(context.state, context.home, &existing, &credential).await;
+    let connected = mcp_view_reachable(context, &existing, &credential).await;
     let draft = EventDraft::new(
         EventKind::McpServerUpdated,
         Author::User(account.id),

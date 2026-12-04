@@ -19,14 +19,17 @@ use neha::record::{
 use neha::seq::Seq;
 use serde_json::{Value, json};
 
+use crate::blobs::{Blobs, BlobsError};
+use crate::home::Home;
 use crate::identity::Account;
 use crate::mcp::{HeaderClass, header_class};
 use crate::package_index::InstalledPackage;
 use crate::plugins::{
     Package, PackageAsset, PackageServerView, PackageSkillView, PackageView, Source,
-    directory_source_identity, extract_archive, fetch_archive, index_source_identity, neha_version,
-    parse_source, read_authorized_directory, read_installed_package, repository_source_identity,
-    validate,
+    decode_stored_archive, directory_source_identity, encode_stored_archive, extract_archive,
+    fetch_archive, index_source_identity, neha_version, package_executable_paths, parse_source,
+    planned_package_root, read_authorized_directory, read_installed_package,
+    repository_source_identity, validate,
 };
 use crate::server::ApiError;
 use crate::state::State;
@@ -47,6 +50,190 @@ fn plugin_error(error: crate::plugins::PluginError) -> ApiError {
         crate::plugins::PluginError::NotAllowed(_) => ApiError::forbidden(error.to_string()),
         error => ApiError::invalid_argument(error.to_string()),
     }
+}
+
+/// Why an installed Package's stored archive cannot be read.
+#[derive(Debug)]
+pub(super) enum InstalledPackageError {
+    /// Neither the File store nor a legacy installed copy has the package.
+    Missing,
+    /// The archive does not decode to the file map the record pins.
+    Corrupt,
+    /// The File store could not be read or written.
+    Read(BlobsError),
+}
+
+impl std::fmt::Display for InstalledPackageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Missing => "the installed copy of the package is missing; install it again",
+            Self::Corrupt => "the installed copy of the package does not match its recorded digest",
+            Self::Read(_) => "the installed copy of the package cannot be read",
+        })
+    }
+}
+
+impl From<InstalledPackageError> for ApiError {
+    fn from(error: InstalledPackageError) -> Self {
+        match error {
+            InstalledPackageError::Missing => ApiError::not_found(error.to_string()),
+            InstalledPackageError::Corrupt => ApiError::internal(error.to_string()),
+            InstalledPackageError::Read(error) => ApiError::from(error),
+        }
+    }
+}
+
+/// Reads and verifies one installed Package archive from the File store.
+///
+/// Legacy import belongs to Space start. A normal read never writes the File
+/// store: a missing object stays missing even when a legacy directory remains.
+pub(super) async fn read_installed_archive(
+    blobs: &Blobs,
+    digest: &str,
+) -> Result<BTreeMap<String, Vec<u8>>, InstalledPackageError> {
+    let bytes = blobs.get_plugin_archive(digest).await.map_err(|error| {
+        if error.is_missing() {
+            InstalledPackageError::Missing
+        } else if error.is_too_large() || error.is_incomplete() {
+            InstalledPackageError::Corrupt
+        } else {
+            InstalledPackageError::Read(error)
+        }
+    })?;
+    decode_installed_archive(&bytes, digest)
+}
+
+/// Decodes one stored archive and checks the Package digest the record pins.
+fn decode_installed_archive(
+    bytes: &[u8],
+    digest: &str,
+) -> Result<BTreeMap<String, Vec<u8>>, InstalledPackageError> {
+    let files = decode_stored_archive(bytes).map_err(|_| InstalledPackageError::Corrupt)?;
+    if crate::plugins::digest(&files) != digest {
+        return Err(InstalledPackageError::Corrupt);
+    }
+
+    Ok(files)
+}
+
+/// Returns one safe legacy installed-package path from a restored record.
+fn legacy_package_dir(home: &Home, name: &str, digest: &str) -> Option<PathBuf> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || !neha::file::is_sha256(digest)
+    {
+        return None;
+    }
+
+    Some(home.plugins_dir().join(format!("{name}@{digest}")))
+}
+
+/// Imports one legacy `<home>/plugins/<name>@<digest>` copy at Space start.
+///
+/// The directory stays in place so reverting this release still finds it. The
+/// File store copy becomes the only runtime source once it is written.
+async fn import_legacy_package(
+    blobs: &Blobs,
+    home: &Home,
+    name: &str,
+    digest: &str,
+) -> Result<(), InstalledPackageError> {
+    let root = legacy_package_dir(home, name, digest).ok_or(InstalledPackageError::Missing)?;
+    if !root.is_dir() {
+        return Err(InstalledPackageError::Missing);
+    }
+    let files = read_installed_package(&root, &mut Vec::new())
+        .map_err(|_| InstalledPackageError::Corrupt)?;
+    if crate::plugins::digest(&files) != digest {
+        return Err(InstalledPackageError::Corrupt);
+    }
+    let package = validate(&files).map_err(|_| InstalledPackageError::Corrupt)?;
+    if package.manifest.name != name {
+        return Err(InstalledPackageError::Corrupt);
+    }
+    let bytes = encode_stored_archive(&files, &package_executable_paths(&package.servers))
+        .map_err(|_| InstalledPackageError::Corrupt)?;
+    blobs
+        .put_plugin_archive(digest, &bytes)
+        .await
+        .map_err(InstalledPackageError::Read)?;
+
+    Ok(())
+}
+
+/// Imports legacy installed Package copies before the Space serves reads.
+///
+/// A store outage does not stop the Space. Only recorded Packages with a local
+/// legacy directory are candidates, and an existing object is checked by
+/// metadata alone. A normal restart therefore downloads no Package bodies.
+pub(crate) async fn migrate_installed_packages(
+    home: &Home,
+    state: &std::sync::Mutex<crate::state::State>,
+    blobs: &Blobs,
+) {
+    let packages: Vec<_> = state
+        .lock()
+        .map(|state| {
+            state
+                .plugins
+                .iter()
+                .map(|package| (package.name.clone(), package.digest.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (name, digest) in packages {
+        let Some(root) = legacy_package_dir(home, &name, &digest) else {
+            continue;
+        };
+        if !root.is_dir() {
+            continue;
+        }
+        match blobs.plugin_archive_exists(&digest).await {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(error) = import_legacy_package(blobs, home, &name, &digest).await
+                    && !matches!(error, InstalledPackageError::Missing)
+                {
+                    let package = format!("{name}@{digest}");
+                    tracing::warn!(
+                        target: "neha::plugin",
+                        event = "plugin.import_failed",
+                        package = %package,
+                        "an installed package's legacy copy could not be imported; restart the \
+                         Space after repairing the File store or legacy copy to retry the import"
+                    );
+                }
+            }
+            Err(error) => {
+                let package = format!("{name}@{digest}");
+                tracing::warn!(
+                    target: "neha::plugin",
+                    event = "plugin.store_unavailable",
+                    package = %package,
+                    error_kind = error.kind(),
+                    "the installed package archive could not be checked; restart the Space after \
+                     the File store recovers to retry the import"
+                );
+            }
+        }
+    }
+}
+
+/// Refuses a package whose stdio servers this deployment cannot host.
+fn require_supported_stdio(package: &Package, containerized: bool) -> Result<(), ApiError> {
+    if !crate::hosting::stdio_allowed(containerized)
+        && package
+            .servers
+            .iter()
+            .any(|server| matches!(server.transport, crate::plugins::PackageTransport::Stdio(_)))
+    {
+        return Err(ApiError::invalid_argument(crate::hosting::STDIO_REFUSAL));
+    }
+
+    Ok(())
 }
 
 /// The most skipped lines one package report carries.
@@ -634,14 +821,6 @@ fn plan_package(
                 }
             }
             crate::plugins::PackageTransport::Stdio(stdio) => {
-                if crate::hosting::is_multi_space() {
-                    skipped.push(format!(
-                        "mcp.json: the server `{}` is skipped because hosted Spaces allow only \
-                         remote HTTP MCP servers",
-                        server.key
-                    ));
-                    continue;
-                }
                 // The contract skips a stdio server a machine cannot sandbox
                 // rather than registering one that can never run. The install
                 // asks the smoke check, not the cheap one: a machine with
@@ -722,7 +901,7 @@ fn plan_package(
 }
 
 /// Reads one installed package and what it brought.
-pub(super) fn plugin_detail(
+pub(super) async fn plugin_detail(
     context: &CommandContext<'_>,
     account: &Account,
     plugin: Id,
@@ -770,29 +949,10 @@ pub(super) fn plugin_detail(
         (recorded, servers, skills)
     };
 
-    // The record names the directory the install published, so the page reads
-    // the bytes that were pinned, not whatever a source holds now.
-    let root = context
-        .home
-        .plugins_dir()
-        .join(format!("{}@{}", recorded.name, recorded.digest));
-    if !root.is_dir() {
-        return Err(ApiError::not_found(
-            "the installed copy of the package is missing; install it again",
-        ));
-    }
-    // A directory walk reports what it skips; a copy the install published has
-    // no such entry, and the digest decides whether the copy is the one the
-    // record pins, so the report is not the page's.
-    let files = read_installed_package(&root, &mut Vec::new()).map_err(plugin_error)?;
-    // The record pins the bytes, so the page checks the digest before it reads
-    // anything else out of them.
-    let digest = crate::plugins::digest(&files);
-    if digest != recorded.digest {
-        return Err(ApiError::internal(
-            "the installed copy of the package does not match its recorded digest",
-        ));
-    }
+    // The page reads the stored archive and checks the Package digest before
+    // it renders anything from the file map.
+    let files = read_installed_archive(context.blobs, &recorded.digest).await?;
+    let digest = recorded.digest.clone();
     let package = validate(&files).map_err(plugin_error)?;
     if package.manifest.name != recorded.name {
         return Err(ApiError::internal(
@@ -863,12 +1023,13 @@ pub(super) async fn plugin_preview_index(
     name: String,
 ) -> Result<Outcome, ApiError> {
     let read = read_index_package(context, &index, &name, None).await?;
+    require_supported_stdio(&read.package, context.workers)?;
     // The fetch can outlive the role that admitted it. Only the current Admin
     // sees conflicts derived from the Space's private libraries.
     if still_administers(context, account)? {
         preview_read(context, read)
     } else {
-        preview_declared(read)
+        preview_declared(read, context.workers)
     }
 }
 
@@ -877,11 +1038,9 @@ pub(super) async fn plugin_preview_index(
 /// The plan is the one an install would apply: it is made against the state the
 /// preview reads, and the install plans again against the state it writes to.
 fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outcome, ApiError> {
+    require_supported_stdio(&read.package, context.workers)?;
     let name = read.package.manifest.name.clone();
-    let published_root = context
-        .home
-        .plugins_dir()
-        .join(format!("{name}@{}", read.digest));
+    let published_root = planned_package_root();
     let published_data = context.home.plugin_data_dir(&name);
     let plan = {
         let state = context
@@ -914,7 +1073,8 @@ fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outco
 /// The full plan names conflicts with servers and skills the Space holds,
 /// including another User's private resources. A Member's read-only preview
 /// therefore states only the package's own contents and loader report.
-fn preview_declared(read: ReadPackage) -> Result<Outcome, ApiError> {
+fn preview_declared(read: ReadPackage, containerized: bool) -> Result<Outcome, ApiError> {
+    require_supported_stdio(&read.package, containerized)?;
     let view = read.view(
         None,
         None,
@@ -1180,8 +1340,7 @@ pub(super) async fn plugin_install_index(
 /// A recorded answer is final, but the work it describes may have stopped
 /// before it cleaned up after itself; a retry finishes that. The bytes the
 /// answer names are not recreated: a package's source bytes are not on the
-/// record, so the replay answers what was recorded and claims nothing. The
-/// staging directory belongs to the command, so it is removed either way.
+/// record, so the replay answers what was recorded and claims nothing.
 async fn replay_install(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1191,9 +1350,7 @@ async fn replay_install(
     let Some(outcome) = replay_owned(context.store, command_id, fingerprint, account).await? else {
         return Ok(None);
     };
-    let staging = staging_dir(&context.home.plugins_dir(), command_id);
     let _library = context.library.lock().await;
-    discard_staging(&staging);
     let failures = finish_recorded_cleanup(context, command_id).await;
 
     Ok(Some(warned_replay(outcome, &failures)))
@@ -1207,18 +1364,10 @@ async fn replay_install(
 /// so these checks are the first thing the install does.
 ///
 /// The lock is taken once the package is here, for the checks against what the
-/// Space holds, the staged write, the publish, and the append.
-///
-/// The package is written under a staging directory unique to this command,
-/// `<home>/plugins/.staging-<command>`, and published as
-/// `<home>/plugins/<name>@<digest>` before its events enter the record: a
-/// command that answers success names bytes that are on disk. Publishing never
-/// writes into a directory the Space already serves, so a concurrent install of
-/// the same digest keeps the one that is there. A directory a failed append
-/// published is removed again only when it was not there before and no record
-/// names it; an orphan directory is harmless, and a retry is idempotent. The
-/// staging directory is removed on every failure and before a recorded answer
-/// is replayed.
+/// Space holds, the File store writes, and the append. The deterministic archive
+/// is stored under `plugins/<digest>.tar.gz` before any event names it. A failed
+/// append leaves an unreferenced object, which the File store never deletes; a
+/// retry reuses it.
 ///
 /// Installing a package under a name the Space holds updates it in place. A
 /// server with the same name and transport and a skill with the same name keep
@@ -1234,6 +1383,7 @@ pub(super) async fn install_read(
     expected_digest: Option<String>,
     expected_installed_digest: Option<String>,
 ) -> Result<Outcome, ApiError> {
+    require_supported_stdio(&read.package, context.workers)?;
     // A caller that read the package first names the digest it showed, and a
     // directory source can change between the two reads. Refuse instead of
     // installing and recording bytes that are not the ones the caller showed.
@@ -1269,15 +1419,12 @@ pub(super) async fn install_read(
         version,
         skipped,
     } = read;
-    let plugins = context.home.plugins_dir();
-    let staging = staging_dir(&plugins, command_id);
     let name = package.manifest.name.clone();
-    // A package's own stdio command names a file the install publishes, and
-    // extraction keeps every file as data: the writer marks those files
-    // executable so the launch can start one. Computed from the package as
-    // read, so the published bytes do not depend on which servers this Space
-    // decides to register.
-    let executables = package_executable_paths(&package.servers);
+    // The archive records executable bits for the package's declared stdio
+    // commands, independent of which components this Space later registers.
+    let archive = encode_stored_archive(&files, &package_executable_paths(&package.servers))
+        .map_err(plugin_error)?;
+    drop(files);
 
     // Role changes take their own lock; holding it from the check through the
     // append makes the role that admitted the command the role that writes it.
@@ -1291,7 +1438,6 @@ pub(super) async fn install_read(
     // again under the lock.
     let _library = context.library.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        discard_staging(&staging);
         let failures = finish_recorded_cleanup(context, command_id).await;
         return Ok(warned_replay(outcome, &failures));
     }
@@ -1301,13 +1447,10 @@ pub(super) async fn install_read(
     // `approvals` is innermost: its holders never acquire `library` or `roles`.
     let _decisions = context.approvals.lock().await;
 
-    // The loader keeps a stdio working directory symbolic because the roots it
-    // would expand are not known until this install publishes the package. Here
-    // they are: the digest names the directory the install writes and the
-    // package name names its data directory, so the containment the loader
-    // cannot decide is decided against these final roots. Both are the paths
-    // `stdio_locations` resolves for a launch, so one rule governs both.
-    let published_root = context.home.plugins_dir().join(format!("{name}@{digest}"));
+    // The loader keeps a stdio working directory symbolic. Validate it against
+    // the root shape a launch extracts under; the package name still names the
+    // persistent data directory.
+    let published_root = planned_package_root();
     let published_data = context.home.plugin_data_dir(&name);
     // The preview shows this same plan against the state it read; the install
     // applies it again now that it holds the lock, and records what it did.
@@ -1380,6 +1523,10 @@ pub(super) async fn install_read(
         std::fs::create_dir_all(context.home.plugin_data_dir(&name))
             .map_err(|_| ApiError::internal("cannot create the package's data directory"))?;
     }
+    // The installed archive is durable before the record can name it. The
+    // content digest is the package file map's identity, so this named write
+    // deliberately does not use the content-addressed File `put` path.
+    context.blobs.put_plugin_archive(&digest, &archive).await?;
     // Every skill file goes to the File store before the record names it; the
     // record keeps only its path and digest.
     let mut stored: Vec<StoredSkillFiles> = Vec::with_capacity(skills.len());
@@ -1599,12 +1746,6 @@ pub(super) async fn install_read(
         "user": account.id,
     });
 
-    let package_dir = plugins.join(format!("{name}@{digest}"));
-    // Whether these bytes were already on disk before this command published
-    // them, and whether the record already names them. A failed append removes
-    // only what this command published and no record names.
-    let published_before = package_dir.is_dir();
-    let recorded_before = replaced.as_ref().is_some_and(|old| old.digest == digest);
     let replaced_a_package = replaced.is_some();
     let mut drafts =
         Vec::with_capacity(2 + rule_drafts.len() + server_drafts.len() + skill_drafts.len());
@@ -1637,17 +1778,6 @@ pub(super) async fn install_read(
             json!({"plugin": plugin, "skipped": skipped}),
         ));
     }
-    // The bytes the record will name are written to this command's staging
-    // directory and published before the record names them: a command that
-    // answers success names bytes that are on disk, and a failed publish leaves
-    // the record as it was. Publishing never writes into the directory the
-    // Space already serves: an existing directory for the same digest stays.
-    write_package(&staging, &files, &executables)
-        .map_err(|_| ApiError::internal("cannot write the package"))?;
-    if publish_package(&staging, &package_dir).is_err() {
-        discard_staging(&staging);
-        return Err(ApiError::internal("cannot publish the package"));
-    }
     let appended = match append(
         context.store,
         context.state,
@@ -1660,25 +1790,9 @@ pub(super) async fn install_read(
     .await
     {
         Ok(appended) => appended,
-        Err(error) => {
-            // The record did not change, so the bytes this command published
-            // are an orphan. Remove them only when they were not there before
-            // and no record names them: an orphan is harmless, deleting bytes
-            // another command may be about to name is not.
-            let absent = matches!(context.store.command(command_id).await, Ok(None));
-            if !published_before && !recorded_before && absent {
-                let _ = remove_package_dir(&package_dir);
-            }
-            return Err(error);
-        }
+        Err(error) => return Err(error),
     };
     context.mcp_tools.invalidate();
-    if appended.existing {
-        // Another copy of this command wrote the events while this one read the
-        // package; its answer is the command's, and its cleanup is this one's
-        // to finish if it stopped early.
-        discard_staging(&staging);
-    }
     // The replaced package's events are gone from the projection; its Vault
     // credentials and its bytes are the Space's, not the record's. A cleanup
     // that cannot finish is not an error: the record already changed, so the
@@ -2059,45 +2173,6 @@ pub(super) async fn plugin_set_enabled(
     })
 }
 
-/// The staging directory one command writes its package into.
-///
-/// It is the command's, not the Space's: a retried or concurrent install never
-/// writes into the directory the Space serves.
-pub(super) fn staging_dir(plugins: &Path, command: Id) -> PathBuf {
-    plugins.join(format!(".staging-{command}"))
-}
-
-/// Removes a command's staging directory, when one was left behind.
-fn discard_staging(staging: &Path) {
-    let _ = std::fs::remove_dir_all(staging);
-}
-
-/// Publishes a staged package under the directory the record names it by.
-///
-/// The final directory is never written into: it is either absent, renamed
-/// from the staging directory, or already there for the same digest (another
-/// command published it first), and then the staging directory is removed and
-/// the published one stays.
-pub(super) fn publish_package(staging: &Path, final_dir: &Path) -> std::io::Result<()> {
-    if final_dir.is_dir() {
-        discard_staging(staging);
-        return Ok(());
-    }
-    match std::fs::rename(staging, final_dir) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            discard_staging(staging);
-            // The final directory may have appeared while the rename ran; the
-            // package the digest names is the one that stays either way.
-            if final_dir.is_dir() {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        }
-    }
-}
-
 /// One package's complete recorded cleanup history.
 #[derive(Clone, Default)]
 struct RemovedPackage {
@@ -2105,17 +2180,12 @@ struct RemovedPackage {
     servers: Vec<Id>,
     /// Its latest name from `plugin.json`.
     name: String,
-    /// Every digest any recorded version used.
-    digests: Vec<String>,
 }
 
 impl RemovedPackage {
     /// Adds one recorded version to this package's cleanup history.
-    fn remember(&mut self, name: &str, digest: &str, servers: &[Id]) {
+    fn remember(&mut self, name: &str, servers: &[Id]) {
         self.name = name.to_owned();
-        if !self.digests.iter().any(|known| known == digest) {
-            self.digests.push(digest.to_owned());
-        }
         for server in servers {
             if !self.servers.contains(server) {
                 self.servers.push(*server);
@@ -2124,19 +2194,16 @@ impl RemovedPackage {
     }
 }
 
-/// The live package bytes and server credentials a cleanup must keep.
-struct ActivePackages {
-    /// The `(name, digest)` pairs currently installed.
-    packages: HashSet<(String, String)>,
-    /// The server ids currently connected.
-    servers: HashSet<Id>,
-}
+/// The server ids whose credentials a cleanup must keep.
+struct ActiveServers(HashSet<Id>);
 
 /// Reads the full cleanup history of every package a command touched.
 ///
 /// A retry may use a fresh command id, so the current command's diff is not
-/// enough: every digest and server the stable package id ever named is read,
-/// and the caller removes whichever are no longer active.
+/// enough: every server the stable package id ever named is read, and the
+/// caller discards credentials for whichever are no longer active. Package
+/// archives stay in the File store under the storage contract's never-delete
+/// rule.
 async fn recorded_removals(
     context: &CommandContext<'_>,
     command_id: Id,
@@ -2163,11 +2230,10 @@ async fn recorded_removals(
                     if event.command == Some(command_id) {
                         touched.insert(data.plugin);
                     }
-                    histories.entry(data.plugin).or_default().remember(
-                        &data.name,
-                        &data.digest,
-                        &data.servers,
-                    );
+                    histories
+                        .entry(data.plugin)
+                        .or_default()
+                        .remember(&data.name, &data.servers);
                 }
                 EventKind::PluginUpdated => {
                     let Ok(data) =
@@ -2178,11 +2244,10 @@ async fn recorded_removals(
                     if event.command == Some(command_id) {
                         touched.insert(data.plugin);
                     }
-                    histories.entry(data.plugin).or_default().remember(
-                        &data.name,
-                        &data.digest,
-                        &data.servers,
-                    );
+                    histories
+                        .entry(data.plugin)
+                        .or_default()
+                        .remember(&data.name, &data.servers);
                 }
                 EventKind::PluginRemoved => {
                     let Ok(data) =
@@ -2240,7 +2305,7 @@ async fn removed_package(
                     if data.plugin == plugin {
                         history
                             .get_or_insert_with(RemovedPackage::default)
-                            .remember(&data.name, &data.digest, &data.servers);
+                            .remember(&data.name, &data.servers);
                     }
                 }
                 EventKind::PluginUpdated => {
@@ -2252,7 +2317,7 @@ async fn removed_package(
                     if data.plugin == plugin {
                         history
                             .get_or_insert_with(RemovedPackage::default)
-                            .remember(&data.name, &data.digest, &data.servers);
+                            .remember(&data.name, &data.servers);
                     }
                 }
                 EventKind::PluginRemoved => {
@@ -2277,14 +2342,8 @@ async fn removed_package(
 }
 
 /// Removes what recorded removals took out of the record but not out of the
-/// Space: Vault credentials and package bytes, reporting what could not be
-/// cleaned.
-///
-/// The current projection decides which bytes stay: a later command may have
-/// installed the same name and digest again, and that installation is the
-/// active package, so the cleanup of an older removal keeps its directory. Each
-/// caller holds the library lock, so the projection cannot change under the
-/// cleanup.
+/// Space: Vault credentials, reporting what could not be cleaned. Installed
+/// Package archives are immutable File store objects and are never deleted.
 ///
 /// Every step is attempted even when one fails: the steps are idempotent, a
 /// retry finishes what is left, and one failure must not hide another. What
@@ -2295,28 +2354,18 @@ async fn cleanup_removed_packages(
     packages: &[RemovedPackage],
 ) -> Vec<String> {
     let mut failures = Vec::new();
-    let active: Option<ActivePackages> = context
+    let active: Option<ActiveServers> = context
         .state
         .lock()
-        .map(|state| ActivePackages {
-            packages: state
-                .plugins
-                .iter()
-                .map(|view| (view.name.clone(), view.digest.clone()))
-                .collect(),
-            servers: state.mcps.iter().map(|view| view.server).collect(),
-        })
+        .map(|state| ActiveServers(state.mcps.iter().map(|view| view.server).collect()))
         .ok();
     let Some(active) = active else {
-        // Without the projection, no directory can be told from the active
-        // package's, so none of them is deleted.
+        // Without the projection, no removed server can be told from an
+        // active one, so no credential is discarded.
         failures.push("the Space's state could not be read to finish the cleanup".to_owned());
         return failures;
     };
-    let ActivePackages {
-        packages: active_packages,
-        servers: active_servers,
-    } = active;
+    let ActiveServers(active_servers) = active;
     for package in packages {
         for server in &package.servers {
             if active_servers.contains(server) {
@@ -2324,19 +2373,6 @@ async fn cleanup_removed_packages(
             }
             if context.secrets.discard_mcp_server(*server).await.is_err() {
                 failures.push("an MCP server's Vault credential could not be discarded".to_owned());
-            }
-        }
-    }
-    let plugins = context.home.plugins_dir();
-    for package in packages {
-        for digest in &package.digests {
-            // A currently-installed package of the same name and digest is the
-            // active one: its bytes are not this cleanup's to delete.
-            if active_packages.contains(&(package.name.clone(), digest.clone())) {
-                continue;
-            }
-            if remove_package_dir(&plugins.join(format!("{}@{}", package.name, digest))).is_err() {
-                failures.push("a package's files could not be deleted".to_owned());
             }
         }
     }
@@ -2356,152 +2392,75 @@ async fn finish_recorded_cleanup(context: &CommandContext<'_>, command_id: Id) -
     cleanup_removed_packages(context, &packages).await
 }
 
-/// Removes one package's directory, treating one that is already gone as
-/// removed so a retried cleanup is idempotent.
-fn remove_package_dir(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-/// The package files its stdio servers name as their command.
-///
-/// A command of the form `./<path>` names one file in the package; the install
-/// publishes it executable, because extraction keeps every file as data and a
-/// launch can only start an executable file. A bare-name command names a
-/// program this machine provides, so it marks no package file.
-fn package_executable_paths(
-    servers: &[crate::plugins::PackageServer],
-) -> std::collections::BTreeSet<String> {
-    let mut paths = std::collections::BTreeSet::new();
-    for server in servers {
-        let crate::plugins::PackageTransport::Stdio(stdio) = &server.transport else {
-            continue;
-        };
-        // The loader keeps a plugin-relative command in the one form
-        // `./<normalized path>`; the file map is keyed by that same path.
-        if let Some(relative) = stdio.command.strip_prefix("./")
-            && !relative.is_empty()
-        {
-            paths.insert(relative.to_owned());
-        }
-    }
-
-    paths
-}
-
-/// Writes one validated package under the directory that holds it.
-///
-/// A package path is relative and already free of `..`; every component is
-/// checked once more, so a path another platform reads as absolute cannot
-/// write outside the root. A failed write removes the directory, so a refused
-/// install leaves no partial package behind.
-fn write_package(
-    root: &Path,
-    files: &BTreeMap<String, Vec<u8>>,
-    executables: &std::collections::BTreeSet<String>,
-) -> std::io::Result<()> {
-    if let Err(error) = write_package_files(root, files, executables) {
-        let _ = std::fs::remove_dir_all(root);
-        return Err(error);
-    }
-
-    Ok(())
-}
-
-fn write_package_files(
-    root: &Path,
-    files: &BTreeMap<String, Vec<u8>>,
-    executables: &std::collections::BTreeSet<String>,
-) -> std::io::Result<()> {
-    let _ = std::fs::remove_dir_all(root);
-    std::fs::create_dir_all(root)?;
-    restrict(root, 0o700)?;
-    for (path, bytes) in files {
-        let mut target = root.to_path_buf();
-        for part in path.split('/') {
-            if !is_path_component(part) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "a package path is not a relative file path",
-                ));
-            }
-            target.push(part);
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&target, bytes)?;
-        if executables.contains(path) {
-            make_package_executable(root, &target)?;
-        } else {
-            restrict(&target, 0o600)?;
-        }
-    }
-
-    Ok(())
-}
-
-/// Gives one package file the executable bit a stdio launch needs.
-///
-/// The file is checked before its mode changes: it must be the regular file
-/// this command just wrote, inside the package root, and never a symlink. A
-/// package path cannot name one today — every component is a plain file name
-/// and the writer creates the file itself — but the launch must never execute
-/// something the package did not bring. Unix carries the bit; another platform
-/// resolves a command by its existence alone.
-#[cfg(unix)]
-fn make_package_executable(root: &Path, target: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let metadata = std::fs::symlink_metadata(target)?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "a package executable is not a regular file",
-        ));
-    }
-    let root = std::fs::canonicalize(root)?;
-    let resolved = std::fs::canonicalize(target)?;
-    if !resolved.starts_with(&root) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "a package executable leaves the package's directory",
-        ));
-    }
-    std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-fn make_package_executable(_root: &Path, _target: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-/// Whether one slash-separated part of a package path names one file name.
-fn is_path_component(part: &str) -> bool {
-    if part.is_empty() || part == "." || part == ".." || part.contains('\\') {
-        return false;
-    }
-    let mut components = Path::new(part).components();
-    matches!(components.next(), Some(std::path::Component::Normal(_)))
-        && components.next().is_none()
-}
-
-/// Sets one path's permissions on Unix. On another platform the home's own
-/// permissions are all a Space can rely on.
-#[cfg(unix)]
-fn restrict(path: &Path, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::fixtures::{TestSpace, account};
     use super::*;
+
+    #[tokio::test]
+    async fn an_invalid_upgrade_keeps_the_installed_package() {
+        let space = TestSpace::open().await;
+        let admin = account(true);
+        let context = space.context();
+        let read = |version: &str, conflict: bool| {
+            let mut files = BTreeMap::from([(
+                "plugin.json".to_owned(),
+                format!(
+                    "{{\"$schema\":\"{}\",\"name\":\"reports\",\"version\":\"{version}\"}}",
+                    crate::plugins::PLUGIN_SCHEMA
+                )
+                .into_bytes(),
+            )]);
+            if conflict {
+                files.insert("plugin.json/child".to_owned(), b"child".to_vec());
+            }
+            let package = validate(&files).unwrap();
+            let digest = crate::plugins::digest(&files);
+            ReadPackage {
+                source: "https://example.com/reports".to_owned(),
+                source_identity: "repository:https://example.com/reports".to_owned(),
+                commit: None,
+                files,
+                package,
+                digest,
+                version: Some(version.to_owned()),
+                skipped: Vec::new(),
+            }
+        };
+
+        let first = install_read(
+            &context,
+            &admin,
+            Id::new(),
+            "first".to_owned(),
+            read("1.0.0", false),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let cursor = space.store.last_seq().await.unwrap();
+        let Err(error) = install_read(
+            &context,
+            &admin,
+            Id::new(),
+            "invalid-upgrade".to_owned(),
+            read("2.0.0", true),
+            None,
+            None,
+        )
+        .await
+        else {
+            panic!("a file cannot also be a directory");
+        };
+
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+        assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+        let state = space.state.lock().unwrap();
+        assert_eq!(state.plugins.len(), 1);
+        assert_eq!(state.plugins[0].digest, first.result["digest"]);
+        assert_eq!(state.plugins[0].version.as_deref(), Some("1.0.0"));
+    }
 
     #[tokio::test]
     async fn replay_cleanup_keeps_an_active_servers_credentials() {
@@ -2524,7 +2483,6 @@ mod tests {
         let removed = RemovedPackage {
             servers: vec![server],
             name: "old-package".to_owned(),
-            digests: vec!["old-digest".to_owned()],
         };
 
         let failures = cleanup_removed_packages(&space.context(), &[removed]).await;
@@ -2543,9 +2501,4 @@ mod tests {
             Some("user-token".to_owned())
         );
     }
-}
-
-#[cfg(not(unix))]
-fn restrict(_path: &Path, _mode: u32) -> std::io::Result<()> {
-    Ok(())
 }
