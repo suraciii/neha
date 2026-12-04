@@ -1751,7 +1751,7 @@ mod windows_command {
     pub(super) fn powershell_script(command: &str) -> String {
         let encoded_command = STANDARD.encode(command.as_bytes());
         format!(
-            "{POWERSHELL_UTF8_PREFIX}$global:LASTEXITCODE = 0\n$nehaCommandText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_command}'))\n$nehaTokens = $null; $nehaErrors = $null\n$nehaAst = [System.Management.Automation.Language.Parser]::ParseInput($nehaCommandText, [ref]$nehaTokens, [ref]$nehaErrors)\n$nehaLast = $nehaAst.EndBlock.Statements | Select-Object -Last 1\n$nehaLastIsNative = $false\nif ($nehaLast -is [System.Management.Automation.Language.PipelineAst]) {{\n    $nehaLastCommand = $nehaLast.PipelineElements[-1]\n    if ($nehaLastCommand -is [System.Management.Automation.Language.CommandAst]) {{\n        $nehaName = $nehaLastCommand.GetCommandName()\n        if (-not $nehaName) {{\n            $nehaLastIsNative = $true\n        }} else {{\n            $nehaCommand = Get-Command -Name $nehaName -ErrorAction SilentlyContinue | Select-Object -First 1\n            if ($nehaCommand -is [System.Management.Automation.AliasInfo]) {{ $nehaCommand = $nehaCommand.ResolvedCommand }}\n            $nehaLastIsNative = $nehaCommand -is [System.Management.Automation.ApplicationInfo]\n        }}\n    }}\n}}\n{command}\n$nehaCommandSucceeded = $?\nif ($nehaCommandSucceeded) {{ exit 0 }}\nif ($nehaLastIsNative -and $global:LASTEXITCODE -ne 0) {{ exit $global:LASTEXITCODE }}\nexit 1"
+            "{POWERSHELL_UTF8_PREFIX}$global:LASTEXITCODE = 0\n$nehaCommandText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_command}'))\n$nehaTokens = $null; $nehaErrors = $null\n$nehaAst = [System.Management.Automation.Language.Parser]::ParseInput($nehaCommandText, [ref]$nehaTokens, [ref]$nehaErrors)\n$nehaLast = $nehaAst.EndBlock.Statements | Select-Object -Last 1\n{command}\n$nehaCommandSucceeded = $?\nif ($nehaCommandSucceeded) {{ exit 0 }}\n$nehaLastIsNative = $false\nif ($nehaLast -is [System.Management.Automation.Language.PipelineAst]) {{\n    $nehaLastCommand = $nehaLast.PipelineElements[-1]\n    if ($nehaLastCommand -is [System.Management.Automation.Language.CommandAst]) {{\n        $nehaName = $nehaLastCommand.GetCommandName()\n        if (-not $nehaName) {{\n            $nehaFirst = $nehaLastCommand.CommandElements[0]\n            if ($nehaFirst -is [System.Management.Automation.Language.VariableExpressionAst]) {{\n                $nehaName = $ExecutionContext.SessionState.PSVariable.GetValue($nehaFirst.VariablePath.UserPath)\n            }} elseif ($nehaFirst -is [System.Management.Automation.Language.StringConstantExpressionAst]) {{\n                $nehaName = $nehaFirst.Value\n            }}\n        }}\n        if ($nehaName -is [string] -and $nehaName) {{\n            $nehaCommand = Get-Command -Name $nehaName -ErrorAction SilentlyContinue | Select-Object -First 1\n            if ($nehaCommand -is [System.Management.Automation.AliasInfo]) {{ $nehaCommand = $nehaCommand.ResolvedCommand }}\n            $nehaLastIsNative = $nehaCommand.CommandType -eq 'Application'\n        }}\n    }}\n}}\nif ($nehaLastIsNative -and $global:LASTEXITCODE -ne 0) {{ exit $global:LASTEXITCODE }}\nexit 1"
         )
     }
 
@@ -1797,7 +1797,7 @@ mod windows_command {
 
     /// The fixed `-File` wrapper that keeps host argument binding away from
     /// skill arguments such as a trailing `-label:`.
-    pub(super) const WINDOWS_SCRIPT_WRAPPER: &str = "$nehaArgs = @(Get-Content -LiteralPath $env:NEHA_SCRIPT_ARGS -ErrorAction Stop | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) })\n$nehaScriptText = [IO.File]::ReadAllText($env:NEHA_SCRIPT_PATH)\n$nehaTokens = $null; $nehaErrors = $null\n$nehaAst = [System.Management.Automation.Language.Parser]::ParseInput($nehaScriptText, [ref]$nehaTokens, [ref]$nehaErrors)\n$nehaLast = $nehaAst.EndBlock.Statements | Select-Object -Last 1\n$nehaEndsWithExit = $nehaLast -is [System.Management.Automation.Language.ExitStatementAst]\n& $env:NEHA_SCRIPT_PATH @nehaArgs\n$nehaSucceeded = $?\nif ($nehaEndsWithExit) {\n    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n    if (-not $nehaSucceeded) { exit 1 }\n    exit 0\n}\nif (-not $nehaSucceeded) { exit 1 }\nexit 0";
+    pub(super) const WINDOWS_SCRIPT_WRAPPER: &str = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Text.UTF8Encoding]::new($false);\n$nehaArgs = @(Get-Content -LiteralPath $env:NEHA_SCRIPT_ARGS -ErrorAction Stop | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) })\n& $env:NEHA_SCRIPT_PATH @nehaArgs\n$nehaSucceeded = $?\nif (-not $nehaSucceeded) {\n    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n    exit 1\n}\nexit 0";
 
     /// Writes one Base64(UTF-8) argument per line for the fixed wrapper.
     pub(super) fn script_arguments_file(arguments: &[String]) -> Vec<u8> {
@@ -1956,9 +1956,11 @@ mod windows_command {
             assert!(script.contains("[System.Management.Automation.Language.Parser]::ParseInput"));
             assert!(script.contains("AliasInfo"));
             assert!(script.contains("ResolvedCommand"));
-            assert!(script.contains("ApplicationInfo"));
+            assert!(script.contains("VariableExpressionAst"));
+            assert!(script.contains("StringConstantExpressionAst"));
+            assert!(script.contains("PSVariable.GetValue"));
+            assert!(script.contains("CommandType -eq 'Application'"));
             assert!(script.contains("if (-not $nehaName) {"));
-            assert!(script.contains("$nehaLastIsNative = $true"));
             assert!(script.contains(command));
             assert!(script.contains("$nehaCommandSucceeded = $?"));
             assert!(!script.contains("& {"));
@@ -2052,21 +2054,22 @@ mod windows_command {
         }
 
         #[test]
-        fn script_wrapper_uses_ast_exit_policy_and_base64_arguments() {
+        fn script_wrapper_uses_runtime_exit_policy_and_base64_arguments() {
+            assert!(WINDOWS_SCRIPT_WRAPPER.starts_with("[Console]::OutputEncoding"));
             assert!(
                 WINDOWS_SCRIPT_WRAPPER
                     .contains("Get-Content -LiteralPath $env:NEHA_SCRIPT_ARGS -ErrorAction Stop")
             );
             assert!(WINDOWS_SCRIPT_WRAPPER.contains("& $env:NEHA_SCRIPT_PATH @nehaArgs"));
-            assert!(WINDOWS_SCRIPT_WRAPPER.contains("ExitStatementAst"));
-            assert!(WINDOWS_SCRIPT_WRAPPER.contains("$nehaEndsWithExit"));
+            assert!(WINDOWS_SCRIPT_WRAPPER.contains("$nehaSucceeded = $?"));
+            assert!(WINDOWS_SCRIPT_WRAPPER.contains(
+                "if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+            ));
             assert!(
                 WINDOWS_SCRIPT_WRAPPER
-                    .find("if ($nehaEndsWithExit)")
+                    .find("if (-not $nehaSucceeded)")
                     .unwrap()
-                    < WINDOWS_SCRIPT_WRAPPER
-                        .find("if (-not $nehaSucceeded)")
-                        .unwrap()
+                    < WINDOWS_SCRIPT_WRAPPER.find("exit 0").unwrap()
             );
 
             let arguments = vec![

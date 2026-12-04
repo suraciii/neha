@@ -227,6 +227,10 @@ async fn windows_outputs_utf8_and_preserves_exit_codes() {
         ("cmd.exe /c exit 42; Write-Output OK", 0),
         ("$exe = 'cmd.exe'; & $exe /d /c exit 42", 42),
         ("$exe = 'cmd.exe'; & $exe /d /c exit 0; Write-Output OK", 0),
+        (
+            "$action = 'Get-Item'; cmd.exe /d /c exit 42; & $action does-not-exist -EA SilentlyContinue",
+            1,
+        ),
         ("Get-Item does-not-exist -ErrorAction SilentlyContinue", 1),
         (
             "cmd.exe /c exit 0; Get-Item does-not-exist -ErrorAction SilentlyContinue",
@@ -497,6 +501,29 @@ async fn a_windows_skill_script_that_finishes_after_a_native_failure_succeeds() 
         "{result:?}"
     );
     assert!(result.output.text.contains("OK"), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_windows_skill_script_with_a_conditional_exit_keeps_its_exit_code() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
+    let result = runtime
+        .execute(Action::RunScript {
+            name: "conditional-exit.ps1".to_owned(),
+            content: "if ($true) { exit 42 }\nWrite-Output done\n".to_owned(),
+            arguments: Vec::new(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert_eq!(
+        result
+            .output
+            .shell
+            .as_ref()
+            .and_then(|shell| shell.exit_code),
+        Some(42),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]
