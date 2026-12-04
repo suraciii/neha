@@ -27,6 +27,7 @@ import {
   tookReturnAttempt,
 } from "../model/hostLocation";
 import type { Account, Invitation, Space, SpaceMember } from "../model/hostTypes";
+import { createJoinFlow, type JoinRefs } from "../model/joinFlow";
 import { createOperatorInvitations, type OperatorRefs } from "../model/operatorInvitations";
 import AdminView from "./AdminView";
 import JoinView from "./JoinView";
@@ -64,11 +65,6 @@ interface SpaceInvitationVerification {
 interface RegisteredSpaceInvitation {
   account: Account;
   url: string;
-}
-
-interface AcceptedInvitation {
-  account: Account;
-  consumed: boolean;
 }
 
 type InvitationStatus = "pending" | "used" | "expired";
@@ -428,11 +424,6 @@ export default function HostApp() {
   const [returnFailed, setReturnFailed] = createSignal(spaceReturnFailedFromLocation());
 
   const [token, setToken] = createSignal("");
-  const [email, setEmail] = createSignal("");
-  const [displayName, setDisplayName] = createSignal("");
-  const [password, setPassword] = createSignal("");
-  const [inviteCode, setInviteCode] = createSignal("");
-  const [inviteCodeSent, setInviteCodeSent] = createSignal(false);
   const [sendingCode, setSendingCode] = createSignal<"invite" | "space" | null>(null);
   const [resetEmail, setResetEmail] = createSignal("");
   const [resetCode, setResetCode] = createSignal("");
@@ -446,9 +437,6 @@ export default function HostApp() {
     confirm?: HTMLInputElement;
     back?: HTMLAnchorElement;
   } = {};
-  const [inviteLogin, setInviteLogin] = createSignal(false);
-  const [inviteQuota, setInviteQuota] = createSignal<number | null>(null);
-  const [inviteQuotaFailed, setInviteQuotaFailed] = createSignal(false);
   const [joining, setJoining] = createSignal(isJoinLocation());
   const [inviteToken, setInviteToken] = createSignal(inviteTokenFromLocation());
   const [spaceJoining, setSpaceJoining] = createSignal(isSpaceInviteLocation());
@@ -474,6 +462,46 @@ export default function HostApp() {
   const [emailVerificationError, setEmailVerificationError] = createSignal<string | null>(null);
 
   const account = () => config()?.account ?? null;
+
+  const joinRefs: JoinRefs = {};
+  const {
+    email,
+    setEmail,
+    displayName,
+    setDisplayName,
+    password,
+    setPassword,
+    inviteCode,
+    setInviteCode,
+    inviteCodeSent,
+    inviteLogin,
+    inviteQuota,
+    inviteQuotaFailed,
+    inviteQuotaTarget,
+    inviteQuotaEnough,
+    switchInviteMode,
+    updateInviteEmail,
+    sendInviteCode,
+    acceptInvitation,
+    redeemInvitation,
+  } = createJoinFlow({
+    busy,
+    withBusy,
+    joining,
+    joinToken: inviteToken,
+    account,
+    config,
+    setConfig,
+    setError,
+    setNotice,
+    setSendingCode,
+    setInviteToken,
+    setJoining,
+    setAdmin,
+    resetEmailVerification,
+    loadAccountData,
+    refs: joinRefs,
+  });
   const {
     adminAccounts,
     setAdminAccounts,
@@ -546,7 +574,6 @@ export default function HostApp() {
   let spaceInviteEmailInput: HTMLInputElement | undefined;
   let spaceRegisterPasswordInput: HTMLInputElement | undefined;
   let spaceRegisterCodeInput: HTMLInputElement | undefined;
-  let inviteCodeInput: HTMLInputElement | undefined;
   let emailCodeInput: HTMLInputElement | undefined;
   let spacesHeading: HTMLHeadingElement | undefined;
   let spaceDeleteTrigger: HTMLButtonElement | undefined;
@@ -776,65 +803,6 @@ export default function HostApp() {
     });
   }
 
-  function finishInvite(account: Account) {
-    setConfig((current) => ({
-      initialized: true,
-      domain: current?.domain ?? "",
-      origin: current?.origin ?? "",
-      email_verification: current?.email_verification ?? false,
-      account,
-    }));
-    setPassword("");
-    setInviteCode("");
-    setInviteCodeSent(false);
-    setInviteToken("");
-    setInviteLogin(false);
-    setInviteQuota(null);
-    setInviteQuotaFailed(false);
-    resetEmailVerification();
-    setJoining(false);
-    setAdmin(false);
-    window.history.replaceState(null, "", "/");
-  }
-
-  function switchInviteMode(login: boolean) {
-    setError(null);
-    setNotice(null);
-    setPassword("");
-    setInviteCode("");
-    setInviteCodeSent(false);
-    setInviteLogin(login);
-  }
-
-  function updateInviteEmail(value: string) {
-    setEmail(value);
-    setInviteCode("");
-    setInviteCodeSent(false);
-    setError(null);
-    setNotice(null);
-  }
-
-  function sendInviteCode() {
-    const value = inviteToken();
-    if (!value || busy()) return;
-    void withBusy(async () => {
-      setSendingCode("invite");
-      try {
-        const address = email().trim();
-        await call("POST", "/api/host/invitations/verify", {
-          token: value,
-          email: address,
-        });
-        setInviteCode("");
-        setInviteCodeSent(true);
-        setNotice(t("host.join.code_sent", { email: address }));
-        queueMicrotask(() => inviteCodeInput?.focus());
-      } finally {
-        setSendingCode(null);
-      }
-    });
-  }
-
   function emailVerificationFailure(
     reason: unknown,
     fallback: "host.verify.request_failed" | "host.verify.failed",
@@ -891,21 +859,6 @@ export default function HostApp() {
       } finally {
         setEmailCodeBusy(null);
       }
-    });
-  }
-
-  function acceptInvitation(event: SubmitEvent) {
-    event.preventDefault();
-    const value = inviteToken();
-    if (!value) return;
-    void withBusy(async () => {
-      const answer = await call<AcceptedInvitation>("POST", "/api/host/invitations/accept", {
-        token: value,
-      });
-      if (!answer.account) throw new HostError(t("host.error.generic"));
-      finishInvite(answer.account);
-      setNotice(answer.consumed ? t("host.join.accepted") : t("host.join.not_consumed"));
-      await loadAccountData(answer.account);
     });
   }
 
@@ -1162,24 +1115,6 @@ export default function HostApp() {
     });
   }
 
-  function redeemInvitation(event: SubmitEvent) {
-    event.preventDefault();
-    const value = inviteToken();
-    if (!value) return;
-    void withBusy(async () => {
-      const account = await call<Account>("POST", "/api/host/invitations/redeem", {
-        token: value,
-        email: email().trim(),
-        display_name: displayName().trim(),
-        password: password(),
-        ...(config()?.email_verification === true ? { code: inviteCode().trim() } : {}),
-      });
-      finishInvite(account);
-      setNotice(t("host.join.redeemed"));
-      await loadAccountData(account);
-    });
-  }
-
   function create(event: SubmitEvent) {
     event.preventDefault();
     void withBusy(async () => {
@@ -1277,50 +1212,6 @@ export default function HostApp() {
       window.location.assign(value.url);
     });
   }
-
-  const inviteQuotaTarget = () => {
-    const quota = inviteQuota();
-    return quota === null ? null : Math.max(account()?.space_quota ?? 0, quota);
-  };
-
-  const inviteQuotaEnough = () => {
-    const quota = inviteQuota();
-    return quota !== null && (account()?.space_quota ?? 0) >= quota;
-  };
-
-  let inviteLookupGeneration = 0;
-  createEffect(
-    () => ({
-      accountId: account()?.id ?? null,
-      joining: joining(),
-      value: inviteToken(),
-    }),
-    ({ accountId, joining: isJoining, value }) => {
-      const generation = ++inviteLookupGeneration;
-      if (!isJoining || !accountId || !value) {
-        setInviteQuota(null);
-        setInviteQuotaFailed(false);
-        return;
-      }
-
-      setInviteQuota(null);
-      setInviteQuotaFailed(false);
-      void call<{ quota: number }>("POST", "/api/host/invitations/lookup", {
-        token: value,
-      })
-        .then((answer) => {
-          if (generation !== inviteLookupGeneration) return;
-          if (!Number.isInteger(answer.quota) || answer.quota < 1) {
-            setInviteQuotaFailed(true);
-            return;
-          }
-          setInviteQuota(answer.quota);
-        })
-        .catch(() => {
-          if (generation === inviteLookupGeneration) setInviteQuotaFailed(true);
-        });
-    },
-  );
 
   let spaceInviteLookupGeneration = 0;
   createEffect(
@@ -1549,7 +1440,7 @@ export default function HostApp() {
               setPassword={setPassword}
               setInviteCode={setInviteCode}
               setCodeInput={(element: HTMLInputElement) => {
-                inviteCodeInput = element;
+                joinRefs.code = element;
               }}
               updateInviteEmail={updateInviteEmail}
               sendInviteCode={sendInviteCode}
