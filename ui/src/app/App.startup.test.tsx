@@ -202,4 +202,111 @@ describe("App startup", () => {
       space.chatDelay = null;
     }
   });
+
+  it("shows a read failure instead of first-run setup and retries in place", async () => {
+    space.refuse = { provider_list: new Error("read failed") };
+    const view = renderApp();
+    try {
+      await waitFor(() =>
+        expect(element(view, ".select-chat h2").textContent).toBe("Could not read the Space"),
+      );
+      expect(view.container.querySelector(".setup")).toBeNull();
+      expect(view.container.textContent).toContain("Could not read Bots.");
+
+      space.refuse = {};
+      const retry = view.container.querySelector<HTMLButtonElement>(".select-chat .btn--primary");
+      expect(retry?.textContent).toBe("Try again");
+      flush(() => retry && fireEvent.click(retry));
+      await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+      expect(view.container.querySelector(".select-chat")).toBeNull();
+    } finally {
+      space.refuse = {};
+    }
+  });
+
+  it("asks to reload when the Space serves another build and keeps the page when declined", async () => {
+    document.head.insertAdjacentHTML("beforeend", '<meta name="neha-build" content="page-a" />');
+    space.helloRelease = "space-b";
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeTruthy());
+      expect(view.container.querySelector('[role="dialog"]')?.textContent).toContain(
+        "Space version changed",
+      );
+      const later = view.container.querySelector<HTMLButtonElement>(".confirm-dialog .btn--quiet");
+      await waitFor(() => expect(document.activeElement).toBe(later));
+      flush(() => later && fireEvent.click(later));
+      await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+      expect(view.container.querySelector("form.composer")).toBeTruthy();
+    } finally {
+      document.querySelector('meta[name="neha-build"]')?.remove();
+      space.helloRelease = null;
+    }
+  });
+
+  it("replaces the client when the Space refuses this page's protocol", async () => {
+    space.outdatedRelease = "space-b";
+    const view = renderApp();
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelector(".offline__title")?.textContent).toBe(
+          "This page needs a reload",
+        ),
+      );
+      expect(view.container.querySelector(".setup")).toBeNull();
+      expect(view.container.querySelector(".roster")).toBeNull();
+      expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      space.outdatedRelease = null;
+    }
+  });
+
+  it("retries a failed refresh from the open Chat's banner", async () => {
+    const view = await openChat();
+    space.refuse.provider_list = new Error("the list read failed");
+    space.handlers?.onEvent?.({
+      seq: "1",
+      kind: "neha.provider.added",
+      version: 1,
+      at: "2026-01-01T00:00:01.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { provider: space.providers[0]?.id ?? "p1" },
+    });
+    try {
+      await waitFor(() => expect(view.container.querySelector(".banner__retry")).toBeTruthy());
+      expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
+      space.refuse = {};
+      flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".banner__retry")));
+      await waitFor(() => expect(view.container.querySelector(".banner__retry")).toBeNull());
+      expect(view.container.querySelector("form.composer")).toBeTruthy();
+    } finally {
+      space.refuse = {};
+    }
+  });
+
+  it("runs the phone restore when a queued read is the first success", async () => {
+    history.replaceState({ chat: space.chat.id, view: "chats" }, "");
+    mobile();
+    space.refuse.provider_list = new Error("the list read failed");
+    const view = renderApp();
+    try {
+      await waitFor(() =>
+        expect(element(view, ".select-chat h2").textContent).toBe("Could not read the Space"),
+      );
+      space.refuse = {};
+      await waitFor(() => expect(space.handlers).not.toBeNull());
+      space.handlers?.onEvent?.({
+        seq: "1",
+        kind: "neha.provider.added",
+        version: 1,
+        at: "2026-01-01T00:00:01.000Z",
+        author: { kind: "user", id: "u1" },
+        data: { provider: space.providers[0]?.id ?? "p1" },
+      });
+      await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    } finally {
+      space.refuse = {};
+      history.replaceState({}, "", "/");
+    }
+  });
 });

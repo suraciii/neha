@@ -85,6 +85,141 @@ pub(super) async fn client_file(
     response
 }
 
+/// Returns the client build identity named by the served entry point.
+pub(crate) fn release_from_html(html: &str) -> Option<String> {
+    let mut remaining = html;
+    while let Some(start) = remaining.find('<') {
+        remaining = &remaining[start + 1..];
+        let Some(end) = tag_end(remaining) else {
+            break;
+        };
+        let tag = &remaining[..end];
+        remaining = &remaining[end + 1..];
+        let name_end = tag
+            .find(|character: char| character.is_ascii_whitespace() || character == '/')
+            .unwrap_or(tag.len());
+        if !tag[..name_end].eq_ignore_ascii_case("meta") {
+            continue;
+        }
+        let attributes = &tag[name_end..];
+        if attribute_value(attributes, "name") != Some("neha-build") {
+            continue;
+        }
+        let release = attribute_value(attributes, "content")?.trim();
+        return (!release.is_empty()).then(|| release.to_owned());
+    }
+    None
+}
+
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (index, character) in tag.char_indices() {
+        if character == '\'' || character == '"' {
+            if quote == Some(character) {
+                quote = None;
+            } else if quote.is_none() {
+                quote = Some(character);
+            }
+        } else if character == '>' && quote.is_none() {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn attribute_value<'a>(attributes: &'a str, wanted: &str) -> Option<&'a str> {
+    let bytes = attributes.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b'/') {
+            index += 1;
+        }
+        if index == bytes.len() {
+            break;
+        }
+        let start = index;
+        while index < bytes.len() && !bytes[index].is_ascii_whitespace() && bytes[index] != b'=' {
+            index += 1;
+        }
+        let name = &attributes[start..index];
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index == bytes.len() || bytes[index] != b'=' {
+            continue;
+        }
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        let value = if index < bytes.len() && matches!(bytes[index], b'\'' | b'"') {
+            let quote = bytes[index];
+            index += 1;
+            let start = index;
+            while index < bytes.len() && bytes[index] != quote {
+                index += 1;
+            }
+            if index == bytes.len() {
+                return None;
+            }
+            let value = &attributes[start..index];
+            index += 1;
+            value
+        } else {
+            let start = index;
+            while index < bytes.len() && !bytes[index].is_ascii_whitespace() {
+                index += 1;
+            }
+            &attributes[start..index]
+        };
+        if name.eq_ignore_ascii_case(wanted) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Resolves the client entry point behind the configured directory.
+///
+/// The greeting and the recovery route read the same artifact the static
+/// handler serves, so both resolve it the same way: canonicalize the root,
+/// canonicalize index.html, and keep it inside the root.
+async fn served_index(ui: &Path) -> Option<PathBuf> {
+    let root = tokio::fs::canonicalize(ui).await.ok()?;
+    let index = tokio::fs::canonicalize(root.join("index.html"))
+        .await
+        .ok()?;
+    (index.starts_with(&root) && index.is_file()).then_some(index)
+}
+
+impl SpaceServer {
+    /// Reads the build identity in the client entry point currently served.
+    pub(crate) async fn client_release(&self) -> Option<String> {
+        let index = served_index(self.ui.as_deref()?).await?;
+        let html = tokio::fs::read_to_string(index).await.ok()?;
+        release_from_html(&html)
+    }
+}
+
+/// Serves the client entry point under /api, where the worker never answers.
+///
+/// A page whose build the Space no longer matches cannot trust the shell cache:
+/// the cached navigation may still open the old build. This route reads the
+/// entry point currently served and lets the page verify it before leaving the
+/// one it runs. The app replaces the recovery path with the reader's route.
+pub(super) async fn shell_recovery(State(server): State<Arc<SpaceServer>>) -> Response {
+    let Some(ui) = server.ui.as_deref() else {
+        return ApiError::not_found("no browser client is configured").into_response();
+    };
+    let Some(index) = served_index(ui).await else {
+        return ApiError::not_found("the browser client is missing").into_response();
+    };
+    let Ok(bytes) = tokio::fs::read(&index).await else {
+        return ApiError::not_found("the browser client is missing").into_response();
+    };
+    Html(bytes).into_response()
+}
+
 /// Returns how long a browser may keep a served client file.
 fn cache_control(root: &Path, target: &Path) -> &'static str {
     let relative = target.strip_prefix(root).unwrap_or(target);
@@ -277,4 +412,45 @@ pub(super) fn cookie_token<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Opt
         let (name, value) = cookie.trim().split_once('=')?;
         (name == cookie_name).then_some(value)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release_from_html;
+
+    #[test]
+    fn release_from_html_reads_either_attribute_order_and_quote_style() {
+        for html in [
+            r#"<meta name="neha-build" content=" neha-123 ">"#,
+            r#"<meta name='neha-build' content='neha-123'>"#,
+            r#"<meta content="neha-123" name="neha-build">"#,
+            r#"<meta content='neha-123' name='neha-build'>"#,
+        ] {
+            assert_eq!(release_from_html(html).as_deref(), Some("neha-123"));
+        }
+    }
+
+    #[test]
+    fn release_from_html_is_absent_without_the_meta() {
+        assert_eq!(
+            release_from_html("<!doctype html><title>Neha</title>"),
+            None
+        );
+    }
+
+    #[test]
+    fn release_from_html_ignores_an_empty_build_identity() {
+        assert_eq!(
+            release_from_html(r#"<meta name="neha-build" content="  ">"#),
+            None
+        );
+    }
+
+    #[test]
+    fn release_from_html_ignores_an_unrelated_meta() {
+        assert_eq!(
+            release_from_html(r##"<meta name="theme-color" content="#ffffff">"##),
+            None
+        );
+    }
 }

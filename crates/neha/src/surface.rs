@@ -158,6 +158,9 @@ pub enum ClientFrame {
         /// The session's IANA time zone; an unknown name is ignored.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         time_zone: Option<String>,
+        /// The client build identity, for diagnostics only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<String>,
     },
     /// Runs one command.
     Command {
@@ -1966,6 +1969,10 @@ pub enum ServerFrame {
         /// Capabilities the Space offers.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         capabilities: Vec<String>,
+        /// The client build identity the Space serves, when its entry point
+        /// names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<String>,
     },
     /// The Space accepted a command and will run it.
     Accepted {
@@ -2018,6 +2025,12 @@ pub enum ServerFrame {
     ProtocolError {
         /// What the client should do differently.
         message: String,
+        /// The stable error code, when the failure names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<ErrorCode>,
+        /// The client build identity the Space serves, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<String>,
     },
 }
 
@@ -2742,10 +2755,42 @@ mod tests {
         let frame = ServerFrame::Hello {
             version: PROTOCOL_VERSION,
             capabilities: Vec::new(),
+            release: None,
         };
         assert_eq!(
             serde_json::to_string(&frame).unwrap(),
             format!(r#"{{"type":"hello","version":{PROTOCOL_VERSION}}}"#)
+        );
+
+        let hello = ClientFrame::Hello {
+            version: PROTOCOL_VERSION,
+            capabilities: Vec::new(),
+            time_zone: None,
+            release: Some("client-1".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&hello).unwrap(),
+            format!(r#"{{"type":"hello","version":{PROTOCOL_VERSION},"release":"client-1"}}"#)
+        );
+
+        let greeting = ServerFrame::Hello {
+            version: PROTOCOL_VERSION,
+            capabilities: Vec::new(),
+            release: Some("space-1".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&greeting).unwrap(),
+            format!(r#"{{"type":"hello","version":{PROTOCOL_VERSION},"release":"space-1"}}"#)
+        );
+
+        let rejection = ServerFrame::ProtocolError {
+            message: "update the client".to_owned(),
+            code: Some(ErrorCode::UnsupportedVersion),
+            release: Some("space-1".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&rejection).unwrap(),
+            r#"{"type":"protocol_error","message":"update the client","code":"unsupported_version","release":"space-1"}"#
         );
 
         let error = ServerFrame::Error {
@@ -2756,6 +2801,43 @@ mod tests {
         let text = serde_json::to_string(&error).unwrap();
         assert!(text.contains("\"type\":\"error\""));
         assert!(text.contains("\"code\":\"unauthorized\""));
+    }
+
+    #[test]
+    fn old_hello_and_protocol_error_frames_still_decode() {
+        let client: ClientFrame = serde_json::from_str(r#"{"type":"hello","version":19}"#).unwrap();
+        assert_eq!(
+            client,
+            ClientFrame::Hello {
+                version: 19,
+                capabilities: Vec::new(),
+                time_zone: None,
+                release: None,
+            }
+        );
+
+        let server: ServerFrame = serde_json::from_str(r#"{"type":"hello","version":19}"#).unwrap();
+        assert_eq!(
+            server,
+            ServerFrame::Hello {
+                version: 19,
+                capabilities: Vec::new(),
+                release: None,
+            }
+        );
+
+        let error: ServerFrame = serde_json::from_str(
+            r#"{"type":"protocol_error","message":"the first frame must be hello"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            error,
+            ServerFrame::ProtocolError {
+                message: "the first frame must be hello".to_owned(),
+                code: None,
+                release: None,
+            }
+        );
     }
 
     #[test]

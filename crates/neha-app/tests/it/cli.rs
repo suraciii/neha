@@ -10564,6 +10564,7 @@ fn fake_space(
                             let greeting = ServerFrame::Hello {
                                 version: PROTOCOL_VERSION,
                                 capabilities: Vec::new(),
+                                release: None,
                             };
                             let text = serde_json::to_string(&greeting).unwrap();
                             let _ = socket.send(Message::Text(text.into())).await;

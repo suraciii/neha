@@ -755,6 +755,7 @@ async fn open_socket_with(running: &Running, token: &str, capabilities: &[&str])
                     .map(|capability| (*capability).to_owned())
                     .collect(),
                 time_zone: None,
+                release: None,
             })
             .unwrap()
             .into(),

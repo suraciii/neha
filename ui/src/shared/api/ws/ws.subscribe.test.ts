@@ -23,6 +23,10 @@ class FakeSocket {
   // A test sets this to model an upgrade the Space refuses with HTTP 401: the
   // browser never sees the protocol, only a socket that closes.
   static refuseUpgrade = false;
+  // The client build the Space serves; null answers no release.
+  static release: string | null = null;
+  // When set, the Space refuses this page's protocol and names its own build.
+  static outdated: string | null = null;
 
   readyState = FakeSocket.CONNECTING;
   readonly sent: Array<Record<string, unknown>> = [];
@@ -66,6 +70,15 @@ class FakeSocket {
     this.sent.push(frame);
     if (frame.type === "hello") {
       queueMicrotask(() => {
+        if (FakeSocket.outdated !== null) {
+          this.message({
+            type: "protocol_error",
+            message: `this page speaks another protocol version`,
+            code: "unsupported_version",
+            release: FakeSocket.outdated,
+          });
+          return;
+        }
         if (frame.version !== FakeSocket.accepts) {
           this.message({
             type: "protocol_error",
@@ -73,7 +86,11 @@ class FakeSocket {
           });
           return;
         }
-        this.message({ type: "hello", version: FakeSocket.accepts });
+        this.message({
+          type: "hello",
+          version: FakeSocket.accepts,
+          ...(FakeSocket.release === null ? {} : { release: FakeSocket.release }),
+        });
       });
     }
     if (frame.type === "subscribe") {
@@ -108,6 +125,9 @@ afterEach(() => {
   FakeSocket.accepts = SERVER_PROTOCOL_VERSION;
   FakeSocket.failsToOpen = false;
   FakeSocket.refuseUpgrade = false;
+  FakeSocket.release = null;
+  FakeSocket.outdated = null;
+  document.querySelector('meta[name="neha-build"]')?.remove();
 });
 
 describe("record subscription", () => {
@@ -198,6 +218,60 @@ describe("record subscription", () => {
     );
     expect(handlers.onSnapshot).not.toHaveBeenCalled();
     await commands.close();
+  });
+
+  it("sends this page's build and reports the build the Space serves", async () => {
+    document.head.insertAdjacentHTML("beforeend", '<meta name="neha-build" content="page-a" />');
+    FakeSocket.release = "space-b";
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const onHello = vi.fn();
+    const commands = new Commands();
+    commands.onHello = onHello;
+    try {
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const hello = FakeSocket.instances[0]?.sent.find((frame) => frame.type === "hello");
+      expect(hello).toMatchObject({ release: "page-a" });
+      expect(onHello).toHaveBeenCalledWith("space-b");
+    } finally {
+      await commands.close();
+      document.querySelector('meta[name="neha-build"]')?.remove();
+    }
+  });
+
+  it("stops for good when the Space refuses this page's protocol", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.outdated = "space-b";
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const commands = new Commands();
+      const onOutdated = vi.fn();
+      const onUnauthorized = vi.fn();
+      commands.onOutdated = onOutdated;
+      commands.onUnauthorized = onUnauthorized;
+      const handlers: SubscriptionHandlers = { onSnapshot: vi.fn(), onError: vi.fn() };
+
+      await expect(commands.subscribe(handlers)).rejects.toMatchObject({
+        code: "unsupported_version",
+        release: "space-b",
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      // One notice, no refused-session probe, no reconnect, and no command
+      // leaves for a Space that speaks another protocol.
+      expect(onOutdated).toHaveBeenCalledTimes(1);
+      expect(onOutdated).toHaveBeenCalledWith("space-b");
+      expect(onUnauthorized).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(FakeSocket.instances).toHaveLength(1);
+      await expect(commands.command("bot_list")).rejects.toMatchObject({
+        code: "unsupported_version",
+      });
+      expect(FakeSocket.instances).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("resumes from a cursor and reports live events", async () => {

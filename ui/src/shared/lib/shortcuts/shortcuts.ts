@@ -1,3 +1,5 @@
+import { createSignal } from "solid-js";
+
 // The client's one keyboard layer.
 //
 // Every shortcut the product promises lives here: the keys, the capability it
@@ -124,6 +126,15 @@ export interface ShortcutLayer {
 
 // The open surfaces, in the order they opened: the last one covers the others.
 const layers: ShortcutLayer[] = [];
+// How many surfaces own the keyboard. The shell defers surfaces that would
+// otherwise open on top of one, and keeps its shortcuts out of their way.
+const [layerCount, setLayerCount] = createSignal(0);
+const syncLayerCount = () => setLayerCount(layers.length);
+
+/** How many keyboard-owning surfaces are open. */
+export function shortcutLayerCount(): number {
+  return layerCount();
+}
 
 /**
  * Registers the surface Escape closes next; returns the registration's remover.
@@ -134,6 +145,7 @@ const layers: ShortcutLayer[] = [];
  */
 export function openShortcutLayer(layer: ShortcutLayer): () => void {
   layers.push(layer);
+  syncLayerCount();
   let registered = true;
 
   return () => {
@@ -141,6 +153,7 @@ export function openShortcutLayer(layer: ShortcutLayer): () => void {
     registered = false;
     const at = layers.lastIndexOf(layer);
     if (at >= 0) layers.splice(at, 1);
+    syncLayerCount();
   };
 }
 
@@ -161,4 +174,5 @@ export function closeShortcutLayer(): boolean {
  */
 export function forgetShortcutLayers(): void {
   layers.length = 0;
+  syncLayerCount();
 }

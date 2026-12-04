@@ -63,6 +63,13 @@ export interface ChatPageProps {
   showChat: Accessor<boolean>;
   chatSurface: Accessor<boolean>;
   needsSetup: Accessor<boolean>;
+  /** How the workspace's first read ended. */
+  workspace: "opening" | "ready" | "failed";
+  /** Whether the last workspace read failed but kept its lists. */
+  readFailed: boolean;
+  onRetryWorkspace: () => void;
+  /** The read failure's own surface, with its retry. */
+  failure: JSX.Element;
   // The setup surface the shell composes while no Chat is open and the Space
   // needs a Provider or a Bot; the page renders it where the Chat would be.
   setup: JSX.Element;
@@ -137,6 +144,11 @@ export interface ChatPageProps {
 }
 
 export default function ChatPage(props: ChatPageProps) {
+  // A failed status means the workspace was never read in this session: a
+  // later failed reread keeps the last successful status. Partial lists another
+  // read published do not make the main area's data trustworthy.
+  const workspaceFailed = () => props.workspace === "failed";
+
   const {
     account,
     commands,
@@ -147,6 +159,7 @@ export default function ChatPage(props: ChatPageProps) {
     showChat,
     chatSurface,
     needsSetup,
+    failure,
     setup,
     panes,
     leavingChat,
@@ -379,6 +392,8 @@ export default function ChatPage(props: ChatPageProps) {
                 answering={answering()}
                 decidingQuestion={decidingQuestion()}
                 error={error()}
+                readFailed={props.readFailed}
+                onRetryWorkspace={props.onRetryWorkspace}
                 draft={chat.drafts[pane.id] ?? ""}
                 edits={chat.draftEdits[pane.id] ?? 0}
                 onDraft={(text) => setDraft(setChat, pane.id, text)}
@@ -469,14 +484,21 @@ export default function ChatPage(props: ChatPageProps) {
       </Show>
       <Show when={!showChat()}>
         <Show
-          when={needsSetup()}
+          when={workspaceFailed()}
           fallback={
-            <div class="select-chat">
-              <h2>{t("select.title")}</h2>
-            </div>
+            <Show
+              when={needsSetup()}
+              fallback={
+                <div class="select-chat">
+                  <h2>{t("select.title")}</h2>
+                </div>
+              }
+            >
+              {setup}
+            </Show>
           }
         >
-          {setup}
+          {failure}
         </Show>
       </Show>
     </Show>

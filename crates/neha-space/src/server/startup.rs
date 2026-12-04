@@ -30,6 +30,7 @@ use crate::state::RunStatus;
 use crate::store::{AppendRequest, Projection, Store, StoreError};
 use crate::ticket::{self, PairLimiter};
 
+use super::client::shell_recovery;
 use super::*;
 
 /// Moves a Hosted Workspace written before one root per Computer into the
@@ -523,6 +524,7 @@ impl SpaceServer {
                 "/api/push/subscriptions",
                 post(push_subscribe).delete(push_unsubscribe),
             )
+            .route("/api/shell", get(shell_recovery))
             .route("/api/socket", get(socket))
             .route("/api/computer/socket", get(computer_socket))
             .route("/api/computer/screen", get(computer_screen))

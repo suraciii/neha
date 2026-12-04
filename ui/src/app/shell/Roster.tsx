@@ -68,6 +68,13 @@ interface RosterProps {
   // Every approval and credential request that waits for the User. A row whose
   // Chat holds one says what waits.
   attention: AttentionEntry[];
+  // Whether the workspace's lists read at all, so an empty roster never claims
+  // the Space has no Bots.
+  workspaceFailed: boolean;
+  // Whether the last workspace read failed after an earlier one succeeded.
+  readFailed: boolean;
+  // Reads the workspace again.
+  onRetryWorkspace: () => void;
   // The Plugins row reads as the one open while a library view is on screen.
   libraryOpen: boolean;
   boardsOpen?: boolean;
@@ -758,6 +765,22 @@ export default function Roster(props: RosterProps) {
       <nav class="roster__nav" aria-label={t("roster.nav")}>
         <div class="roster__list" ref={list}>
           <Show
+            when={
+              props.readFailed &&
+              !props.workspaceFailed &&
+              (props.bots.length > 0 || (props.groups ?? []).length > 0) &&
+              props.activeChat === null &&
+              (props.activeGroup ?? null) === null
+            }
+          >
+            <div class="side-empty" role="alert">
+              <p class="side-empty__text">{t("roster.readFailed")}</p>
+              <button class="side-empty__retry" type="button" onClick={props.onRetryWorkspace}>
+                {t("boot.retry")}
+              </button>
+            </div>
+          </Show>
+          <Show
             when={!naming()}
             fallback={
               <NewBotForm
@@ -775,9 +798,29 @@ export default function Roster(props: RosterProps) {
               when={props.bots.length > 0}
               fallback={
                 (props.groups ?? []).length === 0 ? (
-                  <div class="side-empty">
-                    <p class="side-empty__title">{t("roster.empty.title")}</p>
-                    <p class="side-empty__text">{t("roster.empty.text")}</p>
+                  <div
+                    class="side-empty"
+                    role={props.workspaceFailed || props.readFailed ? "alert" : undefined}
+                  >
+                    <p class="side-empty__title">
+                      {props.workspaceFailed || props.readFailed
+                        ? t("roster.failed.title")
+                        : t("roster.empty.title")}
+                    </p>
+                    <p class="side-empty__text">
+                      {props.workspaceFailed || props.readFailed
+                        ? t("roster.failed.text")
+                        : t("roster.empty.text")}
+                    </p>
+                    <Show when={props.workspaceFailed || props.readFailed}>
+                      <button
+                        class="side-empty__retry"
+                        type="button"
+                        onClick={props.onRetryWorkspace}
+                      >
+                        {t("boot.retry")}
+                      </button>
+                    </Show>
                   </div>
                 ) : null
               }

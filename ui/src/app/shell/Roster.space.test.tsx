@@ -5,6 +5,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Group } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { space } from "@/test/fakeSpace";
 import Roster from "./Roster";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
@@ -36,6 +37,9 @@ const base = {
   notificationBusy: () => false,
   notificationMuted: () => false,
   onNotificationMute: async () => true,
+  workspaceFailed: false,
+  readFailed: false,
+  onRetryWorkspace: () => {},
 };
 
 function roster(overrides: Partial<Parameters<typeof Roster>[0]> = {}) {
@@ -181,5 +185,43 @@ describe("the roster's active Group", () => {
     } finally {
       Element.prototype.scrollIntoView = hadScroll;
     }
+  });
+
+  it("says the read failed instead of claiming there are no Bots", () => {
+    const retry = vi.fn();
+    const view = render(() => <Roster {...base} workspaceFailed onRetryWorkspace={retry} />);
+    expect(view.container.textContent).toContain("Could not read Bots.");
+    expect(view.container.textContent).not.toContain("No Bots yet");
+    const button = view.container.querySelector<HTMLButtonElement>(".side-empty__retry");
+    expect(button?.textContent).toBe("Try again");
+    flush(() => button && fireEvent.click(button));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a retry above a populated roster when a refresh fails", () => {
+    const retry = vi.fn();
+    const view = render(() => (
+      <Roster
+        {...base}
+        bots={[space.bot]}
+        chats={[space.chat]}
+        readFailed
+        onRetryWorkspace={retry}
+      />
+    ));
+    expect(view.container.textContent).toContain("This refresh did not finish.");
+    const button = view.container.querySelector<HTMLButtonElement>(".side-empty__retry");
+    flush(() => button && fireEvent.click(button));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a retry when a refresh failed and the last roster was empty", () => {
+    const retry = vi.fn();
+    const view = render(() => <Roster {...base} readFailed onRetryWorkspace={retry} />);
+    expect(view.container.textContent).toContain("Could not read Bots.");
+    const button = view.container.querySelector<HTMLButtonElement>(".side-empty__retry");
+    expect(button?.textContent).toBe("Try again");
+    flush(() => button && fireEvent.click(button));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

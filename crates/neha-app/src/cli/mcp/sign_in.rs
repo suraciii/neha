@@ -991,6 +991,7 @@ mod tests {
                 serde_json::to_string(&ServerFrame::Hello {
                     version: PROTOCOL_VERSION,
                     capabilities: Vec::new(),
+                    release: None,
                 })
                 .unwrap()
                 .into(),

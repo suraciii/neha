@@ -118,6 +118,10 @@ export interface ChatViewProps {
   answering: string | null;
   decidingQuestion: string | null;
   error: string | null;
+  // The shell's last workspace read failed but kept its lists; the error the
+  // banner shows can retry that read.
+  readFailed?: boolean;
+  onRetryWorkspace?: () => void;
   // The draft the composer holds for this Chat. The page keeps one per Chat, so
   // a Chat the User returns to shows the text they left in it.
   draft: string;

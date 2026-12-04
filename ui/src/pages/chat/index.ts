@@ -10,3 +10,4 @@ export { emptyChatState } from "./model/store";
 export { default as BotPanel } from "./ui/BotPanel";
 export { default as ChatPage } from "./ui/ChatPage";
 export { COMPUTER_PANEL_MEDIA } from "./ui/ComputerPanel";
+export { default as WorkspaceFailure } from "./ui/WorkspaceFailure";

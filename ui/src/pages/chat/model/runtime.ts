@@ -216,6 +216,8 @@ export interface ChatRuntimeDeps {
     error?: unknown;
     models?: Model[];
     providers?: Provider[];
+    readFailed?: boolean;
+    workspace?: "opening" | "ready" | "failed";
   }) => void;
   view: Accessor<ChatView>;
 }
@@ -367,10 +369,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   let initialOpenReady: (() => void) | null = null;
   function beginInitialOpen(callback: () => void) {
     initialOpenReady = callback;
-    initialOpenPending = true;
   }
   function finishInitialOpen() {
-    initialOpenPending = false;
     const callback = initialOpenReady;
     initialOpenReady = null;
     callback?.();
@@ -382,19 +382,27 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   let calibrating = false;
   let calibrateAgain = false;
   let previewLoad = 0;
+  // The workspace read's own generation and whether its lists have ever
+  // committed. A stale answer must not relabel a newer session, and a reread
+  // that fails keeps the last successful snapshot instead of claiming the
+  // Space was never read.
+  let workspaceLoad = 0;
+  let workspaceRead = false;
+  // A workspace read reads six lists together; overlapping reads would publish
+  // orders they did not see together. A call while one is in flight queues one
+  // reread and remembers whether it must open the first Chat.
+  let workspaceLoading = false;
+  let workspaceAgain = false;
+  let workspaceAgainSelect = false;
+  // The session's first-success work (restore the phone's screen, read the
+  // vendors) runs once, even when the first read failed and a queued reread
+  // succeeded later.
+  let workspaceReadyHandler: (() => Promise<void>) | null = null;
 
   // The Run this page follows: the newest one it submitted, or the one its Chat
   // was already running when it opened. It only moves forward, queued → running,
   // and back to running once an approval it waited for is granted.
   let followed: { run: string; step: RunStep } | null = null;
-  // One event consumes the first-open navigation: the Bot, Chat, and Provider
-  // events of one setup arrive together, and a later read must not reopen the
-  // Chat the first one chose (or drop a deep link's focused Message).
-  let firstOpenPending = false;
-  // The startup read owns the first navigation. Events that arrive while it is
-  // in flight only refresh the lists, so its deep link keeps its target and
-  // focused Message.
-  let initialOpenPending = false;
   // The Run the page expects to follow, from the last word it has about the
   // Chat: the Space's, or a live event's. It is set before a read is sent, so a
   // read that is still on its way can tell that the page moved on.
@@ -1674,17 +1682,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     ) {
       // The first Bot arrives after setup connects a Provider. A wide window
       // opens the default Chat once that event brings the first conversation;
-      // a phone keeps its roster until the User chooses one.
+      // a phone keeps its roster until the User chooses one. A burst starts one
+      // read and queues one reread, so the last event still asks for the open.
       const firstOpen =
         !isMobile() && chatState.chats.length === 0 && chatState.groups.length === 0;
-      if (firstOpen && !initialOpenPending && !firstOpenPending) {
-        firstOpenPending = true;
-        void loadWorkspace(true).finally(() => {
-          firstOpenPending = false;
-        });
-      } else {
-        void loadWorkspace(false);
-      }
+      void loadWorkspace(firstOpen);
       // A Computer another client paired or created is one the Settings
       // surface lists.
       if (event.kind === "neha.computer.created") {
@@ -2744,8 +2746,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // it: the system Back then leaves the library for the surface before it
   // rather than skipping it.
   async function loadWorkspace(selectTarget = true) {
-    updateShell({ busy: true });
-    updateShell({ error: null });
+    if (workspaceLoading) {
+      workspaceAgain = true;
+      workspaceAgainSelect = workspaceAgainSelect || selectTarget;
+      return;
+    }
+    workspaceLoading = true;
+    const generation = ++workspaceLoad;
+    updateShell({ busy: true, error: null, readFailed: false });
     try {
       const [providers, models, bots, chats, groups, users] = await Promise.all([
         commands.command<Provider[]>("provider_list"),
@@ -2757,6 +2765,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // the roster reads them with the Bots it lists.
         commands.command<User[]>("user_list"),
       ]);
+      if (generation !== workspaceLoad) return;
       updateShell({ providers, models });
       const orderedBots = orderBots(bots);
       const orderedChats = [...chats].sort((left, right) => left.id.localeCompare(right.id));
@@ -2766,8 +2775,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
         users,
       });
+      const firstSuccess = !workspaceRead;
+      workspaceRead = true;
+      updateShell({ workspace: "ready" });
       if (!selectTarget) {
         void loadPreviews([...chats, ...groups]);
+        if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
         return;
       }
       const query = new URLSearchParams(location.search);
@@ -2825,15 +2838,51 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           requestedMessage,
           requestedThread,
         );
+        // This read consumed the first-open intent; a queued event reread must
+        // not reopen the Chat and clear the focus the deep link just set.
+        if (selectTarget) workspaceAgainSelect = false;
       }
       // Previews fill in behind the initial surface. A slow history read for
       // one Conversation must not hold the roster, a deep link, or the first
       // Chat on the opening screen.
       void loadPreviews([...chats, ...groups]);
+      // The store writes above are batched; entry work reads the store, so it
+      // must run after the batch, not inside this turn.
+      if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
     } catch (reason) {
-      updateShell({ error: reason });
+      if (generation !== workspaceLoad) return;
+      updateShell({
+        error: reason,
+        readFailed: true,
+        workspace: workspaceRead ? "ready" : "failed",
+      });
     } finally {
-      updateShell({ busy: false });
+      // A reset session already cleared the flags; an older read must not clear
+      // the lock a newer session's read holds.
+      if (generation === workspaceLoad) {
+        workspaceLoading = false;
+        if (workspaceAgain) {
+          const select = workspaceAgainSelect;
+          workspaceAgain = false;
+          workspaceAgainSelect = false;
+          void loadWorkspace(select);
+        } else {
+          updateShell({ busy: false });
+        }
+      }
+    }
+  }
+
+  // The entry steps that follow the session's first successful read. A failure
+  // here must not turn the read that succeeded into a failed read.
+  async function runWorkspaceReady(): Promise<void> {
+    const handler = workspaceReadyHandler;
+    if (!handler) return;
+    try {
+      await handler();
+    } catch {
+      // The lists are read; restoring a route or loading vendors can still fail
+      // without making the workspace unread.
     }
   }
 
@@ -4049,6 +4098,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // a Bot page closes its read generation, and the app's cleanup stops the
   // timers the runtime owns.
   function resetSession(): void {
+    workspaceLoad += 1;
+    workspaceRead = false;
+    workspaceReadyHandler = null;
+    workspaceLoading = false;
+    workspaceAgain = false;
+    workspaceAgainSelect = false;
     notifications.reset();
     presence.stop();
     mutesLoaded = false;
@@ -4128,6 +4183,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     handleRecordEvent,
     invalidateBotReads,
     loadVendors,
+    setWorkspaceReadyHandler(handler: () => Promise<void>) {
+      workspaceReadyHandler = handler;
+    },
     leavingChat: paneHandoff.leavingChat,
     loadWorkspace,
     loadStandingHistory: standingWork.loadHistory,

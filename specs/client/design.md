@@ -30,6 +30,14 @@ Without a public origin, the browser client uses its local hostname over `http`.
 
 A path that does not name a file returns `index.html`, the browser entry point. The build also carries `desktop.html` and `spaces.html`, the desktop host's pages. A missing or escaping entry point is a start error, not a partial page.
 
+The build stamps the client's release identity into `index.html` as `neha-build`: the package version plus a digest of the entry point and every other built file, so stable boot resources count as well as content-named assets.
+
+The Space reads the identity from the entry point it serves and reports it in the WebSocket hello; a protocol rejection names it too. Both fields are optional on the wire, so an older peer compares nothing.
+
+A page whose protocol the Space refuses is terminal: it sends no command, schedules no reconnect, and runs no refused-session probe. Its only path forward is loading the build the Space serves.
+
+`/api/shell` serves the current entry point under `/api`, which the client's worker never answers. An explicit reload reads it, verifies the shell, and navigates; the app restores the reader's route from the query before rendering. Ordinary navigations keep the cached shell and refresh it behind the page.
+
 The Space does not serve its home directory or any file outside the client directory, except a File's bytes from the File store. A client directory that contains the Space home, or sits inside it, is a start error.
 
 ## Notifications

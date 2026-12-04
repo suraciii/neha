@@ -594,6 +594,11 @@ export default function ChatView(props: ChatViewProps) {
           <div class="banner banner--error banner--inchat" role="alert">
             <Icon name="alert" size="sm" />
             {props.error ?? groupNotifications.errorText() ?? tasksError()}
+            <Show when={props.readFailed && props.error && props.onRetryWorkspace}>
+              <button class="banner__retry" type="button" onClick={props.onRetryWorkspace}>
+                {t("boot.retry")}
+              </button>
+            </Show>
           </div>
         </Show>
 
