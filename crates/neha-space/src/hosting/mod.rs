@@ -2071,6 +2071,9 @@ pub enum HostingError {
     /// A Space could not be opened.
     #[error("{0}")]
     Unavailable(String),
+    /// A cold Space directory could not be verified before a privileged act.
+    #[error("the Space directory is unavailable")]
+    DirectoryUnavailable,
     /// The Account is disabled, but one or more open Spaces could not cancel
     /// its Runs; the disable request can be retried.
     #[error("{0}")]

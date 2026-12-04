@@ -288,6 +288,11 @@ impl From<HostingError> for HostApiError {
                 message,
             },
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
+            HostingError::DirectoryUnavailable => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "space_directory_unavailable",
+                message: "the Space directory is unavailable; try again".to_owned(),
+            },
             other => {
                 tracing::warn!(
                     target: "neha::hosting",

@@ -53,7 +53,8 @@ impl Hosting {
         if !self.store.space_membership_exists(id, account.id).await? {
             return Err(HostingError::NotFound("no such Space"));
         }
-        self.depart_member(id, account.id, true).await
+        self.depart_member(id, Some(account.id), account.id, true)
+            .await
     }
 
     /// Removes one active Member from a Space its Owner owns. The root Account
@@ -85,7 +86,8 @@ impl Hosting {
         {
             return Err(HostingError::Forbidden("an Admin removes only a Member"));
         }
-        self.depart_member(id, target_id, false).await
+        self.depart_member(id, Some(owner.id), target_id, false)
+            .await
     }
 
     /// Counts what a Member's own Leave would dispose.
@@ -207,12 +209,31 @@ impl Hosting {
         lock
     }
 
+    /// Resolves a Host Account to this Space's local Account without trusting
+    /// the Host directory's role cache.
+    async fn delegated_local(
+        &self,
+        runtime: &SpaceRuntime,
+        space_id: Id,
+        account: Id,
+    ) -> Result<Option<Id>, HostingError> {
+        let subject = self.subject(space_id, account);
+        runtime
+            .server
+            .identity
+            .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+            .await
+            .map(|account| account.map(|account| account.id))
+            .map_err(HostingError::Identity)
+    }
+
     /// Commits one Membership departure, then disposes of its Space-local
     /// resources. Self-leave and Owner removal differ only in authorization and
     /// repeat semantics; both use the same lifecycle lock and cleanup retry.
     async fn depart_member(
         self: &Arc<Self>,
         space_id: Id,
+        caller_id: Option<Id>,
         target_id: Id,
         self_leave: bool,
     ) -> Result<(), HostingError> {
@@ -231,39 +252,65 @@ impl Hosting {
         // the host check and `UserTransferred`, or be removed after becoming
         // the only Owner.
         let leave = if space.status == "active" {
-            match self.open_runtime(&space.address).await {
-                Ok(runtime) => {
-                    let context = runtime.server.command_context();
-                    let _roles = context.roles.lock().await;
-                    if context
-                        .state
-                        .lock()
-                        .map_err(|_| {
-                            HostingError::Unavailable("the Space state is locked".to_owned())
-                        })?
-                        .users
-                        .get(&target_id)
-                        .is_some_and(|user| user.role.owns())
-                    {
-                        return Err(if self_leave {
-                            HostingError::Host(HostError::SpaceOwnerCannotLeave)
-                        } else {
-                            HostingError::Forbidden("the Space Owner cannot be removed")
-                        });
-                    }
-                    if self_leave {
-                        self.store.leave_space(space_id, target_id).await?
-                    } else {
-                        self.store.remove_space_member(space_id, target_id).await?
+            let runtime = self
+                .open_runtime(&space.address)
+                .await
+                .map_err(|_| HostingError::DirectoryUnavailable)?;
+            let context = runtime.server.command_context();
+            let _roles = context.roles.lock().await;
+            let target_local = self.delegated_local(&runtime, space_id, target_id).await?;
+            let caller_local = match caller_id {
+                Some(caller) => Some(
+                    self.delegated_local(&runtime, space_id, caller)
+                        .await?
+                        .ok_or(HostingError::Forbidden(
+                            "only a Space Member can remove another Member",
+                        ))?,
+                ),
+                None => target_local,
+            };
+            let (target_owns, caller_role) = {
+                let state = context.state.lock().map_err(|_| {
+                    HostingError::Unavailable("the Space state is locked".to_owned())
+                })?;
+                (
+                    target_local
+                        .and_then(|id| state.users.get(&id).map(|user| user.role.owns()))
+                        .unwrap_or(false),
+                    caller_local.and_then(|id| state.users.get(&id).map(|user| user.role)),
+                )
+            };
+            if target_owns {
+                return Err(if self_leave {
+                    HostingError::Host(HostError::SpaceOwnerCannotLeave)
+                } else {
+                    HostingError::Forbidden("the Space Owner cannot be removed")
+                });
+            }
+            if !self_leave {
+                match caller_role {
+                    Some(neha::role::Role::Owner) => {}
+                    Some(neha::role::Role::Admin)
+                        if target_local
+                            .and_then(|id| {
+                                context
+                                    .state
+                                    .lock()
+                                    .ok()?
+                                    .users
+                                    .get(&id)
+                                    .map(|user| user.role)
+                            })
+                            .is_some_and(|role| role == neha::role::Role::Member) => {}
+                    _ => {
+                        return Err(HostingError::Forbidden("an Admin removes only a Member"));
                     }
                 }
-                Err(_) => {
-                    if self_leave {
-                        self.store.leave_space(space_id, target_id).await?
-                    } else {
-                        self.store.remove_space_member(space_id, target_id).await?
-                    }
-                }
+            }
+            if self_leave {
+                self.store.leave_space(space_id, target_id).await?
+            } else {
+                self.store.remove_space_member(space_id, target_id).await?
             }
         } else if self_leave {
             self.store.leave_space(space_id, target_id).await?

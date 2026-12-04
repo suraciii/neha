@@ -1685,6 +1685,19 @@ async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
     )
     .await
     .expect("the new Owner promotes the third Admin");
+    let forbidden = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/members/{}/remove", third.id),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        forbidden.status(),
+        StatusCode::FORBIDDEN,
+        "an Admin cannot remove another Admin"
+    );
     let removed = fixture
         .post(
             &format!("/api/host/spaces/{space_id}/members/{}/remove", third.id),
@@ -8237,7 +8250,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
 }
 
 #[tokio::test]
-async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
+async fn an_unreadable_space_directory_refuses_leave_without_revoking_membership() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Retry Leave").await;
@@ -8295,12 +8308,11 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
         StatusCode::SERVICE_UNAVAILABLE,
         "{failed_body}"
     );
-    let failed = serde_json::from_str::<Value>(&failed_body).expect("JSON body");
     assert_eq!(
-        failed,
+        serde_json::from_str::<Value>(&failed_body).expect("JSON body"),
         json!({
-            "code": "cleanup_pending",
-            "message": "你已离开，清理将在后台完成",
+            "code": "space_directory_unavailable",
+            "message": "the Space directory is unavailable; try again",
         })
     );
     assert_eq!(
@@ -8310,33 +8322,10 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
             .store()
             .space_membership(space_key, member.id)
             .await
-            .expect("the left Membership"),
-        None
-    );
-    assert_eq!(
-        fixture
-            .get("/api/host/me", DOMAIN, Some(&member_cookie))
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    let pending = fixture
-        .create_space_invitation(&root_cookie, space_id)
-        .await;
-    let pending_token = space_invitation_token(&pending);
-    let too_early = fixture
-        .accept_space_invitation(&member_cookie, &pending_token)
-        .await;
-    assert_eq!(too_early.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        too_early
-            .json::<Value>()
-            .await
-            .expect("the pending re-invitation"),
-        json!({
-            "code": "membership_cleanup_pending",
-            "message": "the previous Membership is still being cleaned up; try again",
-        })
+            .expect("the retained Membership")
+            .as_deref(),
+        Some("member"),
+        "an unverifiable directory must not revoke the Host Membership"
     );
 
     std::fs::remove_file(&path).expect("remove the blocking file");
@@ -8350,10 +8339,6 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
         )
         .await;
     assert_eq!(retried.status(), StatusCode::NO_CONTENT);
-    let accepted = fixture
-        .accept_space_invitation(&member_cookie, &pending_token)
-        .await;
-    assert_eq!(accepted.status(), StatusCode::OK);
     assert_eq!(
         fixture
             ._running
@@ -8361,10 +8346,21 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
             .store()
             .space_membership(space_key, member.id)
             .await
-            .expect("the restored Membership")
-            .as_deref(),
-        Some("member")
+            .expect("the left Membership"),
+        None
     );
+
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &space_invitation_token(&invitation))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    fixture.exchange_handoff(&handoff, address).await;
 
     let database = format!(
         "sqlite:{}",
