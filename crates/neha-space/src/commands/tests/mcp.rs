@@ -640,6 +640,62 @@ async fn mcp_status_server(
     (format!("http://{address}"), task)
 }
 
+/// Runs a local MCP server that holds its `initialize` answer until released.
+async fn held_mcp_server() -> (
+    String,
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let seen = arrived.clone();
+    let gate = release.clone();
+    let app = Router::new().route(
+        "/",
+        post(move |body: Bytes| {
+            let arrived = seen.clone();
+            let release = gate.clone();
+            async move {
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                if message["method"] != "initialize" {
+                    return Response::builder().status(202).body(Body::empty()).unwrap();
+                }
+                arrived.notify_one();
+                release.notified().await;
+                Response::builder()
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {
+                                "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                                "capabilities": {"tools": {}},
+                                "serverInfo": {"name": "held", "version": "1"},
+                            },
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (format!("http://{address}"), arrived, release, task)
+}
+
 #[tokio::test]
 async fn an_http_server_without_a_credential_connects_after_its_handshake() {
     let space = TestSpace::open().await;
@@ -688,6 +744,47 @@ async fn an_http_server_without_a_credential_connects_after_its_handshake() {
             .all(|received| header(&received.headers, "authorization").is_none()),
         "no credential means no authorization header"
     );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_probe_does_not_hold_the_library_lock_during_its_handshake() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, arrived, release, server_task) = held_mcp_server().await;
+    let context = space.context();
+    let probe = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "held-probe".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: None,
+            probe_only: true,
+        },
+    );
+    let library = async {
+        arrived.notified().await;
+        let acquired = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            context.library.lock(),
+        )
+        .await;
+        let unlocked = acquired.is_ok();
+        drop(acquired);
+        release.notify_one();
+        unlocked
+    };
+    let (probe, unlocked) = tokio::join!(probe, library);
+
+    assert!(
+        unlocked,
+        "a waiting probe must not hold the library write lock"
+    );
+    assert_eq!(probe.unwrap().result["connected"], json!(true));
     server_task.abort();
 }
 

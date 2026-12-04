@@ -29,6 +29,7 @@ pub(super) fn apply_installed(
         digest: data.digest,
         commit: data.commit,
         source: data.source,
+        source_identity: data.source_identity,
         enabled: true,
         servers: data.servers,
         skills: data.skills,

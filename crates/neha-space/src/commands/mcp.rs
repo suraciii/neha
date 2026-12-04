@@ -588,14 +588,6 @@ pub(super) async fn mcp_add(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    // A registration changes what the Space holds, so it takes the same lock a
-    // library change takes: the checks below and the append are one decision.
-    // A retry of this same command may have finished while this one waited, so
-    // ask again under the lock.
-    let _library = context.library.lock().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(outcome);
-    }
     let name = arguments.name.trim().to_owned();
     if !neha::record::McpServerAdded::valid_name(&name) {
         return Err(ApiError::invalid_argument(format!(
@@ -613,6 +605,14 @@ pub(super) async fn mcp_add(
     // still registers HTTP servers, and every other empty address is refused
     // before anything is read or written.
     if arguments.url.trim().is_empty() {
+        // A stdio attach changes the Vault and the record, so it takes the
+        // library lock and rechecks a retry that finished while it waited.
+        let _library = context.library.lock().await;
+        if let Some(outcome) =
+            replay_owned(context.store, command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
+        }
         return mcp_attach_space_credential(
             context,
             account,
@@ -679,6 +679,14 @@ pub(super) async fn mcp_add(
             queued: Vec::new(),
             events: Vec::new(),
         });
+    }
+    // A registration changes what the Space holds, so the write path takes the
+    // same lock a library change takes. A retry may have finished while this
+    // command waited, so ask again under the lock. The read-only probe above
+    // never takes it and cannot block a library write while it waits on HTTP.
+    let _library = context.library.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     let existing = {
         let state = context

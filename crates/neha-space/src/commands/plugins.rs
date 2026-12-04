@@ -157,6 +157,8 @@ pub(super) fn view_outcome(view: PackageView) -> Result<Outcome, ApiError> {
 pub(super) struct ReadPackage {
     /// The source, trimmed, as the record names it.
     source: String,
+    /// The exact index, repository, or directory identity it came from.
+    source_identity: String,
     /// The commit it was fetched at, when it came from a repository.
     commit: Option<String>,
     /// The package's files, by package-relative path.
@@ -272,9 +274,14 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
         Source::Repository { commit, .. } => Some(commit.clone()),
         Source::Directory { .. } => None,
     };
+    let source_identity = match &parsed {
+        Source::Repository { url, .. } => url.clone(),
+        Source::Directory { .. } => source.clone(),
+    };
 
     Ok(ReadPackage {
         source,
+        source_identity,
         commit,
         files,
         package,
@@ -370,6 +377,7 @@ pub(super) async fn read_index_package(
 
         return Ok(ReadPackage {
             source: crate::builtin_plugins::OFFICIAL.to_owned(),
+            source_identity: crate::builtin_plugins::OFFICIAL.to_owned(),
             commit: None,
             files,
             package,
@@ -440,6 +448,9 @@ pub(super) async fn read_index_package(
         // The record names the address the bytes came from: the archive URL,
         // resolved under the index's base, not the index itself.
         source: archive.to_string(),
+        // The identity is the exact configured index string, not the archive
+        // address that changes between versions.
+        source_identity: index.to_owned(),
         commit: None,
         files,
         package,
@@ -788,6 +799,9 @@ pub(super) fn plugin_detail(
     }
     let read = ReadPackage {
         source: recorded.source.clone(),
+        // Detail reads already-installed bytes. An old record has no identity,
+        // and this value is neither exposed nor installed again.
+        source_identity: recorded.source_identity.clone().unwrap_or_default(),
         commit: recorded.commit.clone(),
         files,
         package,
@@ -1072,6 +1086,7 @@ pub(super) async fn install_read(
     }
     let ReadPackage {
         source,
+        source_identity,
         commit,
         files,
         package,
@@ -1227,6 +1242,7 @@ pub(super) async fn install_read(
             "digest": digest,
             "commit": commit,
             "source": source,
+            "source_identity": source_identity,
             "servers": server_ids,
             "skills": skill_ids,
         }),
@@ -1377,6 +1393,7 @@ pub(super) async fn plugin_browse(
                 version: view.version.clone(),
                 digest: view.digest.clone(),
                 source: view.source.clone(),
+                source_identity: view.source_identity.clone(),
             })
             .collect()
     };
@@ -1454,6 +1471,7 @@ pub(super) fn plugin_list(
                 "digest": plugin.digest,
                 "commit": plugin.commit,
                 "source": plugin.source,
+                "source_identity": plugin.source_identity,
                 "enabled": plugin.enabled,
                 "servers": servers,
                 "skills": skills,

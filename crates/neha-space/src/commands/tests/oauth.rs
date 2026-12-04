@@ -269,6 +269,11 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
             .as_deref(),
         Some("user-token")
     );
+    assert_eq!(
+        space.secrets.mcp_credential(server, None).unwrap(),
+        None,
+        "a Member's sign-in never writes the Space's credential slot"
+    );
     // The projection keeps the Space's server: the event's scope describes
     // the credential change and cannot change the server's own scope.
     {

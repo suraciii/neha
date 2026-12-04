@@ -679,7 +679,7 @@ pub struct IndexEntryView {
     pub icon: Option<String>,
     /// The installed package's version under the same name, when it names one.
     pub installed_version: Option<String>,
-    /// Whether the same source offers a parseable newer SemVer version.
+    /// Whether the same source identity offers a parseable newer SemVer version.
     pub update_available: bool,
 }
 
@@ -694,6 +694,8 @@ pub struct InstalledPackage {
     pub digest: String,
     /// The source its installation record names.
     pub source: String,
+    /// The exact index, repository, or directory identity its record names.
+    pub source_identity: Option<String>,
 }
 
 /// The built-in directory and configured indexes, with the packages they offer.
@@ -719,9 +721,10 @@ pub struct PackageBrowseView {
 /// [`MAX_BROWSE_PACKAGES`] of them in all; a page that leaves packages out says
 /// so. The optional built-in directory is embedded, needs no fetch, and comes
 /// first. A package is marked installed when the Space holds one under the same
-/// name. An entry has an update only when the installed source belongs to that
-/// index and both versions parse as SemVer with the offered version newer. A
-/// same-version content change is not an update.
+/// name. An entry has an update only when the installed source identity is
+/// exactly this directory's identity and both versions parse as SemVer with the
+/// offered version newer. Old records without an identity never claim an
+/// update, and a same-version content change is not an update.
 pub async fn browse(
     indexes: &[String],
     cache: &PackageIndexCache,
@@ -753,7 +756,7 @@ pub async fn browse(
             }
             let held = installed.iter().find(|held| held.name == package.name);
             let update_available = held.is_some_and(|held| {
-                held.source == crate::builtin_plugins::OFFICIAL
+                held.source_identity.as_deref() == Some(crate::builtin_plugins::OFFICIAL)
                     && newer_version(Some(package.version), held.version.as_deref())
             });
             packages.push(IndexEntryView {
@@ -791,7 +794,7 @@ pub async fn browse(
                     }
                     let held = installed.iter().find(|held| held.name == package.name);
                     let update_available = held.is_some_and(|held| {
-                        source_belongs_to_index(&base, &held.source)
+                        held.source_identity.as_deref() == Some(base.as_str())
                             && newer_version(package.version.as_deref(), held.version.as_deref())
                     });
                     packages.push(IndexEntryView {
@@ -838,33 +841,6 @@ fn newer_version(offered: Option<&str>, current: Option<&str>) -> bool {
     }
 }
 
-/// Whether an installed source is an archive below one index's base.
-///
-/// Archive names change between versions, so the stable identity is the URL
-/// origin and the index's base path. A root base accepts any path on its origin;
-/// a path base accepts only strict descendants, not siblings with the same
-/// prefix.
-fn source_belongs_to_index(base: &str, installed_source: &str) -> bool {
-    let (Ok(base), Ok(installed)) = (
-        reqwest::Url::parse(base),
-        reqwest::Url::parse(installed_source),
-    ) else {
-        return false;
-    };
-    if base.scheme() != installed.scheme()
-        || base.host_str() != installed.host_str()
-        || base.port_or_known_default() != installed.port_or_known_default()
-    {
-        return false;
-    }
-    let base_path = base.path().trim_end_matches('/');
-    base_path.is_empty()
-        || installed
-            .path()
-            .strip_prefix(base_path)
-            .is_some_and(|suffix| suffix.starts_with('/') && suffix.len() > 1)
-}
-
 /// Returns at most `max_chars` characters of the text, cut at a character.
 fn clip_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
@@ -886,7 +862,7 @@ mod tests {
     use super::{
         CachedIndex, INDEX_CACHE_TTL, IndexDocument, InstalledPackage, MAX_BROWSE_PACKAGES,
         MAX_INDEX_PACKAGES, PackageIndexCache, base_key, base_parts, browse, parse_base,
-        parse_document, resolve_archive, source_belongs_to_index,
+        parse_document, resolve_archive,
     };
 
     /// A digest an index may name.
@@ -1270,6 +1246,7 @@ mod tests {
             version: Some("1.0.0".to_owned()),
             digest: "a".repeat(64),
             source: "https://example.com/beta.tar.gz".to_owned(),
+            source_identity: None,
         }];
         let page = browse(&indexes, &cache, &installed, false, false).await;
 
@@ -1343,6 +1320,8 @@ mod tests {
         invalid["version"] = json!("not-semver");
         let mut build = package("build");
         build["version"] = json!("1.3.0+build.2");
+        let mut legacy = package("legacy");
+        legacy["version"] = json!("2.0.0");
         let ready = parse(
             1,
             vec![
@@ -1355,38 +1334,45 @@ mod tests {
                 unknown_current,
                 invalid,
                 build,
+                legacy,
             ],
         )
         .unwrap();
         let cache = cache_with(&[(BASE, ready, Instant::now())]);
-        let held = |name: &str, version: Option<&str>, source: &str| InstalledPackage {
-            name: name.to_owned(),
-            version: version.map(str::to_owned),
-            digest: "a".repeat(64),
-            source: source.to_owned(),
+        let held = |name: &str, version: Option<&str>, source: &str, identity: Option<&str>| {
+            InstalledPackage {
+                name: name.to_owned(),
+                version: version.map(str::to_owned),
+                digest: "a".repeat(64),
+                source: source.to_owned(),
+                source_identity: identity.map(str::to_owned),
+            }
         };
         let official = crate::builtin_plugins::OFFICIAL;
         let installed = [
-            held("context7", Some("1.0.0"), official),
-            held("linear", Some("1.0.0"), official),
-            held("sentry", Some("0.9.0"), official),
-            held("reports", Some("1.2.0"), remote_source),
-            held("same", Some("1.2.0"), remote_source),
-            held("unknown", None, remote_source),
-            held("older", Some("2.0.0"), remote_source),
+            held("context7", Some("1.0.0"), official, Some(official)),
+            held("linear", Some("1.0.0"), official, Some(official)),
+            held("sentry", Some("0.9.0"), official, Some(official)),
+            held("reports", Some("1.2.0"), remote_source, Some(BASE)),
+            held("same", Some("1.2.0"), remote_source, Some(BASE)),
+            held("unknown", None, remote_source, Some(BASE)),
+            held("older", Some("2.0.0"), remote_source, Some(BASE)),
             held(
                 "elsewhere",
                 Some("1.0.0"),
                 "https://other.example.com/packages/reports-1.2.0.tar.gz",
+                Some("https://other.example.com/catalog"),
             ),
             held(
                 "other-base",
                 Some("1.0.0"),
                 "https://packages.example.com/other/packages/reports-1.2.0.tar.gz",
+                Some("https://packages.example.com/other"),
             ),
-            held("unknown-current", None, remote_source),
-            held("invalid", Some("1.0.0"), remote_source),
-            held("build", Some("1.3.0+build.1"), remote_source),
+            held("unknown-current", None, remote_source, Some(BASE)),
+            held("invalid", Some("1.0.0"), remote_source, Some(BASE)),
+            held("build", Some("1.3.0+build.1"), remote_source, Some(BASE)),
+            held("legacy", Some("1.0.0"), remote_source, None),
         ];
 
         let page = browse(&[BASE.to_owned()], &cache, &installed, true, false).await;
@@ -1449,6 +1435,7 @@ mod tests {
             "unknown-current",
             "invalid",
             "build",
+            "legacy",
         ] {
             assert_eq!(entry(name).index, 1);
             assert_eq!(entry(name).icon, None, "a remote entry carries no icon");
@@ -1490,61 +1477,51 @@ mod tests {
             !entry("build").update_available,
             "build metadata does not change SemVer precedence"
         );
+        assert!(
+            !entry("legacy").update_available,
+            "an old record without a source identity never claims an update"
+        );
     }
 
-    #[test]
-    fn an_index_source_is_its_origin_and_base_path() {
-        for (base, installed) in [
-            (
-                "https://packages.example.com",
-                "https://packages.example.com/packages/reports-1.0.0.tar.gz",
-            ),
-            (
-                "https://packages.example.com/team/",
-                "https://packages.example.com/team/packages/reports-1.3.0.tar.gz",
-            ),
-            (
-                "https://packages.example.com:8443/team",
-                "https://packages.example.com:8443/team/archive.tar.gz",
-            ),
-        ] {
-            assert!(
-                source_belongs_to_index(base, installed),
-                "{base}: {installed}"
-            );
-        }
-        for (base, installed) in [
-            (
-                "https://packages.example.com/team",
-                "https://other.example.com/team/archive.tar.gz",
-            ),
-            (
-                "https://packages.example.com/team",
-                "https://packages.example.com/other/archive.tar.gz",
-            ),
-            (
-                "https://packages.example.com/team",
-                "https://packages.example.com/teamthing/archive.tar.gz",
-            ),
-            (
-                "https://packages.example.com/team",
-                "https://packages.example.com/team",
-            ),
-            (
-                "https://packages.example.com/team",
-                "https://packages.example.com:8443/team/archive.tar.gz",
-            ),
-            (
-                "https://packages.example.com/team",
-                "http://packages.example.com/team/archive.tar.gz",
-            ),
-            ("https://packages.example.com/team", "/team/archive.tar.gz"),
-        ] {
-            assert!(
-                !source_belongs_to_index(base, installed),
-                "{base}: {installed}"
-            );
-        }
+    #[tokio::test]
+    async fn nested_indexes_do_not_share_an_update_identity() {
+        const PARENT: &str = "https://packages.example.com/catalog";
+        const CHILD: &str = "https://packages.example.com/catalog/team";
+        let document = valid_package("reports");
+        let cache = cache_with(&[
+            (PARENT, document.clone(), Instant::now()),
+            (CHILD, document, Instant::now()),
+        ]);
+        let installed = [InstalledPackage {
+            name: "reports".to_owned(),
+            version: Some("1.0.0".to_owned()),
+            digest: "a".repeat(64),
+            source: format!("{CHILD}/packages/reports-1.0.0.tar.gz"),
+            source_identity: Some(CHILD.to_owned()),
+        }];
+
+        let page = browse(
+            &[PARENT.to_owned(), CHILD.to_owned()],
+            &cache,
+            &installed,
+            false,
+            false,
+        )
+        .await;
+
+        assert_eq!(page.packages.len(), 2);
+        assert_eq!(page.packages[0].index, 0);
+        assert_eq!(page.packages[0].name, "reports");
+        assert!(
+            !page.packages[0].update_available,
+            "the parent index did not install this package"
+        );
+        assert_eq!(page.packages[1].index, 1);
+        assert_eq!(page.packages[1].name, "reports");
+        assert!(
+            page.packages[1].update_available,
+            "the child index offers a newer version of what it installed"
+        );
     }
 
     #[tokio::test]

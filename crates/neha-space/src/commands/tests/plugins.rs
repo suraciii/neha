@@ -18,6 +18,7 @@ async fn members_list_installed_packages() {
             "digest": "a".repeat(64),
             "commit": null,
             "source": "https://example.com/acme/reports@abc1234",
+            "source_identity": null,
             "enabled": true,
             "servers": [],
             "skills": [],
@@ -27,6 +28,11 @@ async fn members_list_installed_packages() {
         plugin_list(&context, &account(false)).unwrap().result,
         listed.result
     );
+    assert_eq!(space.state.lock().unwrap().plugins[0].source_identity, None);
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let replayed = std::sync::Mutex::new(crate::state::State::default());
+    super::super::apply(&replayed, &page.events).unwrap();
+    assert_eq!(replayed.lock().unwrap().plugins[0].source_identity, None);
 }
 
 #[tokio::test]
@@ -812,6 +818,11 @@ async fn the_admin_installs_a_package_from_a_directory() {
         page.events[0].data["skills"],
         json!([skill.id]),
         "the package names the skill it brought"
+    );
+    assert_eq!(
+        page.events[0].data["source_identity"],
+        json!(package.display().to_string()),
+        "the directory path is the package's exact source identity"
     );
 }
 
@@ -2512,10 +2523,11 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
     .await
     .unwrap();
     let expected = preview.result["digest"].as_str().unwrap().to_owned();
+    let command_id = Id::new();
     let installed = super::super::plugin_install_index(
         &context,
         &admin,
-        Id::new(),
+        command_id,
         "install".to_owned(),
         server.base.clone(),
         "reports".to_owned(),
@@ -2535,6 +2547,23 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
     let files = crate::plugins::extract_archive(&server.archive, &mut skipped).unwrap();
     assert_eq!(result["digest"], json!(crate::plugins::digest(&files)));
     let plugin: Id = result["plugin"].as_str().unwrap().parse().unwrap();
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let installation = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::PluginInstalled)
+        .unwrap();
+    assert_eq!(installation.data["source_identity"], json!(server.base));
+    assert_eq!(
+        space.state.lock().unwrap().plugins[0]
+            .source_identity
+            .as_deref(),
+        Some(server.base.as_str())
+    );
+    assert_eq!(
+        plugin_list(&context, &admin).unwrap().result[0]["source_identity"],
+        json!(server.base)
+    );
 
     // The page reads the installed bytes and names the archive they came
     // from.
@@ -3196,10 +3225,11 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
     assert!(space.state.lock().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 
+    let command_id = Id::new();
     let installed = super::super::plugin_install_index(
         &context,
         &admin,
-        Id::new(),
+        command_id,
         "install".to_owned(),
         official.to_owned(),
         "context7".to_owned(),
@@ -3221,6 +3251,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         .find(|event| event.kind == EventKind::PluginInstalled)
         .unwrap();
     assert_eq!(installation.data["source"], json!(official));
+    assert_eq!(installation.data["source_identity"], json!(official));
     assert_eq!(installation.data["digest"], json!(digest));
     let server = page
         .events
@@ -3228,6 +3259,38 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         .find(|event| event.kind == EventKind::McpServerAdded)
         .unwrap();
     assert_eq!(server.data["url"], json!("https://mcp.context7.com/mcp"));
+    assert_eq!(
+        space.state.lock().unwrap().plugins[0]
+            .source_identity
+            .as_deref(),
+        Some(official)
+    );
+    assert_eq!(
+        plugin_list(&context, &member).unwrap().result[0]["source_identity"],
+        json!(official)
+    );
+    let replayed = std::sync::Mutex::new(crate::state::State::default());
+    super::super::apply(&replayed, &page.events).unwrap();
+    assert_eq!(
+        replayed.lock().unwrap().plugins[0]
+            .source_identity
+            .as_deref(),
+        Some(official)
+    );
+    let replay = super::super::plugin_install_index(
+        &context,
+        &admin,
+        command_id,
+        "install".to_owned(),
+        official.to_owned(),
+        "context7".to_owned(),
+        digest,
+        official.to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result, installed.result);
+    assert!(replay.events.is_empty());
 
     let browsed = super::super::plugin_browse(&context, &member, false)
         .await

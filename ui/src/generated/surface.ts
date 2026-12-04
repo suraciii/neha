@@ -1114,7 +1114,7 @@ icon: string | null,
  */
 installed_version: string | null, 
 /**
- * Whether the same source offers a parseable newer SemVer version.
+ * Whether the same source identity offers a parseable newer SemVer version.
  */
 update_available: boolean, };
 

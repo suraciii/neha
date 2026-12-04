@@ -60,6 +60,22 @@ async fn the_admin_installs_a_package_and_its_bot_uses_it() {
         installed["digest"].as_str().unwrap().len() == 64,
         "{installed}"
     );
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
+    let installation = events
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::PluginInstalled)
+        .unwrap();
+    assert_eq!(
+        installation.data["source_identity"],
+        json!(format!("{archive}/repo")),
+        "the repository URL is stable across commits"
+    );
 
     // The package's entries are in the Space's libraries.
     let skills = command(&mut socket, Id::new(), CommandCall::SkillList { bot: None }).await;

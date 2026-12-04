@@ -2897,6 +2897,8 @@ pub struct BotSkillDisabled {
 
 /// The most bytes a package's name, version, and source may carry.
 pub const MAX_PLUGIN_SOURCE_BYTES: usize = 4096;
+/// The most bytes a package's exact source identity may carry.
+pub const MAX_PLUGIN_SOURCE_IDENTITY_BYTES: usize = 2048;
 /// The most skipped lines the record keeps for one package.
 pub const MAX_PLUGIN_SKIPPED_LINES: usize = 32;
 /// The most bytes one skipped line of a package may carry.
@@ -2923,6 +2925,11 @@ pub struct PluginInstalled {
     pub commit: Option<String>,
     /// The source it came from.
     pub source: String,
+    /// The exact index, repository, or directory identity it came from.
+    ///
+    /// A record written before this field has no identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_identity: Option<String>,
     /// The MCP servers it brought.
     #[serde(default)]
     pub servers: Vec<Id>,
@@ -2959,6 +2966,15 @@ impl PluginInstalled {
         if !valid(&self.source, MAX_PLUGIN_SOURCE_BYTES) {
             return Err(EventDataError::Data(
                 "a package names its source".to_owned(),
+            ));
+        }
+        if self
+            .source_identity
+            .as_ref()
+            .is_some_and(|text| !valid(text, MAX_PLUGIN_SOURCE_IDENTITY_BYTES))
+        {
+            return Err(EventDataError::Data(
+                "a package source identity is short text".to_owned(),
             ));
         }
         Ok(())

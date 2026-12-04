@@ -433,6 +433,9 @@ pub struct PluginView {
     pub commit: Option<String>,
     /// The source it came from.
     pub source: String,
+    /// The exact index, repository, or directory identity it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_identity: Option<String>,
     /// Whether the Space offers it.
     pub enabled: bool,
     /// The MCP servers it brought.
