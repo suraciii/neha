@@ -53,7 +53,6 @@ import type {
   Session,
   Skill,
   StandingWorkFireView,
-  StandingWorkUpdate,
   StandingWorkView,
   SubscriptionHandlers,
   TaskView,
@@ -62,6 +61,15 @@ import type {
   Usage,
   User,
 } from "@/shared/api";
+import {
+  resetStandingWork,
+  standingWorkHistory,
+  standingWorkList,
+  standingWorkRemove,
+  standingWorkRun,
+  standingWorkState,
+  standingWorkUpdate,
+} from "./fakeSpace/standingWork";
 import { createVaultDomain, emptyVaultState, resetVault } from "./fakeSpace/vault";
 
 type DesktopCapability = {
@@ -1354,19 +1362,7 @@ export const space = {
   rules: [] as Rule[],
   // Whether this fake Space speaks the Standing Work protocol. A test clears
   // it to model an older Space whose panel must hide the tab.
-  standingWorkSupported: true,
-  standingWork: [] as StandingWorkView[],
-  standingHistory: {} as Record<string, StandingWorkFireView[]>,
-  standingUpdates: [] as StandingWorkUpdate[],
-  standingRemoves: [] as string[],
-  standingRuns: [] as string[],
-  standingHistoryReads: [] as { work: string; limit?: number | null }[],
-  standingRunResult: null as null | {
-    work: string;
-    outcome?: StandingWorkFireView["outcome"];
-    run?: string;
-    status?: string;
-  },
+  ...standingWorkState(),
   // The memory each Bot holds, by Bot, like memory_list answers. The command's
   // rows name no Bot, so the fake keeps the entries under the Bot they belong
   // to. A test sets them directly; a removal takes one away.
@@ -1389,8 +1385,6 @@ export const space = {
   primaryBot: null as string | null,
   // Whether the Space offered its one initial Bot to this account.
   primaryBotInitialized: false,
-  // Whether an Admin paused all Standing Work, like `space_settings` answers.
-  standingWorkPaused: false,
   // Whether this Space runs managed Desktops. The fake starts without them so
   // the many Settings tests keep their Computers section.
   computersCapability: {
@@ -1654,14 +1648,7 @@ export const space = {
       },
     ];
     space.rules = [];
-    space.standingWorkSupported = true;
-    space.standingWork = [];
-    space.standingHistory = {};
-    space.standingUpdates = [];
-    space.standingRemoves = [];
-    space.standingRuns = [];
-    space.standingHistoryReads = [];
-    space.standingRunResult = null;
+    resetStandingWork(space);
     space.memories = {};
     space.memoryLimits = { ...MEMORY_LIMITS };
     space.vendors = [];
@@ -1703,7 +1690,6 @@ export const space = {
     space.primaryBot = null;
     space.primaryBotInitialized = false;
     initialBots = 0;
-    space.standingWorkPaused = false;
     space.computersCapability = {
       desktops: false,
       limit: 3,
@@ -2198,65 +2184,16 @@ export class FakeCommands {
         space.presenceReports.push(asked);
         return {} as T;
       }
-      case "standing_work_list": {
-        const asked = args as { bot: string };
-        return JSON.parse(
-          JSON.stringify(space.standingWork.filter((work) => work.bot === asked.bot)),
-        ) as T;
-      }
-      case "standing_work_history": {
-        const asked = args as { work: string; limit?: number | null };
-        space.standingHistoryReads.push(asked);
-        return JSON.parse(
-          JSON.stringify((space.standingHistory[asked.work] ?? []).slice(0, asked.limit ?? 20)),
-        ) as T;
-      }
-      case "standing_work_update": {
-        const asked = args as StandingWorkUpdate;
-        space.standingUpdates.push(asked);
-        const current = space.standingWork.find((work) => work.work === asked.work);
-        if (!current) throw refuseCommand("not_found", "no such Standing Work");
-        const next: StandingWorkView = {
-          ...current,
-          ...(asked.name !== undefined && asked.name !== null ? { name: asked.name } : {}),
-          ...(asked.trigger !== undefined && asked.trigger !== null
-            ? { trigger: asked.trigger }
-            : {}),
-          ...(asked.prompt !== undefined && asked.prompt !== null ? { prompt: asked.prompt } : {}),
-          ...(asked.paused !== undefined && asked.paused !== null
-            ? { paused: asked.paused, next_due: asked.paused ? null : current.next_due }
-            : {}),
-        };
-        space.standingWork = space.standingWork.map((work) =>
-          work.work === asked.work ? next : work,
-        );
-        emit("neha.standing_work.updated", { ...asked });
-        return { user: account.id, work: next } as T;
-      }
-      case "standing_work_remove": {
-        const asked = args as { work: string };
-        space.standingRemoves.push(asked.work);
-        space.standingWork = space.standingWork.filter((work) => work.work !== asked.work);
-        emit("neha.standing_work.removed", { work: asked.work });
-        return { user: account.id, work: asked.work, removed: true } as T;
-      }
-      case "standing_work_run": {
-        const asked = args as { work: string };
-        space.standingRuns.push(asked.work);
-        const result = space.standingRunResult ?? {
-          work: asked.work,
-          outcome: { kind: "started", run: "sr1" } as StandingWorkFireView["outcome"],
-        };
-        if (result.outcome) {
-          emit("neha.standing_work.fired", {
-            work: asked.work,
-            scheduled_at: "2026-01-08T09:00:00.000Z",
-            manual: true,
-            outcome: result.outcome,
-          });
-        }
-        return result as T;
-      }
+      case "standing_work_list":
+        return standingWorkList<T>(space, args);
+      case "standing_work_history":
+        return standingWorkHistory<T>(space, args);
+      case "standing_work_update":
+        return standingWorkUpdate<T>(space, account.id, emit, refuseCommand, args);
+      case "standing_work_remove":
+        return standingWorkRemove<T>(space, account.id, emit, args);
+      case "standing_work_run":
+        return standingWorkRun<T>(space, emit, args);
       case "group_show": {
         const asked = args as { group: string };
         const known = space.groups.find((group) => group.id === asked.group);
