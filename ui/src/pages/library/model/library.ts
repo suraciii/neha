@@ -590,10 +590,10 @@ export function createLibrary(deps: LibraryDeps) {
       return null;
     }
     if (packages().some((known) => known.name === entry.name)) return null;
-    if (installSubmitInFlight) return null;
-    installSubmitInFlight = true;
     const base = browseBase(entry, browseView());
     if (base === null) return null;
+    if (installSubmitInFlight) return null;
+    installSubmitInFlight = true;
     const before = packages().find((known) => known.name === entry.name) ?? null;
     beginLibraryWork();
     setBrowseError(null);
