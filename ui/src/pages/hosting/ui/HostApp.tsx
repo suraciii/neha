@@ -36,7 +36,10 @@ import type {
 import AdminView from "./AdminView";
 import ResetView from "./ResetView";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
-import SpaceInviteView from "./SpaceInviteView";
+import SpaceInviteView, {
+  type SpaceInvitationLookup,
+  type SpaceInviteMode,
+} from "./SpaceInviteView";
 import SpaceMembersDialog from "./SpaceMembersDialog";
 
 interface Config {
@@ -88,13 +91,6 @@ interface CreatedSpaceInvitation {
   invitation: SpaceInvitation;
 }
 
-interface SpaceInvitationLookup {
-  space_name: string;
-  space_address: string;
-  inviter: string;
-  role: "member";
-}
-
 interface SpaceInvitationVerification {
   verification_required: boolean;
 }
@@ -111,7 +107,6 @@ interface AcceptedInvitation {
 
 type InvitationStatus = "pending" | "used" | "expired";
 type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked";
-type SpaceInviteMode = "login" | "register";
 
 const invitationStatusKeys = {
   pending: "host.operator.status.pending",
