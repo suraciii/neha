@@ -583,13 +583,9 @@ impl EventKind {
         }
         if self == Self::SkillAdded
             && version == 1
-            && let Some(added) = data.as_object()
-            && (added
-                .get("references")
-                .is_some_and(|value| value.as_array().is_some_and(|files| !files.is_empty()))
-                || added
-                    .get("assets")
-                    .is_some_and(|value| value.as_array().is_some_and(|files| !files.is_empty())))
+            && data.as_object().is_some_and(|added| {
+                added.contains_key("references") || added.contains_key("assets")
+            })
         {
             return Err(EventDataError::Data(
                 "a skill with references or assets requires version 2".to_owned(),

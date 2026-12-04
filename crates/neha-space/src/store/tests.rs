@@ -1330,15 +1330,15 @@ async fn an_old_skill_addition_without_companions_replays() {
 async fn skill_added_v2_replays_and_a_future_version_requires_an_upgrade() {
     let (_dir, home, store) = open().await;
     let before = store.last_seq().await.unwrap();
-    let mut invalid_v1 = draft(EventKind::SkillAdded);
-    invalid_v1.data["references"] = serde_json::json!([
-        {"name": "runbook.md", "sha256": "a".repeat(64)}
-    ]);
-    assert!(matches!(
-        store.append(request(vec![invalid_v1])).await,
-        Err(StoreError::InvalidEvent(_))
-    ));
-    assert_eq!(store.last_seq().await.unwrap(), before);
+    for field in ["references", "assets"] {
+        let mut invalid_v1 = draft(EventKind::SkillAdded);
+        invalid_v1.data[field] = serde_json::json!([]);
+        assert!(matches!(
+            store.append(request(vec![invalid_v1])).await,
+            Err(StoreError::InvalidEvent(_))
+        ));
+        assert_eq!(store.last_seq().await.unwrap(), before);
+    }
     assert!(matches!(
         store
             .append(request(vec![draft(EventKind::SkillAdded).at_version(0)]))

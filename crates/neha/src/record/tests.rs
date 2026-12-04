@@ -88,9 +88,7 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
     );
     for field in ["references", "assets"] {
         let mut attached = data.clone();
-        attached[field] = serde_json::json!([
-            {"name": "runbook.md", "sha256": "a".repeat(64)}
-        ]);
+        attached[field] = serde_json::json!([]);
         assert!(matches!(
             EventDraft::new(EventKind::SkillAdded, author, attached.clone()).validate(),
             Err(EventDataError::Data(_))
