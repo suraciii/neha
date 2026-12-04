@@ -80,8 +80,8 @@ When both kinds are present, the list separates **On this computer** from
 **Hosted Spaces**; a list with only one kind shows no heading.
 
 Opening the list asks each deployment root the Account is signed in to for the
-Spaces it can open, and adds the missing ones under **Hosted Spaces**. A Space
-that leaves that catalog stops being listed. A Space the User removed here stays
+active Spaces it can open, and adds the missing ones under **Hosted Spaces**. A
+Space that leaves that catalog stops being listed. A Space the User removed here stays
 hidden from that sync until the User adds it again with **Add a Space**.
 
 A root that cannot be reached or has no session leaves the saved list unchanged.
@@ -105,9 +105,10 @@ sign-in.
 The Space chip names the Space by its label and shows how many Bots wait in the
 other Spaces; choosing it opens **Spaces**.
 
-A Space reached over an address takes its host as its label until the User
-renames it in **Spaces**. The label belongs to this computer and never changes
-the Space's record.
+A synced Space shows its Account name; one reached over an address without a
+catalog entry shows its host. Renaming in **Spaces** sets this computer's label,
+and clearing it falls back to the Account name, then the host. The label belongs
+to this computer and never changes the Space's record.
 
 The Local Space's label is fixed at **This computer**. Its row offers neither
 Rename nor Remove.

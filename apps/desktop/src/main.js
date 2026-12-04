@@ -683,6 +683,14 @@ function refreshPicker() {
   pickerView.webContents.send("desktop:spaces-changed");
 }
 
+/** Tells every trusted list that its rows changed. */
+function refreshSpaceLists() {
+  refreshPicker();
+  if (launcherView && !launcherView.webContents.isDestroyed()) {
+    launcherView.webContents.send("desktop:spaces-changed");
+  }
+}
+
 /** Drops the least recently used Space beyond the cap, never the active one. */
 function evictBeyondCap() {
   while (spaces.size > MAX_RESIDENT) {
@@ -756,6 +764,7 @@ async function syncCatalogNow() {
       const next = selection.mergeCatalog(model, root, body.spaces);
       if (next === model) continue;
       writeModel(next);
+      changed = true;
       const kept = new Set(next.remotes.map((entry) => selection.originKey(entry.url)));
       for (const key of before) {
         if (key === null || kept.has(key)) continue;
@@ -765,6 +774,7 @@ async function syncCatalogNow() {
       log(`could not read the Spaces at ${root}:`, error.message);
     }
   }
+  return changed;
 }
 
 /** Forgets a Space the catalog no longer lists, including its page and cookies. */
@@ -1291,8 +1301,11 @@ function registerIpc() {
   // The trusted pages' list. A Space page never reaches these.
   ipcMain.handle("desktop:spaces-list", async (event) => {
     if (!isTrustedPage(event.sender)) return { spaces: [], last: null };
-    await syncCatalog();
-    return spaceEntries();
+    const answer = spaceEntries();
+    void syncCatalog().then((changed) => {
+      if (changed) refreshSpaceLists();
+    });
+    return answer;
   });
 
   ipcMain.handle("desktop:spaces-open", async (event, key) => {

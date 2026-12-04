@@ -205,11 +205,15 @@ test("adds the Account's Spaces under a root, then keeps a local removal hidden"
     { address: "studio", name: "Studio" },
   ]);
   assert.deepEqual(
-    model.remotes.map((entry) => [entry.url, entry.label]),
+    model.remotes.map((entry) => [entry.url, entry.name, entry.catalog === true]),
     [
-      ["https://acme.example.com/", undefined],
-      ["https://studio.example.com/", "Studio"],
+      ["https://acme.example.com/", "Acme", false],
+      ["https://studio.example.com/", "Studio", true],
     ],
+  );
+  assert.deepEqual(
+    spaceEntries(model).filter((entry) => entry.kind === "remote").map((entry) => entry.label),
+    ["Acme", "Studio"],
   );
 
   model = withoutRemote(model, "https://studio.example.com");
@@ -224,6 +228,54 @@ test("adds the Account's Spaces under a root, then keeps a local removal hidden"
     model.remotes.map((entry) => entry.url),
     ["https://acme.example.com/"],
   );
+});
+
+test("a dismissal survives a restart and an explicit add clears it", () => {
+  let model = withRemote(emptyModel(), "https://acme.example.com/");
+  model = withoutRemote(model, "https://acme.example.com");
+  const restarted = readModel(serialize(model));
+  assert.equal(addressOf(restarted, "https://acme.example.com"), null);
+  assert.deepEqual(restarted.dismissed, ["https://acme.example.com"]);
+
+  const added = withRemote(restarted, "https://acme.example.com/");
+  assert.deepEqual(added.dismissed, []);
+  assert.equal(addressOf(added, "https://acme.example.com"), "https://acme.example.com/");
+});
+
+test("one root's catalog leaves another root's Spaces alone", () => {
+  let model = mergeCatalog(emptyModel(), "https://one.example.com", [
+    { address: "acme", name: "Acme" },
+  ]);
+  model = mergeCatalog(model, "https://two.example.net", [{ address: "studio", name: "Studio" }]);
+  model = mergeCatalog(model, "https://one.example.com", []);
+  assert.deepEqual(
+    model.remotes.map((entry) => entry.url),
+    ["https://studio.two.example.net/"],
+  );
+  assert.deepEqual(model.roots, ["https://one.example.com", "https://two.example.net"]);
+});
+
+test("paused catalog entries are not added", () => {
+  const model = mergeCatalog(emptyModel(), "https://example.com", [
+    { address: "acme", name: "Acme", status: "active" },
+    { address: "paused", name: "Paused", status: "disabled" },
+  ]);
+  assert.deepEqual(
+    model.remotes.map((entry) => entry.url),
+    ["https://acme.example.com/"],
+  );
+});
+
+test("a renamed Space falls back to its Account name, then its host", () => {
+  let model = mergeCatalog(emptyModel(), "https://example.com", [
+    { address: "acme", name: "Acme" },
+  ]);
+  const key = "https://acme.example.com";
+  assert.equal(spaceEntries(model)[0].label, "Acme");
+  model = rename(model, key, "Mine");
+  assert.equal(spaceEntries(model)[0].label, "Mine");
+  model = rename(model, key, "");
+  assert.equal(spaceEntries(model)[0].label, "Acme");
 });
 
 test("a catalog entry cannot name another host, and the Local choice survives", () => {

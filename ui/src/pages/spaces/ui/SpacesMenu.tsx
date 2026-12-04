@@ -51,7 +51,9 @@ export default function SpacesMenu() {
 
   async function load() {
     if (!api) return;
-    setLoading(true);
+    // A later refresh keeps the rows on screen; only the first read waits.
+    const first = !listed();
+    if (first) setLoading(true);
     setLoadError(null);
     try {
       const answer = await api.list();
@@ -60,7 +62,7 @@ export default function SpacesMenu() {
       setLoadError(t("spaces.list.failed"));
     } finally {
       setListed(true);
-      setLoading(false);
+      if (first) setLoading(false);
     }
   }
 
