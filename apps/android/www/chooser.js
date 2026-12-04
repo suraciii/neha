@@ -288,12 +288,12 @@
       renderSpaces();
     }
     if (refreshed) clearError();
+    add.focus();
     if (!logoutConfirmed) {
       showError("Removed from this device, but sign-out could not be confirmed.");
     } else if (!refreshed) {
       showError("Space removed, but the saved list could not be refreshed.");
     }
-    add.focus();
   }
 
   function cleanChooserQuery() {

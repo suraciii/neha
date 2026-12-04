@@ -138,9 +138,10 @@ address or an invitation link, and it opens that page so the Space's own join
 or sign-in screen receives the invitation secret.
 
 A loopback `http://` address is accepted for development. The app remembers up
-to 20 Spaces in the order they were added, deduplicated by hostname because the
-WebView's cookies are shared across ports and schemes. A different origin for an
-already saved hostname is refused rather than silently replacing it.
+to 20 Spaces in the order they were added, one entry per hostname because the
+WebView's cookies are shared across ports and schemes. The same origin activates
+its saved entry; a different origin on a saved hostname is refused rather than
+silently replacing it.
 
 Switch and Remove accept only the exact saved origin. A later launch opens the
 Space it opened last.
