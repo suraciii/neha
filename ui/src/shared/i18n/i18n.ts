@@ -1568,7 +1568,7 @@ const en = {
   "host.admin.spaces.restore_aria": "Restore Space {name}",
   "host.admin.spaces.restore_armed": "Confirm restore",
   "host.admin.spaces.restore_hint":
-    "Restoring invalidates old sessions, invitations, and Worker credentials. Everyone must sign in again.",
+    "Restoring invalidates old sessions, invitations, and Worker credentials. Everyone must sign in again, and every Local Computer must pair again.",
   "host.admin.spaces.restore_confirm_aria": "Confirm restoring Space {name}",
   "host.admin.spaces.restored": "{name} was restored.",
   "host.admin.spaces.restore_expired":
@@ -3250,7 +3250,7 @@ const zh: Record<MessageKey, string> = {
   "host.admin.spaces.restore_aria": "还原 Space {name}",
   "host.admin.spaces.restore_armed": "确认还原",
   "host.admin.spaces.restore_hint":
-    "恢复后，原有会话、邀请和 Worker 凭据将失效，所有用户需重新登录。",
+    "还原后，原有会话、邀请和 Worker 凭据将失效，所有用户需重新登录，所有 Local Computer 需重新配对。",
   "host.admin.spaces.restore_confirm_aria": "确认还原 Space {name}",
   "host.admin.spaces.restored": "已还原 {name}。",
   "host.admin.spaces.restore_expired": "保留期已过或已被清除。",

@@ -24,7 +24,7 @@ pub(super) enum OperatorCommand {
         #[command(subcommand)]
         command: SpaceCommand,
     },
-    /// Release a purged Space's address for a new Space.
+    /// Release a sealed address. A Space row that still holds it keeps it until purge.
     Address {
         #[command(subcommand)]
         command: AddressCommand,
@@ -84,7 +84,7 @@ pub(super) enum SpaceCommand {
 
 #[derive(Subcommand)]
 pub(super) enum AddressCommand {
-    /// Release a purged Space's reserved address for a new Space.
+    /// Release a sealed address. A Space row that still holds it keeps it until purge.
     Release {
         /// The reserved subdomain prefix.
         address: String,
