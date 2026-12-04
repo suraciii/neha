@@ -170,7 +170,7 @@ jobs:
       - name: Check the Rust workspace
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Exercise the macOS Local Computer fence
-        run: cargo test --locked -p neha-computer --lib local::
+        run: 'cargo test --locked -p neha-computer --lib local::'
 
   # Windows-only code is checked after merge.
   windows:
