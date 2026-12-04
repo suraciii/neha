@@ -16,6 +16,8 @@ import java.util.List;
 final class SpaceList {
 
     static final int MAX_SPACES = 20;
+    static final String HOSTNAME_CONFLICT =
+        "A Space with that hostname is already saved at a different address. Remove it before adding another.";
 
     private final List<String> origins = new ArrayList<>();
     private String active;
@@ -67,8 +69,8 @@ final class SpaceList {
         list.active = null;
         if (savedActive != null) {
             try {
-                int index = list.indexOfHost(normalize(savedActive));
-                if (index >= 0) list.active = list.origins.get(index);
+                String origin = normalize(savedActive);
+                if (list.origins.contains(origin)) list.active = origin;
             } catch (IllegalArgumentException ignored) {
                 // An active origin that is not saved is not a usable selection.
             }
@@ -76,12 +78,12 @@ final class SpaceList {
         return list;
     }
 
-    /** Adds a hostname, or replaces its full origin without moving the row. */
+    /** Adds an exact origin. A different origin on the same hostname is refused. */
     boolean add(String address) {
         String origin = normalize(address);
         int index = indexOfHost(origin);
         if (index >= 0) {
-            origins.set(index, origin);
+            if (!origins.get(index).equals(origin)) throw new IllegalArgumentException(HOSTNAME_CONFLICT);
         } else {
             if (origins.size() >= MAX_SPACES) return false;
             origins.add(origin);
@@ -90,23 +92,19 @@ final class SpaceList {
         return true;
     }
 
-    /** Selects a saved hostname, replacing its origin when the port changes. */
+    /** Selects only an exact normalized origin already present in the list. */
     boolean switchTo(String address) {
         String origin = normalize(address);
-        int index = indexOfHost(origin);
-        if (index < 0) return false;
-        origins.set(index, origin);
+        if (!origins.contains(origin)) return false;
         active = origin;
         return true;
     }
 
-    /** Forgets an origin. Forgetting the active origin leaves no selection. */
+    /** Forgets only an exact saved origin. Forgetting the active origin clears it. */
     boolean forget(String address) {
         String origin = normalize(address);
-        int index = indexOfHost(origin);
-        if (index < 0) return false;
-        String removed = origins.remove(index);
-        if (removed.equals(active)) active = null;
+        if (!origins.remove(origin)) return false;
+        if (origin.equals(active)) active = null;
         return true;
     }
 
@@ -118,20 +116,21 @@ final class SpaceList {
     boolean replace(String previous, String next) {
         String from = normalize(previous);
         String to = normalize(next);
-        int index = indexOfHost(from);
+        int index = origins.indexOf(from);
         if (index < 0) return false;
         String current = origins.get(index);
         if (current.equals(to)) return true;
 
         boolean wasActive = current.equals(active);
-        int targetIndex = indexOfHost(to);
-        if (targetIndex >= 0 && targetIndex != index) {
+        int targetIndex = origins.indexOf(to);
+        if (targetIndex >= 0) {
             origins.remove(index);
             if (wasActive) active = to;
-        } else {
-            origins.set(index, to);
-            if (wasActive) active = to;
+            return true;
         }
+        if (indexOfHost(to) >= 0) return false;
+        origins.set(index, to);
+        if (wasActive) active = to;
         return true;
     }
 
@@ -140,7 +139,12 @@ final class SpaceList {
     }
 
     boolean contains(String address) {
-        return indexOfHost(normalize(address)) >= 0;
+        return origins.contains(normalize(address));
+    }
+
+    String savedOrigin(String address) {
+        String origin = normalize(address);
+        return origins.contains(origin) ? origin : null;
     }
 
     String activeOrigin() {

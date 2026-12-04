@@ -37,6 +37,12 @@ final class SpaceStore {
         }
     }
 
+    String savedOrigin(String address) {
+        synchronized (LOCK) {
+            return read().savedOrigin(address);
+        }
+    }
+
     boolean add(String address) {
         synchronized (LOCK) {
             SpaceList list = read();
@@ -46,12 +52,12 @@ final class SpaceStore {
         }
     }
 
-    boolean switchTo(String origin) {
+    String switchTo(String origin) {
         synchronized (LOCK) {
             SpaceList list = read();
-            if (!list.switchTo(origin)) return false;
+            if (!list.switchTo(origin)) return null;
             save(list);
-            return true;
+            return list.activeOrigin();
         }
     }
 

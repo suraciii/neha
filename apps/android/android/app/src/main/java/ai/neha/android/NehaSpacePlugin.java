@@ -11,8 +11,10 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import org.json.JSONObject;
 
@@ -70,8 +72,13 @@ public class NehaSpacePlugin extends Plugin {
             call.reject("The Android shell is not available.");
             return;
         }
-        if (!store.add(address.origin())) {
-            call.reject("You can save up to 20 Spaces. Remove one before adding another.");
+        try {
+            if (!store.add(address.origin())) {
+                call.reject("You can save up to 20 Spaces. Remove one before adding another.");
+                return;
+            }
+        } catch (IllegalArgumentException refused) {
+            call.reject(refused.getMessage());
             return;
         }
         call.resolve();
@@ -92,12 +99,13 @@ public class NehaSpacePlugin extends Plugin {
             call.reject(refused.getMessage());
             return;
         }
-        if (!store.switchTo(origin)) {
+        String saved = store.switchTo(origin);
+        if (saved == null) {
             call.reject("That Space is not saved on this device.");
             return;
         }
         call.resolve();
-        activity.openSpace(origin + "/");
+        activity.openSpace(saved + "/");
     }
 
     @PluginMethod
@@ -114,14 +122,15 @@ public class NehaSpacePlugin extends Plugin {
             call.reject(refused.getMessage());
             return;
         }
-        if (!store.contains(origin)) {
+        String saved = store.savedOrigin(origin);
+        if (saved == null) {
             call.reject("That Space is not saved on this device.");
             return;
         }
         call.setKeepAlive(true);
         new Thread(
             () -> {
-                signOut(origin);
+                boolean logoutConfirmed = signOut(saved);
                 MainActivity current = shell();
                 if (current == null) {
                     call.reject("The Android shell is not available.");
@@ -131,14 +140,17 @@ public class NehaSpacePlugin extends Plugin {
                     () -> {
                         SpaceList list = store.spaces();
                         String active = list.activeOrigin();
-                        boolean removedActive = active != null
-                            && SpaceAddress.hostnameOf(origin).equals(SpaceAddress.hostnameOf(active));
-                        if (!store.forget(origin)) {
+                        boolean removedActive = saved.equals(active);
+                        if (!store.forget(saved)) {
                             call.reject("That Space is not saved on this device.");
                             return;
                         }
-                        call.resolve();
-                        if (removedActive) current.showChooser();
+                        JSObject result = new JSObject();
+                        result.put("logoutConfirmed", logoutConfirmed);
+                        call.resolve(result);
+                        if (removedActive) {
+                            current.showChooser(logoutConfirmed ? null : "?notice=logout-unconfirmed");
+                        }
                     }
                 );
             },
@@ -208,35 +220,43 @@ public class NehaSpacePlugin extends Plugin {
     }
 
     /** Best-effort desktop-equivalent sign-out; local removal always follows. */
-    private static void signOut(String origin) {
+    private static boolean signOut(String origin) {
         String cookieHeader = null;
         try {
             cookieHeader = CookieManager.getInstance().getCookie(origin);
         } catch (RuntimeException ignored) {
             // A missing or unreadable jar must not prevent local removal.
+            return false;
         }
-        if (cookieHeader != null && !cookieHeader.isEmpty()) {
-            HttpURLConnection connection = null;
-            try {
-                URL url = new URL(origin + "/api/logout");
-                connection = (HttpURLConnection) url.openConnection();
-                connection.setRequestMethod("POST");
-                connection.setInstanceFollowRedirects(false);
-                connection.setConnectTimeout(SIGNOUT_TIMEOUT_MS);
-                connection.setReadTimeout(SIGNOUT_TIMEOUT_MS);
-                connection.setRequestProperty("Cookie", cookieHeader);
-                connection.setRequestProperty("Accept", "application/json");
-                connection.setDoOutput(true);
-                connection.setFixedLengthStreamingMode(0);
-                connection.getOutputStream().close();
-                connection.getResponseCode();
-            } catch (IOException | RuntimeException ignored) {
-                // Offline or refused Spaces are still removed from this device.
-            } finally {
-                if (connection != null) connection.disconnect();
+        if (cookieHeader == null || cookieHeader.isEmpty()) return true;
+
+        boolean confirmed = false;
+        HttpURLConnection connection = null;
+        try {
+            byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+            URL url = new URL(origin + "/api/logout");
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("POST");
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(SIGNOUT_TIMEOUT_MS);
+            connection.setReadTimeout(SIGNOUT_TIMEOUT_MS);
+            connection.setRequestProperty("Cookie", cookieHeader);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(body.length);
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(body);
             }
+            int status = connection.getResponseCode();
+            confirmed = status >= 200 && status < 300;
+        } catch (IOException | RuntimeException ignored) {
+            // Offline or refused Spaces are still removed from this device.
+        } finally {
+            if (connection != null) connection.disconnect();
         }
         expireCookies(origin, cookieHeader);
+        return confirmed;
     }
 
     private static void expireCookies(String origin, String cookieHeader) {

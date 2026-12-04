@@ -225,6 +225,11 @@ public class MainActivity extends BridgeActivity {
 
     /** Shows the bundled chooser; the Space stays loaded but hidden. */
     void showChooser() {
+        showChooser(null);
+    }
+
+    /** Shows the chooser with an optional one-shot native notice. */
+    void showChooser(String query) {
         runOnUiThread(() -> {
             closeAuth();
             lastRequested = null;
@@ -235,7 +240,7 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
             local.setVisibility(View.VISIBLE);
-            local.loadUrl(localUrl() + "/index.html");
+            local.loadUrl(localUrl() + "/index.html" + (query == null ? "" : query));
         });
     }
 
@@ -340,8 +345,7 @@ public class MainActivity extends BridgeActivity {
         if (SpaceAddress.canonicalLocalRedirect(origin, url)) {
             String canonical = SpaceAddress.originOf(url);
             if (canonical != null) {
-                store.replaceOrigin(origin, canonical);
-                lastRequested = canonical;
+                if (store.replaceOrigin(origin, canonical)) lastRequested = canonical;
                 lastSpaceUrl = url;
             }
         }

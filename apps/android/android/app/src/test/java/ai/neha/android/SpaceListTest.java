@@ -3,6 +3,7 @@ package ai.neha.android;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
@@ -26,54 +27,56 @@ public class SpaceListTest {
     }
 
     @Test
-    public void sameHostnameDifferentPortsReplaceTheSavedOrigin() {
+    public void addRejectsAnotherOriginOnASavedHostname() {
         SpaceList list = new SpaceList();
         list.add("http://localhost:7612");
         list.add("https://other.example.com");
 
-        assertTrue(list.add("http://localhost:7613/invite#secret"));
+        IllegalArgumentException portConflict = assertThrows(
+            IllegalArgumentException.class,
+            () -> list.add("http://localhost:7613/invite#secret")
+        );
+        assertEquals(SpaceList.HOSTNAME_CONFLICT, portConflict.getMessage());
+        IllegalArgumentException schemeConflict = assertThrows(
+            IllegalArgumentException.class,
+            () -> list.add("https://localhost:7612")
+        );
+        assertEquals(SpaceList.HOSTNAME_CONFLICT, schemeConflict.getMessage());
         assertEquals(
-            Arrays.asList("http://localhost:7613", "https://other.example.com"),
+            Arrays.asList("http://localhost:7612", "https://other.example.com"),
             list.origins()
         );
-        assertEquals("http://localhost:7613", list.activeOrigin());
+        assertEquals("https://other.example.com", list.activeOrigin());
     }
 
     @Test
-    public void sameHostnameDifferentSchemesAlsoShareOneSavedSpace() {
-        SpaceList list = new SpaceList();
-        list.add("http://localhost:7612");
-
-        assertTrue(list.add("https://localhost:7613"));
-        assertEquals(Collections.singletonList("https://localhost:7613"), list.origins());
-        assertEquals("https://localhost:7613", list.activeOrigin());
-    }
-
-    @Test
-    public void switchSelectsOnlyASavedOrigin() {
+    public void switchSelectsOnlyAnExactSavedOrigin() {
         SpaceList list = new SpaceList();
         list.add("https://first.example.com");
         list.add("https://second.example.com");
 
         assertFalse(list.switchTo("https://unsaved.example.com"));
+        assertFalse(list.switchTo("https://first.example.com:8443"));
         assertEquals("https://second.example.com", list.activeOrigin());
         assertTrue(list.switchTo("HTTPS://FIRST.EXAMPLE.COM:443/chat"));
         assertEquals("https://first.example.com", list.activeOrigin());
     }
 
     @Test
-    public void switchReplacesThePortOfASavedHostname() {
+    public void forgetRequiresTheExactSavedOrigin() {
         SpaceList list = new SpaceList();
         list.add("http://localhost:7612");
         list.add("https://other.example.com");
-        list.switchTo("https://other.example.com");
+        list.switchTo("http://localhost:7612");
 
-        assertTrue(list.switchTo("http://localhost:7613"));
+        assertFalse(list.forget("http://localhost:7613"));
         assertEquals(
-            Arrays.asList("http://localhost:7613", "https://other.example.com"),
+            Arrays.asList("http://localhost:7612", "https://other.example.com"),
             list.origins()
         );
-        assertEquals("http://localhost:7613", list.activeOrigin());
+        assertEquals("http://localhost:7612", list.activeOrigin());
+        assertTrue(list.forget("http://localhost:7612"));
+        assertNull(list.activeOrigin());
     }
 
     @Test
@@ -112,7 +115,7 @@ public class SpaceListTest {
     }
 
     @Test
-    public void listStopsAtTwentyButCanReactivateASavedOrigin() {
+    public void listStopsAtTwentyButCanReactivateTheExactSavedOrigin() {
         SpaceList list = new SpaceList();
         for (int index = 0; index < SpaceList.MAX_SPACES; index++) {
             assertTrue(list.add("https://space-" + index + ".example.com"));
@@ -123,9 +126,12 @@ public class SpaceListTest {
         assertTrue(list.add("HTTPS://SPACE-19.EXAMPLE.COM:443/chat"));
         assertEquals(20, list.origins().size());
         assertEquals("https://space-19.example.com", list.activeOrigin());
-        assertTrue(list.add("https://space-19.example.com:8443/chat"));
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> list.add("https://space-19.example.com:8443/chat")
+        );
         assertEquals(20, list.origins().size());
-        assertEquals("https://space-19.example.com:8443", list.activeOrigin());
+        assertEquals("https://space-19.example.com", list.activeOrigin());
     }
 
     @Test
@@ -154,7 +160,7 @@ public class SpaceListTest {
     }
 
     @Test
-    public void jsonDeduplicatesHostnamesAndMapsTheOldActiveOriginToItsReplacement() {
+    public void jsonDeduplicatesHostnamesKeepingTheFirstExactOrigin() {
         SpaceList restored = SpaceList.fromJson(
             "{\"origins\":[" +
                 "\"http://localhost:7612\"," +
@@ -164,10 +170,37 @@ public class SpaceListTest {
         );
 
         assertEquals(
-            Arrays.asList("http://localhost:7613", "https://other.example.com"),
+            Arrays.asList("http://localhost:7612", "https://other.example.com"),
             restored.origins()
         );
-        assertEquals("http://localhost:7613", restored.activeOrigin());
+        assertEquals("http://localhost:7612", restored.activeOrigin());
+    }
+
+    @Test
+    public void jsonDropsAnActiveOriginThatWasNotSavedAfterDeduplication() {
+        SpaceList restored = SpaceList.fromJson(
+            "{\"origins\":[" +
+                "\"http://localhost:7612\"," +
+                "\"https://other.example.com\"," +
+                "\"http://localhost:7613\"" +
+                "],\"active\":\"http://localhost:7613\"}"
+        );
+
+        assertEquals(
+            Arrays.asList("http://localhost:7612", "https://other.example.com"),
+            restored.origins()
+        );
+        assertNull(restored.activeOrigin());
+    }
+
+    @Test
+    public void savedOriginReturnsOnlyAnExactStoredOrigin() {
+        SpaceList list = new SpaceList();
+        list.add("HTTPS://SPACE.Example.COM:443/invite#secret");
+
+        assertEquals("https://space.example.com", list.savedOrigin("https://space.example.com/chat"));
+        assertNull(list.savedOrigin("https://space.example.com:8443"));
+        assertFalse(list.contains("https://space.example.com:8443"));
     }
 
     @Test
@@ -183,5 +216,32 @@ public class SpaceListTest {
             list.origins()
         );
         assertEquals("http://neha-abc123.localhost:7612", list.activeOrigin());
+    }
+
+    @Test
+    public void canonicalLocalRedirectCanMergeIntoAnExactSavedTarget() {
+        SpaceList list = new SpaceList();
+        list.add("http://127.0.0.1:7612");
+        list.add("http://neha-abc123.localhost:7612");
+        list.switchTo("http://127.0.0.1:7612");
+
+        assertTrue(list.replace("http://127.0.0.1:7612", "http://neha-abc123.localhost:7612"));
+        assertEquals(Collections.singletonList("http://neha-abc123.localhost:7612"), list.origins());
+        assertEquals("http://neha-abc123.localhost:7612", list.activeOrigin());
+    }
+
+    @Test
+    public void canonicalLocalRedirectRejectsASavedTargetHostnameOnAnotherPort() {
+        SpaceList list = new SpaceList();
+        list.add("http://127.0.0.1:7612");
+        list.add("http://neha-abc123.localhost:7613");
+        list.switchTo("http://127.0.0.1:7612");
+
+        assertFalse(list.replace("http://127.0.0.1:7612", "http://neha-abc123.localhost:7612"));
+        assertEquals(
+            Arrays.asList("http://127.0.0.1:7612", "http://neha-abc123.localhost:7613"),
+            list.origins()
+        );
+        assertEquals("http://127.0.0.1:7612", list.activeOrigin());
     }
 }

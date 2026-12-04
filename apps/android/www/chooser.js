@@ -217,8 +217,8 @@
       await bridge.switch({ origin: space.origin });
     } catch (reason) {
       renderSpaces();
-      showError(message(reason, "That Space could not be opened."));
       focusAction(space.origin, ".switch-action");
+      showError(message(reason, "That Space could not be opened."));
     }
   }
 
@@ -267,21 +267,30 @@
     setRowBusy(row, true);
     const confirmButton = row.querySelector(".confirm .danger");
     if (confirmButton) confirmButton.textContent = "Removing…";
+    let logoutConfirmed = true;
     try {
-      await bridge.forget({ origin: space.origin });
+      const result = await bridge.forget({ origin: space.origin });
+      logoutConfirmed = !result || result.logoutConfirmed !== false;
     } catch (reason) {
       renderSpaces();
-      showError(message(reason, "That Space could not be removed."));
       focusAction(space.origin, ".remove-action");
+      showError(message(reason, "That Space could not be removed."));
       return;
     }
     // Forgetting the active Space makes the native shell reload this page.
     if (space.origin === activeOrigin) return;
+    let refreshed = false;
     try {
       await refresh();
+      refreshed = true;
     } catch {
       savedSpaces = savedSpaces.filter((saved) => saved.origin !== space.origin);
       renderSpaces();
+    }
+    if (refreshed) clearError();
+    if (!logoutConfirmed) {
+      showError("Removed from this device, but sign-out could not be confirmed.");
+    } else if (!refreshed) {
       showError("Space removed, but the saved list could not be refreshed.");
     }
     add.focus();
@@ -289,13 +298,16 @@
 
   function cleanChooserQuery() {
     const url = new URL(window.location.href);
-    if (!url.searchParams.has("choose")) return;
+    const notice = url.searchParams.get("notice");
+    if (!url.searchParams.has("choose") && !notice) return null;
     url.searchParams.delete("choose");
+    url.searchParams.delete("notice");
     history.replaceState(null, "", url.pathname + url.search + url.hash);
+    return notice;
   }
 
   async function start() {
-    cleanChooserQuery();
+    const notice = cleanChooserQuery();
     const bridge = plugin();
     if (!bridge) {
       showForm(false);
@@ -307,6 +319,9 @@
     }
     try {
       await refresh();
+      if (notice === "logout-unconfirmed") {
+        showError("Removed from this device, but sign-out could not be confirmed.");
+      }
     } catch {
       showForm(false);
       empty.hidden = true;

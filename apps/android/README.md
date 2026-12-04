@@ -25,12 +25,13 @@ Space's session and a provider sign-in still work.
   native operations.
 - **Saved Spaces**, up to 20, with one active Space at a time. Android's cookie
   jar is scoped by hostname rather than port or scheme, so another address for
-  the same hostname replaces that saved entry. Only the origin is saved; an
-  invitation page is used once. Remove signs this device out with a best-effort
-  `POST /api/logout` and clears that origin's cookies before forgetting the
-  entry. It never leaves or deletes the Space. Removing the active Space returns
-  to the chooser, and removing the last saved Space leaves its empty address
-  form.
+  the same hostname is refused rather than silently replacing the saved origin.
+  Switch and Remove accept only the exact saved origin. Only the origin is
+  saved; an invitation page is used once. Remove signs this device out with a
+  best-effort `POST /api/logout` and clears that origin's cookies, but the local
+  entry is removed even if sign-out fails or cannot be confirmed. It never
+  leaves or deletes the Space. Removing the active Space returns to the chooser,
+  and removing the last saved Space leaves its empty address form.
 - **Back** steps the client's own route history, so an open Chat, library, or
   other surface closes first. On the Space's first page it opens the chooser,
   where it closes an open Add another form or Remove confirmation before leaving
