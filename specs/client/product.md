@@ -153,9 +153,12 @@ Back closes an open Add another form or Remove confirmation before it leaves
 the app.
 
 A Space switched to keeps the WebView's cookie session. Remove signs this device
-out with a best-effort `POST /api/logout`, clears that origin's cookies, and
-forgets the local entry even when sign-out fails or cannot be confirmed. It never
-leaves or deletes the Space.
+out with a best-effort `POST /api/logout`, clears the host-only `Path=/` cookies
+it can see, and forgets the local entry even when sign-out fails or cannot be
+confirmed.
+
+Remove does not promise to clear cookies on other paths, such as an MCP sign-in
+nonce, and it never leaves or deletes the Space.
 
 Removing the active Space returns to the Spaces list. An open Chat or surface
 still closes before the Spaces list opens.

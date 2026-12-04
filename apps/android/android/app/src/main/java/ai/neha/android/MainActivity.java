@@ -289,9 +289,11 @@ public class MainActivity extends BridgeActivity {
     }
 
     boolean isSpaceAddress(String url) {
-        String origin = new SpaceStore(this).spaces().activeOrigin();
-        return origin != null
-            && (SpaceAddress.sameOrigin(url, origin) || SpaceAddress.canonicalLocalRedirect(origin, url));
+        SpaceList list = new SpaceStore(this).spaces();
+        String origin = list.activeOrigin();
+        if (origin == null) return false;
+        if (SpaceAddress.sameOrigin(url, origin)) return true;
+        return SpaceAddress.canonicalLocalRedirect(origin, url) && !list.hasHostnameConflict(url);
     }
 
     boolean isSpaceRequested() {

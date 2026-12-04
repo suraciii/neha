@@ -244,4 +244,14 @@ public class SpaceListTest {
         );
         assertEquals("http://127.0.0.1:7612", list.activeOrigin());
     }
+
+    @Test
+    public void hostnameConflictRejectsAnotherPortButNotTheExactSavedOrigin() {
+        SpaceList list = new SpaceList();
+        list.add("http://neha-abc123.localhost:7613");
+
+        assertTrue(list.hasHostnameConflict("http://neha-abc123.localhost:7612/"));
+        assertFalse(list.hasHostnameConflict("http://neha-abc123.localhost:7613/"));
+        assertFalse(list.hasHostnameConflict("http://neha-def456.localhost:7612/"));
+    }
 }

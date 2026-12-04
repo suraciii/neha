@@ -142,6 +142,12 @@ final class SpaceList {
         return origins.contains(normalize(address));
     }
 
+    boolean hasHostnameConflict(String address) {
+        String origin = normalize(address);
+        int index = indexOfHost(origin);
+        return index >= 0 && !origins.get(index).equals(origin);
+    }
+
     String savedOrigin(String address) {
         String origin = normalize(address);
         return origins.contains(origin) ? origin : null;
