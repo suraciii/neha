@@ -188,6 +188,13 @@ function writeModel(next) {
   return model;
 }
 
+/** Records a root whose sign-in page this app actually reached. */
+function rememberRoot(value) {
+  const root = selection.normalizedRoot(value);
+  if (root === null || model.roots?.includes(root)) return;
+  writeModel({ ...model, roots: [...(model.roots ?? []), root] });
+}
+
 function labelFor(key) {
   if (key === selection.LOCAL_KEY) return "This computer";
   const url = selection.addressOf(model, key);
@@ -326,6 +333,9 @@ function notePage(entry, url) {
   // Only a navigation that committed reaches here: the error page a failed load
   // draws does not.
   setOnline(entry, true);
+  if (selection.canonicalRootLogin(entry.origin, url)) {
+    rememberRoot(selection.rootOriginFor(entry.origin));
+  }
   if (!ownsPage) return;
   entry.origin = shownOrigin;
   const settled = selection.settledRemoteUrl(model, url);
@@ -706,13 +716,32 @@ function syncCatalog() {
   return catalogSync;
 }
 
-async function syncCatalogNow() {
-  const roots = new Set(model.roots ?? []);
-  for (const entry of model.remotes) {
-    const root = selection.rootOriginFor(entry.url);
-    if (root !== null) roots.add(root);
+/** Reads at most `limit` bytes from a response before parsing anything. */
+async function readLimited(response, limit) {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const text = await response.text();
+    if (text.length > limit) throw new Error("the catalog was too large");
+    return text;
   }
-  for (const root of roots) {
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      throw new Error("the catalog was too large");
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+async function syncCatalogNow() {
+  for (const root of model.roots ?? []) {
     try {
       const response = await session.defaultSession.fetch(`${root}/api/host/spaces`, {
         redirect: "error",
@@ -721,7 +750,7 @@ async function syncCatalogNow() {
       if (!response.ok) continue;
       const declared = Number(response.headers.get("content-length") ?? "0");
       if (Number.isFinite(declared) && declared > 1_000_000) continue;
-      const body = await response.json();
+      const body = JSON.parse(await readLimited(response, 1_000_000));
       if (!Array.isArray(body?.spaces) || body.spaces.length > 100) continue;
       const before = new Set(model.remotes.map((entry) => selection.originKey(entry.url)));
       const next = selection.mergeCatalog(model, root, body.spaces);
@@ -748,6 +777,7 @@ async function dropCatalogSpace(key) {
     if (wasActive) activeKey = null;
   }
   await clearSpaceCookies(entry?.origin ?? key);
+  installMenu();
   if (activeKey === null && !pickerOpen) {
     try {
       const next = selection.nextAfterRemoval(model);
@@ -758,7 +788,6 @@ async function dropCatalogSpace(key) {
       await showLauncher();
     }
     applyWindowTitle();
-    installMenu();
     pushAttention();
   }
 }
@@ -1156,7 +1185,13 @@ function closePicker() {
   pickerAnchor = null;
   removeView(pickerView);
   const active = activeView();
-  if (active) active.webContents.focus();
+  if (active) {
+    active.webContents.focus();
+    return;
+  }
+  const next = selection.nextAfterRemoval(model);
+  if (next) void showSpace(next).catch((error) => log("cannot open that Space:", error.message));
+  else void showLauncher();
 }
 
 // ----------------------------------------------------------------------- menu ---

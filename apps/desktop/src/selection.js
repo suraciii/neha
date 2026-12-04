@@ -136,6 +136,28 @@ function rootOriginFor(value) {
   return `https://${labels.slice(1).join(".")}${current.port ? `:${current.port}` : ""}`;
 }
 
+/**
+ * The exact deployment root a request may carry credentials to.
+ *
+ * A saved Space's parent host is only a candidate; this accepts a clean HTTPS
+ * origin or a loopback HTTP origin, with no path, query, fragment, or userinfo.
+ */
+function normalizedRoot(value) {
+  let url;
+  try {
+    url = new URL(String(value));
+  } catch {
+    return null;
+  }
+  if (url.username || url.password || url.search || url.hash) return null;
+  if (url.pathname !== "/") return null;
+  if (url.protocol === "https:") return url.origin;
+  if (url.protocol !== "http:") return null;
+  return isLoopbackHost(url.hostname) && !url.hostname.endsWith(".localhost")
+    ? url.origin
+    : null;
+}
+
 /** Whether `nextUrl` is the one root-domain sign-in page for this Space. */
 function canonicalRootLogin(spaceOrigin, nextUrl) {
   const root = rootOriginFor(spaceOrigin);
@@ -198,15 +220,11 @@ function readV3(body) {
     }
   }
   model.dismissed = [...dismissed];
-  for (const entry of model.remotes) {
-    const root = rootOriginFor(entry.url);
-    if (root !== null && !model.roots.includes(root)) model.roots.push(root);
-  }
   if (Array.isArray(body.roots)) {
     for (const value of body.roots) {
       if (typeof value !== "string") continue;
-      const key = originKey(value);
-      if (key !== null && !model.roots.includes(key)) model.roots.push(key);
+      const root = normalizedRoot(value);
+      if (root !== null && !model.roots.includes(root)) model.roots.push(root);
     }
   }
   return model;
@@ -537,4 +555,5 @@ module.exports = {
   withRemote,
   withoutRemote,
   mergeCatalog,
+  normalizedRoot,
 };

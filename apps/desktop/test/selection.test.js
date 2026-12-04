@@ -9,6 +9,7 @@ const {
   evictionVictim,
   nextAfterRemoval,
   normalizeRemoteUrl,
+  normalizedRoot,
   probeUrl,
   isSpaceCookie,
   mergeCatalog,
@@ -169,6 +170,32 @@ test("writes back the shape it read", () => {
   const body = serialize(model);
   assert.equal(body.version, 3);
   assert.deepEqual(readModel(body), model);
+});
+
+test("only a clean deployment origin may receive the catalog request", () => {
+  assert.equal(normalizedRoot("https://example.com/"), "https://example.com");
+  assert.equal(normalizedRoot("https://example.com:8443/"), "https://example.com:8443");
+  assert.equal(normalizedRoot("http://localhost:7399/"), "http://localhost:7399");
+  assert.equal(normalizedRoot("http://127.0.0.1:7399/"), "http://127.0.0.1:7399");
+  for (const value of [
+    "http://work.localhost:7399/",
+    "http://example.com/",
+    "https://example.com/spaces",
+    "https://example.com/?x=1",
+    "https://user@example.com/",
+    "ftp://example.com/",
+    "not a URL",
+  ]) {
+    assert.equal(normalizedRoot(value), null, value);
+  }
+});
+
+test("reads only clean roots from the saved model", () => {
+  const model = readModel({
+    version: 3,
+    roots: ["https://example.com/", "http://work.localhost:7399/", "http://example.com/"],
+  });
+  assert.deepEqual(model.roots, ["https://example.com"]);
 });
 
 test("adds the Account's Spaces under a root, then keeps a local removal hidden", () => {
