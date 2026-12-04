@@ -225,6 +225,8 @@ async fn windows_outputs_utf8_and_preserves_exit_codes() {
         ("exit 42", 42),
         ("cmd.exe /c exit 42", 42),
         ("cmd.exe /c exit 42; Write-Output OK", 0),
+        ("$exe = 'cmd.exe'; & $exe /d /c exit 42", 42),
+        ("$exe = 'cmd.exe'; & $exe /d /c exit 0; Write-Output OK", 0),
         ("Get-Item does-not-exist -ErrorAction SilentlyContinue", 1),
         (
             "cmd.exe /c exit 0; Get-Item does-not-exist -ErrorAction SilentlyContinue",
@@ -471,6 +473,30 @@ async fn a_failed_windows_skill_script_keeps_its_exit_code_and_cleans_up() {
     );
     let staged = wait_for_script_path(runtime.workspace()).await;
     assert!(!staged.exists(), "the failed script must be removed");
+}
+
+#[tokio::test]
+async fn a_windows_skill_script_that_finishes_after_a_native_failure_succeeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
+    let result = runtime
+        .execute(Action::RunScript {
+            name: "native-then-success.ps1".to_owned(),
+            content: "cmd.exe /d /c exit 42\nWrite-Output OK\n".to_owned(),
+            arguments: Vec::new(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert_eq!(
+        result
+            .output
+            .shell
+            .as_ref()
+            .and_then(|shell| shell.exit_code),
+        Some(0),
+        "{result:?}"
+    );
+    assert!(result.output.text.contains("OK"), "{result:?}");
 }
 
 #[tokio::test]
