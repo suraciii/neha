@@ -57,3 +57,13 @@ opt-level = 3
 # even though tests ran more slowly. Debug assertions and overflow checks stay on.
 [profile.test]
 opt-level = 0
+
+# Test dependencies are the exception. The Space's integration tests start a
+# real server and hash a joining user's password with Argon2id, which costs
+# about 225ms per hash unoptimized and about 10ms optimized. Optimizing only the
+# dependencies keeps workspace rebuilds fast: the 793-test Space suite fell
+# from 207s to 103s on four cores when they moved from opt-level 0 to 1. The
+# first CI run after a lockfile change pays the dependency rebuild; the cache
+# keeps later runs warm.
+[profile.test.package."*"]
+opt-level = 1

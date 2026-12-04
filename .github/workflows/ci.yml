@@ -1,8 +1,9 @@
 name: CI
 
 # The gate runs as two jobs, Checks and Tests, so the fast half reports while the
-# tests still run. A pull request also compiles on Windows; a merge re-runs the
-# gate on main. Packaging runs in nightly.yml.
+# tests still run. Pull requests run the Linux half only; a merge also checks
+# Windows and the minimum supported Rust and runs the real-desktop tests.
+# Packaging runs in nightly.yml.
 on:
   push:
     branches: [main]
@@ -13,8 +14,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Pull requests replace their superseded run; merges queue, so a burst of
-  # merges runs the newest commit instead of each one.
+  # A pull request replaces its superseded run. Main queues instead: one run
+  # executes and GitHub keeps only the newest pending run, so a burst of merges
+  # runs the newest commit, which contains every earlier merge, once.
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -99,6 +101,12 @@ jobs:
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # rust-cache hashes the workspace members but not the virtual root
+          # manifest, and the test profile changes in that root. Hash the root
+          # so a profile change starts a new cache instead of restoring
+          # unoptimized artifacts on every run.
+          key: ${{ hashFiles('Cargo.toml') }}
 
       - name: Install just
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -115,10 +123,11 @@ jobs:
           bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true
 
       # The real X server, window manager, and terminal are a large, variable
-      # apt download. Keep them on main; a machine without them skips only the
-      # real-desktop tests, while the bubblewrap fence tests still run on PRs.
+      # apt download. Keep them off the pull-request path; a machine without
+      # them skips only the real-desktop tests, while the bubblewrap fence tests
+      # still run on PRs.
       - name: Prepare the test desktop
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         run: |
           sudo apt-get install -y --no-install-recommends \
             tigervnc-standalone-server openbox xterm x11-utils
@@ -142,10 +151,11 @@ jobs:
           path: ${{ runner.temp }}/verification
           if-no-files-found: error
 
-  # Windows-only code does not compile on Linux.
+  # Windows-only code does not compile on Linux. Check it after the merge so a
+  # pull request waits only for the Linux gate.
   windows:
     name: Windows check
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 15
     env:
@@ -158,8 +168,10 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # One cache family with the nightly installer, which refreshes it.
-          shared-key: windows
+          # Hash the root manifest for the test-profile deps, and use the job
+          # id as the family so this cache stays apart from the nightly
+          # installer's.
+          key: ${{ hashFiles('Cargo.toml') }}
 
       - name: Check the Rust workspace
         run: cargo check --locked --workspace
@@ -168,9 +180,11 @@ jobs:
         run: cargo test --locked -p neha-computer --test it --all-features
 
   # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
-  # promise with the oldest toolchain the manifest names.
+  # promise with the oldest toolchain the manifest names. Like the Windows
+  # check, it runs after the merge rather than on every pull request.
   msrv:
     name: Minimum supported Rust
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
