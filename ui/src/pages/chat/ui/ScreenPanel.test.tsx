@@ -2,7 +2,7 @@
 // Space's word about who holds it. The frame buffer client is stood in, so the
 // panel is checked without a picture or a browser.
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ScreenCallbacks, ScreenOptions } from "../model/screen";
@@ -122,6 +122,25 @@ describe("the screen panel's controls", () => {
     expect(current().screen.claim).not.toHaveBeenCalled();
     expect(current().screen.release).not.toHaveBeenCalled();
     expect(current().screen.send).not.toHaveBeenCalled();
+  });
+
+  it("reopens read-only when the Local control capability is withdrawn", () => {
+    const [readOnly, setReadOnly] = createSignal(false);
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} readOnly={readOnly()} />);
+    live();
+    flush(() => current().callbacks.onControl(true));
+    const controlled = current().screen;
+
+    setReadOnly(true);
+    flush();
+    expect(controlled.release).toHaveBeenCalledTimes(1);
+    expect(controlled.close).toHaveBeenCalledTimes(1);
+    expect(opened.screens).toHaveLength(2);
+    expect(current().options.readOnly).toBe(true);
+    live();
+    expect(view.container.querySelector(".screen__control")?.textContent).toBe("Read-only");
+    expect(view.container.textContent).not.toContain("Take control");
+    expect(current().screen.claim).not.toHaveBeenCalled();
   });
 
   it("keeps the screen after a refused release and gives it back on a retry", () => {

@@ -106,7 +106,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function closeScreen() {
     detachInput?.();
     detachInput = null;
-    if (!readOnly() && untrack(controlled)) screen?.release();
+    if (untrack(controlled)) screen?.release();
     screen?.close();
     screen = null;
   }
@@ -114,11 +114,13 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // The panel's connection ends with the panel, whatever closed it.
   onCleanup(closeScreen);
 
-  // A retry, or a Bot that changed, replaces the picture: the old connection
-  // ends first, so the Space serves one viewer for this panel rather than two.
+  // A retry, a Bot change, or a change in access mode replaces the picture:
+  // the old connection ends first, so the Space serves one viewer for this
+  // panel rather than two and a withdrawn control capability cannot leave an
+  // input adapter on a now-read-only screen.
   createEffect(
-    () => ({ bot: props.bot, attempt: attempt() }),
-    ({ bot }) => {
+    () => ({ bot: props.bot, attempt: attempt(), readOnly: readOnly() }),
+    ({ bot, readOnly: locked }) => {
       const element = host;
       if (!element) return;
       closeScreen();
@@ -156,7 +158,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             autoClaim = "done";
           },
         },
-        { readOnly: readOnly() },
+        { readOnly: locked },
       );
       attach(element);
     },

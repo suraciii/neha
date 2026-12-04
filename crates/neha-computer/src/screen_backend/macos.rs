@@ -14,6 +14,9 @@ use screencapturekit::{
 };
 use std::io;
 
+mod input;
+pub(super) use input::{accessibility_permission, control_available, inject};
+
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
@@ -80,9 +83,11 @@ pub(super) fn capture() -> io::Result<crate::Picture> {
         .with_excluding_windows(&[])
         .build()
         .map_err(io::Error::other)?;
-    let (width, height) = SCShareableContentInfo::for_filter(&filter)
-        .ok_or_else(|| io::Error::other("display dimensions unavailable"))?
-        .pixel_size();
+    // Use the same backing-pixel dimensions as input's Retina coordinate map.
+    // Displays without a usable Quartz mapping can still be viewed.
+    let (width, height) = input::capture_dimensions(main)
+        .or_else(|| SCShareableContentInfo::for_filter(&filter).map(|info| info.pixel_size()))
+        .ok_or_else(|| io::Error::other("display dimensions unavailable"))?;
     let config = SCStreamConfiguration::new()
         .with_width(width)
         .with_height(height);

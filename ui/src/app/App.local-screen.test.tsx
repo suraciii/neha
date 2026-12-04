@@ -1,6 +1,7 @@
 // A Local Computer is not mirrored back to the desktop that hosts it. Another
-// browser may watch its owner's screen read-only through the same viewer the
-// Hosted screen uses, and I'm done ends that connection.
+// browser may watch its owner's screen through the same viewer the Hosted
+// screen uses, and a daemon that advertises control may also take and release
+// it. I'm done ends a read-only connection.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +25,12 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 const opened = vi.hoisted(() => ({
-  screens: [] as { close: ReturnType<typeof vi.fn> }[],
+  screens: [] as {
+    claim: ReturnType<typeof vi.fn>;
+    release: ReturnType<typeof vi.fn>;
+    send: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+  }[],
   callbacks: [] as ScreenCallbacks[],
   options: [] as ScreenOptions[],
 }));
@@ -37,7 +43,7 @@ vi.mock("@/pages/chat/model/screen", async (importOriginal) => ({
     callbacks: ScreenCallbacks,
     options: ScreenOptions,
   ) => {
-    const screen = { close: vi.fn() };
+    const screen = { claim: vi.fn(), release: vi.fn(), send: vi.fn(), close: vi.fn() };
     opened.screens.push(screen);
     opened.callbacks.push(callbacks);
     opened.options.push(options);
@@ -74,6 +80,7 @@ beforeEach(() => {
   opened.screens.length = 0;
   opened.callbacks.length = 0;
   opened.options.length = 0;
+  space.computer.supports_local_control = false;
 });
 
 afterEach(() => {
@@ -84,6 +91,7 @@ describe("Local Computer screen viewing", () => {
   it("keeps this machine's card status-only and never opens a viewer", async () => {
     space.computer.screen = true;
     space.computer.supports_local_viewing = true;
+    space.computer.supports_local_control = true;
     space.computer.screen_viewers = 2;
     const bridge = desktopBridge(space.computer.id);
     desktop();
@@ -109,9 +117,10 @@ describe("Local Computer screen viewing", () => {
     expect(opened.screens).toHaveLength(0);
   });
 
-  it("opens a remote Local screen read-only and closes it with I'm done", async () => {
+  it("keeps an older remote Local daemon read-only and closes it with I'm done", async () => {
     space.computer.screen = true;
     space.computer.supports_local_viewing = true;
+    space.computer.supports_local_control = false;
     desktopBridge(null);
     desktop();
     const view = await openChat();
@@ -122,10 +131,48 @@ describe("Local Computer screen viewing", () => {
     flush(() => opened.callbacks[0]?.onState("live", null));
     expect(element(view, ".screen__control").textContent).toBe("Read-only");
     expect(view.container.textContent).not.toContain("Take control");
+    expect(opened.screens[0]?.claim).not.toHaveBeenCalled();
+    expect(opened.screens[0]?.release).not.toHaveBeenCalled();
+    expect(opened.screens[0]?.send).not.toHaveBeenCalled();
 
     fireEvent.click(element(view, ".screen__action"));
     await waitFor(() => expect(view.container.querySelector(".screen")).toBeNull());
     expect(opened.screens[0]?.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a capable remote Local owner take control and give it back", async () => {
+    space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
+    space.computer.supports_local_control = true;
+    desktopBridge(null);
+    desktop();
+    const view = await openChat();
+
+    const toggle = element(view, ".chat__screen");
+    expect(toggle.textContent).toContain("Screen");
+    expect(toggle.textContent).not.toContain("Watch");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(opened.screens).toHaveLength(1));
+    expect(opened.options[0]?.readOnly).toBe(false);
+    flush(() => opened.callbacks[0]?.onState("live", null));
+
+    const action = () => element<HTMLButtonElement>(view, ".screen__action");
+    expect(action().textContent).toBe("Take control");
+    expect(element(view, ".screen__control").textContent).toBe("Watching");
+    fireEvent.click(action());
+    expect(opened.screens[0]?.claim).toHaveBeenCalledTimes(1);
+
+    // The Space's answer changes the panel, not the press alone.
+    flush(() => opened.callbacks[0]?.onControl(true));
+    expect(action().textContent).toBe("I'm done");
+    expect(element(view, ".screen__control").textContent).toBe("You have the screen");
+    expect(view.container.textContent).toContain("The Bot is paused until you are done.");
+
+    fireEvent.click(action());
+    expect(opened.screens[0]?.release).toHaveBeenCalledTimes(1);
+    flush(() => opened.callbacks[0]?.onControl(false));
+    expect(action().textContent).toBe("Take control");
+    expect(element(view, ".screen__control").textContent).toBe("Watching");
   });
 
   it.each([320, 390])(

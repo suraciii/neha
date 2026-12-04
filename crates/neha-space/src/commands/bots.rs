@@ -710,6 +710,10 @@ pub(super) async fn bot_move(
         }
         None => Vec::new(),
     };
+    let mut queued = crate::screens::control::resumed_bots(&resumed);
+    if !queued.contains(&bot) {
+        queued.push(bot);
+    }
     let mut drafts = Vec::new();
     if let Some(control) = &ended.control {
         drafts.push(crate::server::control_moved_draft(control, bot));
@@ -747,7 +751,7 @@ pub(super) async fn bot_move(
         result,
         // Wakes the Bot's pump: runs that were waiting for the old Computer
         // can start now, and one that stood aside for its old screen resumes.
-        queued: vec![bot],
+        queued,
         events,
     })
 }

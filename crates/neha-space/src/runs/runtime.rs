@@ -1088,22 +1088,29 @@ pub(crate) enum ScreenOffer {
     #[default]
     None,
     Hosted,
-    Local,
+    Local {
+        apps: bool,
+        takeover: bool,
+    },
 }
 
 pub(crate) fn screens_offered(
     state: &Mutex<State>,
-    model: &ModelView,
-    computer: Id,
-    acting: Id,
+    pending: &crate::runs::PendingRun,
     links: &ComputerLinks,
 ) -> ScreenOffer {
     let Ok(state) = state.lock() else {
         return ScreenOffer::None;
     };
-    match state.computers.get(&computer) {
-        Some(view) if links.offers_apps(view, acting) => ScreenOffer::Local,
-        Some(view) if screens_offered_in(model, view, links) => ScreenOffer::Hosted,
+    match state.computers.get(&pending.computer) {
+        Some(view) if view.kind == "local" => ScreenOffer::Local {
+            apps: links.offers_apps(view, pending.acting),
+            takeover: pending.bot.owner == pending.acting
+                && pending.acting == view.owner
+                && matches!(pending.chat, crate::state::ConversationView::Chat(_))
+                && links.supports_local_control(view.id),
+        },
+        Some(view) if screens_offered_in(&pending.model, view, links) => ScreenOffer::Hosted,
         _ => ScreenOffer::None,
     }
 }

@@ -717,7 +717,10 @@ pub trait Runtime: ComputerRuntime {
     /// changes the screen's keyboard or mouse; a screen that changed hands
     /// since the run's current decision observed it makes such an action stale
     /// even while no User holds it.
-    fn yield_point(&self, screen_input: bool) -> impl Future<Output = Option<Yield>> + Send {
+    fn yield_point(
+        &self,
+        screen_input: Option<bool>,
+    ) -> impl Future<Output = Option<Yield>> + Send {
         let _ = screen_input;
         std::future::ready(None)
     }
@@ -993,7 +996,8 @@ where
                 // no card. A skill script is a Computer action too, even
                 // though the Space delivers it: it waits for a held screen
                 // like every other action on the Computer.
-                let screen_input = screen_input(&call.parsed);
+                let screen_input =
+                    tools::is_screen(&call.recorded.tool).then(|| screen_input(&call.parsed));
                 if call.recorded.refused.is_none()
                     && runs_on_computer(&call.parsed)
                     && let Some(reason) = runtime.yield_point(screen_input).await
@@ -1127,7 +1131,7 @@ where
                     }
                     (None, false, Err(error)) => ActionResult::failed(error),
                 };
-                let screenshot = call.recorded.tool == tools::SCREENSHOT;
+                let observation = tools::observes_screen(&call.recorded.tool, picture.is_some());
                 recorder
                     .action_finished(
                         step,
@@ -1144,16 +1148,14 @@ where
                 // picture the record keeps, is the observation the handoff
                 // resume asked for. It clears the guard for the next Model
                 // decision, not for this reply's remaining calls.
-                let recorded_picture = picture.is_some();
                 messages.push(Message::tool_result_with_picture(
                     call.recorded.call,
                     tool_result_text(&result),
                     picture,
                 ));
-                if screenshot
+                if observation
                     && call.recorded.server.is_none()
                     && result.status == ActionStatus::Succeeded
-                    && recorded_picture
                 {
                     observed = true;
                 }

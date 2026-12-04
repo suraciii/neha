@@ -340,6 +340,9 @@ pub enum DeviceFrame {
         /// daemons can capture a picture without implementing this stream.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_local_viewing: bool,
+        /// Whether a Local viewer can explicitly take the keyboard and mouse.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_local_control: bool,
         /// Whether this channel accepts Local application-targeted actions.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_app_control: bool,
@@ -943,6 +946,7 @@ mod tests {
                     path_style: None,
                     supports_screen: Some(false),
                     supports_local_viewing: false,
+                    supports_local_control: false,
                     supports_app_control: false,
                     permissions: vec![],
                     origin: None,

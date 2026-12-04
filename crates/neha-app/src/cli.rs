@@ -264,7 +264,12 @@ pub fn run() -> Result<()> {
     match cli.command {
         Top::Computer {
             command: ProbeScreen,
-        } => Ok(LocalScreen::from_environment().probe()?),
+        } => {
+            let screen = LocalScreen::from_environment();
+            screen.probe()?;
+            println!("{}", screen.control_available());
+            Ok(())
+        }
         Top::Computer {
             command: CaptureScreen,
         } => Ok(LocalScreen::from_environment().capture_requested_pictures()?),

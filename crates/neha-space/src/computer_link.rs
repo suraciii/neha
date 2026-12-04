@@ -222,10 +222,32 @@ pub struct ScreenDeclaration {
     pub available: Option<bool>,
     /// Explicit opt-in to Local viewer sessions.
     pub local_viewing: bool,
+    /// Explicit opt-in to verified viewer input on the shared desktop.
+    pub local_control: bool,
     /// Explicit opt-in to the Local app command family.
     pub apps: bool,
     /// Latest complete observation from the backend.
     pub permissions: Vec<neha_computer::channel::PlatformPermission>,
+}
+
+impl ScreenDeclaration {
+    fn requires_macos_permissions(&self) -> bool {
+        self.permissions
+            .iter()
+            .any(|p| p.kind == "screen_recording")
+    }
+
+    fn restrict_control(&mut self, macos: bool) {
+        if macos {
+            self.local_control &= ["screen_recording", "accessibility"].iter().all(|kind| {
+                self.permissions
+                    .iter()
+                    .filter(|p| &p.kind == kind)
+                    .map(|p| p.state.as_str())
+                    .eq(["granted"])
+            });
+        }
+    }
 }
 
 /// One picture a Computer sent back for an action.
@@ -262,7 +284,8 @@ impl PictureBytes {
 
 impl ComputerLink {
     /// Builds a link over a frame writer.
-    fn new(computer: Id, frames: mpsc::Sender<HostFrame>, screen: ScreenDeclaration) -> Self {
+    fn new(computer: Id, frames: mpsc::Sender<HostFrame>, mut screen: ScreenDeclaration) -> Self {
+        screen.restrict_control(screen.requires_macos_permissions());
         let (closer, _) = watch::channel(false);
         let (writer_stopped, _) = watch::channel(false);
 
@@ -288,6 +311,11 @@ impl ComputerLink {
         screen.available == Some(true) && screen.local_viewing
     }
 
+    pub(crate) fn supports_local_control(&self) -> bool {
+        let screen = self.screen.lock().expect("computer screen lock");
+        screen.available == Some(true) && screen.local_viewing && screen.local_control
+    }
+
     fn update_permissions(
         &self,
         permissions: Vec<neha_computer::channel::PlatformPermission>,
@@ -296,7 +324,10 @@ impl ComputerLink {
         if screen.permissions == permissions {
             return false;
         }
+        let macos = screen.requires_macos_permissions();
         screen.permissions = permissions;
+        let macos = macos || screen.requires_macos_permissions();
+        screen.restrict_control(macos);
         true
     }
 
@@ -730,6 +761,11 @@ impl ComputerLinks {
             link,
             changes: &self.changes,
         }
+    }
+
+    pub(crate) fn supports_local_control(&self, computer: Id) -> bool {
+        self.link(computer)
+            .is_some_and(|link| link.supports_local_control())
     }
 
     pub(crate) fn supports_local_viewing(&self, computer: Id) -> bool {

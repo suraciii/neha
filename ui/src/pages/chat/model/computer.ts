@@ -3,7 +3,7 @@
 // name the same Computer, so one rule names its kind, its sharing and its
 // label wherever it appears.
 
-import type { Bot, Computer, ComputerSharing } from "@/shared/api";
+import { type Bot, type Computer, type ComputerSharing, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 
 // Its kind: a Local Computer the User controls, or a Hosted Computer the Space
@@ -61,5 +61,34 @@ export function localComputerCanWatch(
     computer.owner === accountId &&
     localComputerId !== undefined &&
     localComputerId !== computer.id
+  );
+}
+
+// A remote browser may claim its owner's Local Computer only when the daemon
+// also advertises control. Watching and ownership remain prerequisites, and a
+// same-machine client still keeps the status-only rule above.
+export function localComputerCanControl(
+  computer: Computer | null | undefined,
+  bot: Bot | null | undefined,
+  accountId: string,
+  localComputerId: string | null | undefined,
+): boolean {
+  return (
+    computer?.supports_local_control === true &&
+    localComputerCanWatch(computer, bot, accountId, localComputerId)
+  );
+}
+
+// Hosted Computers keep their existing watch-and-control surface. A remote
+// Local Computer joins it only when its daemon advertises verified input.
+export function computerCanControl(
+  computer: Computer | null | undefined,
+  bot: Bot | null | undefined,
+  accountId: string,
+  localComputerId: string | null | undefined,
+): boolean {
+  return (
+    computerOffersScreen(computer) ||
+    localComputerCanControl(computer, bot, accountId, localComputerId)
   );
 }

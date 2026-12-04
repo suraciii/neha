@@ -104,6 +104,8 @@ impl ScreenBackend for Desktops {
 }
 
 mod cli;
+#[cfg(target_os = "linux")]
+mod linux;
 mod local;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -114,12 +116,52 @@ mod windows;
 pub use local::LocalApps;
 pub use watch::LocalWatch;
 
+/// The Local RFB framebuffer uses the dimensions of the bounded capture JPEG.
+fn frame_point(x: u16, y: u16, width: u32, height: u32) -> Result<(u32, u32), String> {
+    let display = (width, height);
+    let frame = crate::picture::fit(width, height);
+    let point = (u32::from(x), u32::from(y));
+    if point.0 >= frame.0 || point.1 >= frame.1 || width.max(height) > u32::from(u16::MAX) {
+        return Err("pointer is outside the captured screen".into());
+    }
+    let (x, y) = crate::picture::map_to_display(point, frame, display);
+    Ok((u32::from(x), u32::from(y)))
+}
+
 /// The screen selected by the Local Computer's desktop session.
 pub struct LocalScreen {
     display: Option<String>,
 }
 
+// Input belongs to the physical desktop. A channel reconnect cannot discard
+// a release that a lock screen or permission change temporarily prevented.
+static LOCAL_RELEASES: std::sync::Mutex<Vec<ControlEvent>> = std::sync::Mutex::new(Vec::new());
+
+fn settle_releases(
+    pending: &mut Vec<ControlEvent>,
+    mut inject: impl FnMut(ControlEvent) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut result = Ok(());
+    pending.retain(|event| match inject(*event) {
+        Ok(()) => false,
+        Err(reason) => {
+            result = Err(format!("Local input awaits a safe release: {reason}"));
+            true
+        }
+    });
+    result
+}
+
 impl LocalScreen {
+    /// Settle any held input before the screen can be used by another actor.
+    pub fn release_held(&self, held: &mut crate::HeldInput) -> Result<(), String> {
+        let mut pending = LOCAL_RELEASES
+            .lock()
+            .map_err(|_| "Local input state unavailable")?;
+        pending.extend(held.releases());
+        settle_releases(&mut pending, |event| self.inject_event(event))
+    }
+
     /// Selects the session's primary screen (the configured display on X11).
     #[must_use]
     pub fn from_environment() -> Self {
@@ -172,6 +214,33 @@ impl LocalScreen {
     fn watch_picture(&self) -> std::io::Result<Picture> {
         watch::visible_picture(self.raw_picture()?)
     }
+
+    /// Checks input targeting and injection on the selected desktop without sending input.
+    #[must_use]
+    pub fn control_available(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self
+            .display
+            .as_deref()
+            .is_some_and(linux::control_available);
+        #[cfg(windows)]
+        return windows::control_available();
+        #[cfg(target_os = "macos")]
+        return macos::control_available();
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        false
+    }
+
+    fn inject_event(&self, event: ControlEvent) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        return linux::inject(self.display.as_deref().ok_or("no X11 display")?, event);
+        #[cfg(windows)]
+        return windows::inject(event);
+        #[cfg(target_os = "macos")]
+        return macos::inject(event);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        Err("Local input is unavailable".into())
+    }
 }
 
 impl ScreenBackend for LocalScreen {
@@ -198,7 +267,7 @@ impl ScreenBackend for LocalScreen {
                     if *kind == "screen_recording" {
                         macos::permission()
                     } else {
-                        "unknown"
+                        macos::accessibility_permission()
                     }
                     #[cfg(not(target_os = "macos"))]
                     "unknown"
@@ -223,8 +292,12 @@ impl ScreenBackend for LocalScreen {
         }
     }
 
-    fn inject(&self, _: &str, _: &[ControlEvent]) -> Result<(), String> {
-        Err("Local input requires a verified application target".into())
+    fn inject(&self, _: &str, events: &[ControlEvent]) -> Result<(), String> {
+        self.release_held(&mut crate::HeldInput::default())?;
+        for event in events {
+            self.inject_event(*event)?;
+        }
+        Ok(())
     }
 
     async fn watch(&self, _: &str) -> Result<Self::Stream, String> {
@@ -233,5 +306,34 @@ impl ScreenBackend for LocalScreen {
             return Err("this Computer has no screen".to_owned());
         }
         LocalWatch::open(self.display.as_deref()).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_release_survives_until_its_own_target_can_accept_it() {
+        let up = ControlEvent::Key {
+            keysym: 0xffe1,
+            pressed: false,
+        };
+        let click = ControlEvent::Button {
+            button: 1,
+            pressed: false,
+        };
+        let mut outstanding = vec![up, click];
+        assert!(
+            settle_releases(&mut outstanding, |event| if event == up {
+                Err("uncertain focus".into())
+            } else {
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(outstanding, [up]);
+        assert!(settle_releases(&mut outstanding, |_| Ok(())).is_ok());
+        assert!(outstanding.is_empty());
     }
 }

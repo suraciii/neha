@@ -1,0 +1,708 @@
+//! Verified X11 input for a Local Computer.
+//!
+//! The RFB viewer sends coordinates in the bounded capture frame. This module
+//! maps them back to the display, resolves the application that would receive
+//! the event, and refuses Neha's own process tree before the existing XTest
+//! driver sends anything.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+
+use x11rb::connection::{Connection as _, RequestConnection as _};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
+use x11rb::protocol::xtest::{ConnectionExt as _, X11_EXTENSION_NAME};
+
+use crate::channel::ControlEvent;
+use crate::screen_driver::{DriverError, ScreenDriver};
+
+type ButtonTarget = (Window, u32);
+
+/// The client each successfully injected button press is still owed a release
+/// on. A release must return to this exact window and process, not merely to an
+/// unrelated application that happens to be under the pointer later.
+static BUTTON_TARGETS: LazyLock<Mutex<HashMap<(String, u8), ButtonTarget>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Whether this display can be inspected and driven with XTest.
+pub(super) fn control_available(display: &str) -> bool {
+    let Ok(driver) = ScreenDriver::open(display) else {
+        return false;
+    };
+    let (width, height) = driver.size();
+    if width == 0
+        || height == 0
+        || super::frame_point(0, 0, u32::from(width), u32::from(height)).is_err()
+    {
+        return false;
+    }
+    let Ok((connection, screen)) = x11rb::connect(Some(display)) else {
+        return false;
+    };
+    let Some(root) = connection.setup().roots.get(screen).map(|root| root.root) else {
+        return false;
+    };
+    let xtest = connection
+        .extension_information(X11_EXTENSION_NAME)
+        .ok()
+        .flatten()
+        .is_some()
+        && connection
+            .xtest_get_version(2, 2)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some();
+    xtest && has_verifiable_window(&connection, root)
+}
+
+/// Verifies the event's receiving application, then injects it with XTest.
+pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
+    if let ControlEvent::Button { button, .. } = event
+        && !(1..=3).contains(&button)
+    {
+        return Err(unsupported(
+            "only pointer buttons 1 through 3 are supported; use Wheel for scrolling",
+        ));
+    }
+    let driver = ScreenDriver::open(display).map_err(unsupported)?;
+    if let ControlEvent::Key { keysym, .. } = event
+        && !driver.supports_key_sym(keysym)
+    {
+        return Err(unsupported(
+            "the display's keyboard map does not support this keysym",
+        ));
+    }
+    let (connection, screen) = x11rb::connect(Some(display)).map_err(unsupported)?;
+    let root = connection
+        .setup()
+        .roots
+        .get(screen)
+        .map(|root| root.root)
+        .ok_or_else(|| unsupported("the display has no screen"))?;
+    let event = map_event(event, driver.size())?;
+    if let ControlEvent::Button {
+        button,
+        pressed: false,
+    } = event
+    {
+        let original = held_button(display, button)
+            .ok_or_else(|| unsupported("no verified press is held for this button"))?;
+        if !button_is_down(&connection, root, button)? {
+            // The machine already released the physical button. There is no
+            // synthetic up to deliver, and a destroyed recipient must not keep
+            // the desktop blocked forever.
+            clear_button(display, button, original);
+            return Ok(());
+        }
+    }
+    let held = held_target(display)?;
+    let pointer_held = held.is_some()
+        && matches!(
+            event,
+            ControlEvent::Pointer { .. } | ControlEvent::Button { .. } | ControlEvent::Wheel { .. }
+        );
+    let owner = if pointer_held {
+        held.expect("a held pointer event has a saved target")
+    } else {
+        target_owner(&connection, root, event)?
+    };
+    super::local::verify_input_pid(owner.1)?;
+    let pointed = if pointer_held {
+        let pointed = target_owner(&connection, root, event)?;
+        super::local::verify_input_pid(pointed.1)?;
+        Some(pointed)
+    } else {
+        None
+    };
+    let pressed_target = match event {
+        ControlEvent::Button {
+            button,
+            pressed: true,
+        } => {
+            if held_button(display, button).is_some() {
+                return Err(unsupported("this pointer button is already held"));
+            }
+            None
+        }
+        ControlEvent::Button {
+            button,
+            pressed: false,
+        } => {
+            let original = held_button(display, button)
+                .ok_or_else(|| unsupported("no verified press is held for this button"))?;
+            if original != owner {
+                return Err(unsupported(
+                    "the button target changed since its verified press",
+                ));
+            }
+            Some(original)
+        }
+        _ => None,
+    };
+    // Process discovery is slower than an X round trip. The driver rechecks the
+    // route on its own connection under a server grab, so no other client can
+    // change focus or install a grab between that check and XTest injection.
+    let result = driver
+        .inject_with_route(event, |connection| {
+            let current = if pointer_held {
+                window_owner(connection, root, owner.0, None)
+            } else {
+                target_owner(connection, root, event)
+            }
+            .map_err(DriverError::Refused)?;
+            if current != owner {
+                return Err(DriverError::Refused(
+                    "the input target changed while it was being verified".into(),
+                ));
+            }
+            if let Some(pointed) = pointed {
+                let current_pointed =
+                    target_owner(connection, root, event).map_err(DriverError::Refused)?;
+                if current_pointed != pointed {
+                    return Err(DriverError::Refused(
+                        "the pointer target changed while it was being verified".into(),
+                    ));
+                }
+            }
+            if pointer_held {
+                Ok(())
+            } else {
+                probe_input_grab(connection, root, event).map_err(DriverError::Refused)
+            }
+        })
+        .map_err(unsupported);
+    if result.is_ok() {
+        match event {
+            ControlEvent::Button {
+                button,
+                pressed: true,
+            } => {
+                button_targets().insert((display.to_owned(), button), owner);
+            }
+            ControlEvent::Button {
+                button,
+                pressed: false,
+            } => {
+                if let Some(original) = pressed_target {
+                    clear_button(display, button, original);
+                }
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+fn button_targets() -> MutexGuard<'static, HashMap<(String, u8), ButtonTarget>> {
+    BUTTON_TARGETS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn held_button(display: &str, button: u8) -> Option<ButtonTarget> {
+    button_targets().get(&(display.to_owned(), button)).copied()
+}
+
+/// Whether the X server still reports this pointer button down. Core X11's
+/// mask covers buttons one through eight; an older button cannot be proven up
+/// and is treated as still held.
+fn button_is_down(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    button: u8,
+) -> Result<bool, String> {
+    use x11rb::protocol::xproto::KeyButMask;
+
+    if button == 0 || button > 8 {
+        return Ok(true);
+    }
+    let reply = connection
+        .query_pointer(root)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    let bit = 1u16 << (8 + button - 1);
+    Ok(reply.mask & KeyButMask::from(bit) != KeyButMask::default())
+}
+
+fn clear_button(display: &str, button: u8, original: ButtonTarget) {
+    let key = (display.to_owned(), button);
+    let mut targets = button_targets();
+    if targets.get(&key) == Some(&original) {
+        targets.remove(&key);
+    }
+}
+
+/// Returns the one client receiving held pointer input, or fails when held
+/// buttons disagree about their recipient.
+fn held_target(display: &str) -> Result<Option<ButtonTarget>, String> {
+    let mut target = None;
+    for ((held_display, _), owner) in button_targets().iter() {
+        if held_display != display {
+            continue;
+        }
+        if target.is_some_and(|target| target != *owner) {
+            return Err(unsupported(
+                "held pointer buttons have different receiving clients",
+            ));
+        }
+        target = Some(*owner);
+    }
+    Ok(target)
+}
+
+/// Whether the display has at least one viewable window whose process ownership
+/// can be verified. An X server without `_NET_WM_PID`, or with only Neha's own
+/// windows, stays read-only.
+fn has_verifiable_window(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+) -> bool {
+    use x11rb::protocol::xproto::MapState;
+
+    let Some(atom) = connection
+        .intern_atom(true, b"_NET_WM_PID")
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+    else {
+        return false;
+    };
+    if atom.atom == 0 {
+        return false;
+    }
+    if let Some(list) = connection
+        .intern_atom(true, b"_NET_CLIENT_LIST")
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        && list.atom != 0
+        && let Ok(clients) = property_u32s(connection, root, list.atom, AtomEnum::WINDOW.into())
+    {
+        for client in clients {
+            let Some(attributes) = connection
+                .get_window_attributes(client)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            else {
+                continue;
+            };
+            if attributes.map_state == MapState::VIEWABLE
+                && verifiable_pid(connection, client, atom.atom)
+            {
+                return true;
+            }
+        }
+    }
+    let mut queue = vec![root];
+    let mut seen = HashSet::from([root]);
+    for _ in 0..8 {
+        let mut next = Vec::new();
+        for window in queue {
+            let Some(tree) = connection
+                .query_tree(window)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            else {
+                continue;
+            };
+            for child in tree.children {
+                if !seen.insert(child) {
+                    continue;
+                }
+                let Some(attributes) = connection
+                    .get_window_attributes(child)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                else {
+                    continue;
+                };
+                if attributes.map_state != MapState::VIEWABLE {
+                    continue;
+                }
+                if verifiable_pid(connection, child, atom.atom) {
+                    return true;
+                }
+                next.push(child);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        queue = next;
+    }
+    false
+}
+
+/// Whether one window names a process outside Neha's own tree.
+fn verifiable_pid(
+    connection: &x11rb::rust_connection::RustConnection,
+    window: Window,
+    atom: u32,
+) -> bool {
+    let Ok(Some(pid)) = property_u32(connection, window, atom, AtomEnum::CARDINAL.into()) else {
+        return false;
+    };
+    pid != 0 && super::local::verify_input_pid(pid).is_ok()
+}
+
+/// Maps the one event kind that carries frame coordinates.
+fn map_event(event: ControlEvent, size: (u16, u16)) -> Result<ControlEvent, String> {
+    match event {
+        ControlEvent::Pointer { x, y } => {
+            let (x, y) = map_pointer(x, y, size)?;
+            Ok(ControlEvent::Pointer { x, y })
+        }
+        _ => Ok(event),
+    }
+}
+
+/// Returns the owning client window and process an event will reach. A pointer event names its
+/// destination; button and wheel events use the current pointer; key events use
+/// the actual X input focus.
+fn target_owner(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    event: ControlEvent,
+) -> Result<(Window, u32), String> {
+    match event {
+        ControlEvent::Pointer { x, y } => {
+            let window = window_at(connection, root, x, y)?;
+            window_owner(connection, root, window, Some((x, y)))
+        }
+        ControlEvent::Button { .. } | ControlEvent::Wheel { .. } => {
+            let (window, point) = pointer_window(connection, root)?;
+            window_owner(connection, root, window, Some(point))
+        }
+        ControlEvent::Key { .. } => {
+            let (window, point) = focus_window(connection, root)?;
+            window_owner(connection, root, window, point)
+        }
+    }
+}
+
+/// Probes the relevant core grab while the driver holds the server grab. A
+/// successful probe is released immediately; any existing grab keeps the input
+/// route unverified and therefore fails closed.
+///
+/// The caller skips this probe while a verified button is held: this press may
+/// have activated the receiver's own implicit or passive grab. A third-party
+/// grab installed between that press and its release can still change routing,
+/// because core X11 cannot name the active grab's owner. Held input therefore
+/// rechecks both the saved client window/PID and the pointer-under target under
+/// the same server grab, but cannot prove who owns a replacement grab.
+fn probe_input_grab(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    event: ControlEvent,
+) -> Result<(), String> {
+    use x11rb::protocol::xproto::{EventMask, GrabMode, GrabStatus};
+
+    match event {
+        ControlEvent::Key { .. } => {
+            let reply = connection
+                .grab_keyboard(
+                    false,
+                    root,
+                    x11rb::CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )
+                .map_err(unsupported)?
+                .reply()
+                .map_err(unsupported)?;
+            if reply.status != GrabStatus::SUCCESS {
+                return Err(unsupported("another X11 client owns the keyboard grab"));
+            }
+            connection
+                .ungrab_keyboard(x11rb::CURRENT_TIME)
+                .map_err(unsupported)?
+                .check()
+                .map_err(unsupported)
+        }
+        ControlEvent::Pointer { .. } | ControlEvent::Button { .. } | ControlEvent::Wheel { .. } => {
+            let reply = connection
+                .grab_pointer(
+                    false,
+                    root,
+                    EventMask::NO_EVENT,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                    0u32,
+                    0u32,
+                    x11rb::CURRENT_TIME,
+                )
+                .map_err(unsupported)?
+                .reply()
+                .map_err(unsupported)?;
+            if reply.status != GrabStatus::SUCCESS {
+                return Err(unsupported("another X11 client owns the pointer grab"));
+            }
+            connection
+                .ungrab_pointer(x11rb::CURRENT_TIME)
+                .map_err(unsupported)?
+                .check()
+                .map_err(unsupported)
+        }
+    }
+}
+
+/// Maps one RFB-frame point to the display coordinates XTest expects.
+fn map_pointer(x: u16, y: u16, size: (u16, u16)) -> Result<(u16, u16), String> {
+    let (x, y) =
+        super::frame_point(x, y, u32::from(size.0), u32::from(size.1)).map_err(unsupported)?;
+    let x = u16::try_from(x).map_err(|_| unsupported("the pointer x coordinate is too large"))?;
+    let y = u16::try_from(y).map_err(|_| unsupported("the pointer y coordinate is too large"))?;
+    Ok((x, y))
+}
+
+/// Returns the window containing a point without moving the pointer.
+fn window_at(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    x: u16,
+    y: u16,
+) -> Result<Window, String> {
+    let x = i16::try_from(x).map_err(|_| unsupported("the pointer x coordinate is too large"))?;
+    let y = i16::try_from(y).map_err(|_| unsupported("the pointer y coordinate is too large"))?;
+    let reply = connection
+        .translate_coordinates(root, root, x, y)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    if !reply.same_screen || reply.child == 0 || reply.child == root {
+        return Err(unsupported("the pointer is not over an application window"));
+    }
+    Ok(reply.child)
+}
+
+/// Returns the window currently under the pointer.
+fn pointer_window(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+) -> Result<(Window, (u16, u16)), String> {
+    let reply = connection
+        .query_pointer(root)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    if !reply.same_screen || reply.child == 0 || reply.child == root {
+        return Err(unsupported("the pointer is not over an application window"));
+    }
+    let point = (
+        u16::try_from(reply.root_x)
+            .map_err(|_| unsupported("the pointer is outside the display"))?,
+        u16::try_from(reply.root_y)
+            .map_err(|_| unsupported("the pointer is outside the display"))?,
+    );
+    Ok((reply.child, point))
+}
+
+/// Returns the window that will receive key events.
+fn focus_window(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+) -> Result<(Window, Option<(u16, u16)>), String> {
+    let focus = connection
+        .get_input_focus()
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?
+        .focus;
+    match focus {
+        // PointerRoot means the window under the pointer receives the key.
+        1 => pointer_window(connection, root).map(|(window, point)| (window, Some(point))),
+        // With no input focus, EWMH's active window is the best available
+        // description of the foreground application.
+        0 => active_window(connection, root).map(|window| (window, None)),
+        window if window == root => Err(unsupported("no application window has keyboard focus")),
+        window => Ok((window, None)),
+    }
+}
+
+/// Reads the EWMH active window when the server has no explicit input focus.
+fn active_window(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+) -> Result<Window, String> {
+    let atom = intern(connection, b"_NET_ACTIVE_WINDOW")?;
+    let window = property_u32(connection, root, atom, AtomEnum::WINDOW.into())?
+        .filter(|window| *window != 0 && *window != root)
+        .ok_or_else(|| unsupported("no application window has keyboard focus"))?;
+    Ok(window)
+}
+
+/// Finds the owning client window and PID, walking from a child window to its
+/// top-level client when necessary. Missing or malformed ownership fails closed.
+fn window_owner(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    mut window: Window,
+    point: Option<(u16, u16)>,
+) -> Result<(Window, u32), String> {
+    let atom = intern(connection, b"_NET_WM_PID")?;
+    let hit = window;
+    let mut seen = HashSet::new();
+    while window != 0 && window != root && seen.insert(window) {
+        if let Some(pid) = property_u32(connection, window, atom, AtomEnum::CARDINAL.into())?
+            .filter(|pid| *pid != 0)
+        {
+            return Ok((window, pid));
+        }
+        window = connection
+            .query_tree(window)
+            .map_err(unsupported)?
+            .reply()
+            .map_err(unsupported)?
+            .parent;
+    }
+    if let Some(point) = point {
+        return descendant_owner(connection, root, hit, atom, point, 0)?
+            .ok_or_else(|| unsupported("the input target does not identify its owning process"));
+    }
+    Err(unsupported(
+        "the input target does not identify its owning process",
+    ))
+}
+
+/// Finds the client inside a window-manager frame. The topmost viewable child
+/// containing the point is the receiving window; if it has no ownership, the
+/// target fails closed instead of falling through to a window below it.
+fn descendant_owner(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    window: Window,
+    atom: u32,
+    point: (u16, u16),
+    depth: u32,
+) -> Result<Option<(Window, u32)>, String> {
+    if depth >= 32 {
+        return Ok(None);
+    }
+    let tree = connection
+        .query_tree(window)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    for child in tree.children.into_iter().rev() {
+        if !child_contains_point(connection, root, child, point)? {
+            continue;
+        }
+        if let Some(pid) = property_u32(connection, child, atom, AtomEnum::CARDINAL.into())?
+            .filter(|pid| *pid != 0)
+        {
+            return Ok(Some((child, pid)));
+        }
+        return descendant_owner(connection, root, child, atom, point, depth + 1);
+    }
+    Ok(None)
+}
+
+/// Whether a viewable child contains a root-coordinate point.
+fn child_contains_point(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    child: Window,
+    point: (u16, u16),
+) -> Result<bool, String> {
+    use x11rb::protocol::xproto::MapState;
+
+    let attributes = connection
+        .get_window_attributes(child)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    if attributes.map_state != MapState::VIEWABLE {
+        return Ok(false);
+    }
+    let geometry = connection
+        .get_geometry(child)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    let origin = connection
+        .translate_coordinates(child, root, 0, 0)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    let left = i32::from(origin.dst_x);
+    let top = i32::from(origin.dst_y);
+    let x = i32::from(point.0);
+    let y = i32::from(point.1);
+    Ok(x >= left
+        && x < left + i32::from(geometry.width)
+        && y >= top
+        && y < top + i32::from(geometry.height))
+}
+
+/// Reads one well-formed 32-bit X property of the requested type.
+fn property_u32(
+    connection: &x11rb::rust_connection::RustConnection,
+    window: Window,
+    property: u32,
+    type_: u32,
+) -> Result<Option<u32>, String> {
+    let reply = connection
+        .get_property(false, window, property, type_, 0, 1)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    if reply.format == 0 || reply.type_ != type_ || reply.bytes_after != 0 {
+        return Ok(None);
+    }
+    let Some(mut values) = reply.value32() else {
+        return Ok(None);
+    };
+    let value = values.next();
+    if value.is_none() || values.next().is_some() {
+        return Ok(None);
+    }
+    Ok(value)
+}
+
+/// Reads all 32-bit values of one X property.
+fn property_u32s(
+    connection: &x11rb::rust_connection::RustConnection,
+    window: Window,
+    property: u32,
+    type_: u32,
+) -> Result<Vec<u32>, String> {
+    let reply = connection
+        .get_property(false, window, property, type_, 0, 4096)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    if reply.format == 0 || reply.type_ != type_ || reply.bytes_after != 0 {
+        return Ok(Vec::new());
+    }
+    let Some(values) = reply.value32() else {
+        return Ok(Vec::new());
+    };
+    Ok(values.collect())
+}
+
+fn intern(connection: &x11rb::rust_connection::RustConnection, name: &[u8]) -> Result<u32, String> {
+    connection
+        .intern_atom(false, name)
+        .map_err(unsupported)?
+        .reply()
+        .map(|reply| reply.atom)
+        .map_err(unsupported)
+}
+
+fn unsupported(error: impl std::fmt::Display) -> String {
+    format!("unsupported: {error}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_pointer;
+
+    #[test]
+    fn a_frame_point_is_mapped_to_the_display_once() {
+        assert_eq!(map_pointer(640, 360, (2560, 1440)), Ok((1280, 720)));
+    }
+
+    #[test]
+    fn a_point_outside_the_capture_frame_is_refused() {
+        assert!(map_pointer(1280, 720, (2560, 1440)).is_err());
+        assert!(map_pointer(640, 721, (2560, 1440)).is_err());
+    }
+}

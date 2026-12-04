@@ -280,6 +280,7 @@ const computer: Computer & { sandboxed: boolean | null } = {
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
   supports_local_viewing: false,
+  supports_local_control: false,
   app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
@@ -304,6 +305,7 @@ const otherComputer: Computer & { sandboxed: boolean | null } = {
   space: false,
   screen: false,
   supports_local_viewing: false,
+  supports_local_control: false,
   app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
@@ -328,6 +330,7 @@ const hostedComputer: Computer & { sandboxed: boolean | null } = {
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
   supports_local_viewing: false,
+  supports_local_control: false,
   app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
@@ -1306,6 +1309,8 @@ export const space = {
     run_status?: string;
     waiting?: RunWait | null;
   },
+  // A takeover answer can be held open while the Computer's grant changes.
+  takeoverDelay: null as null | (() => Promise<void>),
   chatDelay: null as null | ((chatId: string) => Promise<void>),
   // A `page_library` read can be held open, so a test can read the loading
   // state and a failed read's retry.
@@ -1489,6 +1494,7 @@ export const space = {
     space.computer.id = "p1";
     space.computer.screen = false;
     space.computer.supports_local_viewing = false;
+    space.computer.supports_local_control = false;
     space.computer.screen_viewers = undefined;
     space.computer.app_control = false;
     space.computer.permissions = [];
@@ -1503,6 +1509,7 @@ export const space = {
     space.otherComputer.id = "p9";
     space.otherComputer.screen = false;
     space.otherComputer.supports_local_viewing = false;
+    space.otherComputer.supports_local_control = false;
     space.otherComputer.screen_viewers = undefined;
     space.otherComputer.app_control = false;
     space.otherComputer.permissions = [];
@@ -1521,6 +1528,7 @@ export const space = {
     space.hostedComputer.space = true;
     space.hostedComputer.screen = true;
     space.hostedComputer.supports_local_viewing = false;
+    space.hostedComputer.supports_local_control = false;
     space.hostedComputer.screen_viewers = undefined;
     space.hostedComputer.app_control = false;
     space.hostedComputer.permissions = [];
@@ -1609,6 +1617,7 @@ export const space = {
     space.waiting = {};
     space.takeovers = [];
     space.takeoverReply = null;
+    space.takeoverDelay = null;
     space.chatDelay = null;
     space.pageLibraryDelay = null;
     space.handlers = null;
@@ -3275,6 +3284,8 @@ export class FakeCommands {
       case "takeover_decide": {
         const decided = args as { run: string; request: string; take_control: boolean };
         space.takeovers.push(decided);
+        const hold = space.takeoverDelay;
+        if (hold) await hold();
         const override = space.takeoverReply;
         if (override) {
           return { run: decided.run, user: "u1", ...override } as T;

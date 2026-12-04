@@ -304,17 +304,43 @@ describe("ChatView", () => {
     // A same-machine or unknown Local Computer offers no screen entry, and a
     // stale open request must not mount the remote screen either.
     const local = view({
-      computer: { ...computer, kind: "local", screen: true },
+      computer: {
+        ...computer,
+        kind: "local",
+        screen: true,
+        supports_local_viewing: true,
+        supports_local_control: true,
+      },
       screenOpen: true,
+      localComputerId: computer.id,
     });
     expect(local.container.querySelector(".chat__screen")).toBeNull();
     expect(local.container.querySelector(".screen")).toBeNull();
 
     const remote = view({
-      computer: { ...computer, kind: "local", screen: true, supports_local_viewing: true },
+      computer: {
+        ...computer,
+        kind: "local",
+        screen: true,
+        supports_local_viewing: true,
+        supports_local_control: false,
+      },
       localComputerId: null,
     });
     expect(element(remote.container, ".chat__screen").textContent).toContain("Watch");
+
+    const controllable = view({
+      computer: {
+        ...computer,
+        kind: "local",
+        screen: true,
+        supports_local_viewing: true,
+        supports_local_control: true,
+      },
+      localComputerId: null,
+    });
+    expect(element(controllable.container, ".chat__screen").textContent).toContain("Screen");
+    expect(element(controllable.container, ".chat__screen").textContent).not.toContain("Watch");
 
     const sameMachine = view({
       computer: { ...computer, kind: "local", screen: true, supports_local_viewing: true },

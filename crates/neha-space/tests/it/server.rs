@@ -32,6 +32,7 @@ mod run_limits;
 mod runs;
 mod screen_control;
 mod screen_input;
+mod screen_local;
 mod screen_tools;
 mod screen_viewing;
 mod skills;
@@ -2787,6 +2788,7 @@ async fn send_hello_with_origin(
         path_style: Some(access.path_style),
         supports_screen: None,
         supports_local_viewing: false,
+        supports_local_control: false,
         supports_app_control: false,
         permissions: vec![],
         origin,
@@ -3927,6 +3929,7 @@ async fn connect_worker_with_screen(
             path_style: Some(Default::default()),
             supports_screen,
             supports_local_viewing: false,
+            supports_local_control: false,
             supports_app_control: false,
             permissions: vec![],
             origin: None,

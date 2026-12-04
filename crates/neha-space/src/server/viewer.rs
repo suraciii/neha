@@ -100,8 +100,8 @@ pub(super) async fn screen(
                 // The refusals are decided under the assignment lock, but the
                 // frames are written after it is dropped: a viewer that stopped
                 // reading must not hold a Bot's move or a new watch behind it.
-                let read_only = kind.as_deref() == Some("local");
-                let watchable = if read_only {
+                let is_local = kind.as_deref() == Some("local");
+                let watchable = if is_local {
                     server.links.supports_local_viewing(computer)
                 } else {
                     server
@@ -135,9 +135,11 @@ pub(super) async fn screen(
                     let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
                     return;
                 }
-                let viewer = server.screens.open(computer, bot, account_id);
+                let viewer = server
+                    .screens
+                    .open_scoped(computer, bot, account_id, is_local);
                 drop(_assignment);
-                serve_viewer(server, bot, viewer, socket, login, read_only).await;
+                serve_viewer(server, bot, viewer, socket, login, is_local).await;
                 // The stop waits for this handler to end before it returns.
                 drop(live_socket);
             }
@@ -156,7 +158,7 @@ async fn serve_viewer(
     viewer: crate::screens::Viewer,
     socket: WebSocket,
     login: Id,
-    read_only: bool,
+    is_local: bool,
 ) {
     let (mut sink, mut stream) = socket.split();
     let crate::screens::Viewer {
@@ -248,7 +250,7 @@ async fn serve_viewer(
         }
         // An asleep worker's screen was a deployment default. The channel
         // that actually woke must offer the screen before it gets this request.
-        if link.declared_screen() == Some(false) || (read_only && !link.supports_local_viewing()) {
+        if link.declared_screen() == Some(false) || (is_local && !link.supports_local_viewing()) {
             end_session(&server, &session).await;
             refuse_viewer(&mut sink, "this Computer has no screen", Some("no_screen")).await;
             return;
@@ -267,7 +269,8 @@ async fn serve_viewer(
             return;
         }
     }
-    let local_viewer = read_only.then(|| server.links.local_viewer(&link));
+    let read_only = is_local && !link.supports_local_control();
+    let local_viewer = is_local.then(|| server.links.local_viewer(&link));
     let mut link_closed = link.closed_signal();
     // A viewer that reconnected inside its account's grace keeps the screen:
     // its new session routes the input from the first event, and both ends
@@ -356,7 +359,7 @@ async fn serve_viewer(
                             .await;
                         break;
                     }
-                    if read_only {
+                    if is_local && !link.supports_local_control() {
                         refuse_viewer(&mut sink, "this Local screen is read-only", Some("read_only")).await;
                         continue;
                     }
@@ -392,6 +395,9 @@ async fn serve_viewer(
                                         Some("taken"),
                                     )
                                     .await;
+                                }
+                                ClaimOutcome::ReadOnly => {
+                                    refuse_viewer(&mut sink, "this Local screen is read-only", Some("read_only")).await;
                                 }
                                 ClaimOutcome::Unrecorded => {
                                     refuse_viewer(
@@ -640,7 +646,7 @@ async fn serve_viewer(
                     break;
                 }
                 Some(crate::screens::ScreenEvent::Stopped) | None => {
-                    if read_only { refuse_viewer(&mut sink, "the Local screen is unavailable", Some("no_screen")).await; }
+                    if is_local && !link.supports_local_control() { refuse_viewer(&mut sink, "the Local screen is unavailable", Some("no_screen")).await; }
                     break;
                 },
                 Some(crate::screens::ScreenEvent::ControlReleased) => {
@@ -714,7 +720,9 @@ async fn forward_control(
     event: neha_computer::channel::ControlEvent,
 ) -> Forwarded {
     let ordering = server.screens.lock_control(computer, bot).await;
-    if !server.screens.controls(session) {
+    if !server.screens.controls(session)
+        || !crate::screens::control::session_can_control(server, session, computer)
+    {
         return Forwarded::NotControlling;
     }
     let sent = notify_control(link, session, bot, event);

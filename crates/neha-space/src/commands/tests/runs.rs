@@ -1953,6 +1953,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         space: true,
         screen: false,
         supports_local_viewing: false,
+        supports_local_control: false,
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
@@ -2016,6 +2017,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
         ScreenDeclaration {
             available: Some(false),
             local_viewing: false,
+            local_control: false,
             apps: true,
             permissions: vec![neha_computer::channel::PlatformPermission {
                 kind: "atspi".into(),

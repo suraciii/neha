@@ -1,4 +1,4 @@
-//! GDI capture of the primary display in the active interactive session.
+//! Primary display capture and viewer input in the active interactive session.
 use scopeguard::guard;
 use std::{
     io,
@@ -13,6 +13,23 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN},
     },
 };
+
+mod input;
+pub(super) use input::{control_available, inject};
+
+// Capture and hit testing must both see physical pixels. The daemon may already
+// have a process-wide DPI policy and can reuse the calling thread for other work.
+fn physical_pixels() -> io::Result<impl Drop> {
+    unsafe {
+        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if previous.is_null() {
+            return Err(io::Error::other("per-monitor DPI awareness unavailable"));
+        }
+        Ok(guard(previous, |context| {
+            SetThreadDpiAwarenessContext(context);
+        }))
+    }
+}
 
 fn unavailable() -> io::Error {
     io::Error::other("the screen is locked or unavailable")
@@ -77,12 +94,7 @@ pub(super) fn capture() -> io::Result<crate::Picture> {
     // The top-down, 32-bit DIB guarantees four bytes per pixel without padding.
     unsafe {
         check_desktop()?;
-        let dpi = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
-        if AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), dpi) == 0
-            && SetProcessDpiAwarenessContext(dpi) == 0
-        {
-            return Err(io::Error::other("per-monitor DPI awareness unavailable"));
-        }
+        let _dpi = physical_pixels()?;
         let width = GetSystemMetrics(SM_CXSCREEN);
         let height = GetSystemMetrics(SM_CYSCREEN);
         if width <= 0 || height <= 0 {

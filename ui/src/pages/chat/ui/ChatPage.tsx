@@ -30,6 +30,7 @@ import type {
 } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { computerCanControl } from "../model/computer";
 import type { ChatPane, FrozenChat } from "../model/panes";
 import { type ChatSetter, type ChatState, setDraft } from "../model/store";
 import ChatView from "./ChatView";
@@ -133,7 +134,15 @@ export interface ChatPageProps {
   saveCredential: (request: VaultRequest, value: string) => Promise<void>;
   declineCredential: (request: VaultRequest) => Promise<void>;
   allowAllApprovals: (cards: Approval[]) => Promise<void>;
-  decideTakeover: (run: string, takeControl: boolean) => Promise<void>;
+  decideTakeover: (
+    run: string,
+    takeControl: boolean,
+    localComputerId?: string | null,
+    unavailable?: boolean,
+  ) => Promise<void>;
+  cancelTakeover: (run: string, request: string, localComputerId?: string | null) => Promise<void>;
+  takeoverIntent: Accessor<{ run: string; request: string } | null>;
+  clearTakeoverIntent: () => void;
   closeChat: () => void;
   openBotPanel: (bot: Bot) => void;
   finishChatRetire: (id: string) => void;
@@ -164,6 +173,34 @@ export default function ChatPage(props: ChatPageProps) {
       void readLocalComputerId(computer).then((id) => {
         if (read === localComputerRead && id !== undefined) setPairing({ computer, localId: id });
       });
+    },
+  );
+  // Accepting a takeover is only useful while this client can reach a
+  // controllable Screen. A same-machine identity, an older daemon, an offline
+  // Computer, or a grant withdrawn while the answer is in flight cancels the
+  // acceptance and resumes the Run through Not now.
+  createEffect(
+    () => {
+      const run = props.waitingRunOf();
+      const waiting = props.waitingOf();
+      const pending = props.chat.takeover;
+      const request = waiting?.request ?? pending?.request ?? null;
+      const intent = props.takeoverIntent();
+      if (!run || !request || intent?.run !== run || intent.request !== request) return null;
+      const computer = props.chat.activeComputer;
+      if (!computer || !props.chat.activeBot) return null;
+      const localId = localComputerId();
+      // The shell's one-shot identity read is still pending. Do not mistake a
+      // remote Local client for a same-machine one, or an unloaded Hosted
+      // Computer for a lost screen, while the Chat's first snapshot arrives.
+      if (computer.kind === "local" && localId === undefined) return null;
+      if (computerCanControl(computer, props.chat.activeBot, props.account().id, localId)) {
+        return null;
+      }
+      return { run, request, localId };
+    },
+    (request) => {
+      if (request) void props.cancelTakeover(request.run, request.request, request.localId);
     },
   );
   // A failed status means the workspace was never read in this session: a
@@ -200,6 +237,7 @@ export default function ChatPage(props: ChatPageProps) {
     setFocusMessage,
     screenOpen,
     takeoverClaim,
+    clearTakeoverIntent,
     setScreenOpen,
     setTakeoverClaim,
     isMobile,
@@ -469,11 +507,14 @@ export default function ChatPage(props: ChatPageProps) {
                 waitingRun={waitingRun()}
                 takeoverPending={takeoverPending()}
                 onTakeover={(run, takeControl) => {
-                  if (!retiring()) decideTakeover(run, takeControl);
+                  if (!retiring()) void decideTakeover(run, takeControl, localComputerId());
                 }}
                 screenOpen={screenOpen()}
                 claim={takeoverClaim()}
-                onClaimed={() => setTakeoverClaim(false)}
+                onClaimed={() => {
+                  clearTakeoverIntent();
+                  setTakeoverClaim(false);
+                }}
                 onScreenToggle={() => {
                   setScreenOpen(!screenOpen());
                   setTakeoverClaim(false);

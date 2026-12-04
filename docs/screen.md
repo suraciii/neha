@@ -14,7 +14,7 @@ The daemon checks the screen when it connects. On Linux it uses the X11 display 
 
 A failed capture or an all-black frame ends the watch. Unlock the desktop and reopen **Watch**. Windows secure-desktop transitions, mixed-DPI displays, and macOS permission changes during a watch still need verification on physical machines.
 
-The desktop app on the paired machine shows whether its screen is available or being watched. A Local watch is read-only. Keyboard, mouse and clipboard messages are discarded, and watching leaves the Bots running.
+The desktop app on the paired machine shows whether its screen is available or being watched. Watching leaves the Bots running. When the daemon offers verified input, choose **Take control** to use your keyboard and mouse. All Bots on this Local Computer wait before their next screen or application action. Choose **I’m done** to return control. An older daemon offers a read-only watch. The desktop app on the paired machine shows status only.
 
 ## Watch a Hosted desktop
 
@@ -26,9 +26,9 @@ Close the panel whenever you like. The desktop may stay up for up to a minute af
 
 ## Take control
 
-Choose **Take control** in the panel. It says you have the screen, and your keyboard and mouse reach the desktop: click, scroll, and type as if it were in front of you. While you control it, the Bot is paused: it takes no screenshot and runs no action. Other Bots keep working.
+Choose **Take control** in the panel. It says you have the screen, and your keyboard and mouse reach the desktop: click, scroll, and type as if it were in front of you. On a Hosted desktop, the Bot pauses before its next Computer action. Other Bots have their own desktops.
 
-Choose **I'm done**, or close the panel, to give the screen back. The Bot takes a fresh screenshot before its next action and continues from what it sees, so anything you changed on the desktop is part of its work.
+Choose **I'm done**, or close the panel, to give the screen back. The Bot takes a fresh screenshot or Local application snapshot before its next screen input and continues from what it sees, so anything you changed on the desktop is part of its work.
 
 Without the panel, `neha computer control release <bot>` gives the screen back from a terminal. It releases the control your account holds, inside the two-minute reconnect grace as well.
 
@@ -50,7 +50,9 @@ The Bot then sees a JPEG of its desktop, kept with the action that took it. Its 
 
 ## What the panel does not do yet
 
-- Local viewing is read-only on every platform.
+- Local input requires a verifiable application window. Neha’s own windows and helpers are protected. If an input refusal closes the viewer, move the protected window aside on the machine and reopen the panel.
+- On X11 an application can grab the pointer or keyboard. A grab activated by the current press is expected: held pointer motion and release stay with the original window and process, and the pointer target is still checked. If the receiving window disappears, Neha checks the X server's button state: an already released button clears the debt without a synthetic up, while a button still held asks you to release it on the machine. Release a menu or popup before retrying. X11 cannot identify a different client that takes the grab between the press and release; that routing limit remains.
+- Windows UIPI limits input into elevated applications. Locked sessions and secure desktop prompts cannot be controlled. On macOS, enable Accessibility as well as Screen Recording and reconnect the daemon. Windows and macOS input still await physical-machine acceptance.
 - A screen shows one display; multiple displays are not specified.
 - Typing Chinese or another composed script into a controlled screen is not available yet: the panel sends the keys a keyboard would send, and an input method's composed text does not reach the desktop. Ask the Bot to type such text with its own screen tool.
 - Nothing carries the clipboard between your machine and a screen.

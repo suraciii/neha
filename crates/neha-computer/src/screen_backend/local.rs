@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+#[cfg(not(windows))]
+use sysinfo::Pid;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 
@@ -11,6 +13,9 @@ use super::{PlatformPermission, ScreenCommand, ScreenOutput, cli};
 
 const STALE: &str = "stale target: list windows and take a fresh snapshot";
 const SELF: &str = "refused: target belongs to Neha or its ownership cannot be verified";
+
+#[cfg(any(windows, test))]
+mod process_tree;
 
 #[derive(Deserialize, Serialize, Clone)]
 struct Window {
@@ -302,6 +307,8 @@ fn permissions(report: &Value) -> Vec<PlatformPermission> {
             state: match (kind, report[key]["state"].as_str()) {
                 #[cfg(target_os = "macos")]
                 ("screen_recording", _) => super::macos::permission(),
+                #[cfg(target_os = "macos")]
+                ("accessibility", _) => super::macos::accessibility_permission(),
                 (_, Some("granted")) => "granted",
                 (_, Some("denied")) => "denied",
                 _ => "unknown",
@@ -310,16 +317,28 @@ fn permissions(report: &Value) -> Vec<PlatformPermission> {
         })
         .collect()
 }
-fn processes() -> System {
+struct Processes {
+    system: System,
+    #[cfg(windows)]
+    snapshot_start: u64,
+}
+
+fn processes() -> Processes {
+    #[cfg(windows)]
+    let snapshot_start = process_tree::snapshot_start();
     let mut system = System::new();
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing().without_tasks(),
     );
-    system
+    Processes {
+        system,
+        #[cfg(windows)]
+        snapshot_start,
+    }
 }
-fn targetable(window: &Window, system: &System) -> bool {
+fn targetable(window: &Window, system: &Processes) -> bool {
     if !window.accessible
         || window.process_instance.as_deref().is_none_or(str::is_empty)
         || window.id.is_empty()
@@ -327,10 +346,31 @@ fn targetable(window: &Window, system: &System) -> bool {
     {
         return false;
     }
+    pid_is_targetable(window.pid, system)
+}
+
+pub(super) fn verify_input_pid(pid: u32) -> Result<(), String> {
+    pid_is_targetable(pid, &processes())
+        .then_some(())
+        .ok_or_else(|| SELF.into())
+}
+
+fn pid_is_targetable(pid: u32, processes: &Processes) -> bool {
     let desktop = std::env::var("NEHA_DESKTOP_PID")
         .ok()
         .and_then(|s| s.parse::<u32>().ok());
-    let mut pid = window.pid;
+    #[cfg(windows)]
+    return process_tree::targetable(pid, desktop, processes);
+    #[cfg(not(windows))]
+    unix_pid_is_targetable(pid, desktop, &processes.system)
+}
+
+fn protected_name(name: &str) -> bool {
+    name.is_empty() || name.starts_with("neha") || name.starts_with("electron")
+}
+
+#[cfg(not(windows))]
+fn unix_pid_is_targetable(mut pid: u32, desktop: Option<u32>, system: &System) -> bool {
     let mut seen = HashSet::new();
     while seen.insert(pid) {
         if pid == std::process::id() || Some(pid) == desktop {
@@ -340,11 +380,11 @@ fn targetable(window: &Window, system: &System) -> bool {
             return false;
         };
         let name = process.name().to_string_lossy().to_ascii_lowercase();
-        if name.is_empty() || name.starts_with("neha") || name.starts_with("electron") {
+        if protected_name(&name) {
             return false;
         }
         match process.parent().map(Pid::as_u32) {
-            _ if pid == 1 || (cfg!(windows) && pid == 4) => return true,
+            _ if pid == 1 => return true,
             Some(parent) if parent != 0 => pid = parent,
             _ => return false,
         }
@@ -371,3 +411,29 @@ impl LocalApps {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(test)]
+mod protected_input {
+    use super::verify_input_pid;
+
+    #[test]
+    fn the_daemon_and_its_live_child_are_protected() {
+        assert!(verify_input_pid(std::process::id()).is_err());
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/d", "/q"]);
+            command
+        } else {
+            std::process::Command::new("cat")
+        };
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let result = verify_input_pid(child.id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(result.is_err());
+    }
+}

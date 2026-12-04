@@ -597,7 +597,14 @@ pub(crate) fn run_tools_and_skills(
             tools.extend(neha_loop::tools::screen_specs());
             tools.push(neha_loop::tools::takeover_spec());
         }
-        super::ScreenOffer::Local => tools.extend(neha_loop::tools::app_specs()),
+        super::ScreenOffer::Local { apps, takeover } => {
+            if apps {
+                tools.extend(neha_loop::tools::app_specs());
+            }
+            if takeover {
+                tools.push(neha_loop::tools::takeover_spec());
+            }
+        }
         super::ScreenOffer::None => {}
     }
     let has_scripts = skills.iter().any(|(_, _, scripts)| *scripts);

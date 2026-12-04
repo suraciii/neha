@@ -54,6 +54,16 @@ pub(crate) async fn takeover_decide(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        if take_control
+            && let Some(machine) = state.computers.get(&computer)
+            && machine.kind == "local"
+            && (machine.owner != account.id
+                || state.owned_bot(first.bot, account.id).is_none()
+                || state.groups.contains_key(&first.chat)
+                || !context.links.supports_local_control(computer))
+        {
+            return Err(ApiError::invalid_argument("this Local screen is read-only"));
+        }
         state
             .runs
             .get(&run)
@@ -325,7 +335,11 @@ pub(crate) async fn control_release(
             .computers
             .get(&computer)
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
-        if !context.links.offers_screen(computer, &computer_view.kind) {
+        if !(context.links.offers_screen(computer, &computer_view.kind)
+            || (computer_view.kind == "local"
+                && computer_view.owner == account.id
+                && context.links.supports_local_control(computer)))
+        {
             return Err(ApiError::invalid_argument(
                 if computer_view.kind == "local" {
                     "this Local screen is read-only"
@@ -403,11 +417,7 @@ pub(crate) async fn control_release(
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
-        queued: if resumed.is_empty() {
-            Vec::new()
-        } else {
-            vec![bot]
-        },
+        queued: crate::screens::control::resumed_bots(&resumed),
         events: appended.events,
     })
 }

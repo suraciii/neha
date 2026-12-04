@@ -306,6 +306,7 @@ async fn handle_computer_socket(
                             supports_screen,
                             supports_app_control,
                             supports_local_viewing,
+                            supports_local_control,
                             permissions,
                             origin,
                         }) => Some((
@@ -320,7 +321,7 @@ async fn handle_computer_socket(
                                 path_style,
                             ),
                             origin,
-                            computer_link::ScreenDeclaration { available: supports_screen, local_viewing: supports_local_viewing, apps: supports_app_control, permissions },
+                            computer_link::ScreenDeclaration { available: supports_screen, local_viewing: supports_local_viewing, local_control: supports_local_control, apps: supports_app_control, permissions },
                         )),
                         _ => None,
                     }
@@ -581,7 +582,12 @@ async fn handle_computer_socket(
                 }
                 match serde_json::from_str::<DeviceFrame>(text.as_str()) {
                     Ok(DeviceFrame::Pong) => last_pong = Instant::now(),
-                    Ok(DeviceFrame::Permissions { permissions }) => server.links.update_permissions(&link, permissions),
+                    Ok(DeviceFrame::Permissions { permissions }) => {
+                        if let Err(error) = crate::screens::control::update_permissions(&server, &link, permissions).await {
+                            tracing::warn!(%error, "cannot settle a permission change");
+                            break;
+                        }
+                    },
                     // A second Hello is a protocol error, not a heartbeat.
                     Ok(DeviceFrame::Hello { .. }) => break,
                     // A screen says why it stopped on the control channel;

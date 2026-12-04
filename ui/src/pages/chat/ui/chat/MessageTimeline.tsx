@@ -17,6 +17,7 @@ import MemberPictures from "@/shared/ui/MemberPictures";
 import TaskCard from "@/shared/ui/TaskCard";
 import { isAudienceApproval } from "../../model/approvals";
 import { cardFile } from "../../model/cards";
+import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
@@ -37,6 +38,8 @@ import type { MessageTimelineController } from "./useMessageTimeline";
 type MessageTimelineProps = Pick<
   ChatViewProps,
   | "account"
+  | "computer"
+  | "localComputerId"
   | "conversationLoaded"
   | "bot"
   | "group"
@@ -85,6 +88,8 @@ type MessageTimelineProps = Pick<
 // scroll bookkeeping shared with the header and composer.
 export default function MessageTimeline(props: MessageTimelineProps) {
   const { identity, status, timeline } = props;
+  const canControl = () =>
+    computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
   const summaries = createMemo(
     () => new Map((props.threadSummaries ?? []).map((summary) => [summary.thread.id, summary])),
   );
@@ -558,6 +563,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               text={card().text}
               accepted={card().accepted}
               pending={props.takeoverPending}
+              canControl={canControl()}
               onDecide={(takeControl) => props.onTakeover(card().run, takeControl)}
             />
           )}

@@ -296,6 +296,12 @@ pub fn is_computer(name: &str) -> bool {
     matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES) || is_screen(name)
 }
 
+/// A successful screenshot needs recorded pixels. A Local app snapshot carries its observation as text.
+#[must_use]
+pub fn observes_screen(name: &str, has_picture: bool) -> bool {
+    (name == SCREENSHOT && has_picture) || name == "app_snapshot"
+}
+
 /// Returns whether a tool works a Computer's screen.
 #[must_use]
 pub fn is_screen(name: &str) -> bool {

@@ -501,6 +501,9 @@ pub struct ComputerView {
     /// Whether this connected Local daemon accepts a read-only watch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_local_viewing: bool,
+    /// Whether the connected Local daemon accepts verified viewer input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_local_control: bool,
     /// Number of active remote Local screen watches, when the viewer owns the Computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_viewers: Option<u32>,
@@ -1833,7 +1836,7 @@ pub struct State {
     /// comes from the record, so replaying the events derives the same number
     /// at every point in the record. A screenshot records the count it was
     /// taken at, and a screen whose count moved makes the picture stale.
-    screen_generations: HashMap<(Id, Id), u64>,
+    screen_generations: HashMap<(Id, Option<Id>), u64>,
     /// The handoff generation each run last took a screenshot at.
     run_observations: HashMap<Id, u64>,
     /// The handoff generation each run's current Model decision was bound to,

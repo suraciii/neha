@@ -99,7 +99,7 @@ export interface ChatState {
   // can say why a Chat waits without reading it again.
   waits: Record<string, RunWait>;
   // The takeover request whose answer is on its way to the Space.
-  takeover: string | null;
+  takeover: TakeoverPending | null;
   // The Bot details panel: the Bot on screen, the Computer it works on, the
   // Computers it may move to, the rules that hold it, the memory it keeps, and
   // the Users, skills, and MCP servers the panel names.
@@ -113,6 +113,12 @@ export interface ChatState {
   pageMcps: McpServer[];
   // The Standing work tab's rows and the recent Firings it has read.
   standing: StandingWorkState;
+}
+
+export interface TakeoverPending {
+  run: string;
+  request: string;
+  takeControl: boolean;
 }
 
 export function emptyChatState(): ChatState {
