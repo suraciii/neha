@@ -257,7 +257,15 @@ provider: string, } } | { "name": "provider_update", "args": ProviderUpdate } | 
 /**
  * The Provider to remove.
  */
-provider: string, } } | { "name": "catalog_list" } | { "name": "catalog_status" } | { "name": "catalog_refresh" } | { "name": "provider_list" } | { "name": "model_list" } | { "name": "model_default", "args": { 
+provider: string, } } | { "name": "catalog_list" } | { "name": "catalog_show", "args": { 
+/**
+ * The catalog vendor id, such as `deepseek`.
+ */
+vendor: string, 
+/**
+ * The protocol to resolve the Models for; absent uses the vendor's.
+ */
+protocol?: ProviderProtocol | null, } } | { "name": "catalog_status" } | { "name": "catalog_refresh" } | { "name": "provider_list" } | { "name": "model_list" } | { "name": "model_default", "args": { 
 /**
  * The Model the Space uses by default from now on.
  */
@@ -272,7 +280,15 @@ model: string,
  * A reset restores the defaults of the Model's protocol for a Model
  * that has a mapping, and leaves a Model that has none untouched.
  */
-levels?: Array<ThinkingLevelInput> | null, } } | { "name": "computer_add", "args": { 
+levels?: Array<ThinkingLevelInput> | null, } } | { "name": "model_set", "args": ModelSet } | { "name": "model_reset", "args": { 
+/**
+ * The Model to reset.
+ */
+model: string, 
+/**
+ * The fields to clear; empty clears every field.
+ */
+fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": ProviderPreview } | { "name": "computer_add", "args": { 
 /**
  * The pairing code the machine showed.
  */
@@ -1216,6 +1232,79 @@ sender: string,
 targets: Array<DispatchTarget>, };
 
 /**
+ * One Model a new client declares when it connects a Provider.
+ */
+export type ModelDeclaration = { 
+/**
+ * The model name the Provider expects.
+ */
+name: string, 
+/**
+ * The fields the Admin states; the rest inherit.
+ */
+overrides?: ModelOverrides, };
+
+/**
+ * The fields one Model reset may clear.
+ */
+export type ModelOverrideField = "context_limit" | "max_output" | "reads_images" | "tools" | "thinking";
+
+/**
+ * One Model's sparse override of the values it otherwise inherits.
+ *
+ * An absent field inherits the catalog, the endpoint's discovery answer, or
+ * the conservative default, in that order. An explicit value is the Admin's
+ * decision and survives a Provider refresh.
+ */
+export type ModelOverrides = { 
+/**
+ * The context window in tokens, when the Admin states it.
+ */
+context_limit?: number | null, 
+/**
+ * The largest reply in tokens, when the Admin states it.
+ */
+max_output?: number | null, 
+/**
+ * Whether the Model reads images, when the Admin states it.
+ */
+reads_images?: boolean | null, 
+/**
+ * Whether the Model calls tools, when the Admin states it.
+ */
+tools?: boolean | null, 
+/**
+ * The Model's thinking levels, when the Admin states them.
+ */
+thinking?: ThinkingOverride | null, };
+
+/**
+ * The parameters of `model_set`.
+ */
+export type ModelSet = { 
+/**
+ * The Model to change.
+ */
+model: string, 
+/**
+ * The fields the Admin states. An absent field keeps inheriting.
+ */
+overrides: ModelOverrides, };
+
+/**
+ * Where the values of one Model came from.
+ */
+export type ModelSource = { "kind": "catalog", 
+/**
+ * The catalog vendor.
+ */
+vendor: string, 
+/**
+ * The catalog Model id.
+ */
+model: string, } | { "kind": "discovered" } | { "kind": "fallback" } | { "kind": "legacy" };
+
+/**
  * A Model as the Admin declares it.
  */
 export type ModelSpec = { 
@@ -1552,8 +1641,16 @@ base_url: string,
 api_key: string, 
 /**
  * The Models this Provider offers, empty only when discovery is asked.
+ *
+ * A client written before sparse declarations existed sends this list and
+ * every value in it is read as the Admin's explicit choice.
  */
-models: Array<ModelSpec>, 
+models?: Array<ModelSpec>, 
+/**
+ * The Models a current client declares, with only the fields the Admin
+ * states. It is mutually exclusive with `models` and `discover`.
+ */
+declarations?: Array<ModelDeclaration>, 
 /**
  * The Model the Space uses by default.
  */
@@ -1566,6 +1663,13 @@ thinking?: ThinkingLevel | null,
  * A catalog vendor, when the Models should come from the catalog.
  */
 vendor?: string | null, 
+/**
+ * A catalog vendor whose metadata a custom endpoint's Models inherit.
+ *
+ * The Provider stays custom: its Models come from the endpoint, but each
+ * Model name is looked up in this vendor's catalog entry.
+ */
+metadata_vendor?: string | null, 
 /**
  * Ask the Provider for its Models instead of naming them.
  */
@@ -1595,6 +1699,44 @@ protocol?: ProviderProtocol | null,
  * The Space's default thinking level.
  */
 thinking?: ThinkingLevel | null, };
+
+/**
+ * How a Provider learns its Model list.
+ */
+export type ProviderDiscoveryMode = "catalog" | "discover" | "named";
+
+/**
+ * The parameters of `provider_preview`.
+ *
+ * The command resolves what a connection would write and stores nothing, not
+ * even the API key. A discovery preview uses the key for the one `/models`
+ * request only.
+ */
+export type ProviderPreview = { 
+/**
+ * The endpoint's base address.
+ */
+base_url: string, 
+/**
+ * The protocol the endpoint speaks.
+ */
+protocol: ProviderProtocol, 
+/**
+ * The API key, used only when `discover` asks the endpoint.
+ */
+api_key?: string | null, 
+/**
+ * A catalog vendor whose metadata the Models inherit.
+ */
+metadata_vendor?: string | null, 
+/**
+ * The Models the Admin names, when discovery is not asked.
+ */
+models?: Array<ModelDeclaration>, 
+/**
+ * Ask the endpoint for its Model list.
+ */
+discover?: boolean, };
 
 /**
  * A provider protocol the Space can speak.
@@ -1891,6 +2033,11 @@ level: ThinkingLevel,
  * `null` sends no reasoning control at all.
  */
 api: ThinkingApi | null, };
+
+/**
+ * What an Admin states about a Model's thinking levels.
+ */
+export type ThinkingOverride = { "mode": "disabled" } | { "mode": "mapping" } & Thinking;
 
 /**
  * The parameters of `vault_set`.

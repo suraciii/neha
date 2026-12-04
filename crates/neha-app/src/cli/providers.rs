@@ -140,6 +140,8 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             let result = client::command(
                 &credential,
                 CommandCall::ProviderAdd(ProviderAdd {
+                    declarations: Vec::new(),
+                    metadata_vendor: None,
                     protocol,
                     base_url: base_url.clone(),
                     api_key,

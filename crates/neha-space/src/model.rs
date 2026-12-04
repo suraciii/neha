@@ -22,11 +22,13 @@ pub use neha::usage::Usage;
 
 mod anthropic;
 pub mod catalog;
+mod discovery;
 mod loop_model;
 mod openai_chat;
 mod openai_responses;
 mod responses;
 
+pub(crate) use discovery::{DiscoveredModel, DiscoveryError, discover_models};
 pub use loop_model::SpaceModel;
 
 #[cfg(test)]

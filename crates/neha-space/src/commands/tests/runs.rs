@@ -1933,6 +1933,11 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         tools: true,
         thinking: None,
         thinking_levels: Vec::new(),
+        source: None,
+        overrides: None,
+        display_name: None,
+        status: None,
+        release_date: None,
         is_default: false,
     };
     let computer = |kind: &str| ComputerView {

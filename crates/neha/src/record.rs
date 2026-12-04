@@ -1753,6 +1753,12 @@ pub struct ProviderAdded {
     /// The catalog vendor this Provider came from.
     #[serde(default)]
     pub vendor: Option<String>,
+    /// A catalog vendor whose metadata this custom Provider's Models inherit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_vendor: Option<String>,
+    /// How the Provider learned its Models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_mode: Option<crate::surface::ProviderDiscoveryMode>,
     /// The protocol it speaks.
     pub protocol: String,
     /// Its base address.
@@ -1800,6 +1806,21 @@ pub struct ModelData {
     /// materializes `thinking` from it.
     #[serde(default)]
     pub thinking_levels: Vec<crate::surface::ThinkingLevel>,
+    /// Where the Model's values came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::surface::ModelSource>,
+    /// The fields an Admin stated instead of inheriting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<crate::surface::ModelOverrides>,
+    /// The human-readable name the metadata gives, when it differs from `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// The lifecycle status the metadata names, such as `deprecated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The day the metadata says the Model was released.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
 }
 
 /// Models recorded before tools were a capability could call them.

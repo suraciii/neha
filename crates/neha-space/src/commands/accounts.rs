@@ -1033,6 +1033,7 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
         Ok(json!({
             "welcome_bot": state.welcome_bot(),
             "standing_work_paused": state.standing_work_paused,
+            "default_thinking": state.default_thinking,
             "hosted": hosted,
             "your_spaces_url": your_spaces_url,
         }))

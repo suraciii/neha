@@ -141,6 +141,12 @@ pub struct ProviderView {
     /// The catalog vendor it came from, when it had a preset.
     #[serde(default)]
     pub vendor: Option<String>,
+    /// A catalog vendor whose metadata its custom Models inherit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_vendor: Option<String>,
+    /// How it learned its Models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_mode: Option<neha::surface::ProviderDiscoveryMode>,
 }
 
 /// A Model the Space offers.
@@ -178,6 +184,21 @@ pub struct ModelView {
     /// mapping does not accept every one of the old levels.
     #[serde(default)]
     pub thinking_levels: Vec<neha::surface::ThinkingLevel>,
+    /// Where the values came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<neha::surface::ModelSource>,
+    /// The fields an Admin stated instead of inheriting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<neha::surface::ModelOverrides>,
+    /// The metadata's human-readable name, when it differs from `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// The metadata's lifecycle status, such as `deprecated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The metadata's release date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
     /// Whether it is the Space's default.
     pub is_default: bool,
 }

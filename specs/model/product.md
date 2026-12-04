@@ -12,46 +12,114 @@ Owned by model. [Space](../space/product.md) holds the Providers; [Bot](../bot/p
 
 ## Providers
 
-An Admin connects a Provider to the Space in one of two ways.
+An Admin connects a Provider to the Space in one of three modes.
 
-| Way | What an Admin gives | What Neha does |
+| Mode | What an Admin gives | What Neha does |
 | --- | --- | --- |
-| A known vendor | Picks the vendor and pastes an API key | Reads the vendor's Models and address from the catalog |
-| An OpenAI-compatible server | Pastes the server's address | Finds the server's Models on its own |
+| Catalog | Picks a vendor and supplies its API key | Inherits that vendor's Models and address from the Catalog |
+| Custom-Discover | Supplies an address, a protocol, any required API key, and an optional `metadata_vendor` | Discovers Models through the endpoint's `/models` |
+| Custom-Named | Supplies an address, a protocol, any required API key, named Models, and an optional `metadata_vendor` | Uses the named Models without calling `/models` |
 
-A known vendor MUST resolve from the catalog to one of the protocols Neha implements: OpenAI Responses, Anthropic Messages, or Chat Completions. It MUST also name a base URL Neha can use and at least one Model that calls tools.
+For a custom Provider, `metadata_vendor` is the only way to inherit Catalog metadata. It MUST name a Catalog vendor; an unknown vendor is refused. Neha MUST NOT infer a vendor from the endpoint's URL or search the Catalog by Model name.
 
-A vendor without those stays visible in the catalog but cannot be connected without an explicit address or a protocol Neha does not implement.
+A Catalog Provider MUST resolve to a protocol Neha implements: OpenAI Responses, Anthropic Messages, or Chat Completions. It MUST also name a usable base URL and at least one Model that calls tools.
 
-Under Advanced, a connection names its protocol: chat completions, which is the default, OpenAI Responses, or Anthropic Messages. It can also override the base address.
+A vendor without those stays visible in the Catalog. An Admin can connect it only by supplying an explicit address or a supported protocol.
 
-An Admin can refresh a Provider's Models from its catalog entry or its endpoint. A refresh keeps a Model's identity when its name stays, and retires Models the Provider no longer offers.
+Under Advanced, a connection names its protocol: Chat Completions, which is the default, OpenAI Responses, or Anthropic Messages. It can also override the base address.
 
-A fresh known-vendor connection defaults to a Model that calls tools.
+Refresh follows the Provider's mode, as [Refresh](#refresh) states.
+
+A fresh Catalog connection defaults to a nondeprecated Model that calls tools, preferring the newest `release_date`.
+
+A custom Provider chooses its default Model by these rules:
+
+- An explicitly named default Model MUST call tools.
+- Otherwise, Neha chooses a nondeprecated Model that calls tools, preferring the newest `release_date` and then discovery order.
+- If every Model is deprecated, Neha chooses the first Model that calls tools.
+- A custom Provider with no Model that calls tools cannot connect.
 
 ## Catalog
 
 Neha ships a complete models.dev catalog snapshot. It names every vendor, whether Neha can speak its protocol, and each Model's limits and capabilities.
 
-The catalog is data, not a record: it never enters the Chats, the Messages, or a Bot's context. A Space caches the catalog under its home and MAY refresh it in the background or on an explicit refresh.
+The Catalog is data, not a record: it never enters the Chats, the Messages, or a Bot's context. A Space caches the Catalog under its home and MAY refresh it in the background or on an explicit refresh.
 
-A refresh uses the cached ETag, keeps the last known good catalog when the network or the answer fails, and never blocks the Space's start. A fresh offline Space uses the built-in snapshot.
+A Catalog refresh uses the cached ETag, keeps the last known good Catalog when the network or the answer fails, and never blocks the Space's start. A fresh offline Space uses the built-in snapshot.
+
+A background Catalog update changes no connected Model until an Admin refreshes the Provider.
 
 ## Models
 
-Each Model has a name, its Provider, and these capabilities: context window, largest output, reads images, calls tools, and thinks. The catalog states them for a known vendor; an Admin states them for a manual Model.
+Each Model has a `name`, its Provider, resolved capabilities, and display metadata.
 
-The catalog's image capability comes from its input modalities: a Model reads images only when `image` is among them. File attachment support alone does not make a Model an image reader.
+### Resolution
+
+Neha resolves each field independently in this order: explicit Model override, exact Catalog entry, endpoint discovery, then conservative default. Catalog lookup uses only the Provider's explicit `vendor` or `metadata_vendor`.
+
+| Field | Catalog value | Endpoint discovery | Conservative default | Overridable |
+| --- | --- | --- | --- | --- |
+| `name` | Model ID | Required listing ID | Required | No |
+| `display_name` | Catalog `name` | Optional | Same as `name` | No |
+| `context_limit` | `limit.context` | Optional | 128,000 | Yes |
+| `max_output` | `limit.output` | Optional | 8,192 | Yes |
+| `reads_images` | Input modalities include `image` | Not disclosed | `false` | Yes |
+| `tools` | `tool_call` | Not disclosed | `true` | Yes |
+| `thinking` | Reasoning options and Provider protocol | Not disclosed | None | Yes |
+| `status` | Catalog status | Not disclosed | None | No |
+| `release_date` | Catalog release date | Not disclosed | None | No |
+
+A field's source is the exact Catalog entry (`Catalog`), endpoint discovery (`Discovered`), the conservative default (`Fallback`), or an old custom record (`Legacy`), in the order above. `name` is always the Provider API's Model identifier; `display_name` is only a label.
+
+Neha marks a Model `metadata unavailable` when any capability resolves to a conservative default. A deprecated Model is marked `deprecated` and is not chosen as a default while an eligible alternative exists.
+
+The Catalog's image capability comes from its input modalities: a Model reads images only when `image` is among them. File attachment support alone does not make a Model an image reader.
+
+### Overrides
+
+An Admin MAY set or reset any overridable field on any Model, including a Catalog Model. An override changes only that field and survives refresh; resetting it restores the next source or conservative default.
+
+An override or reset never rewrites a Bot's Model or thinking level. A default Model's `tools` override MUST NOT be `false`.
 
 A thinking Model states its thinking levels. Each level names the value its Provider API receives: an effort value, a token budget, or none. A level with no value, and `off`, send no reasoning control.
 
-A catalog vendor's Models derive their values from the catalog's reasoning options and from the protocol the connection speaks. An Admin edits a manual Model's values in [Settings](../client/product.md#settings); a catalog Model's values are not editable. A Model's record written before `off` existed accepts the five levels of its time.
+A Catalog Provider's Models derive thinking from the Catalog's reasoning options and the protocol the connection speaks. Thinking has one override with two explicit forms:
+
+- `Disabled` resolves to no thinking.
+- `Mapping` supplies the complete level-to-API mapping and MUST be valid for the connection's protocol.
+- An unset thinking override inherits; `thinks` is derived from resolved thinking and has no separate override.
+
+A Model's record written before `off` existed accepts the five levels of its time.
 
 A Model that cannot think has no level; a Model that can think accepts exactly the levels it states.
 
-An Admin can correct a Model's capabilities from a self-hosted server. Manual values win over the catalog.
-
 A Model that cannot read images is marked in every picker, and a Bot that works a screen cannot choose it. A Model that cannot call tools refuses a run.
+
+### Endpoint discovery
+
+Custom-Discover Providers use enhanced `/models` discovery. Neha accepts OpenAI `data` arrays and `models` maps, and Anthropic model listings.
+
+Discovery supplies only the fields marked in the [resolution table](#resolution). A malformed entry is skipped without discarding valid entries.
+
+A response larger than 4 MiB is refused. Discovery on a multi-Space deployment MUST apply egress and SSRF protections.
+
+### Refresh
+
+An Admin can refresh a Provider's Models. Refresh follows the Provider's mode.
+
+| Mode | Refresh behavior |
+| --- | --- |
+| Catalog | Reloads the vendor's Catalog Models. Same-name Models keep their identity and overrides; new Models start with no overrides; removed Models retire. |
+| Custom-Discover | Calls enhanced `/models` discovery again. Same-name Models keep their identity and overrides; Catalog removal falls back to discovery or defaults; endpoint removal retires the Model. |
+| Custom-Named | Does not call `/models`. Named Models keep their identity and overrides; Catalog metadata is resolved again; Legacy values stay unchanged until reset. |
+
+A failed refresh changes no Models.
+
+### Legacy records
+
+A Model record without source metadata from a custom Provider is a Legacy Model. Neha preserves its resolved values across refresh until an Admin resets its overrides.
+
+An older client's complete `ModelSpec` becomes explicit overrides, including values supplied by deserialization defaults. Its connection therefore keeps its previous capabilities.
 
 ## Choosing
 
@@ -63,7 +131,7 @@ Changing the default Model changes no thinking level; the Space's default level 
 
 The new default takes over every Bot that inherits it. A Bot with a Model of its own is untouched. Changing a default never rewrites a Bot's choice: a Model that is gone leaves the Bot's choice in place, and the next Run says why it cannot start.
 
-Connecting, refreshing, or removing a Provider never rewrites a Bot's own Model or thinking level, and no such write is refused because a Bot could no longer run. A refresh keeps a Model's identity when its name stays and retires the Models the Provider no longer offers.
+Connecting, refreshing, or removing a Provider never rewrites a Bot's own Model or thinking level, and no such write is refused because a Bot could no longer run.
 
 A Bot whose Model retires or loses its Provider keeps that Model and its thinking level. Its next Run fails before a Model call, and the Bot says which Model is gone and what to do.
 
@@ -83,6 +151,8 @@ A Run starts only while its Bot's Model is connected, can call tools, and accept
 | Max | The most thought the Model offers |
 
 A Bot's level applies to every step of its runs. A Model marked as not thinking refuses a Bot that asks for a level. A Bot without its own level uses the Space's default, or the closest level its Model accepts, and two equally close levels resolve to the cheaper one.
+
+`SpaceSettings` reports `default_thinking`, the level that resolves for a Bot following the Space's defaults. Clients display this resolved level rather than only the stored preference.
 
 ## Failure
 

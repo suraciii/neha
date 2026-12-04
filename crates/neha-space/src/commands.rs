@@ -82,6 +82,7 @@ pub use plane::CommandPlane;
 mod page;
 mod plugins;
 mod preferences;
+mod provider_metadata;
 mod providers;
 mod questions;
 mod runs;
@@ -179,10 +180,13 @@ use plugins::{
     plugin_browse, plugin_detail, plugin_install, plugin_install_index, plugin_list,
     plugin_preview, plugin_preview_index, plugin_remove, plugin_set_enabled,
 };
+use provider_metadata::{
+    catalog_show, model_reset, model_set, model_thinking_set, provider_add, provider_connect,
+    provider_preview, provider_refresh,
+};
 use providers::{
-    catalog_list, catalog_refresh, catalog_status, model_default, model_list, model_thinking_set,
-    provider_add, provider_connect, provider_list, provider_refresh, provider_remove,
-    provider_update,
+    catalog_list, catalog_refresh, catalog_status, model_default, model_list, provider_list,
+    provider_remove, provider_update,
 };
 use questions::question_decide;
 #[cfg(test)]
@@ -580,6 +584,9 @@ pub async fn execute(
             provider_remove(context, account, command_id, fingerprint, provider).await
         }
         CommandCall::CatalogList => catalog_list(context).await,
+        CommandCall::CatalogShow { vendor, protocol } => {
+            catalog_show(context, vendor, protocol).await
+        }
         CommandCall::CatalogStatus => catalog_status(context).await,
         CommandCall::CatalogRefresh => {
             if !account.is_admin {
@@ -602,6 +609,24 @@ pub async fn execute(
                 ));
             }
             model_thinking_set(context, account, command_id, fingerprint, model, levels).await
+        }
+        CommandCall::ModelSet(set) => {
+            if !account.is_admin {
+                return Err(ApiError::forbidden("only the Admin changes a Model"));
+            }
+            model_set(context, account, command_id, fingerprint, set).await
+        }
+        CommandCall::ModelReset { model, fields } => {
+            if !account.is_admin {
+                return Err(ApiError::forbidden("only the Admin resets a Model"));
+            }
+            model_reset(context, account, command_id, fingerprint, model, fields).await
+        }
+        CommandCall::ProviderPreview(preview) => {
+            if !account.is_admin {
+                return Err(ApiError::forbidden("only the Admin previews a Provider"));
+            }
+            provider_preview(context, preview).await
         }
         CommandCall::ComputerAdd { code } => {
             computer_add(context, account, command_id, fingerprint, code).await

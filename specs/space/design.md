@@ -66,6 +66,8 @@ A caller declares the Presentation Event kinds it reads as a capability. The Com
 
 A caller that names the `thinking` capability reads a Model's thinking mapping in Provider Event payloads and the `off` thinking level. A caller that does not receives the shape written before those existed: Provider Model Events carry no mapping, and a Bot set to `off` arrives as a level clear.
 
+A caller that names the `model_metadata` capability reads a Model's resolved metadata and the fields an Admin stated: `source`, `overrides`, `display_name`, `status`, and `release_date` on Model entries, and `metadata_vendor` and `discovery_mode` on a Provider. A caller that does not receives the shape written before those existed, and the Space keeps those fields out of the Provider Event payloads it sends.
+
 Turning full access on needs the consent version the Space states. An older caller that sends none is refused, and nothing is recorded.
 
 A request that names a working directory carries its write authorization, so a client written before the marker existed is refused and told to upgrade. The CLI sends the marker with `--cwd`; the browser composer names no directory.

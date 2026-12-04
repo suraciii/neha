@@ -103,8 +103,10 @@ const UNIT_COMMAND_NAMES = [
 ] as const satisfies readonly UnitVariantName[];
 
 const ARGUMENT_COMMAND_NAMES = [
+  "catalog_show",
   "provider_add",
   "provider_connect",
+  "provider_preview",
   "provider_update",
   "provider_remove",
   "provider_refresh",
@@ -166,6 +168,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "question_decide",
   "takeover_decide",
   "model_default",
+  "model_reset",
+  "model_set",
   "model_thinking_set",
   "rule_list",
   "rule_add",
