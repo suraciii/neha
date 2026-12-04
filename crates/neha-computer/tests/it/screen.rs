@@ -419,6 +419,15 @@ async fn local_control_verifies_the_receiving_x11_application() {
             .expect_err("Neha's own window refuses key down and key up");
         assert!(error.contains("Neha"), "{error}");
     }
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Button {
+                button: 1,
+                pressed: true,
+            }],
+        )
+        .expect("the external button press records its receiving client");
     driver
         .pointer(Pointer::Move {
             x: u32::from(own_point.0),
@@ -435,6 +444,31 @@ async fn local_control_verifies_the_receiving_x11_application() {
         )
         .expect_err("a release into Neha's own window is also refused");
     assert!(error.contains("Neha"), "{error}");
+    driver
+        .pointer(Pointer::Move {
+            x: u32::from(point.0),
+            y: u32::from(point.1),
+        })
+        .expect("the test returns the pointer to the original client");
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Button {
+                button: 1,
+                pressed: false,
+            }],
+        )
+        .expect("the owed release returns to the original client");
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Button {
+                button: 1,
+                pressed: false,
+            }],
+        )
+        .expect_err("a release without a verified press is refused");
+    assert!(error.starts_with("unsupported:"), "{error}");
 
     // A window without ownership cannot be distinguished from Neha and fails
     // closed with the unsupported error class.

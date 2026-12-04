@@ -276,7 +276,9 @@ The daemon declares control when capture, coordinate mapping, input injection an
 
 The Computer checks the owner of the pointer target or keyboard focus before injecting each event. A protected Neha process tree or unverified target refuses the event.
 
-The daemon attempts to release every key and button injected by the controlling session on release, disconnect or expiry. Cleanup applies the same target protection.
+The daemon attempts to release every key and button injected by the controlling session on release, disconnect or expiry. Cleanup applies the same target protection. A pending release blocks further Local input and application actions until it can settle.
+
+X11 checks `_NET_WM_PID` and the active input route immediately before XTest injection. Button release checks the original window and PID. X11 does not expose the owner of a grab acquired between the press and its release.
 
 The owner’s Computer view includes the current connection’s `screen_viewers` count. The desktop checks the current Computer ID against its desktop and CLI pairings for the requesting Space origin. A match shows its own screen status without connecting a viewer or loading noVNC.
 

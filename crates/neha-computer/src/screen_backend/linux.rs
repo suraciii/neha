@@ -5,7 +5,8 @@
 //! the event, and refuses Neha's own process tree before the existing XTest
 //! driver sends anything.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
@@ -13,6 +14,14 @@ use x11rb::protocol::xtest::{ConnectionExt as _, X11_EXTENSION_NAME};
 
 use crate::channel::ControlEvent;
 use crate::screen_driver::{DriverError, ScreenDriver};
+
+type ButtonTarget = (Window, u32);
+
+/// The client each successfully injected button press is still owed a release
+/// on. A release must return to this exact window and process, not merely to an
+/// unrelated application that happens to be under the pointer later.
+static BUTTON_TARGETS: LazyLock<Mutex<HashMap<(String, u8), ButtonTarget>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Whether this display can be inspected and driven with XTest.
 pub(super) fn control_available(display: &str) -> bool {
@@ -65,10 +74,35 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
     let event = map_event(event, driver.size())?;
     let owner = target_owner(&connection, root, event)?;
     super::local::verify_input_pid(owner.1)?;
+    let pressed_target = match event {
+        ControlEvent::Button {
+            button,
+            pressed: true,
+        } => {
+            if held_button(display, button).is_some() {
+                return Err(unsupported("this pointer button is already held"));
+            }
+            None
+        }
+        ControlEvent::Button {
+            button,
+            pressed: false,
+        } => {
+            let original = held_button(display, button)
+                .ok_or_else(|| unsupported("no verified press is held for this button"))?;
+            if original != owner {
+                return Err(unsupported(
+                    "the button target changed since its verified press",
+                ));
+            }
+            Some(original)
+        }
+        _ => None,
+    };
     // Process discovery is slower than an X round trip. The driver rechecks the
     // route on its own connection under a server grab, so no other client can
     // change focus or install a grab between that check and XTest injection.
-    driver
+    let result = driver
         .inject_with_route(event, |connection| {
             let current = target_owner(connection, root, event).map_err(DriverError::Refused)?;
             if current != owner {
@@ -78,7 +112,41 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
             }
             probe_input_grab(connection, root, event).map_err(DriverError::Refused)
         })
-        .map_err(unsupported)
+        .map_err(unsupported);
+    if result.is_ok() {
+        match event {
+            ControlEvent::Button {
+                button,
+                pressed: true,
+            } => {
+                button_targets().insert((display.to_owned(), button), owner);
+            }
+            ControlEvent::Button {
+                button,
+                pressed: false,
+            } => {
+                if let Some(original) = pressed_target {
+                    let key = (display.to_owned(), button);
+                    let mut targets = button_targets();
+                    if targets.get(&key) == Some(&original) {
+                        targets.remove(&key);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+fn button_targets() -> MutexGuard<'static, HashMap<(String, u8), ButtonTarget>> {
+    BUTTON_TARGETS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn held_button(display: &str, button: u8) -> Option<ButtonTarget> {
+    button_targets().get(&(display.to_owned(), button)).copied()
 }
 
 /// Whether the display has at least one viewable window whose process ownership
