@@ -906,10 +906,8 @@ impl RunningDeployment {
         // broken-pipe panic, and a future log line could fill the pipe and stop
         // the service from accepting requests.
         std::thread::spawn(move || {
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
-                line.clear();
-            }
+            let mut reader = reader;
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
         });
         deployment
     }
