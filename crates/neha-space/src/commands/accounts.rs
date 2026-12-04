@@ -1009,11 +1009,23 @@ pub(super) async fn space_quotas_update(
 }
 
 /// Reads the Space settings a client may see.
-pub(super) fn space_settings(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
+pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
+    let (hosted, your_spaces_url) = match context.auth_mode.delegated() {
+        Some((space_id, auth)) => {
+            let root_origin = auth.root_origin(space_id).await.map_err(|message| {
+                ApiError::internal(format!("delegated authentication failed: {message}"))
+            })?;
+            (true, root_origin)
+        }
+        None => (false, None),
+    };
+
     read(context.state, |state| {
         Ok(json!({
             "welcome_bot": state.welcome_bot(),
-            "standing_work_paused": state.standing_work_paused
+            "standing_work_paused": state.standing_work_paused,
+            "hosted": hosted,
+            "your_spaces_url": your_spaces_url,
         }))
     })
 }

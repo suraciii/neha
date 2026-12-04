@@ -3,10 +3,11 @@
 // the sessions and the sign-out route, so a test reads what the page asked of it.
 import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
-import { ApiError, api, ProtocolError } from "@/shared/api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError, api, type CommandCall, ProtocolError } from "@/shared/api";
 import { locale, setLocale } from "@/shared/i18n";
 import {
+  FakeCommands,
   PASSWORD,
   SESSION_LAST_SEEN,
   SESSION_SIGNED_IN,
@@ -29,6 +30,33 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 type View = ReturnType<typeof renderApp>;
+
+// The shared fake predates Hosted deployment fields. This wrapper changes only
+// the Settings read so the real App still exercises every other command path.
+function hostSpace(yourSpacesUrl: string | null = "https://neha.test") {
+  const original = FakeCommands.prototype.command;
+  const implementation = async function (
+    this: FakeCommands,
+    name: CommandCall["name"],
+    args?: unknown,
+    timeoutMs?: number,
+  ) {
+    if (name === "space_settings") {
+      return {
+        hosted: true,
+        your_spaces_url: yourSpacesUrl,
+        welcome_bot: space.welcomeBot,
+        standing_work_paused: space.standingWorkPaused,
+      } as never;
+    }
+    return original.call(this, name, args, timeoutMs) as never;
+  } as FakeCommands["command"];
+  vi.spyOn(FakeCommands.prototype, "command").mockImplementation(implementation);
+}
+
+afterEach(() => {
+  delete (window as { nehaDesktop?: unknown }).nehaDesktop;
+});
 
 // Presses a button by what it says.
 function press(view: View, text: string) {
@@ -106,6 +134,70 @@ function changePassword(view: View, current: string, next: string, again = next)
 
 describe("Settings Account", () => {
   useView();
+
+  it("keeps a Hosted Account free of Local-only controls and links to Your Spaces", async () => {
+    hostSpace();
+    const passkeys = vi.spyOn(api, "passkeys");
+    const view = renderApp();
+    await openSettingsSection(view, "Account");
+
+    await waitFor(() => expect(panelText(view, "Account")).toContain("Your Spaces"));
+    expect(panelText(view, "Account")).toContain("Ada · Owner");
+    expect(button(view, "Sign out this client")).toBeTruthy();
+    expect(button(view, "Sign out everywhere")).toBeTruthy();
+    expect(view.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
+      "https://neha.test",
+    );
+    for (const absent of [
+      "Passkeys",
+      "Authenticator",
+      "Sessions",
+      "Terminal sign-in",
+      "Change password",
+    ]) {
+      expect(panelText(view, "Account")).not.toContain(absent);
+    }
+    expect(space.asked).not.toContain("invitation_list");
+    expect(space.asked).not.toContain("session_list");
+    expect(passkeys).not.toHaveBeenCalled();
+  });
+
+  it("opens Your Spaces through the desktop bridge", async () => {
+    hostSpace(null);
+    const hostedRoot = vi.fn().mockResolvedValue("https://neha.test");
+    const openYourSpaces = vi.fn().mockResolvedValue({ ok: true });
+    (window as Window).nehaDesktop = {
+      openSpaces: vi.fn(),
+      getSpaceLabel: vi.fn().mockResolvedValue("Acme Studio"),
+      onSpaceAttention: vi.fn(() => () => {}),
+      hostedRoot,
+      openYourSpaces,
+    };
+    const view = renderApp();
+    await openSettingsSection(view, "Account");
+
+    await waitFor(() => expect(button(view, "Open Your Spaces")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Open Your Spaces").disabled).toBe(false));
+    expect(hostedRoot).toHaveBeenCalledOnce();
+    press(view, "Open Your Spaces");
+    await waitFor(() => expect(openYourSpaces).toHaveBeenCalledOnce());
+  });
+
+  it("signs a Hosted client out everywhere through delegated logout", async () => {
+    serveFiles();
+    hostSpace();
+    const view = renderApp();
+    await openSettingsSection(view, "Account");
+    await waitFor(() => expect(panelText(view, "Account")).toContain("Your Spaces"));
+    await waitFor(() => expect(button(view, "Sign out everywhere").disabled).toBe(false));
+
+    press(view, "Sign out everywhere");
+    await waitFor(() => expect(button(view, "Sign out everywhere?")).toBeTruthy());
+    press(view, "Sign out everywhere?");
+    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    expect(space.loggedOut).toBe("all");
+    expect(space.asked).not.toContain("session_list");
+  });
 
   it("lists the sessions signed in as the reader and marks the current one", async () => {
     const view = await openAccount();
@@ -246,7 +338,7 @@ describe("Settings Account", () => {
     press(view, "Sign out everywhere");
     await waitFor(() => expect(button(view, "Sign out everywhere?")).toBeTruthy());
     expect(element(view, ".inline-confirm__hint").textContent).toBe(
-      "This signs out every client, including this one.",
+      "This signs out every client in every Space, including this one.",
     );
     expect(space.loggedOut).toBeNull();
 

@@ -1194,7 +1194,7 @@ pub async fn execute(
             )
             .await
         }
-        CommandCall::SpaceSettings => space_settings(context),
+        CommandCall::SpaceSettings => space_settings(context).await,
         CommandCall::SpaceUpdate {
             welcome_bot,
             standing_work_paused,

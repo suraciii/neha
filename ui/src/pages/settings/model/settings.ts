@@ -66,6 +66,8 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
 }
 
 interface SpaceSettings {
+  hosted: boolean;
+  your_spaces_url: string | null;
   welcome_bot: boolean;
   standing_work_paused: boolean;
 }
@@ -194,6 +196,8 @@ export function createSettings(deps: SettingsDeps) {
       const space = await commands.command<SpaceSettings>("space_settings");
       if (request !== policiesRequest) return false;
       patch({
+        hosted: space.hosted ?? false,
+        yourSpacesUrl: space.your_spaces_url ?? null,
         welcomeBot: space.welcome_bot,
         standingWorkPaused: space.standing_work_paused,
         spaceSettingsLoaded: true,
@@ -209,11 +213,20 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  // Invitations are an Admin-only read with their own Retry. A Member has no
-  // invitation list to show, so the section stays idle rather than failed.
+  // General owns its Retry. Only an unknown deployment that resolves Local
+  // needs the invitation follow-up; Members keeps its own Users read and Retry.
+  async function refreshGeneral(): Promise<boolean> {
+    const unknown = state.hosted === null;
+    const ready = await refreshSpacePolicies();
+    if (ready && unknown && state.hosted === false) await refreshInvitations();
+    return ready;
+  }
+
+  // Invitations are a Local Admin-only read with their own Retry. A Member or a
+  // Hosted Space has no invitation list, so the section stays idle.
   async function refreshInvitations(): Promise<void> {
     const request = ++invitationsRequest;
-    if (!account()?.is_admin) {
+    if (state.hosted !== false || !account()?.is_admin) {
       patch({ invitations: [], invitationsStatus: "idle" });
       return;
     }
@@ -241,16 +254,24 @@ export function createSettings(deps: SettingsDeps) {
     // barrier. Start them with the other reads so a slow unrelated list cannot
     // delay their data or Retry state; managing still covers the whole opening.
     const policies = refreshSpacePolicies();
+    const users = refreshUsers();
     void refreshVaultRead();
+    // Users do not wait for General. Only a confirmed Local Space may read the
+    // invitation list, after both the deployment and the reader's role landed.
+    const invitations = Promise.all([policies, users]).then(([known]) => {
+      if (known && state.hosted === false) return refreshInvitations();
+      return Promise.resolve();
+    });
     // These reads fail independently: one refused list must not turn another
     // section's successful answer back into an empty or permanent loading row.
     await Promise.all([
       refreshCatalogRead(),
       refreshComputers(),
-      refreshPeople(false),
       refreshProviders(),
       refreshDesktopCapability(),
       policies,
+      users,
+      invitations,
     ]);
     if (request === settingsRequest) patch({ managing: false });
   }
@@ -300,15 +321,18 @@ export function createSettings(deps: SettingsDeps) {
   async function refreshPeople(readPolicies = true): Promise<void> {
     const request = ++peopleRequest;
     patch({ usersStatus: "loading" });
+    const readDeployment = readPolicies && state.hosted === null;
+    if (readDeployment) await refreshSpacePolicies();
+    if (request !== peopleRequest) return;
     await readUsers(request);
     if (request !== peopleRequest) return;
     // The account's own role may have just changed, so the invitation read
     // follows the role the Users list gave. Each companion read owns its
     // status; a refused Users list does not suppress their independent Retry.
     await Promise.all([
-      readPolicies ? refreshSpacePolicies() : Promise.resolve(),
+      readPolicies && !readDeployment ? refreshSpacePolicies() : Promise.resolve(),
       readPolicies ? refreshDesktopCapability() : Promise.resolve(),
-      refreshInvitations(),
+      state.hosted === false ? refreshInvitations() : Promise.resolve(),
     ]);
   }
 
@@ -322,6 +346,16 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshSessions(): Promise<void> {
     const request = ++sessionsRequest;
+    if (state.hosted !== false) {
+      const failed = state.manageError === sessionsFailure;
+      sessionsFailure = null;
+      patch({
+        sessions: [],
+        sessionsStatus: "idle",
+        ...(failed ? { manageError: null } : {}),
+      });
+      return;
+    }
     patch({ sessionsStatus: "loading" });
     try {
       const sessions = await commands.command<Session[]>("session_list");
@@ -1039,8 +1073,11 @@ export function createSettings(deps: SettingsDeps) {
   // the list is about sessions, not about the Space's configuration, and it
   // changes whenever another client signs in or out.
   createEffect(
-    () => (deps.open() ? (deps.section() ?? "preferences") : null),
-    (shown) => {
+    () => ({
+      shown: deps.open() ? (deps.section() ?? "preferences") : null,
+      hosted: state.hosted,
+    }),
+    ({ shown }) => {
       if (shown === "account") void refreshSessions();
     },
   );
@@ -1117,6 +1154,7 @@ export function createSettings(deps: SettingsDeps) {
     refreshUsers,
     refreshPeople,
     refreshSpacePolicies,
+    refreshGeneral,
     refreshInvitations,
     refreshVaultRead,
     refreshProviders,

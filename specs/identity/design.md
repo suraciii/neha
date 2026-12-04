@@ -4,7 +4,10 @@
 
 ## Authority
 
-Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.md) join through this topic, and every client signs in through it.
+Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.md)
+join through this topic, and every client signs in through it. A Local or
+Standalone Space owns its Accounts; a Delegated Space binds each root Account to
+a local Membership.
 
 ## Laws
 
@@ -15,9 +18,11 @@ Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.m
 5. The Space stores only a hash of a token, never its plaintext.
 
 6. A client that loads the Space's own pages keeps its session token only in an HttpOnly cookie. Any other client sends its session token in the Authorization header.
-7. An invitation admits one User, and the Space stores only a hash of its secret.
+7. An invitation admits one Account or User, and its issuer stores only a hash of its secret.
 
 ## Passkey
+
+This section applies to a Local or Standalone Space. A Delegated Space offers no passkey ceremony.
 
 A Space offers a passkey when its browser origin is one a browser treats as secure: HTTPS, or the loopback `.localhost` address a Local Space serves. Both ceremonies use that origin as their expected origin, and the RP ID is its exact DNS hostname.
 
@@ -46,9 +51,11 @@ Login and join name the client. A browser is named by its user agent's family, a
 
 The session's times are read with it, and every reader of a session filters on them: authentication, a socket's check before each command, the push dispatch, the list of sessions, and the broadcast of live sessions. An expired client therefore never authenticates, receives, or lists, and no timer sweeps the table.
 
-The session commands are identity commands: `session_list`, `session_revoke`, `session_revoke_all`, and `password_change`. Each write records its redacted answer in the same immediate transaction as its effect, as invitation commands do, so a retry answers from the record.
+On a Local or Standalone Space, the session commands are identity commands: `session_list`, `session_revoke`, `session_revoke_all`, and `password_change`. Each write records its redacted answer in the same immediate transaction as its effect, as invitation commands do, so a retry answers from the record.
 
-Revoke only matches a session of the caller (`WHERE id = ? AND account_id = ?`); another account's session is not found.
+A Delegated Space refuses those session and password commands over the Command surface.
+
+On a Local or Standalone Space, revoke only matches a session of the caller (`WHERE id = ? AND account_id = ?`); another account's session is not found.
 
 A revoked session's identifier is broadcast to the Space's open sockets. A socket whose own session is revoked sends one `unauthorized` error and closes, so a removed client stops acting instead of retrying a dead session.
 
@@ -60,9 +67,11 @@ The separate path lets a client notice an older deployment that lacks it and fal
 
 The Space broadcasts the ended sessions and clears the browser's session cookie.
 
-Changing a password verifies the current password, stores the new Argon2id hash, ends the account's other sessions, and answers with their identifiers so their sockets close. The calling session stays.
+On a Delegated Space, the request revokes the root Session or every root Session of the Account. The hosting layer then removes every derived Space credential.
 
-A password command's fingerprint is keyed by the Space's own secret, so a retry with the same payload matches while the command table holds nothing a password guess could confirm.
+On a Local or Standalone Space, changing a password verifies the current password, stores the new Argon2id hash, ends the account's other sessions, and answers with their identifiers so their sockets close. The calling session stays.
+
+A Local or Standalone Space keys a password command's fingerprint by its own secret, so a retry with the same payload matches while the command table holds nothing a password guess could confirm.
 
 ## Display names
 
@@ -71,6 +80,8 @@ The record keeps one account per display name, comparing names with the case of 
 A database whose names already collide under that comparison is refused rather than opened with one of the accounts chosen by chance.
 
 ## Authenticator
+
+This section applies to a Local or Standalone Space. A Delegated Space refuses Authenticator commands.
 
 The seed is 160 random bits. The Space seals it with its own key and stores it beside the account, unconfirmed until one code confirms it. The answer that creates the seed is the only place it appears.
 
@@ -92,11 +103,16 @@ The Users list names which accounts carry a confirmed seed.
 
 ## Local Space and Hosted Space
 
-Every Space holds Accounts and signs Users in. Where a Space runs changes only its defaults.
+A Local or Standalone Space holds Accounts and signs Users in. A Delegated Space
+holds Membership projections and accepts sign-in only from its deployment root.
 
 A Local Space listens on its own machine until its Admin opens it to the network. A Hosted Space listens on its server from its first start.
 
-Every Space offers invitations; the deployment mode changes only the reach of a Local Space's link.
+Both modes keep the same Record, roles, and Space settings. The Account authority and sign-in boundary differ.
+
+Every Local or Standalone Space offers invitations. A Delegated Space refuses invitation and local Account-security commands.
+
+A Delegated Space accepts a one-use handoff only at `/__auth` from its configured root origin. The code belongs to one Account, one Space, and one root Session.
 
 ## Signing in on the Space's own machine
 
@@ -106,13 +122,17 @@ A Local Space's first User joins through the invitation page, in a browser or th
 
 ## Roles
 
-The record gives an account its role: a role change is a `neha.user.updated` Event and a transfer is a `neha.user.transferred` Event. [Space](../space/design.md#user-events) states their data.
+On a Local or Standalone Space, the record gives an account its role: a role change is a `neha.user.updated` Event and a transfer is a `neha.user.transferred` Event. [Space](../space/design.md#user-events) states their data.
+
+A Delegated Space reads the Membership role but refuses role-change and transfer commands.
 
 The Space records a role before it writes the account's role, and a startup sync reads every role again. A crash between the two therefore leaves no account out of step.
 
 The record enforces one Space Owner on replay. A role change and the transfer serialize on one lock, so the Owner each checks and the Event it writes cannot interleave with another such command.
 
 ## Invitations
+
+This section applies to a Local or Standalone Space. A Delegated Space refuses invitation commands; the deployment root issues Account and Space invitations.
 
 An invitation admits one new User to a Space as a Member. Any number of invitations MAY wait at once, and each stands on its own. The invitation lives in the Space, which stores only a hash of its secret and returns the secret once, in the live answer that creates it.
 
@@ -148,9 +168,11 @@ A Local Computer started on another machine uses a pairing code. The machine sho
 
 A pairing code is eight letters shown as `XXXX-XXXX`, and it expires after fifteen minutes. The machine polls the Space for its answer; an approved code records the Computer, and an expired or replaced code answers no poll.
 
-A CLI signing in without a session uses the same code shape and lifetime. The CLI generates its session token and polling secret, the Space stores only their digests, and approving the code inserts the session token's hash as that User's ordinary session in the same transaction that claims the code.
+On a Local or Standalone Space, a CLI signing in without a session uses the same code shape and lifetime. The CLI generates its session token and polling secret, the Space stores only their digests, and approving the code inserts the session token's hash as that User's ordinary session in the same transaction that claims the code.
 
-A retry of the approving command answers the account already bound instead of minting a second session.
+A Delegated Space refuses `device_approve`.
+
+On a Local or Standalone Space, a retry of the approving command answers the account already bound instead of minting a second session.
 
 The Space bounds how many pairings wait at once and how many one source address MAY start, and refuses a start when a bound is reached.
 

@@ -784,6 +784,9 @@ async fn a_space_can_turn_off_the_first_bot() {
     // The setting starts on for a Space that never wrote it.
     let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
     assert_eq!(settings["welcome_bot"], true);
+    assert_eq!(settings["standing_work_paused"], false);
+    assert_eq!(settings["hosted"], false);
+    assert_eq!(settings["your_spaces_url"], Value::Null);
     let changed = command(
         &mut owner,
         Id::new(),
@@ -796,6 +799,9 @@ async fn a_space_can_turn_off_the_first_bot() {
     assert_eq!(changed["welcome_bot"], false);
     let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
     assert_eq!(settings["welcome_bot"], false);
+    assert_eq!(settings["standing_work_paused"], false);
+    assert_eq!(settings["hosted"], false);
+    assert_eq!(settings["your_spaces_url"], Value::Null);
 
     // The invitation still admits the Member, but this Space creates no Bot
     // for the join.

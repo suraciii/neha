@@ -23,6 +23,7 @@ function renderSection(overrides: Partial<Parameters<typeof MembersSection>[0]> 
       account={account}
       users={[]}
       status="ready"
+      hosted={false}
       canManage
       busy={false}
       onRefresh={async () => {}}
@@ -36,6 +37,31 @@ function renderSection(overrides: Partial<Parameters<typeof MembersSection>[0]> 
 }
 
 describe("MembersSection read states", () => {
+  it("shows management and Authenticator state when the dialog grants management", () => {
+    const view = renderSection({ users: [{ ...user, authenticator: true }] });
+
+    expect(view.getByText("Authenticator on")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Make Admin" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Transfer Space" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Reset Authenticator" })).toBeTruthy();
+  });
+
+  it("keeps a Hosted roster read-only even for its Owner", () => {
+    const view = renderSection({
+      account,
+      users: [{ ...user, authenticator: true }],
+      hosted: true,
+      canManage: false,
+    });
+
+    expect(view.getByText("Grace")).toBeTruthy();
+    expect(view.getByText("Member")).toBeTruthy();
+    expect(view.queryByText("Authenticator on")).toBeNull();
+    for (const name of ["Make Admin", "Transfer Space", "Reset Authenticator"]) {
+      expect(view.queryByRole("button", { name })).toBeNull();
+    }
+  });
+
   it("distinguishes loading from ready-empty", () => {
     const loading = renderSection({ status: "loading" });
     expect(loading.getByText("Loading…")).toBeTruthy();

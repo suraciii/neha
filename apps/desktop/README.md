@@ -7,8 +7,8 @@ UI build, one design system, and one sign-in.
 
 Each Space gets a view of its own, so switching keeps every Space's session and
 every page keeps reporting the work it waits on through its title. At most four
-views stay alive; a Space beyond that loads again from its cookie when the User
-returns to it.
+Space views stay alive; a Space beyond that loads again from its cookie when the
+User returns to it. A deployment root gets a separate view outside that limit.
 
 The shell uses the local `target/debug/neha` or an explicit `NEHA_BIN`; the
 packaged Windows build stages a release `neha.exe` under `resources`.
@@ -52,11 +52,12 @@ open, and adds the missing ones to **Hosted Spaces**. A catalog Space that leave
 the Account is forgotten here, closing its page and clearing its cookies; a Space
 removed here stays hidden until Add a Space names it again.
 
-A later launch opens the Space it showed last. A missing or expired session shows the
-Space's own sign-in page for a Local Space; a Hosted Space goes to the deployment
-root's sign-in page and returns after sign-in. The shell never signs in for the
-User. A Hosted Space must be served over `https`, normally by a trusted TLS
-proxy in front of its loopback listener with `NEHA_PUBLIC_URL` set; see
+A later launch opens the Space it showed last. A missing or expired session
+shows the Space's own sign-in page for a Local or Standalone Space. A Space that
+uses a deployment root opens that root's sign-in page in the root view and
+returns through `/__auth` after sign-in. The shell never signs in for the User.
+A Hosted Space must be served over `https`, normally by a trusted TLS proxy in
+front of its loopback listener with `NEHA_PUBLIC_URL` set; see
 [Quick start](../../docs/quickstart.md#connect-a-client-over-the-network).
 
 **Neha → Spaces…** (`Ctrl/Cmd+Shift+K`) opens the Spaces page: the same list,
@@ -80,6 +81,23 @@ Bots in it wait on the User.
 
 Opening a Hosted Space never starts the bundled Space or the local Computer
 daemon.
+
+### Deployment root view
+
+A Space that signs in through a deployment root opens that root from Account →
+Your Spaces in its own view. The root view shares the app's host-only root
+Session for that deployment, so one sign-in covers its Spaces. It creates no
+saved Space entry, never becomes the last Space, and gets no saved-Space
+controls.
+
+The root view stays on its root origin. Its only cross-origin trip is a
+same-deployment Space `/__auth?code=…` handoff with one nonempty code; the shell
+validates the deployment and keeps the code out of saved data and logs. The
+native menu returns to the Space that opened Your Spaces.
+
+Returning to a Space, including a successful handoff, syncs the Account catalog
+and refreshes **Your Spaces** and **Spaces**. A failed return leaves both
+unchanged.
 
 ## Local Computer
 

@@ -88,6 +88,8 @@ interface SettingsDialogProps {
   // Every vendor the catalog knows that this Space can connect.
   vendors: CatalogVendor[];
   catalog: CatalogStatus | null;
+  hosted: boolean | null;
+  yourSpacesUrl: string | null;
   // The Space's Users, in the order they joined, and the invitations that still
   // admit a User. A Member reads the Users; only the Space Owner and the Admins
   // read the invitations.
@@ -274,7 +276,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // administer the Space.
   const reads = (section: SettingsSection) =>
     SETTINGS_GROUPS.some(({ sections }) => sections.includes(section)) &&
-    ((section !== "space-computers" && section !== "invitations") || administers());
+    ((section !== "space-computers" && section !== "invitations") || administers()) &&
+    (section !== "invitations" || props.hosted === false);
 
   // The same sections under the group that names their context. A group whose
   // only rows this User may not read draws no heading.
@@ -527,9 +530,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 state={sections.members}
                 shown={shown() === "members"}
                 account={props.account}
+                hosted={props.hosted}
                 users={props.users}
                 status={props.usersStatus}
-                canManage={administers()}
+                canManage={administers() && props.hosted === false}
                 busy={props.busy}
                 onSetRole={props.onSetRole}
                 onTransfer={props.onTransfer}
@@ -542,7 +546,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   so no other User reads this section or its navigation row. */}
               <InvitationsSection
                 state={sections.invitations}
-                shown={shown() === "invitations" && administers()}
+                shown={shown() === "invitations" && administers() && props.hosted === false}
                 invitations={props.invitations}
                 status={props.invitationsStatus}
                 busy={props.busy}
@@ -556,6 +560,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 state={sections.account}
                 shown={shown() === "account"}
                 account={props.account}
+                hosted={props.hosted}
+                yourSpacesUrl={props.yourSpacesUrl}
                 users={props.users}
                 sessions={props.sessions}
                 sessionsStatus={props.sessionsStatus}

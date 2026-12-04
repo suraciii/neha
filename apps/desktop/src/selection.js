@@ -158,6 +158,71 @@ function normalizedRoot(value) {
     : null;
 }
 
+/** The deployment root a saved Space can open, or null when it has none. */
+function hostedRootFor(value) {
+  if (value === LOCAL_KEY) return null;
+  return normalizedRoot(rootOriginFor(value));
+}
+
+/** Whether a root view may stay on `value` without leaving its own origin. */
+function rootNavigationAllowed(rootOrigin, value) {
+  const root = normalizedRoot(rootOrigin);
+  if (root === null) return false;
+  try {
+    const next = new URL(String(value));
+    return (
+      (next.protocol === "https:" || next.protocol === "http:") &&
+      next.origin === root &&
+      !next.username &&
+      !next.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The one Space handoff a root view may follow, or null.
+ *
+ * The code is returned only for the view's one load. Callers remember the
+ * Space's origin, never this URL.
+ */
+function rootHandoff(rootOrigin, value) {
+  const root = normalizedRoot(rootOrigin);
+  if (root === null) return null;
+  const raw = String(value);
+  if (raw.includes("#")) return null;
+  let next;
+  try {
+    next = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (
+    next.pathname !== "/__auth" ||
+    next.origin === root ||
+    next.username ||
+    next.password ||
+    rootOriginFor(next.href) !== root
+  ) {
+    return null;
+  }
+  const codes = next.searchParams.getAll("code");
+  if (codes.length !== 1 || codes[0].trim() === "") return null;
+  const key = originKey(next.href);
+  return key === null ? null : { key, url: next.href };
+}
+
+/** The address a model may keep: a handoff code is never saved. */
+function rememberedRemoteUrl(value) {
+  try {
+    const url = new URL(String(value));
+    return url.pathname === "/__auth" ? `${url.origin}/` : String(value);
+  } catch {
+    return null;
+  }
+}
+
 /** Whether `nextUrl` is the one root-domain sign-in page for this Space. */
 function canonicalRootLogin(spaceOrigin, nextUrl) {
   const root = rootOriginFor(spaceOrigin);
@@ -267,19 +332,21 @@ function readV2(body) {
   if (Array.isArray(body.remotes)) {
     for (const entry of body.remotes) {
       if (typeof entry?.url !== "string") return null;
-      const key = originKey(entry.url);
+      const url = rememberedRemoteUrl(entry.url);
+      if (url === null) return null;
+      const key = originKey(url);
       if (key === null) return null;
       const label = typeof entry.label === "string" ? entry.label.trim() : "";
       const name = typeof entry.name === "string" ? entry.name.trim() : "";
       const known = model.remotes.find((candidate) => originKey(candidate.url) === key);
       if (known) {
-        known.url = entry.url;
+        known.url = url;
         if (label) known.label = label;
         if (name) known.name = name;
         if (entry.catalog === true) known.catalog = true;
       } else {
         model.remotes.push({
-          url: entry.url,
+          url,
           ...(label ? { label } : {}),
           ...(name ? { name } : {}),
           ...(entry.catalog === true ? { catalog: true } : {}),
@@ -301,9 +368,10 @@ function fromV1(body) {
     return model;
   }
   if (body.mode === "remote" && typeof body.spaceUrl === "string") {
-    const key = originKey(body.spaceUrl);
+    const url = rememberedRemoteUrl(body.spaceUrl);
+    const key = url === null ? null : originKey(url);
     if (key === null) return null;
-    model.remotes.push({ url: body.spaceUrl });
+    model.remotes.push({ url });
     model.last = key;
     return model;
   }
@@ -336,12 +404,14 @@ function serialize(model) {
 
 /** Adds or updates the remote Space at `url`, and makes it the last shown. */
 function withRemote(model, url, label) {
-  const key = originKey(url);
+  const remembered = rememberedRemoteUrl(url);
+  if (remembered === null) return model;
+  const key = originKey(remembered);
   if (key === null) return model;
-  const index = remoteIndexOf(model, url);
+  const index = remoteIndexOf(model, remembered);
   const remotes = model.remotes.map((entry) => ({ ...entry }));
-  if (index >= 0) remotes[index] = { ...remotes[index], url };
-  else remotes.push({ url });
+  if (index >= 0) remotes[index] = { ...remotes[index], url: remembered };
+  else remotes.push({ url: remembered });
   if (label !== undefined) {
     const entry = remotes[index >= 0 ? index : remotes.length - 1];
     const trimmed = String(label).trim();
@@ -564,6 +634,7 @@ function settledRemoteUrl(model, url) {
   } catch {
     return null;
   }
+  if (next.pathname === "/__auth") return null;
   if (next.pathname.startsWith("/invite")) return null;
   const index = remoteIndexOf(model, next.href);
   if (index < 0) return null;
@@ -584,6 +655,7 @@ module.exports = {
   canonicalLocalRedirect,
   emptyModel,
   evictionVictim,
+  hostedRootFor,
   isLoopbackHost,
   nextAfterRemoval,
   normalizeRemoteUrl,
@@ -592,10 +664,13 @@ module.exports = {
   isSpaceCookie,
   readModel,
   remoteIndexOf,
+  rememberedRemoteUrl,
   rename,
   hasOtherViewOnHost,
   savedViews,
   rootOriginFor,
+  rootHandoff,
+  rootNavigationAllowed,
   serialize,
   settledRemoteUrl,
   spaceEntries,
