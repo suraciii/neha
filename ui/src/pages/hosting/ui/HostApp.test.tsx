@@ -861,7 +861,9 @@ describe("HostApp Space invitation management", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const row = spaceRowByText(view.container, space.name);
-    flush(() => fireEvent.click(required(buttonByText(row, "Invite"), "the Invite action is missing")));
+    flush(() =>
+      fireEvent.click(required(buttonByText(row, "Invite"), "the Invite action is missing")),
+    );
 
     await waitFor(() =>
       expect(view.container.textContent).toContain("The deployment could not answer."),
