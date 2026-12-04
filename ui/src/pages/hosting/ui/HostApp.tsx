@@ -1,5 +1,4 @@
 import {
-  createEffect,
   createSignal,
   createUniqueId,
   For,
@@ -29,14 +28,12 @@ import {
 import type { Account, Config, Invitation, Space, SpaceMember } from "../model/hostTypes";
 import { createJoinFlow, type JoinRefs } from "../model/joinFlow";
 import { createOperatorInvitations, type OperatorRefs } from "../model/operatorInvitations";
+import { createSpaceInviteFlow, type SpaceInviteRefs } from "../model/spaceInviteFlow";
 import AdminView from "./AdminView";
 import JoinView from "./JoinView";
 import ResetView from "./ResetView";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
-import SpaceInviteView, {
-  type SpaceInvitationLookup,
-  type SpaceInviteMode,
-} from "./SpaceInviteView";
+import SpaceInviteView from "./SpaceInviteView";
 import SpaceMembersDialog from "./SpaceMembersDialog";
 import SpacesHome from "./SpacesHome";
 
@@ -48,15 +45,6 @@ interface SpaceInvitationSummary {
   used_at: number | null;
   revoked_at: number | null;
   status: SpaceInvitationStatus;
-}
-
-interface SpaceInvitationVerification {
-  verification_required: boolean;
-}
-
-interface RegisteredSpaceInvitation {
-  account: Account;
-  url: string;
 }
 
 type InvitationStatus = "pending" | "used" | "expired";
@@ -433,20 +421,6 @@ export default function HostApp() {
   const [inviteToken, setInviteToken] = createSignal(inviteTokenFromLocation());
   const [spaceJoining, setSpaceJoining] = createSignal(isSpaceInviteLocation());
   const [spaceInviteToken, setSpaceInviteToken] = createSignal(spaceInviteTokenFromLocation());
-  const [spaceInviteLookup, setSpaceInviteLookup] = createSignal<SpaceInvitationLookup | null>(
-    null,
-  );
-  const [spaceInviteLookupBusy, setSpaceInviteLookupBusy] = createSignal(false);
-  const [spaceInviteLookupError, setSpaceInviteLookupError] = createSignal<
-    "invalid" | "failed" | null
-  >(null);
-  const [spaceInviteLookupAttempt, setSpaceInviteLookupAttempt] = createSignal(0);
-  const [spaceInviteNeedsName, setSpaceInviteNeedsName] = createSignal(false);
-  const [spaceInviteName, setSpaceInviteName] = createSignal("");
-  const [spaceInviteNameError, setSpaceInviteNameError] = createSignal<string | null>(null);
-  const [spaceInviteMode, setSpaceInviteMode] = createSignal<SpaceInviteMode>("login");
-  const [spaceRegisterCode, setSpaceRegisterCode] = createSignal("");
-  const [spaceRegisterCodeSent, setSpaceRegisterCodeSent] = createSignal(false);
 
   const [emailCode, setEmailCode] = createSignal("");
   const [emailCodeSent, setEmailCodeSent] = createSignal(false);
@@ -493,6 +467,45 @@ export default function HostApp() {
     resetEmailVerification,
     loadAccountData,
     refs: joinRefs,
+  });
+  const spaceInviteRefs: SpaceInviteRefs = {};
+
+  const {
+    spaceInviteLookup,
+    spaceInviteLookupBusy,
+    spaceInviteLookupError,
+    setSpaceInviteLookupAttempt,
+    spaceInviteNeedsName,
+    spaceInviteName,
+    setSpaceInviteName,
+    spaceInviteNameError,
+    setSpaceInviteNameError,
+    spaceInviteMode,
+    spaceRegisterCode,
+    setSpaceRegisterCode,
+    spaceRegisterCodeSent,
+    switchSpaceInviteMode,
+    updateSpaceRegisterEmail,
+    acceptSpaceInvitation,
+    sendSpaceRegisterCode,
+    registerSpaceInvitation,
+  } = createSpaceInviteFlow({
+    busy,
+    withBusy,
+    spaceJoining,
+    spaceToken: spaceInviteToken,
+    account,
+    config,
+    setConfig,
+    email,
+    setEmail,
+    displayName,
+    password,
+    setPassword,
+    setError,
+    setNotice,
+    setSendingCode,
+    refs: spaceInviteRefs,
   });
   const {
     adminAccounts,
@@ -562,10 +575,6 @@ export default function HostApp() {
     invitationStatus,
     refs: operatorRefs,
   });
-  let spaceInviteNameInput: HTMLInputElement | undefined;
-  let spaceInviteEmailInput: HTMLInputElement | undefined;
-  let spaceRegisterPasswordInput: HTMLInputElement | undefined;
-  let spaceRegisterCodeInput: HTMLInputElement | undefined;
   let emailCodeInput: HTMLInputElement | undefined;
   let spacesHeading: HTMLHeadingElement | undefined;
   let spaceDeleteTrigger: HTMLButtonElement | undefined;
@@ -854,259 +863,6 @@ export default function HostApp() {
     });
   }
 
-  function acceptSpaceInvitation(event: SubmitEvent) {
-    event.preventDefault();
-    const value = spaceInviteToken();
-    if (!value || !spaceInviteLookup()) return;
-    void withBusy(async () => {
-      const named = spaceInviteNeedsName();
-      const localName = spaceInviteName().trim();
-      if (named && ([...localName].length < 1 || [...localName].length > 64)) {
-        setSpaceInviteNameError(t("host.space_invite.name_invalid"));
-        return;
-      }
-      setSpaceInviteNameError(null);
-      let answer: { url: string };
-      try {
-        answer = await call<{ url: string }>("POST", "/api/host/space-invitations/accept", {
-          token: value,
-          ...(named ? { display_name: localName } : {}),
-        });
-      } catch (reason) {
-        if (reason instanceof HostError && reason.status === 409 && reason.code === "name_taken") {
-          if (!spaceInviteNeedsName()) {
-            setSpaceInviteName(account()?.display_name.trim() ?? "");
-          }
-          setSpaceInviteNameError(t("host.space_invite.name_taken"));
-          setSpaceInviteNeedsName(true);
-          return;
-        }
-        if (
-          reason instanceof HostError &&
-          (reason.status === 400 || reason.status === 404 || reason.status === 410)
-        ) {
-          setSpaceInviteLookup(null);
-          setSpaceInviteLookupError("invalid");
-          return;
-        }
-        if (reason instanceof HostError && reason.status === 401) {
-          setConfig((current) => (current ? { ...current, account: null } : current));
-          setPassword("");
-          setSpaceInviteNeedsName(false);
-          setSpaceInviteName("");
-          setSpaceInviteNameError(null);
-          return;
-        }
-        throw reason;
-      }
-      if (!answer || typeof answer.url !== "string" || !answer.url) {
-        throw new HostError(t("host.error.generic"));
-      }
-      setNotice(t("host.space_invite.opening"));
-      window.location.assign(answer.url);
-    }).finally(() => {
-      if (spaceInviteNeedsName() && spaceInviteNameError()) {
-        queueMicrotask(() => {
-          spaceInviteNameInput?.focus();
-          spaceInviteNameInput?.select();
-        });
-      }
-    });
-  }
-
-  function switchSpaceInviteMode(mode: SpaceInviteMode) {
-    setError(null);
-    setNotice(null);
-    setPassword("");
-    setSpaceRegisterCode("");
-    setSpaceRegisterCodeSent(false);
-    setSpaceInviteMode(mode);
-  }
-
-  function updateSpaceRegisterEmail(value: string) {
-    setEmail(value);
-    setSpaceRegisterCode("");
-    setSpaceRegisterCodeSent(false);
-    setError(null);
-    setNotice(null);
-  }
-
-  function useExistingSpaceAccount() {
-    switchSpaceInviteMode("login");
-    setError(t("host.space_register.account_exists"));
-  }
-
-  function invalidateSpaceInvitation() {
-    setSpaceInviteLookup(null);
-    setSpaceInviteLookupError("invalid");
-  }
-
-  function sendSpaceRegisterCode() {
-    const value = spaceInviteToken();
-    const address = email().trim();
-    if (!value || busy()) return;
-    if (!address) {
-      setError(t("host.space_register.email_required"));
-      queueMicrotask(() => spaceInviteEmailInput?.focus());
-      return;
-    }
-    void withBusy(async () => {
-      setSendingCode("space");
-      try {
-        const answer = await call<SpaceInvitationVerification>(
-          "POST",
-          "/api/host/space-invitations/verify",
-          { token: value, email: address },
-        );
-        if (typeof answer?.verification_required !== "boolean") {
-          throw new HostError(t("host.error.generic"));
-        }
-        setSpaceRegisterCode("");
-        setSpaceRegisterCodeSent(answer.verification_required);
-        if (!answer.verification_required) return false;
-        setNotice(t("host.space_register.code_sent", { email: address }));
-        return true;
-      } catch (reason) {
-        if (
-          reason instanceof HostError &&
-          reason.status === 409 &&
-          reason.code === "account_exists"
-        ) {
-          useExistingSpaceAccount();
-          return false;
-        }
-        if (reason instanceof HostError && reason.code === "invalid_email_code") {
-          setError(t("host.space_register.code_invalid"));
-          return false;
-        }
-        if (
-          reason instanceof HostError &&
-          (reason.status === 400 || reason.status === 404 || reason.status === 410)
-        ) {
-          invalidateSpaceInvitation();
-          return false;
-        }
-        if (reason instanceof HostError && reason.status === 429) {
-          setError(t("host.space_register.rate_limited"));
-          return false;
-        }
-        throw reason;
-      } finally {
-        setSendingCode(null);
-      }
-    }).then((sent) => {
-      if (sent) queueMicrotask(() => spaceRegisterCodeInput?.focus());
-    });
-  }
-
-  function registerSpaceInvitation(event: SubmitEvent) {
-    event.preventDefault();
-    const value = spaceInviteToken();
-    if (!value || busy()) return;
-    const address = email().trim();
-    const name = displayName().trim();
-    const code = spaceRegisterCode().trim();
-    if (!address) {
-      setError(t("host.space_register.email_required"));
-      queueMicrotask(() => spaceInviteEmailInput?.focus());
-      return;
-    }
-    if (!name) {
-      setError(t("host.space_register.name_required"));
-      return;
-    }
-    if (password().length < 8) {
-      setError(t("host.space_register.password_short"));
-      queueMicrotask(() => spaceRegisterPasswordInput?.focus());
-      return;
-    }
-    if (config()?.email_verification === true) {
-      if (!spaceRegisterCodeSent()) {
-        setError(t("host.space_register.code_required"));
-        return;
-      }
-      if (!/^[0-9]{6}$/.test(code)) {
-        setError(t("host.space_register.code_invalid"));
-        queueMicrotask(() => spaceRegisterCodeInput?.focus());
-        return;
-      }
-    }
-
-    let focusEmail = false;
-    let focusName = false;
-    void withBusy(async () => {
-      let answer: RegisteredSpaceInvitation;
-      try {
-        answer = await call<RegisteredSpaceInvitation>(
-          "POST",
-          "/api/host/space-invitations/register",
-          {
-            token: value,
-            email: address,
-            display_name: name,
-            password: password(),
-            ...(config()?.email_verification === true ? { code } : {}),
-          },
-        );
-      } catch (reason) {
-        if (
-          reason instanceof HostError &&
-          reason.status === 409 &&
-          reason.code === "account_exists"
-        ) {
-          focusEmail = true;
-          useExistingSpaceAccount();
-          return;
-        }
-        if (reason instanceof HostError && reason.status === 409 && reason.code === "name_taken") {
-          if (reason.account) {
-            setConfig((current) => (current ? { ...current, account: reason.account } : current));
-          } else {
-            const refreshed = await call<Config>("GET", "/api/host/config").catch(() => null);
-            if (refreshed) setConfig(refreshed);
-          }
-          setPassword("");
-          setSpaceRegisterCode("");
-          setSpaceRegisterCodeSent(false);
-          setSpaceInviteMode("login");
-          setSpaceInviteNeedsName(true);
-          setSpaceInviteName(name || reason.account?.display_name || "");
-          setSpaceInviteNameError(t("host.space_invite.name_taken"));
-          focusName = true;
-          return;
-        }
-        if (reason instanceof HostError && reason.code === "invalid_email_code") {
-          setError(t("host.space_register.code_invalid"));
-          return false;
-        }
-        if (
-          reason instanceof HostError &&
-          (reason.status === 400 || reason.status === 404 || reason.status === 410)
-        ) {
-          invalidateSpaceInvitation();
-          return;
-        }
-        if (reason instanceof HostError && reason.status === 429) {
-          setError(t("host.space_register.rate_limited"));
-          return;
-        }
-        throw reason;
-      }
-      if (!answer || typeof answer.url !== "string" || !answer.url || !answer.account) {
-        throw new HostError(t("host.error.generic"));
-      }
-      setNotice(t("host.space_invite.opening"));
-      window.location.assign(answer.url);
-    }).finally(() => {
-      if (focusEmail) queueMicrotask(() => spaceInviteEmailInput?.focus());
-      if (focusName)
-        queueMicrotask(() => {
-          spaceInviteNameInput?.focus();
-          spaceInviteNameInput?.select();
-        });
-    });
-  }
-
   function create(event: SubmitEvent) {
     event.preventDefault();
     void withBusy(async () => {
@@ -1204,60 +960,6 @@ export default function HostApp() {
       window.location.assign(value.url);
     });
   }
-
-  let spaceInviteLookupGeneration = 0;
-  createEffect(
-    () => ({
-      joining: spaceJoining(),
-      value: spaceInviteToken(),
-      attempt: spaceInviteLookupAttempt(),
-    }),
-    ({ joining: isJoining, value }) => {
-      const generation = ++spaceInviteLookupGeneration;
-      setSpaceInviteLookup(null);
-      setSpaceInviteLookupError(null);
-      setSpaceInviteNeedsName(false);
-      setSpaceInviteName("");
-      setSpaceInviteNameError(null);
-      setSpaceInviteMode("login");
-      setSpaceRegisterCode("");
-      setSpaceRegisterCodeSent(false);
-      if (!isJoining || !value) {
-        setSpaceInviteLookupBusy(false);
-        return;
-      }
-
-      setSpaceInviteLookupBusy(true);
-      void call<SpaceInvitationLookup>("POST", "/api/host/space-invitations/lookup", {
-        token: value,
-      })
-        .then((answer) => {
-          if (generation !== spaceInviteLookupGeneration) return;
-          if (
-            !answer ||
-            typeof answer.space_name !== "string" ||
-            typeof answer.space_address !== "string" ||
-            typeof answer.inviter !== "string" ||
-            answer.role !== "member"
-          ) {
-            throw new HostError(t("host.error.generic"));
-          }
-          setSpaceInviteLookup(answer);
-        })
-        .catch((reason: unknown) => {
-          if (generation !== spaceInviteLookupGeneration) return;
-          setSpaceInviteLookupError(
-            reason instanceof HostError &&
-              (reason.status === 400 || reason.status === 404 || reason.status === 410)
-              ? "invalid"
-              : "failed",
-          );
-        })
-        .finally(() => {
-          if (generation === spaceInviteLookupGeneration) setSpaceInviteLookupBusy(false);
-        });
-    },
-  );
 
   const invitationControls = (showListHeading: boolean) => (
     <>
@@ -1469,16 +1171,16 @@ export default function HostApp() {
               setError={setError}
               setEmail={setEmail}
               setEmailInput={(element: HTMLInputElement) => {
-                spaceInviteEmailInput = element;
+                spaceInviteRefs.email = element;
               }}
               setRegisterCodeInput={(element: HTMLInputElement) => {
-                spaceRegisterCodeInput = element;
+                spaceInviteRefs.registerCode = element;
               }}
               setRegisterPasswordInput={(element: HTMLInputElement) => {
-                spaceRegisterPasswordInput = element;
+                spaceInviteRefs.registerPassword = element;
               }}
               setNameInput={(element: HTMLInputElement) => {
-                spaceInviteNameInput = element;
+                spaceInviteRefs.name = element;
               }}
               switchSpaceInviteMode={switchSpaceInviteMode}
               updateSpaceRegisterEmail={updateSpaceRegisterEmail}
