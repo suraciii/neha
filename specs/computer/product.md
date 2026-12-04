@@ -162,7 +162,7 @@ A Windows Bot folder that contains a hard link, reparse point, or special file i
 
 On a Computer that several Bots share, one Bot at a time controls the keyboard and mouse.
 
-On a Linux or Windows Local Computer, the owner sets its access: granted folders, or full access.
+On a Local Computer, the owner chooses granted folders or full access according to the capabilities the Computer reports.
 
 A Local Computer states which access it supports, including granted folders, full access, and a run directory. A client offers only what the Computer states.
 

@@ -194,11 +194,8 @@ fn stop(reason: std::io::Result<signals::StopReason>) {
     }
 }
 
-/// Proves the Windows restricted-token write fence before serving.
-///
-/// Read hiding is reported separately: a label the machine refuses does not
-/// turn a working write fence into an unsandboxed shell.
-#[cfg(windows)]
+/// Probes the platform fence with the configuration roots it will protect.
+#[cfg(any(windows, target_os = "macos"))]
 fn fence(hidden: &[PathBuf]) -> Result<()> {
     LocalRuntime::probe_sandbox_with_hidden(hidden)
         .context("this machine cannot fence Bot commands")?;
@@ -206,7 +203,7 @@ fn fence(hidden: &[PathBuf]) -> Result<()> {
 }
 
 /// Refuses a machine whose commands bubblewrap cannot fence.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn fence(_hidden: &[PathBuf]) -> Result<()> {
     LocalRuntime::probe_sandbox().context("this machine cannot fence Bot commands")?;
 

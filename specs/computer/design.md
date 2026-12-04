@@ -93,6 +93,10 @@ Bots assigned to one Computer share its files and logins. On a Local Computer th
 
 On a Local Computer with granted folders, a Bot's write range is its own directory inside the Computer's Workspace and the granted folders, and it reads with the machine user's rights. The file tools check every write path. On Linux, the shell runs in an operating-system sandbox that mounts the machine read-only except those write roots.
 
+On macOS, a granted shell uses a Seatbelt filesystem policy. It permits writes within the run's write roots and a private temporary directory. Hidden configuration roots deny both reads and writes.
+
+Before connecting, the macOS daemon MUST verify that its policy permits a Bot folder write, blocks an outside write, and blocks a configuration read. A failed probe MUST stop the daemon.
+
 On Windows, a granted Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder and a fresh daemon-created temporary directory outside it. Grants and the run's working directory remain file-tool write roots and receive no shell capability.
 
 The file tools enforce hidden roots with daemon path checks; the Low label supplies shell read hiding.

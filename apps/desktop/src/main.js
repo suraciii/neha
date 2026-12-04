@@ -1165,10 +1165,6 @@ async function waitForComputerConnected(child, timeoutMs = 10_000) {
  */
 async function startLocalComputer(spaceUrl, origin, cookie, signal) {
   if (signal.aborted) return;
-  if (process.platform === "darwin") {
-    log("the Local Computer is not available on macOS yet");
-    return;
-  }
   let paired = fs.existsSync(computerConfigFile());
   if (paired) {
     try {

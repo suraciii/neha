@@ -23,7 +23,7 @@ use crate::win32::JobObject;
 #[cfg(unix)]
 use super::FILE_MODE;
 use super::fs::hidden_is_file;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 use super::fs::scan_bot_folder;
 #[cfg(windows)]
 use super::process::ActiveShell;
@@ -265,33 +265,14 @@ impl LocalRuntime {
         }
         #[cfg(unix)]
         {
-            if self.script_runs_under_a_sandbox() {
-                #[cfg(target_os = "linux")]
-                {
-                    self.run_sandboxed_script(name, content, arguments).await
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    ActionResult::failed(
-                        "a sandboxed skill script needs bubblewrap, which only Linux has",
-                    )
-                }
-            } else {
-                self.run_private_script(name, content, arguments).await
+            #[cfg(target_os = "linux")]
+            if self.hosted.is_some()
+                || (matches!(self.mode, Mode::Machine { .. }) && !self.full_access)
+            {
+                return self.run_sandboxed_script(name, content, arguments).await;
             }
+            self.run_private_script(name, content, arguments).await
         }
-    }
-
-    /// Returns whether this runtime's shell runs under bubblewrap.
-    ///
-    /// A Hosted runtime always has one; a real-machine runtime has one unless
-    /// the owner gave the Bot full access. A managed workspace has no sandbox.
-    /// The answer is the mode's promise, not whether the binary is present: a
-    /// fenced runtime that lost its `bwrap` must fail the script, never run it
-    /// unfenced.
-    #[cfg(unix)]
-    fn script_runs_under_a_sandbox(&self) -> bool {
-        self.hosted.is_some() || (matches!(&self.mode, Mode::Machine { .. }) && !self.full_access)
     }
 
     /// Runs one skill script from an anonymous in-memory file under
@@ -481,7 +462,22 @@ impl LocalRuntime {
                     temporary_script = script;
                     process
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
+                Mode::Machine { folder, .. } => {
+                    let (mut process, fence) = super::seatbelt::shell(self, folder, command)
+                        .map_err(|error| {
+                            ActionResult::failed(format!(
+                                "cannot start a fenced macOS shell: {error}"
+                            ))
+                        })?;
+                    process = self.configure_shell_command(process);
+                    process.env("TMPDIR", fence.temporary.path());
+                    return Ok(PreparedShell {
+                        command: process,
+                        _seatbelt: Some(fence),
+                    });
+                }
+                #[cfg(not(any(windows, target_os = "macos")))]
                 Mode::Machine { bwrap, folder } => {
                     let Some(bwrap) = bwrap else {
                         return Err(ActionResult::failed(
@@ -617,6 +613,8 @@ impl LocalRuntime {
         let process = self.configure_shell_command(process);
         Ok(PreparedShell {
             command: process,
+            #[cfg(target_os = "macos")]
+            _seatbelt: None,
             #[cfg(windows)]
             _temporary_files: temporary_script.into_iter().collect(),
             #[cfg(windows)]
@@ -905,6 +903,8 @@ impl LocalRuntime {
 /// A built shell command and the private file, if any, that must outlive it.
 struct PreparedShell {
     command: Command,
+    #[cfg(target_os = "macos")]
+    _seatbelt: Option<super::seatbelt::Fence>,
     #[cfg(windows)]
     _temporary_files: Vec<TemporaryScript>,
     #[cfg(windows)]
@@ -935,7 +935,7 @@ fn check_bwrap_version(bwrap: &Path) -> Result<(), String> {
 
 /// Starts one empty sandbox, so a Computer never serves a machine where
 /// bubblewrap is installed but cannot run.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn probe_bwrap(bwrap: &Path, folder: &Path, hidden: &[PathBuf]) -> Result<(), String> {
     check_bwrap_version(bwrap)?;
     let output = std::process::Command::new(bwrap)
@@ -1194,11 +1194,11 @@ fn hosted_sandbox_args(
 /// POSIX shells only accept a one-digit `IO_NUMBER` (`dash` rejects
 /// `exec 10>&-`), so the child process moves the folder descriptor here before
 /// bwrap starts and the wrapper shell closes it before the user command runs.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) const MOUNT_FD: libc::c_int = 9;
 
 /// Names the opened Bot folder as a path the sandbox can bind.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn folder_mount_source() -> OsString {
     OsString::from(format!("/proc/self/fd/{MOUNT_FD}"))
 }

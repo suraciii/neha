@@ -8,7 +8,7 @@ This guide pairs the machine that runs the Space through its local ticket, and a
 
 ## What you need
 
-- A Linux machine with the Neha CLI. [Building and verification](building.md) covers the build; the examples use `target/debug/neha`.
+- A machine with the Neha CLI. [Building and verification](building.md) covers the build. The examples use `target/debug/neha`.
 - `bubblewrap` on a Linux machine. A Local Computer runs each shell command in a sandbox it starts, unless the Bot has full access, and a Local Space needs it for a process-local Hosted Computer too; the file tools check their own paths. A Windows Local Computer uses its restricted-token write fence instead. A containerized Hosted Space uses its worker containers instead. [Building and verification](building.md#a-computer-sandbox) covers the install.
 - A Space the machine can reach: `http://127.0.0.1:7337` when the Space runs on the same machine, or the Space's public `https://` origin when it runs elsewhere.
 - A CLI signed in to the Space for commands such as `computer list`, `computer create`, and `bot create`, and for the HTTP fallback that asks for a ticket; pairing from a startup ticket file needs no sign-in. [Quick start](quickstart.md#join-as-the-space-owner-from-the-cli) covers `neha join`.
@@ -198,6 +198,17 @@ In granted mode the Computer's own configuration directory is the exception. A p
 The same split reaches Files: in the shell, `neha file get` writes a File of the Chat into the Bot's own directory, and `neha chat send --file` reads a file there and sends it to the Chat. Both run as shell commands and go through the approval gate like other shell commands. [Send and receive Files](files.md#let-the-bot-take-and-deliver) covers them.
 
 In granted mode on Linux a shell command runs in an operating-system sandbox: the machine is read-only, the Bot's own directory, its granted folders, and the run's `--cwd` directory are writable, and an empty tmpfs covers the Computer's configuration directory. A command also gets a fresh `/tmp` inside the sandbox; a write outside the writable roots, such as one in that `/tmp`, is gone when the command ends and never reaches the machine's own `/tmp`.
+
+On macOS the desktop app starts the paired Local Computer. A granted shell uses `/usr/bin/sandbox-exec` with a fresh Seatbelt profile for each command or skill script. It can write in the Bot folder, its accepted grants, the run's `--cwd`, and a private `TMPDIR`. Seatbelt denies access to the Computer configuration. File tools check opened descriptors with `F_GETPATH`. Full access runs directly as the machine user. Cancellation and timeout signal the shell's process group.
+
+Apple has deprecated `sandbox-exec`. Before connecting, the daemon checks that the installed version enforces the policy. If that check fails, `neha computer run` reports a fence error and stops. Record `sw_vers` and `uname -rm` when reporting a failure. Target-version and signed-desktop acceptance require the following checks on a Mac:
+
+| Check | What to verify |
+| --- | --- |
+| M-1 | Use a disposable file outside the allowed folders. A granted shell must refuse both overwriting and deleting it. Write in the Bot folder, a grant, and the run directory. |
+| M-2 | A granted shell must refuse to read a marker in the configuration directory. The desktop app must still pair and reconnect. |
+| M-3 | Use a test environment with `sandbox-exec` unavailable. Starting the daemon must report the fence failure and leave the Computer offline. |
+| M-4 | Start the packaged desktop app and check the Local Computer connection. Record the Accessibility and Screen Recording permission status for the signed app. |
 
 On Windows the Local Computer starts each shell under a restricted token at Low integrity. The shell can write and delete only in the Bot's folder and a fresh private temporary directory outside it. The file tools read the whole machine and write through verified directory handles; grants and `--cwd` are file-tool write roots, but the Windows shell does not write them. The daemon probes that write fence before it serves and fails closed if the token or fence cannot start. A Bot folder containing a hard link, reparse point, or special file is refused until it is cleaned. Grants, full access, and `--cwd` use the same access model as Linux for file tools and the run's working directory.
 
