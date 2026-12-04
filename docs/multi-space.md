@@ -243,8 +243,10 @@ An Operator stops the deployment, then runs
 `neha deployment backup --data <root> --to <snapshot>`. The snapshot is a
 verified directory copy of the Hosting root: the host database, every Space
 Home (including each Space's `config.toml`), and a manifest of file sizes,
-modes, and SHA-256 digests. A running deployment is refused while `*.pid` or
-`*.sock` files are present.
+modes, and SHA-256 digests. Backup probes each Space's lock and refuses a
+running deployment; a deployment with no Spaces cannot be detected, so the
+Operator must also confirm the service is stopped. `--allow-running` is an
+explicit override and may capture an inconsistent database.
 
 The snapshot covers `NEHA_HOME` only. Deployment environment variables
 (`NEHA_DOMAIN`, mail, Supervisor token), the compose `.env`, TLS, and Caddy

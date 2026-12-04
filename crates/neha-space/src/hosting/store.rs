@@ -2797,27 +2797,6 @@ impl HostStore {
         Ok(taken.is_none())
     }
 
-    /// Ends every credential after a snapshot is restored, then closes the
-    /// database. Opening first applies the current schema or refuses a newer
-    /// one, so a restore never installs a database this build cannot serve.
-    pub async fn invalidate_restored_credentials(self) -> Result<(), HostError> {
-        for table in [
-            "sessions",
-            "space_sessions",
-            "handoffs",
-            "operator_tokens",
-            "email_codes",
-            "account_invitations",
-            "space_invitations",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
-                .execute(&self.pool)
-                .await?;
-        }
-        self.pool.close().await;
-        Ok(())
-    }
-
     /// Returns whether a deleted Space permanently reserved an address.
     pub async fn sealed_address(&self, address: &str) -> Result<bool, HostError> {
         let mut connection = self.pool.acquire().await?;
