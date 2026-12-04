@@ -656,10 +656,27 @@ function settledRemoteUrl(model, url) {
  * user never passed through that deployment's sign-in page.
  */
 function catalogRoots(model) {
-  const roots = new Set(model.roots ?? []);
+  const known = new Set(model.roots ?? []);
+  const roots = new Set(known);
   for (const entry of model.remotes ?? []) {
     const root = hostedRootFor(entry.url);
-    if (root !== null) roots.add(root);
+    if (root === null) continue;
+    // Cookies are host-scoped, not port-scoped. A saved Space on a
+    // non-default port must not make the app send another origin's root
+    // Session to that port; only an origin the browser actually saved as a
+    // root may carry credentials.
+    let nonDefaultPort = false;
+    try {
+      const url = new URL(root);
+      nonDefaultPort =
+        url.port !== "" &&
+        !((url.protocol === "https:" && url.port === "443") ||
+          (url.protocol === "http:" && url.port === "80"));
+    } catch {
+      continue;
+    }
+    if (nonDefaultPort && !known.has(root)) continue;
+    roots.add(root);
   }
   return [...roots];
 }

@@ -5996,6 +5996,12 @@ html.spaces-page body {
   padding: 4px 4px 4px 10px;
 }
 
+.spaces__sync {
+  margin-left: auto;
+  height: 28px;
+  padding-block: 0;
+}
+
 .spaces__title {
   color: var(--ink-3);
   font-size: var(--text-sm);

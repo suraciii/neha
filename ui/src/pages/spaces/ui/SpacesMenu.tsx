@@ -110,6 +110,7 @@ export default function SpacesMenu() {
   });
 
   async function open(entry: SpaceEntry) {
+    setSyncNote(null);
     if (!api || busy() !== null) return;
     setBusy(entry.key);
     setRowError(null);
@@ -125,6 +126,7 @@ export default function SpacesMenu() {
   }
 
   async function rename(entry: SpaceEntry, label: string) {
+    setSyncNote(null);
     if (!api) return;
     if (label === entry.label) {
       setRenaming(null);
@@ -150,6 +152,7 @@ export default function SpacesMenu() {
   }
 
   async function remove(entry: SpaceEntry) {
+    setSyncNote(null);
     if (!api) return;
     setBusy(entry.key);
     setRowError(null);
@@ -189,6 +192,7 @@ export default function SpacesMenu() {
   }
 
   async function chooseLocal() {
+    setSyncNote(null);
     if (!launcher || startingLocal()) return;
     setStartingLocal(true);
     setRowError(null);
@@ -204,6 +208,7 @@ export default function SpacesMenu() {
   }
 
   function startAdd() {
+    setSyncNote(null);
     setAddError(null);
     setAdding(true);
   }
@@ -276,6 +281,11 @@ export default function SpacesMenu() {
           <Show when={loading()}>
             <p class="spaces__note">{t("common.loading")}</p>
           </Show>
+          <Show when={syncNote()}>
+            <p class="spaces__note" role="status">
+              {syncNote()}
+            </p>
+          </Show>
           <Show when={!loading() && spaces().length > 0}>
             <SpaceList
               spaces={spaces()}
@@ -316,11 +326,6 @@ export default function SpacesMenu() {
                 </span>
               </span>
             </button>
-          </Show>
-          <Show when={syncNote()}>
-            <p class="spaces__note" role="status">
-              {syncNote()}
-            </p>
           </Show>
           <Show when={rowError()}>
             <p class="spaces__error" role="alert">

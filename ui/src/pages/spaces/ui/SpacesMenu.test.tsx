@@ -106,6 +106,16 @@ describe("the Spaces picker", () => {
     await waitFor(() => expect(document.activeElement).toBe(rows(view)[0]));
   });
 
+  it("reports when a sync changed no Space", async () => {
+    const api = picker();
+    api.sync.mockResolvedValue({ ok: true, changed: false });
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    fireEvent.click(button(view, "Sync deployments"));
+    await waitFor(() => expect(view.container.textContent).toContain("No new Spaces found."));
+  });
+
   it("syncs every saved deployment from the header", async () => {
     const api = picker();
     const view = render(() => <SpacesMenu />);

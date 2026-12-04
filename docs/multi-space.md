@@ -84,9 +84,11 @@ shows, not the address.
 
 The desktop app's **Spaces** picker also lists hosted Spaces saved on this
 computer. Opening it asks each saved Space's deployment root for the active
-Spaces the Account can open, so a Space added by address is discovered without
-visiting the root first. **Sync deployments** repeats that read and reports
-whether anything changed; a root with no session leaves the saved list alone.
+Spaces the Account can open, so other Spaces on a deployment added by address
+are discovered without visiting the root first. **Sync deployments** repeats
+that read and reports whether the Space list changed; a root with no session
+leaves the saved list alone. A deployment root reached on a non-default port is
+asked only after that exact root was visited, because cookies ignore the port.
 
 ## Use it from the CLI
 

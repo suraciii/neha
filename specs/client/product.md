@@ -83,12 +83,14 @@ When both kinds are present, the list separates **On this computer** from
 
 Opening the list asks each deployment root the Account is signed in to for the
 active Spaces it can open, and adds the missing ones under **Hosted Spaces**.
-Every saved hosted Space supplies its deployment root even when the User never
-visited that root.
 
-**Sync deployments** asks the same roots again and reports
-whether new Spaces arrived. A Space the catalog added and no longer lists stops
-being listed; one the User added by address stays.
+Every saved hosted Space supplies its deployment root even when the User never
+visited that root. A root reached at a non-default port is asked only after the
+User has reached that exact root, because browser cookies ignore the port.
+
+**Sync deployments** asks the same roots again and reports whether the Space
+list changed. A Space the catalog added and no longer lists stops being listed;
+one the User added by address stays.
 
 A Space the User removed here stays hidden from that sync until the User adds it
 again with **Add a Space**.
@@ -106,6 +108,7 @@ lists. The root visit does not replace the last Space.
 | Item | Where it appears | What it does |
 | --- | --- | --- |
 | A Space's row | **Your Spaces** and **Spaces** | Opens that Space; **Spaces** marks the Space on screen |
+| **Sync deployments** | **Spaces** | Asks every saved deployment root again and reports whether the Space list changed |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
 | **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it signs this computer out when the Space answers, and that it does not leave or delete the Space |
 | **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation link, and opens that Space's sign-in page or invitation page |

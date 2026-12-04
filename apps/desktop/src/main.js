@@ -929,9 +929,10 @@ async function syncCatalogNow() {
       if (!Array.isArray(body?.spaces) || body.spaces.length > 100) continue;
       const before = new Set(model.remotes.map((entry) => selection.originKey(entry.url)));
       const next = selection.mergeCatalog(model, root, body.spaces);
+      const listChanged = JSON.stringify(next.remotes) !== JSON.stringify(model.remotes);
       if (JSON.stringify(next) === JSON.stringify(model)) continue;
       writeModel(next);
-      changed = true;
+      changed ||= listChanged;
       const kept = new Set(next.remotes.map((entry) => selection.originKey(entry.url)));
       for (const key of before) {
         if (key === null || kept.has(key)) continue;

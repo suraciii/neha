@@ -331,6 +331,13 @@ test("a saved Space contributes its deployment root to the catalog sync", () => 
     { address: "acme", name: "Acme" },
   ]);
   assert.deepEqual(catalogRoots(known), ["https://deploy.example"]);
+
+  // Cookies ignore ports, so a saved Space on another port must not make the
+  // root Session reach that origin.
+  const ported = withRemote(emptyModel(), "https://acme.deploy.example:8443/");
+  assert.deepEqual(catalogRoots(ported), []);
+  const visited = { ...ported, roots: ["https://deploy.example:8443"] };
+  assert.deepEqual(catalogRoots(visited), ["https://deploy.example:8443"]);
 });
 
 test("paused catalog entries are not added", () => {
