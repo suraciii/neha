@@ -2291,7 +2291,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
     let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
         .expect("a handoff URL");
     fixture.exchange_handoff(&handoff, address).await;
-    let (run, bot, _device) = {
+    let (run, bot) = {
         let runtime = fixture
             ._running
             .hosting
@@ -2436,9 +2436,23 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         assert!(
             matches!(resumed, Err(ref error) if error.code() == neha::error::ErrorCode::Forbidden)
         );
+        // The member leaving took their Local Computer with it. Close the
+        // channel first, so the pump sees the Run's Computer offline before it
+        // selects the queue; that is the order a loaded machine reaches, and
+        // the Run must end in it too.
+        drop(device);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while server.links.online(computer) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the Computer channel closes with its member");
         server.runs.enqueue_deps(&server.run_deps(), bot);
-        (run, bot, device)
+        (run, bot)
     };
+    // The Run ends once the pump finds nothing it can start, so the bound only
+    // has to cover that wake, not the whole wait a starved machine adds.
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let done = fixture

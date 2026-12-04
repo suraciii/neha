@@ -519,6 +519,75 @@ async fn pause_work(bot: Id) {
     }
 }
 
+/// Fails the queued Runs of one Bot whose member or owner is gone.
+///
+/// The pump only reaches a queued Run it can start, and it skips one whose
+/// Computer is offline. A member who left took their Computer with them, so
+/// without this sweep their Run stays queued until that Computer returns,
+/// which is never. Returns whether it failed one, so the caller re-reads the
+/// queue instead of waiting for a wake that may not come.
+async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> bool {
+    let queued = {
+        let Ok(state) = deps.state.lock() else {
+            return false;
+        };
+        let mut runs = state
+            .runs
+            .values()
+            .filter(|run| run.bot == bot && run.status == RunStatus::Queued)
+            .cloned()
+            .collect::<Vec<_>>();
+        runs.sort_by_key(|run| run.seq);
+        runs
+    };
+    let mut failed = false;
+    for run in queued {
+        let reason = match deps.plane.delegated_member_active(run.acting).await {
+            Ok(true) => {
+                let owner = deps
+                    .state
+                    .lock()
+                    .ok()
+                    .and_then(|state| state.bots.get(&bot).map(|bot| bot.owner));
+                let Some(owner) = owner.filter(|owner| *owner != run.acting) else {
+                    continue;
+                };
+                match deps.plane.delegated_member_active(owner).await {
+                    Ok(true) => continue,
+                    Ok(false) => "the Bot owner's Account is disabled or has left the Space",
+                    // The check itself failed; ask again on the next wake.
+                    Err(_) => continue,
+                }
+            }
+            Ok(false) => "the acting User is no longer active in this Space",
+            Err(_) => continue,
+        };
+        if let Err(error) = fail_queued_run(
+            &deps.store,
+            &deps.state,
+            &deps.events,
+            &run,
+            reason,
+            &deps.runs,
+        )
+        .await
+        {
+            crate::metrics::install().store_error("fail_queued_run");
+            tracing::error!(
+                target: "neha::store",
+                event = "store.fail",
+                operation = "fail_queued_run",
+                run_id = %run.id,
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "cannot fail a departed member's queued run"
+            );
+            return failed;
+        }
+        failed = true;
+    }
+    failed
+}
+
 /// Works the runs of one Bot, one at a time.
 async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiver<bool>) {
     loop {
@@ -563,6 +632,12 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
             };
             let Some(work) = work else {
                 drop(admit);
+                // Nothing here can start: `next_queued` skips a Run whose
+                // Computer is offline, so a Run whose member left would stay
+                // queued until that Computer came back. Fail those here.
+                if fail_queued_runs_without_their_members(&deps, bot).await {
+                    continue;
+                }
                 break;
             };
             match work {
