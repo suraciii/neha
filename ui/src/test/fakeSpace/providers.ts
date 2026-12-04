@@ -42,8 +42,8 @@ export function providerState(): ProviderState {
 }
 
 export function resetProviders(state: ProviderState): void {
-  const fresh = providerState();
-  Object.assign(state, fresh);
+  // The baseline reset clears these records but leaves `replaces` alone; keep
+  // that quirk so a split does not change test-visible state.
   state.providers = [
     { id: "v1", protocol: "chat_completions", base_url: "http://provider", vendor: null },
   ];
@@ -62,6 +62,15 @@ export function resetProviders(state: ProviderState): void {
       is_default: true,
     },
   ];
+  state.vendors = [];
+  state.catalog = null;
+  state.connects = [];
+  state.providerAdds = [];
+  state.refreshes = [];
+  state.removals = [];
+  state.defaults = [];
+  state.catalogRefreshes = 0;
+  state.catalogRefreshChanged = true;
 }
 
 type ProviderCommandName =
