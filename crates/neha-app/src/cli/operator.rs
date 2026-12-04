@@ -253,7 +253,7 @@ async fn address(command: AddressCommand) -> Result<()> {
     let credential = load_operator()?;
     host::release_sealed_address(&credential, &address).await?;
     println!(
-        "Released address {}. A new Space may now use it.",
+        "Released address {}. A retained deleted Space still holds it until purge; only then may a new Space use it.",
         escape_text(&address)
     );
     Ok(())

@@ -627,6 +627,8 @@ impl Hosting {
         if confirm_name.is_empty() {
             return Err(HostingError::ConfirmationMismatch);
         }
+        let lifecycle = self.restore_lifecycle_lock(id).await;
+        let _lifecycle = lifecycle.lock().await;
 
         let deleted = self
             .store
@@ -699,6 +701,14 @@ impl Hosting {
 
         self.stop_space_runtime(id).await;
         let cleanup = async {
+            if self.stop_space_workers(id).await.is_err() {
+                return Err(HostingError::RestoreIncomplete);
+            }
+            let current = path.join("db/neha.sqlite3");
+            let legacy = path.join("db/neha-1.sqlite3");
+            if !current.is_file() && !legacy.is_file() {
+                return Err(HostingError::RestoreIncomplete);
+            }
             crate::deployment::invalidate_restored_credentials(&path).await?;
             Self::remove_worker_tokens(&path).await?;
             Ok::<(), HostingError>(())
@@ -1403,6 +1413,16 @@ impl Hosting {
             now.saturating_sub(i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX));
         let mut failed_workers = HashSet::new();
         for space in self.store.spaces_by_status("deleted").await? {
+            let lifecycle = self.restore_lifecycle_lock(space.id).await;
+            let _lifecycle = lifecycle.lock().await;
+            if self
+                .store
+                .space(space.id)
+                .await?
+                .is_none_or(|current| current.status != "deleted")
+            {
+                continue;
+            }
             if let Err(error) = self.stop_space_workers(space.id).await {
                 failed_workers.insert(space.id);
                 tracing::warn!(
@@ -1418,6 +1438,16 @@ impl Hosting {
         let mut purged = Vec::with_capacity(candidates.len());
         for (id, address) in candidates {
             if failed_workers.contains(&id) {
+                continue;
+            }
+            let lifecycle = self.restore_lifecycle_lock(id).await;
+            let _lifecycle = lifecycle.lock().await;
+            if self
+                .store
+                .space(id)
+                .await?
+                .is_none_or(|current| current.status != "deleted")
+            {
                 continue;
             }
             if let Err(error) = self.remove_space_directory(id).await {
