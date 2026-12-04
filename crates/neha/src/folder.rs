@@ -31,6 +31,20 @@ pub enum PathStyle {
     Windows,
 }
 
+/// Infers a path style from an unambiguous drive-letter prefix.
+///
+/// Clients use this only for local syntax checks before they load the target
+/// Computer's declaration; the Space remains the authority.
+#[must_use]
+pub fn path_style_for_input(path: &str) -> PathStyle {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        PathStyle::Windows
+    } else {
+        PathStyle::Posix
+    }
+}
+
 impl PathStyle {
     /// The separator between components in this style.
     #[must_use]

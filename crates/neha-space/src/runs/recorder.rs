@@ -631,6 +631,7 @@ async fn approve_mcp(
         "script_sha256": null,
         "rule": rule,
         "lasting_scope": { "server": { "server": server_name } },
+        "lasting_scope_display": { "server": { "server": server_name } },
         "grant_folder": null,
         "cwd": null,
         "path_style": neha::folder::PathStyle::Posix,
@@ -936,6 +937,7 @@ impl Recorder for RunRecorder<'_> {
                     "script_sha256": script_sha256,
                     "rule": card.rule,
                     "lasting_scope": card.lasting_scope,
+                    "lasting_scope_display": card.lasting_scope_display,
                     "grant_folder": card.grant_folder,
                     "cwd": self.log.cwd.clone(),
                     "path_style": card.path_style,
@@ -1634,6 +1636,7 @@ impl RunRecorder<'_> {
             "script_sha256": null,
             "rule": rule,
             "lasting_scope": lasting_scope,
+            "lasting_scope_display": lasting_scope,
             "grant_folder": null,
             "cwd": self.log.cwd,
             "path_style": self

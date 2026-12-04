@@ -1938,7 +1938,7 @@ async fn a_hosted_bot_refuses_file_access_changes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_managed_windows_computer_refuses_cwd_and_grant_cards() {
+async fn a_managed_windows_computer_refuses_cwd_without_grant_cards() {
     let (_dir, running, invite) = running().await;
     let (socket, token) = admin(&running, &invite).await;
     let mut local = local_bot_with_access(
@@ -1985,18 +1985,18 @@ async fn a_managed_windows_computer_refuses_cwd_and_grant_cards() {
     );
 
     let run = run_of(&submit(&mut local.socket, local.chat, "write", None).await);
-    let shown = wait_run(&mut local.socket, run).await;
+    let card = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(card["reason"], "first_use_local", "{card}");
     assert!(
-        shown["actions"][0]["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("does not support granted folders")),
-        "{shown}"
+        card["grant_folder"].is_null(),
+        "an unknown Workspace path must not become a Grant card: {card}"
     );
-    assert_eq!(shown["actions"][0]["status"], "failed", "{shown}");
-    assert!(
-        approvals_in(&mut local.socket, Some(local.chat))
-            .await
-            .is_empty()
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    answer_next_action(&mut local.device, "wrote").await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
     );
 
     local.device.close(None).await.unwrap();
@@ -2058,6 +2058,70 @@ async fn a_queued_run_rechecks_its_final_computers_directory_capability() {
         "a refused directory writes no start event"
     );
 
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_run_rejects_a_directory_from_another_path_style() {
+    let (_dir, running, invite) = running().await;
+    let (socket, token) = admin(&running, &invite).await;
+    let mut local = local_bot_with_access(
+        &running,
+        socket,
+        token,
+        machine_token_n(99),
+        vec![text("unused")],
+        AccessCapabilities::SUPPORTED,
+    )
+    .await;
+    let (windows, machine) =
+        paired_computer_with_token(&mut local.socket, &running, &machine_token_n(100)).await;
+    let mut windows_device =
+        connect_computer_with(&running, &machine, windows, windows_access(true, true)).await;
+    wait_online(&mut local.socket, windows).await;
+
+    let (reached, release) = neha_space::test_support::server::pause_work_for_test(local.bot);
+    let run = run_of(&submit_in(&mut local.socket, local.chat, "work", "/var/tmp/repo").await);
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot: local.bot,
+            computer: windows,
+        },
+    )
+    .await;
+    release.notify_one();
+
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], "failed", "{shown}");
+    assert!(
+        shown["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("absolute")),
+        "{shown}"
+    );
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::RunStarted && event.data["run"] == json!(run)),
+        "a cross-style directory writes no start event"
+    );
+
+    windows_device.close(None).await.unwrap();
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();

@@ -1215,6 +1215,10 @@ pub struct ApprovalView {
     pub rule: Option<Id>,
     /// What an "Always allow" would allow.
     pub lasting_scope: Option<ApprovalScope>,
+    /// The sanitized scope shown to a reader; the raw scope above stays exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lasting_scope_display: Option<ApprovalScope>,
     /// The MCP server the action calls, when its tool belongs to one.
     pub server: Option<Id>,
     /// The skill the action runs when its tool is `run_skill_script`.

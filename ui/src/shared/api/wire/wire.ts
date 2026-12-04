@@ -386,6 +386,8 @@ export interface Approval {
   // pre-upgrade Space sends the old sentence as a bare string, which the card
   // shows verbatim rather than guessing at.
   lasting_scope?: ApprovalScope | string | null;
+  // The reader-safe copy of the scope. The raw scope stays exact for decisions.
+  lasting_scope_display?: ApprovalScope | string | null;
   // The MCP server the action's tool belongs to, when it belongs to one.
   // The record names it by identifier; a card treats a tool as the server's
   // when this is set, whatever its name says.

@@ -199,6 +199,16 @@ pub(crate) fn recorded_derived_rule(
     style: PathStyle,
 ) -> Result<DerivedRule, ApiError> {
     use neha::record::ApprovalScope;
+    if let Some(server) = view.server {
+        return Ok(DerivedRule {
+            tool: view.tool.clone(),
+            command_prefix: None,
+            path_prefix: None,
+            server: Some(server),
+            skill: None,
+            script: None,
+        });
+    }
     if matches!(
         view.tool.as_str(),
         neha_loop::tools::READ_FILE | neha_loop::tools::WRITE_FILE | neha_loop::tools::LIST_FILES
@@ -329,7 +339,14 @@ pub(crate) fn ambiguous_path_at_for(
     if has_ambiguous_component(&path, style) {
         return true;
     }
-    if style == PathStyle::Windows && !path.is_ascii() {
+    if style == PathStyle::Windows
+        && (!path.is_ascii()
+            || rules.iter().any(|rule| {
+                rule.path_prefix
+                    .as_deref()
+                    .is_some_and(|prefix| !prefix.is_ascii())
+            }))
+    {
         // NTFS compares more than ASCII case. This crate does not reproduce
         // Unicode filesystem folding, so a rule cannot safely decide it.
         return true;
@@ -370,8 +387,8 @@ pub(crate) fn lasting_scope_at(
         neha_loop::tools::RUN_SKILL_SCRIPT => {
             let (skill, script) = script_fields(call);
             Some(ApprovalScope::Script {
-                skill: sanitize_text(skill?),
-                script: sanitize_text(script?),
+                skill: skill?.to_owned(),
+                script: script?.to_owned(),
             })
         }
         neha_loop::tools::SHELL => {
@@ -383,7 +400,7 @@ pub(crate) fn lasting_scope_at(
             let word = command.split_whitespace().next()?;
 
             Some(ApprovalScope::Shell {
-                prefix: sanitize_text(word),
+                prefix: word.to_owned(),
             })
         }
         neha_loop::tools::READ_FILE
@@ -393,14 +410,32 @@ pub(crate) fn lasting_scope_at(
             if scope == "." {
                 Some(ApprovalScope::Root {})
             } else {
-                Some(ApprovalScope::Files {
-                    path: sanitize_text(&scope),
-                })
+                Some(ApprovalScope::Files { path: scope })
             }
         }
         _ => Some(ApprovalScope::Tool {
             tool: call.tool.clone(),
         }),
+    }
+}
+
+/// Returns the reader-safe copy of a scope while the recorded scope stays raw.
+pub(crate) fn display_scope(scope: &ApprovalScope) -> ApprovalScope {
+    match scope {
+        ApprovalScope::Files { path } => ApprovalScope::Files {
+            path: sanitize_text(path),
+        },
+        ApprovalScope::Shell { prefix } => ApprovalScope::Shell {
+            prefix: sanitize_text(prefix),
+        },
+        ApprovalScope::Script { skill, script } => ApprovalScope::Script {
+            skill: sanitize_text(skill),
+            script: sanitize_text(script),
+        },
+        ApprovalScope::Grant { folder } => ApprovalScope::Grant {
+            folder: sanitize_text(folder),
+        },
+        other => other.clone(),
     }
 }
 

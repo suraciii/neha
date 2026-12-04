@@ -10,8 +10,8 @@ use neha::record::{ApprovalReason, ApprovalScope, RuleEffect};
 use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
 
 use crate::approvals::{
-    ScriptCall, ambiguous_rule_at, decisive_rule, grant_folder_for, lasting_scope_at,
-    persistable_grant_for, rule_matches_at_for, rule_specificity, script_call,
+    ScriptCall, ambiguous_rule_at, decisive_rule, display_scope, grant_folder_for,
+    lasting_scope_at, persistable_grant_for, rule_matches_at_for, rule_specificity, script_call,
 };
 use crate::state::{RuleView, State};
 
@@ -27,6 +27,7 @@ pub(super) struct ApprovalCard {
     pub(super) ambiguous: bool,
     pub(super) rule: Option<Id>,
     pub(super) lasting_scope: Option<ApprovalScope>,
+    pub(super) lasting_scope_display: Option<ApprovalScope>,
     pub(super) grant_folder: Option<String>,
     pub(super) dispatched: Dispatched,
 }
@@ -128,16 +129,19 @@ pub(super) fn plan_approval(
         }));
     }
     let grant = grant_folder_for(&log.access, log.cwd.as_deref(), call, style);
-    if grant.is_some()
+    // The Space cannot know a Managed Workspace's absolute path. Without grant
+    // support it therefore offers no Grant card: first-use and ordinary rule
+    // approval still apply, and the daemon's real write fence decides.
+    let grant = if grant.is_some()
         && !log
             .links
             .access_capabilities(computer)
             .is_some_and(|access| access.grants)
     {
-        return Ok(ApprovalPlan::Refuse(
-            "this Computer does not support granted folders".to_owned(),
-        ));
-    }
+        None
+    } else {
+        grant
+    };
     // An Ask rule for this skill's script asks for itself, so the answer can name
     // it and cover it; the first run asks by itself otherwise.
     let ask_rule_names_it = matching
@@ -203,6 +207,7 @@ pub(super) fn plan_approval(
         ApprovalReason::SpaceManagement => None,
     };
 
+    let lasting_scope_display = lasting_scope.as_ref().map(display_scope);
     Ok(ApprovalPlan::Wait(ApprovalCard {
         bot: bot.id,
         computer,
@@ -212,6 +217,7 @@ pub(super) fn plan_approval(
         ambiguous,
         rule,
         lasting_scope,
+        lasting_scope_display,
         grant_folder: grant.map(|(folder, _)| folder),
         dispatched: Dispatched {
             script: identity,

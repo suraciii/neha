@@ -324,6 +324,17 @@ describe("ApprovalCard", () => {
     );
   });
 
+  it("shows the escaped scope without replacing the recorded path", () => {
+    const view = card({
+      ...byRule,
+      lasting_scope: { files: { path: "/data/a\tb" } },
+      lasting_scope_display: { files: { path: "/data/a\\tb" } },
+    });
+    const text = element(view.container, ".approval__scope").textContent;
+    expect(text).toContain("/data/a\\tb");
+    expect(text).not.toContain("/data/a\tb");
+  });
+
   it("offers no lasting answer for a range that states nothing", () => {
     // A pre-upgrade record spelled "no lasting rule" as an empty string, and
     // an empty sentence would otherwise read as a nonempty label.

@@ -1106,13 +1106,13 @@ pub(super) async fn bot_update(
     // change. The lock is the one an approval's lasting grant takes, so a
     // decision and an update cannot write the same list twice.
     let _decisions = context.approvals.lock().await;
-    // A move takes the assignment lock. Keep the final Computer stable through
-    // the capability check and the update event.
-    let _assignment = context.computer_assignments.lock().await;
     // A run start snapshots the Bot's access under its admit lock; take the
     // same lock for the read and the event, so the record's order decides
     // whether a starting run keeps an access this command is removing.
     let _admit = context.runs.admit(update.bot).await;
+    // Global lock order: Bot admit, then Computer assignments. A move takes
+    // both in this order, so the final Computer stays stable through the check.
+    let _assignment = context.computer_assignments.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

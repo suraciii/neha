@@ -336,6 +336,9 @@ pub struct CommandContext<'a> {
     pub board_attachments: &'a tokio::sync::Mutex<()>,
     /// Serializes Computer creation and Bot assignment, so an exclusive
     /// Computer cannot take two Bots and a create cannot race a move.
+    ///
+    /// Global lock order for commands that also need a Bot's queue lock:
+    /// acquire the Bot admit lock first, then `computer_assignments`.
     pub computer_assignments: &'a tokio::sync::Mutex<()>,
     /// Serializes a management write with the moment its authority is taken
     /// away. A Bot that loses `manage_bots` cannot finish a write that started

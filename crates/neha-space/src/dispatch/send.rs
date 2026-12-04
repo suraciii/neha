@@ -153,11 +153,6 @@ pub(crate) async fn message_send(
     let mut lock_bots;
     let mut plan;
     let mut retries = 0;
-    let _assignment = if !is_group && arguments.cwd.is_some() {
-        Some(context.computer_assignments.lock().await)
-    } else {
-        None
-    };
     loop {
         question_candidates = {
             let state = context
@@ -252,6 +247,13 @@ pub(crate) async fn message_send(
     }
     // The admit lock makes this the Bot's final Computer for the start event.
     // A queued run checks the same capability again when it actually starts.
+    // Global lock order: Bot admit, then Computer assignments. The lock plan
+    // above already holds every Bot admit needed for this send.
+    let _assignment = if !is_group && arguments.cwd.is_some() {
+        Some(context.computer_assignments.lock().await)
+    } else {
+        None
+    };
     let cwd = if let Some(requested) = arguments.cwd.as_deref() {
         let state = context
             .state

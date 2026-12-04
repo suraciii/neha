@@ -249,6 +249,10 @@ pub struct ApprovalRequested {
     /// What an "Always allow" would allow.
     #[serde(default, deserialize_with = "read_scope")]
     pub lasting_scope: Option<ApprovalScope>,
+    /// The sanitized scope text shown to a reader, when the card wrote one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lasting_scope_display: Option<ApprovalScope>,
     /// The directory the run works in, when it named one.
     #[serde(default)]
     pub cwd: Option<String>,
@@ -352,6 +356,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// What an "Always allow" would allow.
     #[serde(default, deserialize_with = "read_scope")]
     pub lasting_scope: Option<ApprovalScope>,
+    /// The sanitized scope text shown to a reader.
+    #[serde(default, deserialize_with = "read_scope")]
+    pub lasting_scope_display: Option<ApprovalScope>,
     /// The directory the run works in, when it named one.
     #[serde(default)]
     pub cwd: Option<String>,
@@ -441,6 +448,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             ambiguous: wire.ambiguous,
             rule: wire.rule,
             lasting_scope: wire.lasting_scope,
+            lasting_scope_display: wire.lasting_scope_display,
             cwd: wire.cwd,
             path_style: wire.path_style,
             server: wire.server,

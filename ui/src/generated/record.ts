@@ -265,6 +265,10 @@ rule: string | null,
  */
 lasting_scope: ApprovalScope | null, 
 /**
+ * The sanitized scope text shown to a reader, when the card wrote one.
+ */
+lasting_scope_display?: ApprovalScope, 
+/**
  * The directory the run works in, when it named one.
  */
 cwd: string | null, 

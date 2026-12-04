@@ -142,6 +142,11 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   else if (typeof data.lasting_scope === "string") card.lasting_scope = data.lasting_scope;
   else if (typeof data.lasting_scope === "object")
     card.lasting_scope = data.lasting_scope as ApprovalScope;
+  if (data.lasting_scope_display === null) card.lasting_scope_display = null;
+  else if (typeof data.lasting_scope_display === "string")
+    card.lasting_scope_display = data.lasting_scope_display;
+  else if (typeof data.lasting_scope_display === "object")
+    card.lasting_scope_display = data.lasting_scope_display as ApprovalScope;
   card.computer = text("computer");
   card.acting = text("acting");
   card.call = text("call");

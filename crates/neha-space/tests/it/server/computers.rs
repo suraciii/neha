@@ -808,6 +808,68 @@ async fn a_move_refuses_grants_from_another_path_style() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn concurrent_moves_and_updates_do_not_invert_the_global_lock_order() {
+    let (_dir, running, invite) = running().await;
+    let (_socket, token) = admin(&running, &invite).await;
+    let mut first = open_socket(&running, &token).await;
+    let mut second = open_socket(&running, &token).await;
+    let (a, _a_machine) =
+        paired_computer_with_token(&mut first, &running, &machine_token_n(101)).await;
+    let (b, _b_machine) =
+        paired_computer_with_token(&mut first, &running, &machine_token_n(102)).await;
+    let created = command(&mut first, Id::new(), add_bot("Scout", Some(a))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let mut current = a;
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+
+    for _ in 0..32 {
+        let target = if current == a { b } else { a };
+        let move_id = Id::new();
+        let update_id = Id::new();
+        let move_barrier = std::sync::Arc::clone(&barrier);
+        let update_barrier = std::sync::Arc::clone(&barrier);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(
+                async {
+                    move_barrier.wait().await;
+                    send_command(
+                        &mut first,
+                        move_id,
+                        CommandCall::BotMove {
+                            bot,
+                            computer: target,
+                        },
+                    )
+                    .await;
+                    expect_accepted(&mut first, move_id).await;
+                    expect_answer(&mut first, move_id).await
+                },
+                async {
+                    update_barrier.wait().await;
+                    send_command(
+                        &mut second,
+                        update_id,
+                        bot_update(bot, None, Some(Vec::new()), None, None),
+                    )
+                    .await;
+                    expect_accepted(&mut second, update_id).await;
+                    expect_answer(&mut second, update_id).await
+                }
+            )
+        })
+        .await
+        .expect("BotMove and BotUpdate must not deadlock");
+        assert!(result.0.is_ok(), "move failed: {:?}", result.0);
+        assert!(result.1.is_ok(), "update failed: {:?}", result.1);
+        current = target;
+    }
+
+    first.close(None).await.unwrap();
+    second.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_moves_to_another_real_computer() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;

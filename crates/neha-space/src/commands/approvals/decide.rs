@@ -14,9 +14,6 @@ pub(crate) async fn approval_decide(
 ) -> Result<Outcome, ApiError> {
     // One answer per approval even when two clients answer at once.
     let _decisions = context.approvals.lock().await;
-    // A move takes the same lock. The final Computer therefore cannot change
-    // between the check below and the events this answer writes.
-    let _assignment = context.computer_assignments.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -128,6 +125,9 @@ pub(crate) async fn approval_decide(
     // interleave with a run start's read and start event: hold the Bot's admit
     // lock in the same order a Bot update takes it.
     let _admit = context.runs.admit(view.bot).await;
+    // Global lock order: Bot admit, then Computer assignments. A move takes
+    // both in this order, so the final Computer cannot change below.
+    let _assignment = context.computer_assignments.lock().await;
     // The answer is recorded under the Bot's gate, so a stop that ended the
     // run first is seen here: a stopped run never resumes from an answer that
     // landed after it.
@@ -206,6 +206,11 @@ pub(crate) async fn approval_decide(
     if lasting && view.path_style.is_none() {
         return Err(ApiError::invalid_argument(
             "this approval was recorded before path styles; allow this action once",
+        ));
+    }
+    if lasting && view.lasting_scope.is_some() && view.lasting_scope_display.is_none() {
+        return Err(ApiError::invalid_argument(
+            "this approval was recorded before raw scopes; allow this action once",
         ));
     }
     let path_style = view.path_style.unwrap_or_default();

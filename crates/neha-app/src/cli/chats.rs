@@ -346,7 +346,46 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 Some(path) => Some(client::upload_file(&credential, conversation, path).await?),
                 None => None,
             };
-            let cwd = cwd.map(|path| path.to_string_lossy().into_owned());
+            let cwd = cwd
+                .map(|path| {
+                    let spelled = path.to_string_lossy();
+                    let style = neha::folder::path_style_for_input(&spelled);
+                    if style == neha::folder::PathStyle::Posix && spelled.trim().is_empty() {
+                        return Ok(None);
+                    }
+                    let trimmed = if style == neha::folder::PathStyle::Posix {
+                        spelled.trim()
+                    } else {
+                        spelled.as_ref()
+                    };
+                    neha::folder::normalize_folder_for(trimmed, style)
+                        .map(Some)
+                        .map_err(|error| match error {
+                            neha::folder::FolderError::Empty => {
+                                anyhow!("a working directory cannot be empty")
+                            }
+                            neha::folder::FolderError::Relative => {
+                                anyhow!("a working directory must be an absolute path: {trimmed}")
+                            }
+                            neha::folder::FolderError::ParentDir => {
+                                anyhow!("a working directory cannot contain `..`: {trimmed}")
+                            }
+                            neha::folder::FolderError::Nul => {
+                                anyhow!("a working directory cannot contain NUL: {trimmed}")
+                            }
+                            neha::folder::FolderError::Unsupported => anyhow!(
+                                "a working directory must use a drive-letter absolute path, not a UNC or device path: {trimmed}"
+                            ),
+                            neha::folder::FolderError::InvalidComponent => anyhow!(
+                                "a working directory component cannot end in a space or dot: {trimmed}"
+                            ),
+                            neha::folder::FolderError::DriveRoot => {
+                                anyhow!("a working directory cannot be a drive root: {trimmed}")
+                            }
+                        })
+                })
+                .transpose()?
+                .flatten();
             let command = CommandCall::MessageSend(MessageSend {
                 chat: conversation,
                 cwd_writable: cwd.is_some().then_some(true),

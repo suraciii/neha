@@ -27,7 +27,7 @@ pub(super) fn parse_full_access(value: &str) -> Result<bool> {
 /// away, so two spellings of one folder are one grant.
 pub(super) fn normalized_grant(path: &std::path::Path) -> Result<String> {
     let spelled = path.to_string_lossy();
-    normalized_grant_with_style(path, path_style(&spelled))
+    normalized_grant_with_style(path, neha::folder::path_style_for_input(&spelled))
 }
 
 fn normalized_grant_with_style(
@@ -61,15 +61,6 @@ fn normalized_grant_with_style(
     Ok(normalized)
 }
 
-fn path_style(path: &str) -> neha::folder::PathStyle {
-    let bytes = path.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        neha::folder::PathStyle::Windows
-    } else {
-        neha::folder::PathStyle::Posix
-    }
-}
-
 /// Checks one grant path and returns it in the form the Space records.
 ///
 /// The folder may be on another machine, so this client checks only the
@@ -92,9 +83,9 @@ pub(in crate::cli) fn revocable_grant(path: &std::path::Path, shown: &[String]) 
     let spelled = path.to_string_lossy();
     let style = shown
         .iter()
-        .find(|grant| path_style(grant) == neha::folder::PathStyle::Windows)
+        .find(|grant| neha::folder::path_style_for_input(grant) == neha::folder::PathStyle::Windows)
         .map_or_else(
-            || path_style(&spelled),
+            || neha::folder::path_style_for_input(&spelled),
             |_| neha::folder::PathStyle::Windows,
         );
     // The exact spelling, keeping every component. A path that is not a

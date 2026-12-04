@@ -2860,6 +2860,11 @@ async fn uncertain_windows_file_paths_reach_the_real_approval_gate() {
                 json!({"path": r"c:\äfile.txt", "content": "four"}),
             ),
             text("fourth"),
+            tool(
+                "write_file",
+                json!({"path": r"C:\work\file.txt", "content": "five"}),
+            ),
+            text("fifth"),
         ],
         windows_access(true, false),
     )
@@ -2889,12 +2894,17 @@ async fn uncertain_windows_file_paths_reach_the_real_approval_gate() {
             neha::record::RuleEffect::Ask,
             "write_file",
             None,
-            Some(r"C:\"),
+            Some(r"C:\ÄWork"),
         ),
     )
     .await;
 
-    for message in ["leading space", "trailing space", "unicode case"] {
+    for message in [
+        "leading space",
+        "trailing space",
+        "unicode case",
+        "ascii action",
+    ] {
         let run = run_of(&submit(&mut local.socket, local.chat, message, None).await);
         let card = approval_for_run(&mut local.socket, run).await;
         assert_eq!(card["reason"], "rule", "{message}: {card}");

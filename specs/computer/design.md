@@ -150,6 +150,8 @@ A Windows drive root is a valid lexical path but not a granted folder. Grant com
 
 An approval MUST record its target path style and normalized scope when the card is written. A decision MUST use those recorded values rather than a later Hello declaration. An older card without a path style can allow its action once but cannot make a lasting rule or grant.
 
+An approval MUST keep its raw normalized scope separate from its reader-safe display text. A decision MUST write the raw scope, never the escaped display text.
+
 A pending approval belongs to the Computer that created it. After its Bot moves, the card can allow that action once but cannot write a lasting rule or grant to the new Computer.
 
 A Bot move MUST refuse recorded grants that the target Computer's path style cannot read. The refusal names the path-style mismatch and asks the owner to revoke the grants before the move.

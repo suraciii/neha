@@ -74,6 +74,7 @@ pub(super) fn apply_requested(
         ambiguous: data.ambiguous,
         rule: data.rule,
         lasting_scope: data.lasting_scope,
+        lasting_scope_display: data.lasting_scope_display,
         server: data.server,
         skill: data.skill,
         script: data.script,

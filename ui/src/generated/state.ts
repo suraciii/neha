@@ -217,6 +217,10 @@ rule: string | null,
  */
 lasting_scope: ApprovalScope | null, 
 /**
+ * The sanitized scope shown to a reader; the raw scope above stays exact.
+ */
+lasting_scope_display?: ApprovalScope, 
+/**
  * The MCP server the action calls, when its tool belongs to one.
  */
 server: string | null, 
