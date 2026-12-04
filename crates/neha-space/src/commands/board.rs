@@ -116,18 +116,45 @@ pub(crate) fn task_transition_for_run(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The command a Board write answers: who asks, and the fingerprint the
+/// record keeps for a retry.
+pub(super) struct BoardCommand<'a> {
+    pub(super) context: &'a CommandContext<'a>,
+    pub(super) account: &'a Account,
+    pub(super) command_id: Id,
+    pub(super) fingerprint: String,
+}
+
+/// The capabilities a bot-side Board write needs from the Run it works.
+pub(crate) struct BoardWrite<'a> {
+    pub(crate) store: &'a crate::store::Store,
+    pub(crate) state: &'a std::sync::Mutex<crate::state::State>,
+    pub(crate) groups: &'a crate::commands::GroupLocks,
+    pub(crate) runs: &'a crate::runs::RunQueue,
+}
+
+/// The Run acting on a Board, and who answers for it.
+#[derive(Clone, Copy)]
+pub(crate) struct BoardRun {
+    pub(crate) bot: Id,
+    pub(crate) run: Id,
+    pub(crate) acting: Id,
+}
+
 pub(super) async fn task_create(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
+    command: BoardCommand<'_>,
     group: Id,
     text: String,
     assignee: Option<Id>,
     tags: Vec<String>,
     needs: Vec<Id>,
 ) -> Result<Outcome, ApiError> {
+    let BoardCommand {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = command;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -238,17 +265,19 @@ pub(super) async fn task_create(
     Ok(outcome)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn task_promote(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
+    command: BoardCommand<'_>,
     message: Id,
     assignee: Option<Id>,
     tags: Vec<String>,
     needs: Vec<Id>,
 ) -> Result<Outcome, ApiError> {
+    let BoardCommand {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = command;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -387,18 +416,20 @@ pub(super) async fn task_promote(
     Ok(outcome)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn task_update(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
+    command: BoardCommand<'_>,
     task_id: Id,
     clear_assignee: bool,
     assignee: Option<Id>,
     tags: Option<Vec<String>>,
     needs: Option<Vec<Id>>,
 ) -> Result<Outcome, ApiError> {
+    let BoardCommand {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = command;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -935,17 +966,19 @@ pub(super) async fn board_create(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn board_update(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
+    command: BoardCommand<'_>,
     board: Id,
     name: Option<String>,
     claimants: Option<Vec<Id>>,
     tags: Option<Vec<String>>,
 ) -> Result<Outcome, ApiError> {
+    let BoardCommand {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = command;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -1356,20 +1389,21 @@ async fn schedule_group_locked(
 }
 
 /// Creates a Task from inside a Bot Run.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_from_bot(
-    store: &crate::store::Store,
-    state: &std::sync::Mutex<crate::state::State>,
-    groups: &crate::commands::GroupLocks,
-    runs: &crate::runs::RunQueue,
-    bot: Id,
-    run: Id,
-    acting: Id,
+    write: BoardWrite<'_>,
+    run: BoardRun,
     group: Id,
     text: String,
     tags: Vec<String>,
     needs: Vec<Id>,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
+    let BoardWrite {
+        store,
+        state,
+        groups,
+        runs,
+    } = write;
+    let BoardRun { bot, run, acting } = run;
     let gate = runs.gate(bot).await;
     {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
@@ -1472,18 +1506,17 @@ pub(crate) fn list_from_bot(
 }
 
 /// Settles the Task one Bot Run owns.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn settle_from_bot(
-    store: &crate::store::Store,
-    state: &std::sync::Mutex<crate::state::State>,
-    runs: &crate::runs::RunQueue,
-    bot: Id,
-    acting: Id,
-    run: Id,
+    write: BoardWrite<'_>,
+    run: BoardRun,
     task_id: Id,
     target: TaskState,
     reason: Option<String>,
 ) -> Result<serde_json::Value, ApiError> {
+    let BoardWrite {
+        store, state, runs, ..
+    } = write;
+    let BoardRun { bot, run, acting } = run;
     let _gate = runs.gate(bot).await;
     let owner = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;

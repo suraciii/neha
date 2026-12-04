@@ -608,13 +608,17 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         }
                         neha_loop::tools::TaskCall::Create { text, tags, needs } => {
                             match crate::commands::board::create_from_bot(
-                                log.store,
-                                log.state,
-                                self.groups,
-                                log.runs,
-                                log.bot,
-                                log.run,
-                                log.acting,
+                                crate::commands::board::BoardWrite {
+                                    store: log.store,
+                                    state: log.state,
+                                    groups: self.groups,
+                                    runs: log.runs,
+                                },
+                                crate::commands::board::BoardRun {
+                                    bot: log.bot,
+                                    run: log.run,
+                                    acting: log.acting,
+                                },
                                 log.chat,
                                 text,
                                 tags,
@@ -648,8 +652,20 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                 _ => unreachable!(),
                             };
                             match crate::commands::board::settle_from_bot(
-                                log.store, log.state, log.runs, log.bot, log.acting, log.run, task,
-                                target, reason,
+                                crate::commands::board::BoardWrite {
+                                    store: log.store,
+                                    state: log.state,
+                                    groups: self.groups,
+                                    runs: log.runs,
+                                },
+                                crate::commands::board::BoardRun {
+                                    bot: log.bot,
+                                    run: log.run,
+                                    acting: log.acting,
+                                },
+                                task,
+                                target,
+                                reason,
                             )
                             .await
                             {
