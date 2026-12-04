@@ -79,8 +79,17 @@ describe("i18n", () => {
       "This signs out every client in every Space, including this one.",
     );
     expect(t("settings.account.passkeys.remove.confirm")).toBe("Remove passkey?");
-    expect(t("settings.account.passkeys.remove.hint")).toBe(
-      "This ends the sessions that signed in with this passkey, which may include this client. Your password still works.",
+    expect(t("settings.account.passkeys.remove.hint", { count: 2 })).toBe(
+      "Active sessions that will end: 2. Your password still works.",
+    );
+    expect(t("settings.account.passkeys.remove.currentHint", { count: 1 })).toBe(
+      "Active sessions that will end: 1. This includes the current session, so this device signs out immediately. Your password still works.",
+    );
+    expect(t("settings.account.passkeys.remove.hint.none")).toBe(
+      "This ends the sessions that signed in with this passkey, which may include this device. Your password still works.",
+    );
+    expect(t("settings.account.passkeys.remove.currentHint.unknown")).toBe(
+      "This includes the current session, so this device signs out immediately. Your password still works.",
     );
     expect(t("settings.people.transfer.hint", { name: "Nova" })).toBe(
       "This makes Nova the Space Owner. You become an Admin and keep access.",
@@ -112,8 +121,17 @@ describe("i18n", () => {
       "这会结束所有 Space 中所有客户端的会话，包括当前客户端。",
     );
     expect(t("settings.account.passkeys.remove.confirm")).toBe("移除通行密钥？");
-    expect(t("settings.account.passkeys.remove.hint")).toBe(
-      "这会结束用此通行密钥登录的会话，其中可能包括当前客户端。你仍然可以用密码登录。",
+    expect(t("settings.account.passkeys.remove.hint", { count: 2 })).toBe(
+      "将结束 2 个使用中的会话。你仍然可以用密码登录。",
+    );
+    expect(t("settings.account.passkeys.remove.currentHint", { count: 1 })).toBe(
+      "将结束 1 个使用中的会话，其中包括当前会话，这台设备会立即登出。你仍然可以用密码登录。",
+    );
+    expect(t("settings.account.passkeys.remove.hint.none")).toBe(
+      "这会结束用此通行密钥登录的会话，其中可能包括当前设备。你仍然可以用密码登录。",
+    );
+    expect(t("settings.account.passkeys.remove.currentHint.unknown")).toBe(
+      "其中包括当前会话，这台设备会立即登出。你仍然可以用密码登录。",
     );
     expect(t("settings.people.transfer.hint", { name: "Nova" })).toBe(
       "这会让 Nova 成为 Space 所有者。你会成为管理员，并保留访问权限。",
@@ -135,6 +153,41 @@ describe("i18n", () => {
     );
     expect(t("settings.vault.remove.confirm")).toBe("移除条目？");
     expect(t("settings.vault.remove.hint")).toBe("这会移除条目及其保存的值。Bot 将无法再使用它。");
+  });
+
+  it("names optional Passkey labels and their active sessions", () => {
+    expect(t("settings.account.passkeys.nameLabel")).toBe("Passkey name (optional)");
+    expect(t("settings.account.passkeys.namePlaceholder")).toBe("e.g. Security key");
+    expect(t("settings.account.passkeys.name.invalid")).toBe(
+      "Use 64 characters or fewer, without control characters or bidirectional controls.",
+    );
+    expect(t("settings.account.passkeys.rename")).toBe("Rename");
+    expect(t("settings.account.passkeys.rename.aria", { name: "Security key" })).toBe(
+      "Rename Security key",
+    );
+    expect(t("settings.account.passkeys.rename.save")).toBe("Save name");
+    expect(t("settings.account.passkeys.currentSession")).toBe("Current session");
+    expect(t("settings.account.passkeys.sessionCount", { count: 2 })).toBe("2 active sessions");
+    expect(t("settings.account.passkeys.sessionCount.one", { count: 1 })).toBe("1 active session");
+    expect(t("settings.account.passkeys.rename.done")).toBe("Passkey renamed");
+    expect(t("settings.account.passkeys.rename.failed")).toBe("The passkey could not be renamed.");
+
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.account.passkeys.nameLabel")).toBe("通行密钥名称（可选）");
+    expect(t("settings.account.passkeys.namePlaceholder")).toBe("例如 安全密钥");
+    expect(t("settings.account.passkeys.name.invalid")).toBe(
+      "名称最多 64 个字符，且不能有控制字符或排版控制符。",
+    );
+    expect(t("settings.account.passkeys.rename")).toBe("重命名");
+    expect(t("settings.account.passkeys.rename.aria", { name: "Security key" })).toBe(
+      "重命名 Security key",
+    );
+    expect(t("settings.account.passkeys.rename.save")).toBe("保存名称");
+    expect(t("settings.account.passkeys.currentSession")).toBe("当前会话");
+    expect(t("settings.account.passkeys.sessionCount", { count: 2 })).toBe("2 个使用中的会话");
+    expect(t("settings.account.passkeys.sessionCount.one", { count: 1 })).toBe("1 个使用中的会话");
+    expect(t("settings.account.passkeys.rename.done")).toBe("通行密钥已重命名");
+    expect(t("settings.account.passkeys.rename.failed")).toBe("无法重命名通行密钥。");
   });
 
   it("keeps implementation-only worker and daemon terms out of Settings copy", () => {

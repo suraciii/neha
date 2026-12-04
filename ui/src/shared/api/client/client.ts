@@ -30,6 +30,10 @@ export interface PasskeyOptions {
 export interface PasskeyView {
   id: string;
   createdAt: number;
+  // Older Spaces omit these fields; Settings keeps a generic, uncounted row.
+  name?: string | null;
+  currentSession?: boolean;
+  sessionCount?: number;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -94,12 +98,17 @@ export const api = {
   passkeys: () => request<PasskeyView[]>("/api/passkey"),
   removePasskey: (id: string) =>
     requestVoid(`/api/passkey/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  renamePasskey: (id: string, name: string) =>
+    requestVoid(`/api/passkey/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
   passkeyRegisterStart: () =>
     request<PasskeyOptions>("/api/passkey/register/start", { method: "POST" }),
-  passkeyRegisterFinish: (challenge: string, credential: unknown) =>
+  passkeyRegisterFinish: (challenge: string, credential: unknown, name?: string) =>
     request<PasskeyView>("/api/passkey/register/finish", {
       method: "POST",
-      body: JSON.stringify({ challenge, credential }),
+      body: JSON.stringify({ challenge, credential, ...(name === undefined ? {} : { name }) }),
     }),
   passkeyLoginStart: (displayName: string) =>
     request<PasskeyOptions>("/api/passkey/login/start", {

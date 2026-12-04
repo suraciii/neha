@@ -40,7 +40,7 @@ use self::sessions as session;
 
 pub use account::{
     Account, AuthenticatorChange, AuthenticatorStarted, Login, MAX_DISPLAY_NAME_CHARS,
-    MAX_PASSKEYS, MIN_PASSWORD_BYTES,
+    MAX_PASSKEY_NAME_CHARS, MAX_PASSKEYS, MIN_PASSWORD_BYTES, normalize_passkey_name,
 };
 pub(crate) use account::{hash_password, password_matches};
 pub use device_login::{DeviceLoginStart, DeviceLoginState};
@@ -489,6 +489,9 @@ pub enum IdentityError {
     /// The account already holds as many passkeys as it may.
     #[error("this account holds its last passkey")]
     PasskeyLimit,
+    /// The passkey name is too long or holds a character a list cannot show.
+    #[error("passkey name is too long or holds an unprintable character")]
+    InvalidPasskeyName,
     /// The caller may not make this change.
     #[error("not allowed")]
     Forbidden,
@@ -649,6 +652,16 @@ pub mod test_support {
             password: &str,
         ) -> Result<Account, IdentityError> {
             self.add_account_for_test(display_name, password).await
+        }
+
+        /// Lists passkeys at an explicit instant, for deterministic TTL tests.
+        pub async fn test_passkey_views_at(
+            &self,
+            account: Id,
+            current_session: Id,
+            now: i64,
+        ) -> Result<Vec<crate::passkey::PasskeyView>, IdentityError> {
+            self.passkey_views_at(account, current_session, now).await
         }
 
         /// Makes an invitation at an explicit instant, for tests of expiry.

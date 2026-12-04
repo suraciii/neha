@@ -86,6 +86,7 @@ pub use sessions::LOGIN_ATTEMPTS;
 use sessions::{
     Invite, LoginLimiter, join, login, logout, passkey_list, passkey_login_finish,
     passkey_login_start, passkey_register_finish, passkey_register_start, passkey_remove,
+    passkey_rename,
 };
 #[cfg(test)]
 use sessions::{counter_moved, settle_passkey};

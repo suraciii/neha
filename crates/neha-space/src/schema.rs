@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = 32;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -255,6 +255,10 @@ const VERSION_THIRTY_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS accoun
 /// build that would silently ignore the flag.
 const VERSION_THIRTY_ONE_STATEMENTS: [&str; 0] = [];
 
+/// Version 32 gives a passkey an optional name. A credential registered before
+/// this version keeps its record and carries no name until its User names it.
+const VERSION_THIRTY_TWO_STATEMENTS: [&str; 1] = ["ALTER TABLE passkeys ADD COLUMN name TEXT"];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -294,6 +298,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_TWENTY_NINE_STATEMENTS,
     &VERSION_THIRTY_STATEMENTS,
     &VERSION_THIRTY_ONE_STATEMENTS,
+    &VERSION_THIRTY_TWO_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -466,6 +471,10 @@ mod tests {
     async fn a_version_twenty_seven_database_gains_delegated_identities() {
         let mut connection = connection().await;
         migrate(&mut connection).await.unwrap();
+        sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
+            .execute(&mut connection)
+            .await
+            .unwrap();
         sqlx::query("PRAGMA user_version = 27")
             .execute(&mut connection)
             .await
@@ -1335,6 +1344,11 @@ mod tests {
             .execute(&mut connection)
             .await
             .unwrap();
+        // Nor did it have passkey names.
+        sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
+            .execute(&mut connection)
+            .await
+            .unwrap();
         sqlx::query("PRAGMA user_version = 24")
             .execute(&mut connection)
             .await
@@ -1356,5 +1370,66 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(passkey, "passkey");
+    }
+
+    #[tokio::test]
+    async fn upgrades_a_version_thirty_one_database_and_keeps_unnamed_passkeys() {
+        let mut connection = connection().await;
+        migrate(&mut connection).await.unwrap();
+        sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO passkeys (credential_id, account_id, passkey, created_at) \
+             VALUES (x'0102', 'account', 'stored state', 7)",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) \
+             VALUES ('session', x'03', 'account', 'browser', 'Chrome', 8, 9, x'0102')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA user_version = 31")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+
+        migrate(&mut connection).await.unwrap();
+
+        assert_eq!(user_version(&mut connection).await, 32);
+        let (name, state, created_at): (Option<String>, String, i64) = sqlx::query_as(
+            "SELECT name, passkey, created_at FROM passkeys WHERE credential_id = x'0102'",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(name, None, "an old credential has no name");
+        assert_eq!(state, "stored state", "the credential itself is unchanged");
+        assert_eq!(created_at, 7);
+        let binding: Vec<u8> =
+            sqlx::query_scalar("SELECT passkey_id FROM sessions WHERE id = 'session'")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(binding, vec![1, 2], "its sessions stay bound");
+        sqlx::query(
+            "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) \
+             VALUES (x'0405', 'account', 'new state', 10, 'Phone')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        let name: Option<String> =
+            sqlx::query_scalar("SELECT name FROM passkeys WHERE credential_id = x'0405'")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(name.as_deref(), Some("Phone"));
     }
 }

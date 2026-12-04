@@ -775,9 +775,15 @@ A Local or Standalone Space shows the clients signed in as the User. Each Sessio
 
 The Sessions list distinguishes loading, a successful response with an empty list, and a failed read. Loading and the ready-empty state each replace the rows with their own message. A failed read offers Retry and keeps the Account section open.
 
-The User adds and removes Passkeys there. Each row shows when the Passkey was added in the active locale.
+The User adds and removes Passkeys there. Registration offers an optional name, and the User can rename a Passkey later. The name follows [Identity's naming rules](../identity/product.md#signing-in).
 
-Removing a Passkey asks for inline confirmation and ends the Sessions it signed in. Those Sessions can include the current client, and the password still signs the account in.
+Each row shows the name or the generic Passkey label, when the Passkey was added in the active locale, and its active Session count. A Passkey that signed in the current client also carries a Current session badge.
+
+Rename changes the name in the row. Enter saves, Escape cancels and restores the displayed name, and a refusal keeps the draft and focus.
+
+Removing a Passkey asks for inline confirmation. The hint states how many active Sessions will end and when the current client is among them.
+
+Removal ends those Sessions at once. Removing the Passkey that signed in this client returns the User to sign-in immediately. The password still signs the account in.
 
 The User adds an Authenticator there. Setup shows its secret as selectable text with a Copy control and says it appears only once. Confirming or dismissing setup clears that secret.
 

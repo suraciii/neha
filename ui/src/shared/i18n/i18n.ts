@@ -32,11 +32,29 @@ const en = {
   "settings.account.passkeys.unsupported": "This browser cannot use passkeys.",
   "settings.account.passkeys.empty": "No passkey yet.",
   "settings.account.passkeys.one": "Passkey",
+  "settings.account.passkeys.nameLabel": "Passkey name (optional)",
+  "settings.account.passkeys.namePlaceholder": "e.g. Security key",
+  "settings.account.passkeys.name.invalid":
+    "Use 64 characters or fewer, without control characters or bidirectional controls.",
   "settings.account.passkeys.addedAt": "Added {time}",
+  "settings.account.passkeys.rename": "Rename",
+  "settings.account.passkeys.rename.aria": "Rename {name}",
+  "settings.account.passkeys.rename.save": "Save name",
+  "settings.account.passkeys.rename.done": "Passkey renamed",
+  "settings.account.passkeys.rename.failed": "The passkey could not be renamed.",
+  "settings.account.passkeys.currentSession": "Current session",
+  "settings.account.passkeys.sessionCount": "{count} active sessions",
+  "settings.account.passkeys.sessionCount.one": "{count} active session",
   "settings.account.passkeys.remove": "Remove",
   "settings.account.passkeys.remove.confirm": "Remove passkey?",
   "settings.account.passkeys.remove.hint":
-    "This ends the sessions that signed in with this passkey, which may include this client. Your password still works.",
+    "Active sessions that will end: {count}. Your password still works.",
+  "settings.account.passkeys.remove.hint.none":
+    "This ends the sessions that signed in with this passkey, which may include this device. Your password still works.",
+  "settings.account.passkeys.remove.currentHint":
+    "Active sessions that will end: {count}. This includes the current session, so this device signs out immediately. Your password still works.",
+  "settings.account.passkeys.remove.currentHint.unknown":
+    "This includes the current session, so this device signs out immediately. Your password still works.",
   "settings.account.passkeys.added": "The passkey is added.",
   "settings.account.passkeys.removed":
     "The passkey is removed, and the sessions it signed in have ended.",
@@ -1801,11 +1819,27 @@ const zh: Record<MessageKey, string> = {
   "settings.account.passkeys.unsupported": "这个浏览器不支持通行密钥。",
   "settings.account.passkeys.empty": "还没有通行密钥。",
   "settings.account.passkeys.one": "通行密钥",
+  "settings.account.passkeys.nameLabel": "通行密钥名称（可选）",
+  "settings.account.passkeys.namePlaceholder": "例如 安全密钥",
+  "settings.account.passkeys.name.invalid": "名称最多 64 个字符，且不能有控制字符或排版控制符。",
   "settings.account.passkeys.addedAt": "添加于 {time}",
+  "settings.account.passkeys.rename": "重命名",
+  "settings.account.passkeys.rename.aria": "重命名 {name}",
+  "settings.account.passkeys.rename.save": "保存名称",
+  "settings.account.passkeys.rename.done": "通行密钥已重命名",
+  "settings.account.passkeys.rename.failed": "无法重命名通行密钥。",
+  "settings.account.passkeys.currentSession": "当前会话",
+  "settings.account.passkeys.sessionCount": "{count} 个使用中的会话",
+  "settings.account.passkeys.sessionCount.one": "{count} 个使用中的会话",
   "settings.account.passkeys.remove": "移除",
   "settings.account.passkeys.remove.confirm": "移除通行密钥？",
-  "settings.account.passkeys.remove.hint":
-    "这会结束用此通行密钥登录的会话，其中可能包括当前客户端。你仍然可以用密码登录。",
+  "settings.account.passkeys.remove.hint": "将结束 {count} 个使用中的会话。你仍然可以用密码登录。",
+  "settings.account.passkeys.remove.hint.none":
+    "这会结束用此通行密钥登录的会话，其中可能包括当前设备。你仍然可以用密码登录。",
+  "settings.account.passkeys.remove.currentHint":
+    "将结束 {count} 个使用中的会话，其中包括当前会话，这台设备会立即登出。你仍然可以用密码登录。",
+  "settings.account.passkeys.remove.currentHint.unknown":
+    "其中包括当前会话，这台设备会立即登出。你仍然可以用密码登录。",
   "settings.account.passkeys.added": "通行密钥已添加。",
   "settings.account.passkeys.removed": "通行密钥已移除，用它登录的会话也已结束。",
   "settings.account.passkeys.taken": "这个通行密钥已经注册过了。",

@@ -570,7 +570,10 @@ impl SpaceServer {
                 .route("/api/join", post(join))
                 .route("/api/login", post(login))
                 .route("/api/passkey", get(passkey_list))
-                .route("/api/passkey/{id}", delete(passkey_remove))
+                .route(
+                    "/api/passkey/{id}",
+                    delete(passkey_remove).patch(passkey_rename),
+                )
                 .route("/api/passkey/register/start", post(passkey_register_start))
                 .route(
                     "/api/passkey/register/finish",

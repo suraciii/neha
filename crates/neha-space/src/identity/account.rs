@@ -2,6 +2,8 @@
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::role::Role;
 use neha::time::Timestamp;
@@ -15,6 +17,7 @@ use super::{
     Identity, IdentityError, SessionClient, begin_immediate, caller_live, finish_immediate, now,
     record_command_answer, recorded_identity_command,
 };
+use crate::passkey::PasskeyView;
 
 /// The shortest password a Space accepts.
 pub const MIN_PASSWORD_BYTES: usize = 8;
@@ -25,6 +28,9 @@ pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
 /// How many passkeys one account may hold. A sign-in reads all of them, so
 /// the list stays short enough to read in one request.
 pub const MAX_PASSKEYS: usize = 10;
+
+/// The longest passkey name a Space accepts, in Unicode scalar values.
+pub const MAX_PASSKEY_NAME_CHARS: usize = 64;
 
 /// A person who can sign in to the Space.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -641,7 +647,9 @@ impl Identity {
         session: Id,
         credential_id: &[u8],
         passkey: &str,
+        name: Option<&str>,
     ) -> Result<i64, IdentityError> {
+        let name = normalize_passkey_name(name)?;
         // One guarded writer decides every condition and the answer: the
         // session's liveness, the account's room, the row, and the timestamp
         // it reports. The cutoffs are sampled after the lock, so a session
@@ -653,8 +661,8 @@ impl Identity {
         let now = Timestamp::now().as_microseconds();
         let (idle, aged) = liveness_cutoffs(now);
         let inserted = sqlx::query_scalar::<_, i64>(
-            "INSERT INTO passkeys (credential_id, account_id, passkey, created_at) \
-             SELECT ?, ?, ?, ? \
+            "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) \
+             SELECT ?, ?, ?, ?, ? \
              WHERE EXISTS (SELECT 1 FROM sessions \
                            WHERE id = ? AND account_id = ? \
                              AND last_seen > ? AND created_at > ?) \
@@ -665,6 +673,7 @@ impl Identity {
         .bind(account.to_string())
         .bind(passkey)
         .bind(now)
+        .bind(name)
         .bind(session.to_string())
         .bind(account.to_string())
         .bind(idle)
@@ -784,6 +793,112 @@ impl Identity {
         rows.iter()
             .map(|row| Ok((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?)))
             .collect()
+    }
+
+    /// Returns the account's passkeys with their live-session counts, newest
+    /// first. The current session is named separately so a password session
+    /// marks no credential current.
+    pub async fn passkey_views(
+        &self,
+        account: Id,
+        current_session: Id,
+    ) -> Result<Vec<PasskeyView>, IdentityError> {
+        self.passkey_views_at(account, current_session, now()).await
+    }
+
+    pub(super) async fn passkey_views_at(
+        &self,
+        account: Id,
+        current_session: Id,
+        now: i64,
+    ) -> Result<Vec<PasskeyView>, IdentityError> {
+        let (idle, aged) = liveness_cutoffs(now);
+        let rows = sqlx::query(
+            "SELECT p.credential_id, p.name, p.created_at, \
+                    EXISTS (SELECT 1 FROM sessions s \
+                            WHERE s.id = ? AND s.account_id = p.account_id \
+                              AND s.passkey_id = p.credential_id \
+                              AND s.last_seen > ? AND s.created_at > ?) AS current_session, \
+                    (SELECT COUNT(*) FROM sessions s \
+                     WHERE s.account_id = p.account_id \
+                       AND s.passkey_id = p.credential_id \
+                       AND s.last_seen > ? AND s.created_at > ?) AS session_count \
+             FROM passkeys p WHERE p.account_id = ? \
+             ORDER BY p.created_at DESC, p.credential_id ASC",
+        )
+        .bind(current_session.to_string())
+        .bind(idle)
+        .bind(aged)
+        .bind(idle)
+        .bind(aged)
+        .bind(account.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.iter()
+            .map(|row| {
+                let credential_id: Vec<u8> = row.try_get("credential_id")?;
+                let session_count: i64 = row.try_get("session_count")?;
+                Ok(PasskeyView {
+                    id: URL_SAFE_NO_PAD.encode(credential_id),
+                    created_at: row.try_get("created_at")?,
+                    name: row.try_get("name")?,
+                    current_session: row.try_get("current_session")?,
+                    session_count: u32::try_from(session_count)
+                        .map_err(|_| IdentityError::Corrupt)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Names one of the caller's passkeys, or answers false when the
+    /// credential is absent or belongs to another account. An empty name
+    /// clears it. The caller's liveness and the scoped update share one write
+    /// transaction, so a session that ended while the request waited changes
+    /// nothing.
+    pub async fn rename_passkey(
+        &self,
+        account: Id,
+        session: Id,
+        credential_id: &[u8],
+        name: Option<&str>,
+    ) -> Result<bool, IdentityError> {
+        let name = normalize_passkey_name(name)?;
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            let now = now();
+            let (idle, aged) = liveness_cutoffs(now);
+            let live: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM sessions \
+                 WHERE id = ? AND account_id = ? \
+                   AND last_seen > ? AND created_at > ?",
+            )
+            .bind(session.to_string())
+            .bind(account.to_string())
+            .bind(idle)
+            .bind(aged)
+            .fetch_optional(&mut *connection)
+            .await?;
+            if live.is_none() {
+                return Err(IdentityError::SessionEnded);
+            }
+            let renamed = sqlx::query(
+                "UPDATE passkeys SET name = ? \
+                 WHERE credential_id = ? AND account_id = ?",
+            )
+            .bind(name)
+            .bind(credential_id)
+            .bind(account.to_string())
+            .execute(&mut *connection)
+            .await?
+            .rows_affected();
+
+            Ok(renamed == 1)
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
     }
 
     /// Removes one of the account's passkeys and ends the sessions it signed
@@ -1052,6 +1167,34 @@ pub(super) fn validate_display_name(display_name: &str) -> Result<String, Identi
     }
 
     Ok(trimmed.to_owned())
+}
+
+/// Trims an optional passkey name and rejects text a credential list cannot
+/// show unambiguously. An absent or blank name is the same unnamed credential.
+pub fn normalize_passkey_name(name: Option<&str>) -> Result<Option<String>, IdentityError> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_PASSKEY_NAME_CHARS
+        || trimmed.chars().any(|character| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '\u{061C}'
+                        | '\u{200E}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+        })
+    {
+        return Err(IdentityError::InvalidPasskeyName);
+    }
+
+    Ok(Some(trimmed.to_owned()))
 }
 
 pub(crate) fn validate_password(password: &str) -> Result<(), IdentityError> {

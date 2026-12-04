@@ -33,17 +33,38 @@ Each ceremony starts with a challenge the Space holds for five minutes and binds
 | Registration | a signed-in User asks | the response covers the challenge, matches the origin and the relying party, and shows user verification |
 | Sign-in | a display name asks | the credential belongs to that account, the response covers the challenge and matches origin and relying party, its signature verifies with the stored key, and user verification is present |
 
-A registration stores four things, and no private key: the credential's identifier, its public key, the account it belongs to, and the counter the authenticator reports. The Space never receives a private key, so the record cannot sign anything.
+A registration stores the credential's identifier, public key, account, counter, and optional name, and no private key. The Space never receives a private key, so the record cannot sign anything.
+
+Registration and renaming apply the name rules in [product.md](product.md#signing-in) before storage. The 64-character limit counts Unicode scalar values. An empty name is stored as `NULL`.
+
+| Request | Name contract |
+| --- | --- |
+| `POST /api/passkey/register/finish` | Accepts an optional `name`; an omitted or null name stores no name |
+| `PATCH /api/passkey/{id}` | Sets or clears the name of one of the caller's passkeys and answers `204 No Content` |
+
+An invalid name is refused with `400 invalid_argument`. An invalid identifier, a missing passkey, or another account's passkey is not found.
+
+`GET /api/passkey` returns `id`, `createdAt`, nullable `name`, `currentSession`, and `sessionCount`. A newly registered passkey answers with `currentSession` false and `sessionCount` zero.
+
+`currentSession` is true only when the passkey signed in the caller's current HTTP session. `sessionCount` includes that session and counts only live rows in `sessions` whose `passkey_id` matches.
+
+Passkey session details come from the existing `sessions.passkey_id` and the Session lifetime filters. `SessionView` stays unchanged.
+
+A registration finish that omits `name` remains valid, and a client that reads only `id` and `createdAt` keeps working. When a client reads an older answer, a missing `name` means no name, and missing `currentSession` or `sessionCount` mean `false` or `0`.
 
 A sign-in inserts the session the password path inserts, under the same lifetime. A failed assertion counts against the same display-name and source budgets as a failed password.
 
 A verified passkey completes the sign-in on its own; the Authenticator code stays the password path's second step. A registration adds a passkey while the account holds fewer than ten. A User removes one at a time from a signed-in session, and the sessions it signed in end with it.
 
+Removing the current session's passkey closes its socket and makes its next request unauthorized.
+
 Attestation is none. A credential that has only ever reported zero is accepted; any other counter MUST move past the one the record holds.
 
 ## Sessions
 
-A signed-in client is one row of the `sessions` table. The row holds the identifier the wire carries, the session token's digest, the account, the client's kind, the name it supplied, when it signed in, and when it last acted. The table replaces the older token table, and an upgrade copies its rows as sessions of an unknown client.
+A signed-in client is one row of the `sessions` table. The row holds the identifier the wire carries, the session token's digest, the account, the client's kind, and the name it supplied.
+
+The row also holds when it signed in, when it last acted, and the nullable `passkey_id` of the passkey that signed it in, when one did. The table replaces the older token table, and an upgrade copies its rows as sessions of an unknown client.
 
 Login and join name the client. A browser is named by its user agent's family, and the CLI sends its machine name. No session stores an address.
 
