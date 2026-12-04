@@ -9,8 +9,6 @@ import type {
   Bot,
   BotAccess,
   Card,
-  CatalogStatus,
-  CatalogVendor,
   Chat,
   ChatStatus,
   CommandCall,
@@ -30,7 +28,6 @@ import type {
   MemoryKind,
   MemoryList,
   Message,
-  Model,
   NotificationList,
   NotificationScope,
   PackageBrowseView,
@@ -42,7 +39,6 @@ import type {
   PageSummary,
   PageView,
   PlanEntry,
-  Provider,
   QuestionDecision,
   QuestionView,
   RecordEvent,
@@ -61,6 +57,7 @@ import type {
   Usage,
   User,
 } from "@/shared/api";
+import { providerCommand, providerState, resetProviders } from "./fakeSpace/providers";
 import {
   resetStandingWork,
   standingWorkHistory,
@@ -1351,10 +1348,7 @@ export const space = {
   expiredCommands: [] as string[],
   // Decisions that settled in the fake Space.
   decidesDone: 0,
-  // The Providers the Space has connected, like provider_list answers.
-  providers: [] as Provider[],
-  // The Models the Space offers, like model_list answers.
-  models: [] as Model[],
+  ...providerState(),
   // The Computers the Space knows, like computer_list answers. A Bot may move
   // between the paired Local ones.
   computers: computers,
@@ -1369,10 +1363,6 @@ export const space = {
   memories: {} as Record<string, MemoryEntry[]>,
   // The room each kind of memory one Bot has, like memory_list answers.
   memoryLimits: { ...MEMORY_LIMITS } as Record<MemoryKind, number>,
-  // Every vendor the catalog knows, like catalog_list answers.
-  vendors: [] as CatalogVendor[],
-  // What the catalog's cache holds, like catalog_status answers.
-  catalog: null as CatalogStatus | null,
   // The Users the Space lists, and the invitations that still admit one User
   // each. A create adds a pending invitation; its secret appears only in that
   // answer.
@@ -1445,22 +1435,8 @@ export const space = {
   // with `releaseMemoryRead`, so two reads can land out of the order they were
   // asked for.
   memoryHolds: [] as { release: () => void }[],
-  // The Providers the Space connected and refreshed, the keys it replaced, the
-  // Providers it removed, the Models made default, and every manual Provider
-  // added with the complete arguments it sent.
-  connects: [] as unknown[],
-  providerAdds: [] as unknown[],
-  refreshes: [] as string[],
-  replaces: [] as { provider: string; api_key: string }[],
-  removals: [] as string[],
-  defaults: [] as string[],
   // The gates a test holds one command behind, by name, until it releases them.
   holds: {} as Record<string, Promise<void>[]>,
-  // The catalog reads the Space was asked for.
-  catalogRefreshes: 0,
-  // Whether the next refresh replaced the catalog. An unchanged refresh still
-  // leaves the directory available to read again.
-  catalogRefreshChanged: true,
   // A command the Space refuses, with the error it answers. A test sets one to
   // see what the page does when the Space says no.
   refuse: {} as Record<string, Error | undefined>,
@@ -1628,31 +1604,11 @@ export const space = {
     space.questionDecisions = [];
     space.expiredCommands = [];
     space.decidesDone = 0;
-    space.providers = [
-      { id: "v1", protocol: "chat_completions", base_url: "http://provider", vendor: null },
-    ];
-    space.removals = [];
-    space.models = [
-      {
-        id: "m1",
-        provider: "v1",
-        name: "Atlas",
-        context_limit: 128_000,
-        max_output: 8_192,
-        reads_images: false,
-        thinks: false,
-        tools: true,
-        thinking: null,
-        thinking_levels: [],
-        is_default: true,
-      },
-    ];
+    resetProviders(space);
     space.rules = [];
     resetStandingWork(space);
     space.memories = {};
     space.memoryLimits = { ...MEMORY_LIMITS };
-    space.vendors = [];
-    space.catalog = null;
     space.updates = [];
     space.sharings = [];
     space.chatOpens = [];
@@ -1675,12 +1631,6 @@ export const space = {
     space.ruleAdds = [];
     space.ruleRemoves = [];
     space.memoryRemoves = [];
-    space.connects = [];
-    space.providerAdds = [];
-    space.refreshes = [];
-    space.defaults = [];
-    space.catalogRefreshes = 0;
-    space.catalogRefreshChanged = true;
     space.account.is_admin = true;
     space.account.role = "owner";
     space.users = defaultUsers();
@@ -3457,201 +3407,16 @@ export class FakeCommands {
       case "vault_decline":
         return vault.command<T>(name, args);
       case "catalog_list":
-        return space.vendors.map((known) => ({ ...known })) as T;
       case "catalog_status":
-        return space.catalog ? ({ ...space.catalog } as T) : (null as T);
-      case "catalog_refresh": {
-        // A refresh reads the catalog again, which replaces the cache it holds.
-        space.catalogRefreshes += 1;
-        space.catalog = {
-          ...(space.catalog ?? {
-            source: "https://models.dev/api.json",
-            builtin: false,
-            etag: null,
-            fetched_at: null,
-            checked_at: null,
-            age_seconds: null,
-            stale: false,
-            provider_count: 0,
-            cache_path: "/home/catalog.json",
-            model_count: 0,
-          }),
-          source: "https://models.dev/api.json",
-          builtin: false,
-          fetched_at: 1_764_000_000,
-          checked_at: 1_764_000_000,
-          age_seconds: 1,
-          stale: false,
-        };
-        return { status: { ...space.catalog }, changed: space.catalogRefreshChanged } as T;
-      }
-      case "provider_add": {
-        // The browser's onboarding connects a manual Provider: a current Space
-        // records each Model with an explicit null mapping until an Admin sets
-        // one.
-        const asked = args as {
-          protocol: string;
-          base_url: string;
-          api_key: string;
-          models: {
-            name: string;
-            context_limit: number;
-            max_output: number;
-            reads_images?: boolean;
-          }[];
-          default_model?: string | null;
-        };
-        space.providerAdds.push(asked);
-        const defaultIndex =
-          asked.default_model === undefined || asked.default_model === null
-            ? 0
-            : asked.models.findIndex((spec) => spec.name === asked.default_model);
-        const provider: Provider = {
-          id: `v${space.providers.length + 1}`,
-          protocol: asked.protocol,
-          base_url: asked.base_url,
-          vendor: null,
-        };
-        const added: Model[] = asked.models.map((spec, index) => ({
-          id: `m${space.models.length + index + 1}`,
-          provider: provider.id,
-          name: spec.name,
-          context_limit: spec.context_limit,
-          max_output: spec.max_output,
-          reads_images: spec.reads_images ?? false,
-          thinks: false,
-          tools: true,
-          thinking: null,
-          thinking_levels: [],
-          is_default: index === defaultIndex,
-        }));
-        // A Provider write makes one of its Models the Space default, so the
-        // previous default loses that marker in the same answer.
-        space.providers = [...space.providers, provider];
-        space.models = [
-          ...space.models.map((known) =>
-            known.is_default ? { ...known, is_default: false } : known,
-          ),
-          ...added,
-        ];
-        // The fake answers reads synchronously. Let the first-Bot offer change
-        // the lists before this event asks the client to read them, so its
-        // workspace read sees the same state an asynchronous Space would.
-        ensureInitialBot();
-        emit("neha.provider.added", { provider: provider.id });
-        return { provider: provider.id, protocol: provider.protocol, models: added } as T;
-      }
-      case "provider_connect": {
-        const asked = args as Record<string, unknown> & { vendor: string; api_key: string };
-        space.connects.push(asked);
-        const vendor = space.vendors.find((known) => known.id === asked.vendor);
-        const provider: Provider = {
-          id: `v${space.providers.length + 1}`,
-          protocol:
-            vendor?.protocol ?? (asked.protocol as Provider["protocol"]) ?? "chat_completions",
-          base_url: (asked.base_url as string) ?? vendor?.api ?? "http://vendor",
-          vendor: asked.vendor,
-        };
-        space.providers = [...space.providers, provider];
-        const model: Model = {
-          id: `m-${provider.id}`,
-          provider: provider.id,
-          name: "Atlas",
-          context_limit: 128_000,
-          max_output: 8_192,
-          reads_images: false,
-          thinks: false,
-          tools: true,
-          thinking: null,
-          thinking_levels: [],
-          is_default: true,
-        };
-        space.models = [...space.models, model];
-        emit("neha.provider.added", { provider: provider.id });
-        ensureInitialBot();
-        return { provider, models: [model] } as T;
-      }
-      case "provider_update": {
-        const asked = args as { provider: string; api_key: string };
-        space.replaces.push({ provider: asked.provider, api_key: asked.api_key });
-        emit("neha.provider.key_replaced", { provider: asked.provider });
-        return { provider: asked.provider } as T;
-      }
-      case "provider_remove": {
-        const asked = args as { provider: string };
-        space.removals.push(asked.provider);
-        space.providers = space.providers.filter((known) => known.id !== asked.provider);
-        space.models = space.models.filter((known) => known.provider !== asked.provider);
-        emit("neha.provider.removed", { provider: asked.provider });
-        return { provider: asked.provider } as T;
-      }
-      case "provider_refresh": {
-        const asked = args as { provider: string };
-        space.refreshes.push(asked.provider);
-        emit("neha.provider.models_updated", { provider: asked.provider });
-        return { provider: asked.provider, models: [] } as T;
-      }
-      case "model_default": {
-        const asked = args as { model: string };
-        space.defaults.push(asked.model);
-        space.models = space.models.map((known) => ({
-          ...known,
-          is_default: known.id === asked.model,
-        }));
-        const chosen = space.models.find((known) => known.id === asked.model);
-        const provider = chosen?.provider ?? "";
-        // The Provider's Models changed, so the page hears about it.
-        emit("neha.provider.models_updated", { provider });
-        // A Space that gains its first default Model offers the initial Bot.
-        ensureInitialBot();
-        return {
-          provider,
-          models: space.models
-            .filter((known) => known.provider === provider)
-            .map((known) => ({ ...known })),
-          default_model: asked.model,
-        } as T;
-      }
-      case "model_thinking_set": {
-        const asked = args as {
-          model: string;
-          levels?: { level: ThinkingLevel; api?: string | null }[];
-        };
-        const known = space.models.find((entry) => entry.id === asked.model);
-        if (known) {
-          // A reset restores a mapping only for a Model that had one; a Model
-          // the Space records without one stays a nonthinking Model.
-          known.thinking =
-            asked.levels === undefined
-              ? known.thinking === null
-                ? null
-                : {
-                    levels: (["off", "minimal", "low", "medium", "high", "max"] as const).map(
-                      (level) => ({ level, api: level === "off" ? null : level }),
-                    ),
-                  }
-              : {
-                  levels: asked.levels.map(({ level, api }) => ({
-                    level,
-                    api: api ?? null,
-                  })),
-                };
-          known.thinks = known.thinking?.levels.some((option) => option.level !== "off") ?? false;
-          known.thinking_levels =
-            known.thinking?.levels
-              .map((option) => option.level)
-              .filter((level) => level !== "off") ?? [];
-          space.models = [...space.models];
-          emit("neha.provider.models_updated", { provider: known.provider });
-        }
-        return {
-          provider: known?.provider ?? "",
-          models: space.models
-            .filter((entry) => entry.provider === known?.provider)
-            .map((entry) => ({ ...entry })),
-          default_model: space.models.find((entry) => entry.is_default)?.id ?? null,
-        } as T;
-      }
+      case "catalog_refresh":
+      case "provider_add":
+      case "provider_connect":
+      case "provider_update":
+      case "provider_remove":
+      case "provider_refresh":
+      case "model_default":
+      case "model_thinking_set":
+        return providerCommand<T>(space, emit, ensureInitialBot, name, args);
       case "message_send": {
         if (sendGate) await sendGate;
         try {
