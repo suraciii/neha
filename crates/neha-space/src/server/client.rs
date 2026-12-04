@@ -274,6 +274,25 @@ pub(super) fn session_cookie_name(home: &Path) -> String {
     format!("neha_session_{suffix}")
 }
 
+/// Names the cookie one Space's browser sessions use.
+///
+/// A hosted Space over HTTPS takes the `__Host-` prefix so no sibling host can
+/// set it; any other hosted Space names itself, and a local Space keeps the
+/// name its home derives.
+pub(super) fn session_cookie_name_for(
+    home: &crate::home::Home,
+    auth_mode: &super::AuthMode,
+    public_url: Option<&str>,
+) -> String {
+    match auth_mode.space_id() {
+        Some(space) if public_url.is_some_and(|url| url.starts_with("https://")) => {
+            format!("__Host-neha_space_{space}")
+        }
+        Some(space) => format!("neha_space_{space}"),
+        None => session_cookie_name(home.root()),
+    }
+}
+
 pub(super) fn browser_request(server: &SpaceServer, headers: &HeaderMap) -> bool {
     let origin = headers.get(ORIGIN).and_then(|value| value.to_str().ok());
     let host = headers.get(HOST).and_then(|value| value.to_str().ok());
