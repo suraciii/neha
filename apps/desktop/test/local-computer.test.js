@@ -3,8 +3,11 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
+const { EventEmitter, once } = require("node:events");
+const childProcess = require("node:child_process");
+const vm = require("node:vm");
 
-const { localComputerId } = require("../src/local-computer");
+const { localComputerId, stopComputerDaemon } = require("../src/local-computer");
 
 function fixture(t, body) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-local-computer-"));
@@ -37,4 +40,120 @@ test("returns null for a missing or unreadable pairing", (t) => {
   assert.equal(localComputerId(path.join(os.tmpdir(), "missing-computer.json"), "http://127.0.0.1:7337"), null);
   const file = fixture(t, "not json");
   assert.equal(localComputerId(file, "http://127.0.0.1:7337"), null);
+});
+
+test("the native menu follows the daemon and Stop closes every viewer", { timeout: 5000 }, async (t) => {
+  const updates = new EventEmitter();
+  let menu;
+  let daemon;
+  const electron = {
+    app: { requestSingleInstanceLock: () => false, quit() {}, getPath: os.tmpdir },
+    protocol: { registerSchemesAsPrivileged() {} },
+    Menu: { buildFromTemplate: value => value, setApplicationMenu(template) {
+      menu = template.find(item => item.label === "Local Computer").submenu;
+      updates.emit("menu");
+    } },
+    // No window, view or tray API: reporting activity needs only the native menu.
+  };
+  const src = path.join(__dirname, "../src");
+  const context = vm.createContext({
+    __dirname: src, console: { error() {} }, setTimeout, clearTimeout,
+    process: { env: { NEHA_LOG: "off", NEHA_LOG_FORMAT: "text" }, platform: process.platform,
+      stdout: { write() {} }, stderr: { write() {} } },
+    require(name) {
+      if (name === "electron") return electron;
+      if (name === "./logs") return { redactText: String, configure: () => ({ info() {}, scope: () => ({ error() {} }) }) };
+      if (name === "node:child_process") return { ...childProcess, spawn(_binary, args, options) {
+        assert.deepEqual([...args.slice(0, 2)], ["computer", "run"]);
+        assert.equal(options.env.NEHA_LOG_FORMAT, "json");
+        assert.match(options.env.NEHA_LOG, /neha::computer::status=debug/);
+        assert.equal(options.env.NEHA_DESKTOP_STOP_ON_EOF, "1");
+        assert.equal(options.stdio[0], "pipe");
+        // A signal or forced exit cannot send the fixture's final release.
+        // Each viewer must observe cleanup before its connection closes.
+        const fixture = `process.stdin.pipe(process.stderr, { end: false });
+          process.stdin.once("end", () => {
+            for (const fd of [3, 4]) require("node:fs").writeSync(fd, "released");
+          });`;
+        daemon = childProcess.spawn(process.execPath, ["-e", fixture], {
+          stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true,
+        });
+        return daemon;
+      } };
+      return require(name.startsWith("./") ? path.join(src, name) : name);
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(src, "main.js"), "utf8"), context);
+  vm.runInContext('runLocalComputer("http://127.0.0.1:7337")', context);
+  t.after(() => { if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill(); });
+  assert.equal(menu[0].label, "Offline");
+  const emit = async (event, fields, label) => {
+    const next = once(updates, "menu");
+    const line = JSON.stringify({ service: "neha-computer", target: "neha::computer::status", event, ...fields });
+    daemon.stdin.write(line.slice(0, 12));
+    daemon.stdin.write(line.slice(12) + "\n");
+    await next;
+    assert.equal(menu[0].label, label);
+  };
+  await emit("computer.connected", {}, "Online");
+  await emit("computer.screen.opened", { viewers: 1, controlled: false }, "Being watched remotely");
+  await emit("computer.control.changed", { viewers: 2, controlled: true }, "Controlled remotely");
+  await emit("computer.control.changed", { viewers: 2, controlled: false }, "Being watched remotely");
+  await emit("computer.disconnected", {}, "Offline");
+  await emit("computer.connected", {}, "Online");
+  await emit("computer.control.changed", { viewers: 2, controlled: true }, "Controlled remotely");
+  const releases = daemon.stdio.slice(3).map(async pipe => {
+    let message = "";
+    for await (const chunk of pipe) message += chunk;
+    return message;
+  });
+  const closed = once(daemon, "close");
+  const stop = menu.find(item => item.label === "Stop Local Computer");
+  assert.ok(stop.enabled);
+  stop.click();
+  assert.deepEqual(await Promise.all(releases), ["released", "released"]);
+  assert.deepEqual(await closed, [0, null]);
+  assert.equal(menu[0].label, "Offline");
+  assert.equal(menu.find(item => item.label === "Stop Local Computer").enabled, false);
+});
+
+test("a stalled daemon is terminated on timeout or on a second Stop", { timeout: 5000 }, async t => {
+  const unrelated = childProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], {
+    detached: process.platform !== "win32", stdio: "ignore", windowsHide: true,
+  });
+  t.after(() => unrelated.kill("SIGKILL"));
+  for (const repeat of [false, true]) {
+    const daemon = childProcess.spawn(process.execPath, ["-e", `
+      process.on('SIGTERM', () => {});
+      process.stdin.resume();
+      const helper = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], {
+        detached: process.platform !== 'win32', stdio: ['ignore', process.stdout, 'ignore'], windowsHide: true,
+      });
+      process.send(helper.pid);
+      process.stdin.on('end', () => process.send('still running'));
+    `], { detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore", "ipc"], windowsHide: true });
+    t.after(() => { if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill("SIGKILL"); });
+    const [helper] = await once(daemon, "message");
+    // The separate-group helper holds stdout open even if its daemon exits.
+    // EOF proves that both have stopped, without relying on when init reaps zombies.
+    const helperGone = once(daemon.stdout, "end");
+    daemon.stdout.resume();
+    t.after(() => { if (!daemon.stdout.readableEnded) process.kill(helper, "SIGKILL"); });
+    const ignored = once(daemon, "message");
+    const closed = once(daemon, "close");
+    const stopped = stopComputerDaemon(daemon, { graceMs: repeat ? 60_000 : 100 });
+    if (repeat) {
+      assert.equal((await ignored)[0], "still running");
+      if (process.platform !== "win32") {
+        daemon.kill("SIGTERM");
+        assert.equal(daemon.killed, true, "an ignored signal still sets killed");
+      }
+      await stopComputerDaemon(daemon, { force: true });
+    }
+    await stopped;
+    await helperGone;
+    const [code, signal] = await closed;
+    assert.ok(signal === "SIGKILL" || (process.platform === "win32" && code !== 0));
+    process.kill(unrelated.pid, 0);
+  }
 });

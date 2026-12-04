@@ -73,6 +73,8 @@ pub(super) type Screens = Arc<Mutex<HashMap<String, ScreenSession>>>;
 #[derive(Default)]
 pub(super) struct ControlState {
     local: bool,
+    /// Connected viewer bridges on the shared Local display.
+    viewers: usize,
     action_guard: Arc<tokio::sync::Mutex<()>>,
     local_generation: Option<u64>,
     /// The sessions the Space named as controlled.
@@ -101,6 +103,19 @@ pub(super) struct ControlState {
 }
 
 impl ControlState {
+    fn report(&self, event: &'static str) {
+        if self.local {
+            tracing::info!(target: "neha::computer::status", event, viewers = self.viewers,
+                controlled = !self.sessions.is_empty(), "Local screen activity changed");
+        }
+    }
+
+    fn end_route(&mut self, session: &str) {
+        if self.sessions.remove(session) {
+            self.report("computer.control.changed");
+        }
+    }
+
     pub(super) fn new(local: bool) -> Self {
         Self {
             local,
@@ -164,11 +179,12 @@ impl ControlState {
                     self.sessions.remove(previous);
                 });
             self.sessions.insert(session.to_owned());
+            self.report("computer.control.changed");
             // Controlling a screen holds it; a claim after a grace keeps it.
             self.leases.insert(bot.to_owned());
             return replaced;
         }
-        self.sessions.remove(session);
+        self.end_route(session);
         // A newer session may hold the Bot already: only the session that
         // reported the control clears it, so an old session's release does
         // not hand the screen back under a newer holder.
@@ -244,6 +260,26 @@ impl ControlState {
 
 /// The screens a User holds, shared by the channel's reader and its worker.
 pub(super) type Controls = Arc<Mutex<ControlState>>;
+
+/// The bridge owns its status through cancellation and task abort as well as EOF.
+struct LocalViewer<'a>(&'a Controls);
+
+impl<'a> LocalViewer<'a> {
+    fn opened(controls: &'a Controls) -> Self {
+        let mut state = controls.lock().expect("control state");
+        state.viewers += 1;
+        state.report("computer.screen.opened");
+        Self(controls)
+    }
+}
+
+impl Drop for LocalViewer<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().expect("control state");
+        state.viewers -= 1;
+        state.report("computer.screen.closed");
+    }
+}
 
 /// The screen tasks that ended on their own, kept until the channel joins
 /// them: a task is never detached from the channel that owns it.
@@ -418,7 +454,7 @@ pub(super) fn open_screen(
             }
             let outcome = serve_screen(
                 &config,
-                worker,
+                (!worker).then_some(&controls),
                 &desktops,
                 &session,
                 &bot,
@@ -679,7 +715,7 @@ pub(super) fn inject_control(
         Err(reason) if state.local => {
             // A refused motion must never turn the next button into a click
             // at the previous position. End this route immediately.
-            state.sessions.remove(session);
+            state.end_route(session);
             return Err(reason);
         }
         Err(_) => (),
@@ -742,7 +778,7 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
     let Ok(mut state) = controls.lock() else {
         return Vec::new();
     };
-    state.sessions.remove(session);
+    state.end_route(session);
     let Some((bot, mut held)) = state.release_input(session) else {
         return Vec::new();
     };
@@ -841,13 +877,14 @@ pub(super) async fn shutdown_screens(
 /// Serves one Bot's screen until the viewer leaves or the channel ends.
 async fn serve_screen(
     config: &Config,
-    worker: bool,
+    local: Option<&Controls>,
     desktops: &Desktops,
     session: &str,
     bot: &str,
     mut cancelled: watch::Receiver<bool>,
     channel_stop: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
+    let worker = local.is_none();
     let desktop: Box<dyn ScreenStream + Send> = if worker {
         Box::new(desktops.watch(bot).await?)
     } else {
@@ -893,6 +930,7 @@ async fn serve_screen(
         _ = cancelled.changed() => return Ok(()),
         _ = channel_stop.changed() => return Ok(()),
     };
+    let _viewer = local.map(LocalViewer::opened);
     bridge_screen(socket, desktop, &mut cancelled, channel_stop).await
 }
 
@@ -1005,6 +1043,47 @@ mod tests {
         DesktopActivity, Draining, SCREEN_IDLE_STOP, ScreenSession, Screens, close_screen,
         desktop_may_stop, retain_screen_task, retire_desktop_if_idle,
     };
+
+    #[test]
+    fn local_activity_records_count_live_viewers_and_input_routes() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::registry().with(
+            json_subscriber::fmt::layer()
+                .flatten_event(true)
+                .with_writer(log.reopen().unwrap()),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            let controls = Arc::new(Mutex::new(super::ControlState::new(true)));
+            let desktops = Desktops::new(std::env::temp_dir(), DesktopSettings::default());
+            let _first = super::LocalViewer::opened(&controls);
+            let second = super::LocalViewer::opened(&controls);
+            super::apply_control_mode(&desktops, &controls, "session", "bot", true, true, 1);
+            drop(second);
+            super::viewer_departed(&desktops, &controls, "session");
+        });
+        let records = std::fs::read_to_string(log.path()).unwrap();
+        let events: Vec<_> = records
+            .lines()
+            .map(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert_eq!(record["target"], "neha::computer::status");
+                serde_json::json!([record["event"], record["viewers"], record["controlled"]])
+            })
+            .collect();
+        assert_eq!(
+            serde_json::json!(events),
+            serde_json::json!([
+                ["computer.screen.opened", 1, false],
+                ["computer.screen.opened", 2, false],
+                ["computer.control.changed", 2, true],
+                ["computer.screen.closed", 1, true],
+                ["computer.control.changed", 1, false],
+                ["computer.screen.closed", 0, false]
+            ])
+        );
+    }
 
     #[tokio::test]
     async fn the_bridge_reports_viewer_close_and_capture_failure_as_distinct_events() {

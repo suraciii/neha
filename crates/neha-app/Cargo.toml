@@ -54,5 +54,8 @@ data-encoding = "2"
 hmac = "0.13"
 sha1 = "0.11"
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb.workspace = true
+
 [lints]
 workspace = true

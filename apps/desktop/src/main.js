@@ -28,7 +28,7 @@ const selection = require("./selection");
 const { probe, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
-const { localComputerId } = require("./local-computer");
+const { localComputerId, localComputerStatus, stopComputerDaemon, STATUS_TARGET } = require("./local-computer");
 const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const logs = require("./logs");
 
@@ -66,6 +66,8 @@ protocol.registerSchemesAsPrivileged([
 
 let server;
 let localComputer;
+let computerStatus = "Offline";
+let stoppedFromMenu = false;
 let pairing;
 let loginWatcher;
 let driverTask = Promise.resolve();
@@ -602,7 +604,7 @@ async function discoverOrigin(loopback) {
 }
 
 function killTree(child) {
-  if (!child || child.killed) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32" && child.pid) {
     spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
       stdio: "ignore",
@@ -1024,7 +1026,7 @@ async function spaceEntries() {
 
 // --------------------------------------------------------------- local computer ---
 
-function stopLocalComputer() {
+function stopLocalComputer(force = false) {
   if (loginWatcher) {
     loginWatcher.abort();
     loginWatcher = undefined;
@@ -1035,11 +1037,11 @@ function stopLocalComputer() {
     pairing = undefined;
     killTree(child);
   }
-  if (localComputer) {
-    const child = localComputer;
-    localComputer = undefined;
-    killTree(child);
-  }
+  // Keep the live status until that child closes. A failed termination leaves
+  // the daemon visible and the Stop action available for a retry.
+  const stopped = stopComputerDaemon(localComputer, { force, log });
+  if (mainWindow) installMenu();
+  return stopped;
 }
 
 function installDriver() {
@@ -1066,7 +1068,7 @@ function installDriver() {
         child.once("exit", () => {
           if (!signal.aborted) runLocalComputer(spaceUrl);
         });
-        killTree(child);
+        void stopComputerDaemon(child, { log });
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -1102,7 +1104,7 @@ function wait(ms, signal) {
 }
 
 function watchForLocalLogin(origin, spaceUrl) {
-  if (loginWatcher) return;
+  if (loginWatcher || stoppedFromMenu) return;
   const cookieName = sessionCookieName(origin);
   const controller = new AbortController();
   loginWatcher = controller;
@@ -1194,24 +1196,6 @@ async function runPairing(spaceUrl, ticketFile, signal) {
   }
 }
 
-async function waitForComputerConnected(child, timeoutMs = 10_000) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    child.stdout.on("data", (chunk) => {
-      if (chunk.toString().includes("Connected to")) finish();
-    });
-    child.once("exit", finish);
-    child.once("error", finish);
-  });
-}
-
 /**
  * The bundled Local Computer serves the Local Space only.
  *
@@ -1240,7 +1224,7 @@ async function startLocalComputer(spaceUrl, origin, cookie, signal) {
     }
   }
   if (signal.aborted) return;
-  await waitForComputerConnected(runLocalComputer(spaceUrl));
+  runLocalComputer(spaceUrl);
 }
 
 function runLocalComputer(spaceUrl) {
@@ -1250,23 +1234,39 @@ function runLocalComputer(spaceUrl) {
     "--workspace",
     computerWorkspace(),
   ], {
-    env: { ...computerEnv(), NEHA_DESKTOP_PID: String(process.pid), NEHA_DESKTOP_SPACE_URL: spaceUrl },
-    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...computerEnv(), NEHA_DESKTOP_PID: String(process.pid), NEHA_DESKTOP_SPACE_URL: spaceUrl,
+      NEHA_DESKTOP_STOP_ON_EOF: "1",
+      NEHA_LOG_FORMAT: "json", NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug` },
+    // Give the managed daemon its own Unix process group for forced teardown.
+    detached: process.platform !== "win32",
+    stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
   localComputer = child;
+  child.stdin.on("error", (error) => log("the Local Computer stop pipe failed:", error.message));
   child.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
-  child.stderr.on("data", (chunk) => {
-    process.stderr.write(`[computer:err] ${chunk}`);
-    desktopLog.scope("computer").error(String(chunk).trimEnd());
+  readline.createInterface({ input: child.stderr }).on("line", (line) => {
+    process.stderr.write(`[computer:err] ${line}\n`);
+    desktopLog.scope("computer").error(line);
+    if (localComputer !== child) return;
+    const status = localComputerStatus(line);
+    if (status && status !== computerStatus) {
+      computerStatus = status;
+      installMenu();
+    }
   });
   child.once("error", (error) => log("the Local Computer failed:", error.message));
-  child.once("exit", (code, signal) => {
-    if (localComputer === child) localComputer = undefined;
+  child.once("close", (code, signal) => {
+    if (localComputer === child) {
+      localComputer = undefined;
+      computerStatus = "Offline";
+      installMenu();
+    }
     log(`the Local Computer exited (${code ?? signal})`);
   });
+  computerStatus = "Offline";
+  installMenu();
   log(`started the Local Computer at ${computerWorkspace()}`);
-  return child;
 }
 
 /// Shows the same local-start failure in the window and the log tail, whether
@@ -1538,6 +1538,17 @@ function installMenu() {
         { role: "quit" },
       ],
     },
+    {
+      label: "Local Computer",
+      submenu: [
+        { label: computerStatus, enabled: false },
+        { label: "Stop Local Computer", enabled: Boolean(loginWatcher || localComputer), click: () => {
+          const force = stoppedFromMenu;
+          stoppedFromMenu = true;
+          void stopLocalComputer(force);
+        } },
+      ],
+    },
     { role: "editMenu" },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -1717,8 +1728,7 @@ function fail(error) {
 async function cleanup() {
   if (cleanupDone) return;
   cleanupDone = true;
-  stopLocalComputer();
-  await driverTask;
+  await Promise.all([stopLocalComputer(), driverTask]);
   await stopSpace();
 }
 

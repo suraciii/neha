@@ -148,6 +148,7 @@ pub(super) async fn connect_and_serve(
     worker: bool,
     runtimes: Runtimes,
     acknowledged: &AtomicBool,
+    stop: watch::Sender<bool>,
 ) -> Result<()> {
     // A reconnect starts with fresh runtimes: descriptors opened for an older
     // channel must not outlive it or serve a different access choice.
@@ -239,8 +240,12 @@ pub(super) async fn connect_and_serve(
     wait_for_welcome(&mut socket).await?;
     acknowledged.store(true, Ordering::Relaxed);
     println!("Connected to {}.", config.space_url);
+    if !worker {
+        tracing::debug!(target: "neha::computer::status", event = "computer.connected",
+            computer_id = %config.computer, "Local Computer connected");
+    }
 
-    serve_channel(
+    let result = serve_channel(
         config,
         hidden,
         denied,
@@ -249,8 +254,14 @@ pub(super) async fn connect_and_serve(
         runtimes,
         local_apps,
         local_control,
+        stop,
     )
-    .await
+    .await;
+    if !worker {
+        tracing::debug!(target: "neha::computer::status", event = "computer.disconnected",
+            computer_id = %config.computer, "Local Computer disconnected");
+    }
+    result
 }
 
 /// Waits for the Space's acknowledgement, ignoring heartbeats.
@@ -302,9 +313,9 @@ pub(super) async fn serve_channel(
     runtimes: Runtimes,
     local_apps: Arc<LocalApps>,
     local_control: bool,
+    stop: watch::Sender<bool>,
 ) -> Result<()> {
     let (sink, stream) = socket.split();
-    let (stop, _) = watch::channel(false);
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
     let (answers, mut outgoing) = mpsc::channel::<(String, usize)>(CHANNEL_QUEUE);
     let mut writer = tokio::spawn({

@@ -2214,6 +2214,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "x11rb",
 ]
 
 [[package]]

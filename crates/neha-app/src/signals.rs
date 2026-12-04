@@ -15,6 +15,8 @@ pub enum StopReason {
     CtrlC,
     /// A service manager sent SIGTERM.
     Sigterm,
+    /// The desktop app closed its daemon's private stdin pipe.
+    Desktop,
 }
 
 impl fmt::Display for StopReason {
@@ -22,6 +24,7 @@ impl fmt::Display for StopReason {
         match self {
             Self::CtrlC => formatter.write_str("ctrl_c"),
             Self::Sigterm => formatter.write_str("sigterm"),
+            Self::Desktop => formatter.write_str("desktop"),
         }
     }
 }

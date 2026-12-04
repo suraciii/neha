@@ -102,20 +102,18 @@ unchanged.
 ## Local Computer
 
 The **This computer** choice carries an explicit, unchecked Local Computer
-checkbox. The launcher text states that its commands run with the Windows
-account's rights, in the Bot's folder, with no other OS sandbox. Checking it is
-the owner's consent; the shell then starts the bundled Space with
-`NEHA_ALLOW_UNSANDBOXED_COMPUTERS=1`.
+checkbox. Checking it gives the shell consent to start the bundled Local Computer.
 
 The daemon starts only after the local Space has a signed-in session. The shell
-asks the Space for a one-use ticket with that session, pairs this machine, and
-waits for `Connected to` in the daemon's output. Chat remains available if the
-daemon cannot start. Without the checkbox, no Local Computer daemon runs.
+asks the Space for a one-use ticket with that session and pairs this machine.
+The **Local Computer** menu reads the managed daemon's structured connection,
+viewer and control events from stderr. **Stop Local Computer** closes the daemon's
+stdin so it releases held input and ends its screen sessions before it exits.
+Chat remains available.
 
-On Linux the managed folder and its shell fence still apply. On Windows the file
-tools stay in the folder but the shell runs with the machine user's rights.
-Approvals are the command boundary, not an OS fence. Do not treat Windows as
-equivalent to the Linux bubblewrap fence yet.
+On Windows a restricted token at Low integrity fences granted shell commands.
+The Bot folder, private temporary directory, and accepted grants and run directory
+are writable. See [the platform write fences](../../docs/computer.md#the-local-computers-workspace-and-the-write-fence).
 
 ## Older alpha data
 

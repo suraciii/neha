@@ -21,6 +21,8 @@ mod skills;
 mod files_access;
 
 mod local_computers;
+#[cfg(target_os = "linux")]
+mod local_stop;
 
 mod questions;
 mod standing_work;
