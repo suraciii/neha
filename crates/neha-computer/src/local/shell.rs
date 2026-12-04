@@ -173,8 +173,8 @@ impl LocalRuntime {
         #[cfg(windows)]
         {
             use windows_command::{
-                ShellEnvironment, ShellProgram, resolve_shell, script_arguments_file,
-                windows_script_command,
+                MAX_WINDOWS_COMMAND_LINE_UTF16, ShellEnvironment, ShellProgram,
+                command_line_utf16_len, resolve_shell,
             };
 
             if !name.rsplit_once('.').is_some_and(|(stem, extension)| {
@@ -197,36 +197,39 @@ impl LocalRuntime {
             let Some(path) = script.path().to_str() else {
                 return ActionResult::failed("the private script path is not valid UTF-8");
             };
-            let arguments_file = match TemporaryScript::create(
-                "neha-script-arguments.txt",
-                &script_arguments_file(arguments),
-            ) {
-                Ok(arguments) => arguments,
-                Err(message) => return ActionResult::failed(message),
-            };
-            let Some(arguments_path) = arguments_file.path().to_str() else {
-                return ActionResult::failed("the private script argument path is not valid UTF-8");
-            };
-            let command = windows_script_command();
-            if let Err(result) = check_shell_command(&command) {
-                return result;
+            let mut argv = vec![
+                "-NoLogo".to_owned(),
+                "-NoProfile".to_owned(),
+                "-NonInteractive".to_owned(),
+                "-ExecutionPolicy".to_owned(),
+                "Bypass".to_owned(),
+                "-File".to_owned(),
+                path.to_owned(),
+            ];
+            argv.extend(arguments.iter().cloned());
+            if command_line_utf16_len(&shell.path, &argv) > MAX_WINDOWS_COMMAND_LINE_UTF16 {
+                return ActionResult::failed("the script command line is too long");
             }
-            let process = match self.shell_command_with_env(
-                &command,
-                vec![
-                    ("NEHA_SCRIPT_PATH".to_owned(), path.to_owned()),
-                    ("NEHA_SCRIPT_ARGS".to_owned(), arguments_path.to_owned()),
-                ],
-            ) {
-                Ok(process) => process,
-                Err(result) => return result,
+            let mut command = Command::new(&shell.path);
+            command
+                .current_dir(self.base())
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(script.path())
+                .args(arguments);
+            let process = PreparedShell {
+                command: self.configure_shell_command(command),
+                _temporary_script: Some(script),
             };
-            // The guards unlink both files when this future ends, including
+            // The guard unlinks the script when this future ends, including
             // when a channel drop cancels it.
-            let result = self.run_shell(process, || {}).await;
-            drop(arguments_file);
-            drop(script);
-            result
+            self.run_shell(process, || {}).await
         }
         #[cfg(all(not(unix), not(windows)))]
         {
@@ -293,7 +296,7 @@ impl LocalRuntime {
         if let Err(result) = check_shell_command(&command) {
             return result;
         }
-        let process = match self.shell_command_with(&command, Some(&script), Vec::new()) {
+        let process = match self.shell_command_with(&command, Some(&script)) {
             Ok(process) => process,
             Err(result) => return result,
         };
@@ -368,17 +371,7 @@ impl LocalRuntime {
     /// them, and only the accepted roots are mounted. A full-access shell builds
     /// no fence at all.
     fn shell_command(&self, command: &str) -> Result<PreparedShell, ActionResult> {
-        self.shell_command_with(command, None, Vec::new())
-    }
-
-    /// Builds one shell with invocation-specific environment entries.
-    #[cfg(windows)]
-    fn shell_command_with_env(
-        &self,
-        command: &str,
-        extra_env: Vec<(String, String)>,
-    ) -> Result<PreparedShell, ActionResult> {
-        self.shell_command_with(command, None, extra_env)
+        self.shell_command_with(command, None)
     }
 
     /// Builds one shell process, mounting `script` when it is a sealed script.
@@ -390,7 +383,6 @@ impl LocalRuntime {
         &self,
         command: &str,
         script: Option<&SealedScript>,
-        extra_env: Vec<(String, String)>,
     ) -> Result<PreparedShell, ActionResult> {
         #[cfg(windows)]
         if self.hosted.is_some() || !matches!(&self.mode, Mode::Managed) {
@@ -400,7 +392,7 @@ impl LocalRuntime {
         }
         #[cfg(windows)]
         let mut temporary_script = None;
-        let mut process = if let Some(bwrap) = &self.hosted {
+        let process = if let Some(bwrap) = &self.hosted {
             let mut arguments = hosted_sandbox_args(
                 bwrap,
                 &self.root,
@@ -596,6 +588,16 @@ impl LocalRuntime {
                 }
             }
         };
+        let process = self.configure_shell_command(process);
+        Ok(PreparedShell {
+            command: process,
+            #[cfg(windows)]
+            _temporary_script: temporary_script,
+        })
+    }
+
+    /// Applies the common working environment, stdio, and drop behaviour.
+    fn configure_shell_command(&self, mut process: Command) -> Command {
         let (home, temporary) = if self.container {
             (
                 self.cwd.clone().unwrap_or_else(|| self.root.clone()),
@@ -697,13 +699,8 @@ impl LocalRuntime {
         }
         process
             .envs(self.env.lock().map(|env| env.clone()).unwrap_or_default())
-            .envs(extra_env)
             .kill_on_drop(true);
-        Ok(PreparedShell {
-            command: process,
-            #[cfg(windows)]
-            _temporary_script: temporary_script,
-        })
+        process
     }
 
     pub(super) async fn shell(&self, command: &str) -> ActionResult {
@@ -1520,7 +1517,7 @@ fn windows_shell(
     root: &Path,
 ) -> Result<(Command, Option<TemporaryScript>), ActionResult> {
     use windows_command::{
-        MAX_ENCODED_COMMAND_LINE_UTF16, ShellEnvironment, ShellProgram, cmd_command,
+        MAX_WINDOWS_COMMAND_LINE_UTF16, ShellEnvironment, ShellProgram, cmd_command,
         command_line_utf16_len, encode_powershell_command, powershell_encoded_argv,
         powershell_file_argv, powershell_file_bytes, powershell_script, resolve_shell,
     };
@@ -1536,7 +1533,7 @@ fn windows_shell(
             let script = powershell_script(command);
             let encoded = encode_powershell_command(&script);
             let arguments = powershell_encoded_argv(&encoded);
-            if command_line_utf16_len(&resolved.path, &arguments) <= MAX_ENCODED_COMMAND_LINE_UTF16
+            if command_line_utf16_len(&resolved.path, &arguments) <= MAX_WINDOWS_COMMAND_LINE_UTF16
             {
                 process.args(arguments);
             } else {
@@ -1581,8 +1578,8 @@ mod windows_command {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
 
-    /// The safety limit for a complete `-EncodedCommand` command line.
-    pub(super) const MAX_ENCODED_COMMAND_LINE_UTF16: usize = 30_000;
+    /// The safety limit for a complete Windows command line.
+    pub(super) const MAX_WINDOWS_COMMAND_LINE_UTF16: usize = 30_000;
     /// The UTF-8 setup every PowerShell command starts with.
     pub(super) const POWERSHELL_UTF8_PREFIX: &str = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Text.UTF8Encoding]::new($false); ";
 
@@ -1718,7 +1715,7 @@ mod windows_command {
     /// Wraps one command in the UTF-8/exit-code protocol used by PowerShell.
     pub(super) fn powershell_script(command: &str) -> String {
         format!(
-            "{POWERSHELL_UTF8_PREFIX}$global:LASTEXITCODE = 0\n$nehaCommandSucceeded = $false\ntry {{\n    & {{\n{command}\n    }}\n    $nehaCommandSucceeded = $?\n}} catch {{ exit 1 }}\nif (-not $nehaCommandSucceeded) {{\n    if ($global:LASTEXITCODE -ne 0) {{ exit $global:LASTEXITCODE }}\n    exit 1\n}}\nexit 0"
+            "{POWERSHELL_UTF8_PREFIX}$global:LASTEXITCODE = 0\n{command}\n$nehaCommandSucceeded = $?\nif (-not $nehaCommandSucceeded) {{\n    if ($global:LASTEXITCODE -ne 0) {{ exit $global:LASTEXITCODE }}\n    exit 1\n}}\nexit 0"
         )
     }
 
@@ -1809,21 +1806,6 @@ mod windows_command {
         } else {
             line.push_str(&"\\".repeat(backslashes));
         }
-    }
-
-    /// The fixed PowerShell wrapper for a staged skill script.
-    pub(super) fn windows_script_command() -> String {
-        "$nehaArgs = @(Get-Content -LiteralPath $env:NEHA_SCRIPT_ARGS | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) }); & $env:NEHA_SCRIPT_PATH @nehaArgs".to_owned()
-    }
-
-    /// Writes one Base64(UTF-8) argument per line for the fixed wrapper.
-    pub(super) fn script_arguments_file(arguments: &[String]) -> Vec<u8> {
-        let mut file = String::new();
-        for argument in arguments {
-            file.push_str(&STANDARD.encode(argument.as_bytes()));
-            file.push('\n');
-        }
-        file.into_bytes()
     }
 
     #[cfg(test)]
@@ -1918,11 +1900,12 @@ mod windows_command {
             assert!(script.contains("$global:LASTEXITCODE = 0"));
             assert!(
                 script.contains(
-                    "try {\n    & {\n#requires -Version 5.1\nparam([string]$name)\n    }"
+                    "$global:LASTEXITCODE = 0\n#requires -Version 5.1\nparam([string]$name)\n$nehaCommandSucceeded = $?"
                 )
             );
             assert!(script.contains("$nehaCommandSucceeded = $?"));
-            assert!(script.contains("} catch { exit 1 }"));
+            assert!(!script.contains("& {"));
+            assert!(!script.contains("catch"));
             assert!(script.contains("if (-not $nehaCommandSucceeded) {"));
             assert!(
                 script.contains("if ($global:LASTEXITCODE -ne 0) { exit $global:LASTEXITCODE }")
@@ -1959,13 +1942,13 @@ mod windows_command {
             let short = powershell_script("Write-Output ok");
             let short_arguments = powershell_encoded_argv(&encode_powershell_command(&short));
             assert!(
-                command_line_utf16_len(program, &short_arguments) <= MAX_ENCODED_COMMAND_LINE_UTF16
+                command_line_utf16_len(program, &short_arguments) <= MAX_WINDOWS_COMMAND_LINE_UTF16
             );
 
             let long = powershell_script(&format!("Write-Output '{}'", "x".repeat(25_000)));
             let long_arguments = powershell_encoded_argv(&encode_powershell_command(&long));
             assert!(
-                command_line_utf16_len(program, &long_arguments) > MAX_ENCODED_COMMAND_LINE_UTF16
+                command_line_utf16_len(program, &long_arguments) > MAX_WINDOWS_COMMAND_LINE_UTF16
             );
             assert_eq!(
                 powershell_file_argv("C:\\Temp\\neha-command.ps1"),
@@ -2017,30 +2000,6 @@ mod windows_command {
             let bytes = powershell_file_bytes("Write-Output ok");
             assert_eq!(&bytes[..3], &[0xef, 0xbb, 0xbf]);
             assert_eq!(&bytes[3..], b"Write-Output ok");
-        }
-
-        #[test]
-        fn skill_arguments_are_base64_utf8_lines_and_the_wrapper_uses_environment() {
-            let arguments = vec![
-                "O’Brien".to_owned(),
-                "a\"b".to_owned(),
-                "c'd".to_owned(),
-                "two words".to_owned(),
-                "中文参数".to_owned(),
-                "2025-01-02T03:04:05Z".to_owned(),
-                "first\nsecond".to_owned(),
-            ];
-            let file = script_arguments_file(&arguments);
-            let lines: Vec<&str> = std::str::from_utf8(&file).unwrap().lines().collect();
-            assert_eq!(lines.len(), arguments.len());
-            for (line, argument) in lines.into_iter().zip(&arguments) {
-                let decoded = STANDARD.decode(line).unwrap();
-                assert_eq!(String::from_utf8(decoded).unwrap(), *argument);
-            }
-            assert_eq!(
-                windows_script_command(),
-                "$nehaArgs = @(Get-Content -LiteralPath $env:NEHA_SCRIPT_ARGS | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) }); & $env:NEHA_SCRIPT_PATH @nehaArgs"
-            );
         }
 
         #[test]
