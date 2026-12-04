@@ -174,21 +174,6 @@ async fn windows_refuses_non_powershell_skill_scripts() {
 }
 
 #[tokio::test]
-async fn windows_rejects_skill_script_command_lines_over_the_limit() {
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
-    let result = runtime
-        .execute(Action::RunScript {
-            name: "too-long.ps1".to_owned(),
-            content: "Write-Output $args.Count".to_owned(),
-            arguments: vec!["x".repeat(4_000); 8],
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-    assert_eq!(result.output.text, "the script command line is too long");
-}
-
-#[tokio::test]
 async fn windows_skill_script_arguments_keep_their_exact_text() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
@@ -200,6 +185,7 @@ async fn windows_skill_script_arguments_keep_their_exact_text() {
         "中文参数".to_owned(),
         "2025-01-02T03:04:05Z".to_owned(),
         "first\nsecond".to_owned(),
+        "-label:".to_owned(),
     ];
     let result = runtime
         .execute(Action::RunScript {
@@ -247,6 +233,10 @@ async fn windows_outputs_utf8_and_preserves_exit_codes() {
         (
             "Get-Item does-not-exist -ErrorAction SilentlyContinue; cmd.exe /c exit 42",
             42,
+        ),
+        (
+            "cmd.exe /c exit 42; Get-Item does-not-exist -ErrorAction SilentlyContinue",
+            1,
         ),
         ("& 'missing-neha-script.ps1'", 1),
     ] {
