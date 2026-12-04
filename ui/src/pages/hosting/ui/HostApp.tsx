@@ -37,6 +37,10 @@ import AdminView from "./AdminView";
 import JoinView from "./JoinView";
 import ResetView from "./ResetView";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
+import SpaceInviteView, {
+  type SpaceInvitationLookup,
+  type SpaceInviteMode,
+} from "./SpaceInviteView";
 import SpaceMembersDialog from "./SpaceMembersDialog";
 
 interface Config {
@@ -88,13 +92,6 @@ interface CreatedSpaceInvitation {
   invitation: SpaceInvitation;
 }
 
-interface SpaceInvitationLookup {
-  space_name: string;
-  space_address: string;
-  inviter: string;
-  role: "member";
-}
-
 interface SpaceInvitationVerification {
   verification_required: boolean;
 }
@@ -111,7 +108,6 @@ interface AcceptedInvitation {
 
 type InvitationStatus = "pending" | "used" | "expired";
 type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked";
-type SpaceInviteMode = "login" | "register";
 
 const invitationStatusKeys = {
   pending: "host.operator.status.pending",
@@ -1790,397 +1786,52 @@ export default function HostApp() {
             />
           </Show>
           <Show when={spaceJoining() && !resetting()}>
-            <Show
-              when={spaceInviteToken()}
-              fallback={
-                <section class="host__card">
-                  <h1>{t("host.space_invite.title")}</h1>
-                  <p class="host__error" role="alert">
-                    {t("host.space_invite.missing")}
-                  </p>
-                  <a class="btn btn--quiet" href="/">
-                    {t("host.space_invite.back")}
-                  </a>
-                </section>
-              }
-            >
-              <section
-                class="host__card host__space-invite"
-                aria-busy={spaceInviteLookupBusy() || busy() ? "true" : "false"}
-              >
-                <h1>{t("host.space_invite.title")}</h1>
-                <Show
-                  when={spaceInviteLookupBusy()}
-                  fallback={
-                    <Show
-                      when={spaceInviteLookupError() === "invalid"}
-                      fallback={
-                        <Show
-                          when={spaceInviteLookupError() === "failed"}
-                          fallback={
-                            <Show when={spaceInviteLookup()}>
-                              {(lookup) => (
-                                <>
-                                  <dl class="host__space-invite-details">
-                                    <div>
-                                      <dt>{t("host.space_invite.space")}</dt>
-                                      <dd>{lookup().space_name}</dd>
-                                    </div>
-                                    <div>
-                                      <dt>{t("host.space_invite.address")}</dt>
-                                      <dd class="host__address">
-                                        {config()?.domain
-                                          ? `${lookup().space_address}.${config()?.domain}`
-                                          : lookup().space_address}
-                                      </dd>
-                                    </div>
-                                    <div>
-                                      <dt>{t("host.space_invite.inviter")}</dt>
-                                      <dd>{lookup().inviter}</dd>
-                                    </div>
-                                    <div>
-                                      <dt>{t("host.space_invite.role")}</dt>
-                                      <dd>{t("host.space_invite.role.member")}</dd>
-                                    </div>
-                                  </dl>
-                                  <Show
-                                    when={account()}
-                                    fallback={
-                                      <>
-                                        <p class="host__muted">
-                                          {t("host.space_register.login_hint")}
-                                        </p>
-                                        <fieldset
-                                          class="host__join-switch"
-                                          aria-label={t("host.space_register.tabs_label")}
-                                        >
-                                          <button
-                                            class="btn btn--quiet"
-                                            type="button"
-                                            aria-pressed={
-                                              spaceInviteMode() === "login" ? "true" : "false"
-                                            }
-                                            onClick={() => switchSpaceInviteMode("login")}
-                                            disabled={busy()}
-                                          >
-                                            {t("host.login.action")}
-                                          </button>
-                                          <button
-                                            class="btn btn--quiet"
-                                            type="button"
-                                            aria-pressed={
-                                              spaceInviteMode() === "register" ? "true" : "false"
-                                            }
-                                            onClick={() => switchSpaceInviteMode("register")}
-                                            disabled={busy()}
-                                          >
-                                            {t("host.space_register.create")}
-                                          </button>
-                                        </fieldset>
-                                        <Show
-                                          when={spaceInviteMode() === "login"}
-                                          fallback={
-                                            <form
-                                              onSubmit={registerSpaceInvitation}
-                                              aria-busy={busy() ? "true" : "false"}
-                                            >
-                                              <div class="host__email-field">
-                                                <label class="field">
-                                                  <span class="field__label">
-                                                    {t("host.email")}
-                                                  </span>
-                                                  <input
-                                                    ref={(element) => {
-                                                      spaceInviteEmailInput = element;
-                                                    }}
-                                                    class="input"
-                                                    type="email"
-                                                    value={email()}
-                                                    onInput={(event) =>
-                                                      updateSpaceRegisterEmail(
-                                                        event.currentTarget.value,
-                                                      )
-                                                    }
-                                                    autocomplete="email"
-                                                    disabled={busy()}
-                                                    required
-                                                  />
-                                                </label>
-                                                <Show when={config()?.email_verification === true}>
-                                                  <button
-                                                    class="btn btn--quiet host__send-code"
-                                                    type="button"
-                                                    onClick={sendSpaceRegisterCode}
-                                                    disabled={busy()}
-                                                    aria-controls={
-                                                      spaceRegisterCodeSent()
-                                                        ? "host-space-register-code"
-                                                        : undefined
-                                                    }
-                                                  >
-                                                    {sendingCode() === "space"
-                                                      ? t("host.space_register.sending_code")
-                                                      : spaceRegisterCodeSent()
-                                                        ? t("host.space_register.resend_code")
-                                                        : t("host.space_register.send_code")}
-                                                  </button>
-                                                </Show>
-                                              </div>
-                                              <Show
-                                                when={
-                                                  config()?.email_verification === true &&
-                                                  spaceRegisterCodeSent()
-                                                }
-                                              >
-                                                <label class="field" for="host-space-register-code">
-                                                  <span class="field__label">
-                                                    {t("host.space_register.code")}
-                                                  </span>
-                                                  <input
-                                                    id="host-space-register-code"
-                                                    ref={(element) => {
-                                                      spaceRegisterCodeInput = element;
-                                                    }}
-                                                    class="input host__code"
-                                                    type="text"
-                                                    inputmode="numeric"
-                                                    pattern="[0-9]{6}"
-                                                    maxlength={6}
-                                                    value={spaceRegisterCode()}
-                                                    onInput={(event) => {
-                                                      setSpaceRegisterCode(
-                                                        event.currentTarget.value
-                                                          .replace(/\D/g, "")
-                                                          .slice(0, 6),
-                                                      );
-                                                      setError(null);
-                                                    }}
-                                                    autocomplete="one-time-code"
-                                                    autocapitalize="off"
-                                                    spellcheck={false}
-                                                    aria-describedby="host-space-register-code-hint"
-                                                    disabled={busy()}
-                                                    required
-                                                  />
-                                                  <span
-                                                    id="host-space-register-code-hint"
-                                                    class="field__hint"
-                                                  >
-                                                    {t("host.space_register.code_hint")}
-                                                  </span>
-                                                </label>
-                                              </Show>
-                                              <label class="field">
-                                                <span class="field__label">
-                                                  {t("host.display_name")}
-                                                </span>
-                                                <input
-                                                  class="input"
-                                                  value={displayName()}
-                                                  onInput={(event) =>
-                                                    setDisplayName(event.currentTarget.value)
-                                                  }
-                                                  autocomplete="name"
-                                                  maxlength={64}
-                                                  disabled={busy()}
-                                                  required
-                                                />
-                                              </label>
-                                              <label class="field">
-                                                <span class="field__label">
-                                                  {t("host.password")}
-                                                </span>
-                                                <input
-                                                  ref={(element) => {
-                                                    spaceRegisterPasswordInput = element;
-                                                  }}
-                                                  class="input"
-                                                  type="password"
-                                                  value={password()}
-                                                  onInput={(event) =>
-                                                    setPassword(event.currentTarget.value)
-                                                  }
-                                                  autocomplete="new-password"
-                                                  minlength={8}
-                                                  aria-describedby="host-space-register-password-hint"
-                                                  disabled={busy()}
-                                                  required
-                                                />
-                                                <span
-                                                  id="host-space-register-password-hint"
-                                                  class="field__hint"
-                                                >
-                                                  {t("host.space_register.password_hint")}
-                                                </span>
-                                              </label>
-                                              <button
-                                                class="btn btn--primary"
-                                                type="submit"
-                                                disabled={
-                                                  busy() ||
-                                                  (config()?.email_verification === true &&
-                                                    !spaceRegisterCodeSent())
-                                                }
-                                              >
-                                                {sendingCode() === "space"
-                                                  ? t("host.space_register.sending_code")
-                                                  : busy()
-                                                    ? t("host.space_register.creating")
-                                                    : t("host.space_register.action")}
-                                              </button>
-                                            </form>
-                                          }
-                                        >
-                                          <form
-                                            onSubmit={login}
-                                            aria-busy={busy() ? "true" : "false"}
-                                          >
-                                            <label class="field">
-                                              <span class="field__label">{t("host.email")}</span>
-                                              <input
-                                                ref={(element) => {
-                                                  spaceInviteEmailInput = element;
-                                                }}
-                                                class="input"
-                                                type="email"
-                                                value={email()}
-                                                onInput={(event) => {
-                                                  setEmail(event.currentTarget.value);
-                                                  setError(null);
-                                                }}
-                                                autocomplete="email"
-                                                disabled={busy()}
-                                                required
-                                              />
-                                            </label>
-                                            <label class="field">
-                                              <span class="field__label">{t("host.password")}</span>
-                                              <input
-                                                class="input"
-                                                type="password"
-                                                value={password()}
-                                                onInput={(event) =>
-                                                  setPassword(event.currentTarget.value)
-                                                }
-                                                autocomplete="current-password"
-                                                disabled={busy()}
-                                                required
-                                              />
-                                            </label>
-                                            <button
-                                              class="btn btn--primary"
-                                              type="submit"
-                                              disabled={busy()}
-                                            >
-                                              {busy() ? t("host.working") : t("host.login.action")}
-                                            </button>
-                                          </form>
-                                        </Show>
-                                      </>
-                                    }
-                                  >
-                                    <form
-                                      onSubmit={acceptSpaceInvitation}
-                                      aria-busy={busy() ? "true" : "false"}
-                                    >
-                                      <p class="host__join-account">
-                                        {t("host.space_invite.current", {
-                                          email: account()?.email ?? "",
-                                        })}
-                                      </p>
-                                      <Show when={spaceInviteNeedsName()}>
-                                        <label class="field" for="host-space-invite-name">
-                                          <span class="field__label">
-                                            {t("host.space_invite.name")}
-                                          </span>
-                                          <input
-                                            id="host-space-invite-name"
-                                            ref={(element) => {
-                                              spaceInviteNameInput = element;
-                                            }}
-                                            class="input"
-                                            type="text"
-                                            value={spaceInviteName()}
-                                            onInput={(event) => {
-                                              setSpaceInviteName(event.currentTarget.value);
-                                              setSpaceInviteNameError(null);
-                                            }}
-                                            autocomplete="off"
-                                            minlength={1}
-                                            aria-describedby="host-space-invite-name-hint"
-                                            aria-invalid={
-                                              spaceInviteNameError() ? "true" : undefined
-                                            }
-                                            disabled={busy()}
-                                            required
-                                          />
-                                          <span
-                                            id="host-space-invite-name-hint"
-                                            class="field__hint"
-                                          >
-                                            {t("host.space_invite.name_hint")}
-                                          </span>
-                                        </label>
-                                        <Show when={spaceInviteNameError()}>
-                                          <p class="host__error" role="alert">
-                                            {spaceInviteNameError()}
-                                          </p>
-                                        </Show>
-                                      </Show>
-                                      <button
-                                        class="btn btn--primary"
-                                        type="submit"
-                                        disabled={busy()}
-                                      >
-                                        {busy()
-                                          ? t("host.space_invite.joining")
-                                          : spaceInviteNeedsName()
-                                            ? t("host.space_invite.retry_name")
-                                            : t("host.space_invite.join")}
-                                      </button>
-                                    </form>
-                                  </Show>
-                                </>
-                              )}
-                            </Show>
-                          }
-                        >
-                          <p class="host__error" role="alert">
-                            {t("host.space_invite.lookup_failed")}
-                          </p>
-                          <div class="host__space-invite-actions">
-                            <button
-                              class="btn btn--primary"
-                              type="button"
-                              onClick={() => setSpaceInviteLookupAttempt((current) => current + 1)}
-                              disabled={busy()}
-                            >
-                              {t("host.space_invite.retry")}
-                            </button>
-                            <a class="btn btn--quiet" href="/">
-                              {t("host.space_invite.back")}
-                            </a>
-                          </div>
-                        </Show>
-                      }
-                    >
-                      <p class="host__error" role="alert">
-                        {t("host.space_invite.invalid")}
-                      </p>
-                      <a class="btn btn--quiet" href="/">
-                        {t("host.space_invite.back")}
-                      </a>
-                    </Show>
-                  }
-                >
-                  <p class="host__muted" role="status">
-                    {t("host.space_invite.lookup_loading")}
-                  </p>
-                </Show>
-              </section>
-            </Show>
+            <SpaceInviteView
+              spaceInviteToken={spaceInviteToken()}
+              spaceInviteLookup={spaceInviteLookup()}
+              spaceInviteLookupBusy={spaceInviteLookupBusy()}
+              spaceInviteLookupError={spaceInviteLookupError()}
+              spaceInviteNeedsName={spaceInviteNeedsName()}
+              spaceInviteName={spaceInviteName()}
+              spaceInviteNameError={spaceInviteNameError()}
+              spaceInviteMode={spaceInviteMode()}
+              spaceRegisterCode={spaceRegisterCode()}
+              spaceRegisterCodeSent={spaceRegisterCodeSent()}
+              account={account()}
+              config={config()}
+              busy={busy()}
+              email={email()}
+              displayName={displayName()}
+              password={password()}
+              sendingCode={sendingCode()}
+              setSpaceRegisterCode={setSpaceRegisterCode}
+              setDisplayName={setDisplayName}
+              setPassword={setPassword}
+              setSpaceInviteName={setSpaceInviteName}
+              setSpaceInviteNameError={setSpaceInviteNameError}
+              setSpaceInviteLookupAttempt={setSpaceInviteLookupAttempt}
+              setError={setError}
+              setEmail={setEmail}
+              setEmailInput={(element: HTMLInputElement) => {
+                spaceInviteEmailInput = element;
+              }}
+              setRegisterCodeInput={(element: HTMLInputElement) => {
+                spaceRegisterCodeInput = element;
+              }}
+              setRegisterPasswordInput={(element: HTMLInputElement) => {
+                spaceRegisterPasswordInput = element;
+              }}
+              setNameInput={(element: HTMLInputElement) => {
+                spaceInviteNameInput = element;
+              }}
+              switchSpaceInviteMode={switchSpaceInviteMode}
+              updateSpaceRegisterEmail={updateSpaceRegisterEmail}
+              sendSpaceRegisterCode={sendSpaceRegisterCode}
+              registerSpaceInvitation={registerSpaceInvitation}
+              acceptSpaceInvitation={acceptSpaceInvitation}
+              login={login}
+            />
           </Show>
-
           <Show when={resetting()}>
             <ResetView
               email={resetEmail()}
