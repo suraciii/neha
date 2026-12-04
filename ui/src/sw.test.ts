@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
-const SHELL = "neha-shell-v6";
+const SHELL = "neha-shell-v7";
 const SHELL_HTML = '<!doctype html><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
 
@@ -438,6 +438,24 @@ describe("the installed shell worker", () => {
         body: "Finished a run.",
         data: { url: "/?chat=h1&message=m1" },
         tag: "chat-h1",
+      }),
+    );
+  });
+
+  it("shows a stopped standing work with a localized title", async () => {
+    const worker = fakeWorker(async () => new Response("ok"));
+    await pushed(worker.handlers, {
+      kind: "standing_stopped",
+      title: "Standing Work stopped",
+      url: "/",
+      tag: "standing-stopped:w1",
+    });
+    expect(worker.showNotification).toHaveBeenCalledWith(
+      "Standing Work stopped",
+      expect.objectContaining({
+        body: "A Standing Work you created stopped.",
+        data: { url: "/" },
+        tag: "standing-stopped:w1",
       }),
     );
   });

@@ -362,6 +362,8 @@ pub enum StandingSkipReason {
     Stale,
     /// The Space's concurrency or hourly limit is exhausted.
     Throttled,
+    /// The Account that created or acts for the work is disabled.
+    AccountDisabled,
 }
 
 /// What became of one due Standing Work.
@@ -449,6 +451,23 @@ pub struct StandingWorkAutoPaused {
     pub work: Id,
     /// The consecutive failure count that paused it.
     pub failures: u32,
+}
+
+/// A Standing Work item stopped because the Bot owner left the Space.
+///
+/// The record keeps this notice even when the Conversation or Bot is removed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct StandingWorkStopped {
+    /// The Standing Work that will not run again.
+    pub work: Id,
+    /// The Bot whose deletion removed it.
+    pub bot: Id,
+    /// The Member who created the work and receives the notice.
+    pub creator: Id,
+    /// The Conversation the work returned to, when it still exists.
+    pub conversation: Id,
 }
 
 fn validate_standing_name(name: &str) -> Result<(), EventDataError> {

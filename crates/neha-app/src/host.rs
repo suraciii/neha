@@ -102,6 +102,23 @@ pub struct HostSpaceMember {
     pub role: String,
 }
 
+/// Counts of what one Member's departure disposes, without names.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct DepartureImpact {
+    /// Bots the Member owns.
+    pub owned_bots: usize,
+    /// Owned Bots other Members may use.
+    pub shared_bots: usize,
+    /// Standing Work other Members created on those Bots.
+    pub affected_other_standing_work: usize,
+    /// Shared Pages that move to the Space Owner as read-only.
+    pub shared_pages_to_archive: usize,
+    /// Private Pages that will be deleted.
+    pub private_pages_deleted: usize,
+    /// Groups whose owner must choose an in-group successor.
+    pub groups_needing_successor: usize,
+}
+
 /// One Space invitation's Owner-facing metadata, without its token.
 #[derive(Clone, Debug, Deserialize)]
 pub struct HostSpaceInvitation {
@@ -615,6 +632,39 @@ pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> 
 }
 
 /// Leaves one joined Space without ending the deployment Session.
+/// Reads what the signed-in Member's own Leave would dispose.
+pub async fn leave_impact(credential: &HostCredential, id: &str) -> Result<DepartureImpact> {
+    impact(credential, &format!("/api/host/spaces/{id}/leave-impact")).await
+}
+
+/// Reads what removing one Member would dispose, for the Space Owner.
+pub async fn remove_impact(
+    credential: &HostCredential,
+    id: &str,
+    account_id: &str,
+) -> Result<DepartureImpact> {
+    impact(
+        credential,
+        &format!("/api/host/spaces/{id}/members/{account_id}/remove-impact"),
+    )
+    .await
+}
+
+async fn impact(credential: &HostCredential, path: &str) -> Result<DepartureImpact> {
+    let response = client()
+        .get(format!("{}{path}", credential.url))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
 pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<bool> {
     let origin = origin(&credential.url)?;
     let response = client()

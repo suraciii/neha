@@ -167,7 +167,7 @@ One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in
 Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, then send a signed internal control request through the Gateway:
 
 - Space freeze, Space delete, and departing Member cleanup MUST NOT activate a cold or disabled Space; the Gateway answers `204` when `owner_pod_id IS NULL`.
-- Account freeze and root Session revocation fan out to every owned Space the Account belongs to so open sockets close immediately.
+- Account freeze and root Session revocation fan out to every owned Space the Account belongs to so open sockets close immediately. Each open Space cancels the Account's queued and running Runs; a Space that fails to finish the fan-out answers the Operator with `503` so disabling can be retried.
 - If a control request fails, bumped `fencing_token` values fence frozen or deleted Spaces immediately, while per-command session checks and background retries converge membership and session revocations.
 
 ## Schema version

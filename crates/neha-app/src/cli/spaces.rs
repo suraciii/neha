@@ -325,12 +325,24 @@ async fn member(command: MemberCommand) -> Result<()> {
     if member.account_id == space.owner_account_id {
         bail!("the Space Owner cannot be removed");
     }
-    if !yes {
-        let stdin = std::io::stdin();
-        let mut input = stdin.lock();
+    let impact = host::remove_impact(&credential, &space.id, &member.account_id)
+        .await
+        .ok();
+    {
         let stdout = std::io::stdout();
         let mut output = stdout.lock();
-        confirm_space_member_remove(space, member, &mut input, &mut output)?;
+        match impact {
+            Some(impact) => write_departure_impact(&mut output, &impact)?,
+            None => writeln!(
+                output,
+                "Departure impact is unavailable; the affected resource counts are unknown."
+            )?,
+        }
+        if !yes {
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            confirm_space_member_remove(space, member, &mut input, &mut output)?;
+        }
     }
     let cleanup_pending =
         host::remove_space_member(&credential, &space.id, &member.account_id).await?;
@@ -727,12 +739,22 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
             crate::cli::escape_text(&space.address)
         );
     }
-    if !yes {
-        let stdin = std::io::stdin();
-        let mut input = stdin.lock();
+    let impact = host::leave_impact(&credential, &space.id).await.ok();
+    {
         let stdout = std::io::stdout();
         let mut output = stdout.lock();
-        confirm_space_leave(space, &mut input, &mut output)?;
+        match impact {
+            Some(impact) => write_departure_impact(&mut output, &impact)?,
+            None => writeln!(
+                output,
+                "Departure impact is unavailable; the affected resource counts are unknown."
+            )?,
+        }
+        if !yes {
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            confirm_space_leave(space, &mut input, &mut output)?;
+        }
     }
     let cleanup_pending = host::leave_space(&credential, &space.id).await?;
     host::forget_space_credential(&space.id)?;
@@ -753,6 +775,57 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
     println!("Shared Pages moved to the Space Owner as read-only; private Pages were deleted.");
     println!("Returning requires a new invitation.");
     println!("This machine no longer keeps a credential for that Space.");
+    Ok(())
+}
+
+/// Prints only aggregate counts; departure previews never carry resource names.
+fn write_departure_impact(output: &mut impl Write, impact: &host::DepartureImpact) -> Result<()> {
+    writeln!(output, "Departure impact:")?;
+    write_departure_count(output, impact.owned_bots, "Owned Bot", "Owned Bots")?;
+    write_departure_count(
+        output,
+        impact.shared_bots,
+        "Shared Bot other Members use",
+        "Shared Bots other Members use",
+    )?;
+    write_departure_count(
+        output,
+        impact.affected_other_standing_work,
+        "Standing Work item other Members created on those Bots affected",
+        "Standing Work items other Members created on those Bots affected",
+    )?;
+    write_departure_count(
+        output,
+        impact.shared_pages_to_archive,
+        "Shared Page to archive as read-only",
+        "Shared Pages to archive as read-only",
+    )?;
+    write_departure_count(
+        output,
+        impact.private_pages_deleted,
+        "Private Page to delete",
+        "Private Pages to delete",
+    )?;
+    write_departure_count(
+        output,
+        impact.groups_needing_successor,
+        "Group needing an in-Group successor",
+        "Groups needing an in-Group successor",
+    )?;
+    Ok(())
+}
+
+fn write_departure_count(
+    output: &mut impl Write,
+    count: usize,
+    singular: &str,
+    plural: &str,
+) -> Result<()> {
+    writeln!(
+        output,
+        "  {}: {count}",
+        if count == 1 { singular } else { plural }
+    )?;
     Ok(())
 }
 
@@ -933,9 +1006,10 @@ mod tests {
     use super::{
         HostSpace, HostSpaceInvitation, HostSpaceMember, MemberCommand, SpaceCommand,
         confirm_space_delete, confirm_space_leave, confirm_space_member_remove, invitation_token,
-        pick_member, write_space_invitations,
+        pick_member, write_departure_impact, write_space_invitations,
     };
     use crate::cli::{Cli, Top};
+    use crate::host::DepartureImpact;
 
     #[test]
     fn space_delete_parses_an_optional_name_confirmation() {
@@ -1013,6 +1087,50 @@ mod tests {
                 "{answer:?} must not confirm leaving"
             );
         }
+    }
+
+    #[test]
+    fn departure_impact_output_covers_every_count_with_singular_plural_and_zero() {
+        let impact = DepartureImpact {
+            owned_bots: 1,
+            shared_bots: 2,
+            affected_other_standing_work: 0,
+            shared_pages_to_archive: 1,
+            private_pages_deleted: 3,
+            groups_needing_successor: 1,
+        };
+        let mut output = Vec::new();
+        write_departure_impact(&mut output, &impact).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "Departure impact:\n",
+                "  Owned Bot: 1\n",
+                "  Shared Bots other Members use: 2\n",
+                "  Standing Work items other Members created on those Bots affected: 0\n",
+                "  Shared Page to archive as read-only: 1\n",
+                "  Private Pages to delete: 3\n",
+                "  Group needing an in-Group successor: 1\n",
+            )
+        );
+    }
+
+    #[test]
+    fn departure_impact_output_uses_plural_labels_for_every_zero_count() {
+        let mut output = Vec::new();
+        write_departure_impact(&mut output, &DepartureImpact::default()).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "Departure impact:\n",
+                "  Owned Bots: 0\n",
+                "  Shared Bots other Members use: 0\n",
+                "  Standing Work items other Members created on those Bots affected: 0\n",
+                "  Shared Pages to archive as read-only: 0\n",
+                "  Private Pages to delete: 0\n",
+                "  Groups needing an in-Group successor: 0\n",
+            )
+        );
     }
 
     #[test]

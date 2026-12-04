@@ -50,7 +50,7 @@ mod data {
         StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
         StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
         StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-        StandingWorkUpdate, parse_standing_time,
+        StandingWorkStopped, StandingWorkUpdate, parse_standing_time,
     };
     pub use vault::{
         CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
@@ -73,9 +73,9 @@ pub use data::{
     StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
     StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
     StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-    StandingWorkUpdate, TakeoverAnswer, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
-    VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated,
-    VaultUsed, parse_standing_time,
+    StandingWorkStopped, StandingWorkUpdate, TakeoverAnswer, TaskCreated, TaskState,
+    TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested,
+    VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -411,6 +411,9 @@ pub enum EventKind {
     /// Standing Work paused itself after consecutive failed runs.
     #[serde(rename = "neha.standing_work.auto_paused")]
     StandingWorkAutoPaused,
+    /// A Member's Standing Work stopped because its Bot owner left.
+    #[serde(rename = "neha.standing_work.stopped")]
+    StandingWorkStopped,
     /// A User changed a notification mute.
     #[serde(rename = "neha.notification.muted")]
     NotificationMuted,
@@ -527,6 +530,7 @@ impl EventKind {
             Self::StandingWorkFired => "neha.standing_work.fired",
             Self::StandingWorkFingerprint => "neha.standing_work.fingerprint",
             Self::StandingWorkAutoPaused => "neha.standing_work.auto_paused",
+            Self::StandingWorkStopped => "neha.standing_work.stopped",
             Self::NotificationMuted => "neha.notification.muted",
             Self::UserInFlightMode => "neha.user.in_flight_mode",
             Self::UserPrimaryBotSet => "neha.user.primary_bot_set",
@@ -604,7 +608,8 @@ impl EventKind {
             | Self::StandingWorkRemoved
             | Self::StandingWorkFired
             | Self::StandingWorkFingerprint
-            | Self::StandingWorkAutoPaused => EventClass::Presentation,
+            | Self::StandingWorkAutoPaused
+            | Self::StandingWorkStopped => EventClass::Presentation,
             // Steps and actions decide which work may run again and what a
             // budget counted: a reader that does not know them must stop.
             Self::RunContext
@@ -781,6 +786,7 @@ impl FromStr for EventKind {
             "neha.standing_work.fired" => Ok(Self::StandingWorkFired),
             "neha.standing_work.fingerprint" => Ok(Self::StandingWorkFingerprint),
             "neha.standing_work.auto_paused" => Ok(Self::StandingWorkAutoPaused),
+            "neha.standing_work.stopped" => Ok(Self::StandingWorkStopped),
             "neha.notification.muted" => Ok(Self::NotificationMuted),
             "neha.user.in_flight_mode" => Ok(Self::UserInFlightMode),
             "neha.user.primary_bot_set" => Ok(Self::UserPrimaryBotSet),
@@ -1057,6 +1063,8 @@ pub enum EventData {
     StandingWorkFingerprint(StandingWorkFingerprint),
     /// Standing Work paused itself after consecutive failed runs.
     StandingWorkAutoPaused(StandingWorkAutoPaused),
+    /// A Standing Work stopped because its Bot owner left.
+    StandingWorkStopped(StandingWorkStopped),
     /// A User changed a notification mute.
     NotificationMuted(NotificationMuted),
     /// A User changed how a Message behaves while a Run works.
@@ -1336,6 +1344,7 @@ impl EventKind {
                 EventData::StandingWorkFingerprint(data)
             }
             Self::StandingWorkAutoPaused => EventData::StandingWorkAutoPaused(decode(data)?),
+            Self::StandingWorkStopped => EventData::StandingWorkStopped(decode(data)?),
             Self::NotificationMuted => EventData::NotificationMuted(decode(data)?),
             Self::UserInFlightMode => EventData::UserInFlightMode(decode(data)?),
             Self::UserPrimaryBotSet => EventData::UserPrimaryBotSet(decode(data)?),
@@ -1546,6 +1555,12 @@ impl EventKind {
                 (Author::User(user), Some(acting)) if user == acting => {}
                 _ => return Err(EventDataError::Author),
             },
+            // The deleting Bot writes the notice while acting for the creator.
+            Self::StandingWorkStopped => {
+                if !matches!(author, Author::Bot(_)) || acting.is_none() {
+                    return Err(EventDataError::Author);
+                }
+            }
         }
 
         Ok(())

@@ -22,7 +22,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::{
     ApprovalRequested, Author, Event, EventKind, MessageAdded, NotificationScope,
-    QuestionRequested, RunFinished, RunStatus, VaultRequested,
+    QuestionRequested, RunFinished, RunStatus, StandingWorkStopped, VaultRequested,
 };
 use neha::seq::Seq;
 use p256::PublicKey;
@@ -378,6 +378,7 @@ impl Push {
             EventKind::VaultRequested => credential(event, state).into_iter().collect(),
             EventKind::QuestionRequested => question(event, state).into_iter().collect(),
             EventKind::MessageAdded => mentions(event, state),
+            EventKind::StandingWorkStopped => stopped(event, state).into_iter().collect(),
             _ => Vec::new(),
         };
         let Ok(store) = self.store.lock() else {
@@ -682,22 +683,27 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         // A slow earlier endpoint can outlive a membership or access change.
         // Recheck the notice's audience immediately before this HTTP request.
         let (allowed, suppressed) = match server.state.lock() {
-            Ok(state) => (
-                state.reads_conversation(notice.conversation, notice.account)
-                    && if state.groups.contains_key(&notice.conversation) {
-                        true
-                    } else {
-                        notice
-                            .bot
-                            .is_none_or(|bot| state.can_use_bot(bot, notice.account).is_some())
-                    },
-                state.notification_muted(notice.account, notice.scope, notice.bot)
+            Ok(state) => {
+                // A departure notice outlives the Bot and Conversation it
+                // refers to. The subscription owner is the creator the
+                // cleanup named, so delivery does not depend on either.
+                let allowed = notice.kind == "standing_stopped"
+                    || (state.reads_conversation(notice.conversation, notice.account)
+                        && if state.groups.contains_key(&notice.conversation) {
+                            true
+                        } else {
+                            notice
+                                .bot
+                                .is_none_or(|bot| state.can_use_bot(bot, notice.account).is_some())
+                        });
+                let suppressed = state.notification_muted(notice.account, notice.scope, notice.bot)
                     || server.presence.suppresses(
                         notice.account,
                         notice.attention,
                         notice.conversation,
-                    ),
-            ),
+                    );
+                (allowed, suppressed)
+            }
             Err(_) => (false, false),
         };
         if !allowed {
@@ -944,6 +950,34 @@ fn question(event: &Event, state: &State) -> Option<Notice> {
         &format!("question={}", data.question),
         run_thread(state, data.run),
     )
+}
+
+fn stopped(event: &Event, state: &State) -> Option<Notice> {
+    let data: StandingWorkStopped = serde_json::from_value(event.data.clone()).ok()?;
+    let group = state
+        .groups
+        .get(&data.conversation)
+        .filter(|_| state.user_in_group(data.conversation, data.creator));
+    let (scope, url) = match group {
+        Some(group) => (
+            NotificationScope::Group { group: group.id },
+            format!("/?chat={}", group.id),
+        ),
+        None => (NotificationScope::Space, "/".to_owned()),
+    };
+    Some(Notice {
+        account: data.creator,
+        // The Bot may already be deleted; its name is not part of the notice.
+        actor: None,
+        bot: Some(data.bot),
+        conversation: data.conversation,
+        scope,
+        attention: crate::presence::NoticeKind::Address,
+        title: "Standing Work stopped".to_owned(),
+        kind: "standing_stopped",
+        url,
+        tag: format!("standing-stopped:{}", data.work),
+    })
 }
 
 fn mentions(event: &Event, state: &State) -> Vec<Notice> {
@@ -1968,6 +2002,30 @@ mod tests {
             "the link opens the Chat where the User answers"
         );
         assert_eq!(notice.tag, format!("chat-{chat}"));
+    }
+
+    #[test]
+    fn a_stopped_standing_work_notice_survives_its_conversation() {
+        let (state, user, bot, _chat, _run) = state();
+        let missing = Id::new();
+        let stopped_event = event(
+            EventKind::StandingWorkStopped,
+            user,
+            serde_json::json!({
+                "work": Id::new(),
+                "bot": bot,
+                "creator": user,
+                "conversation": missing,
+            }),
+        );
+        let notice = super::stopped(&stopped_event, &state).unwrap();
+        assert_eq!(notice.account, user);
+        assert_eq!(notice.kind, "standing_stopped");
+        assert_eq!(notice.title, "Standing Work stopped");
+        assert_eq!(notice.url, "/");
+        assert!(notice.actor.is_none());
+        assert_eq!(notice.bot, Some(bot));
+        assert!(matches!(notice.scope, NotificationScope::Space));
     }
 
     #[test]

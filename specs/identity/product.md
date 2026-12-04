@@ -44,7 +44,9 @@ From the deployment root, a Space Owner MAY make a Space invitation for one Acco
 
 A new Account created from the link starts with no Space quota, and MUST verify its email when the deployment sends email.
 
-An Operator MAY freeze an Account that is not an Operator. A frozen Account ends every Session at once, refuses sign-in, and keeps its Memberships and data. Resuming it allows sign-in again.
+An Operator MAY freeze an Account that is not an Operator. A frozen Account ends every Session at once, refuses sign-in, and keeps its Memberships and data. It also cancels the Account's queued and running Runs and skips its Standing Work until resumed.
+
+Resuming it allows sign-in again. A trigger missed while the Space stayed open is skipped; an unopened Space MAY run its most recent due occurrence once when it first opens after Resume.
 
 An Operator MAY freeze a Space. A frozen Space answers no request except the not-found page, keeps its data, address, and Owner's Space quota, and MAY be resumed. An Operator MUST NOT freeze itself or another Operator.
 

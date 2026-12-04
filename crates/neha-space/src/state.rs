@@ -2116,6 +2116,7 @@ impl Projection for State {
             EventData::StandingWorkAutoPaused(data) => {
                 standing::apply_auto_paused(self, event, data)?
             }
+            EventData::StandingWorkStopped(_) => {}
         }
 
         Ok(())

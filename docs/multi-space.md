@@ -349,8 +349,13 @@ Spaces. The views never show a Space's Record, Files, Vault, Bots, or Provider
 keys.
 
 An Operator may freeze an Account that is not an Operator. Freezing ends its
-root Sessions immediately and refuses its next sign-in; its Memberships and
-data stay. Resuming allows sign-in again.
+root Sessions immediately, cancels its queued and running Runs in every open
+Space, and refuses its next sign-in; its Memberships and data stay. Standing
+Work the frozen Account created is skipped with reason `account_disabled` while
+it stays frozen. Resuming allows sign-in again and future schedules run
+normally. A trigger missed while a Space stayed open is skipped; if the Space
+was not open during the freeze, its first open after Resume may run the most
+recent due occurrence once.
 
 An Operator may freeze a Space. It stops answering and cannot be entered; its
 data, address, and Owner's Space quota stay. Resuming serves it again. The same
@@ -367,8 +372,6 @@ The commands are also available as `neha operator accounts`,
   still counts against its Owner's Space quota.
 - An Account made without email verification cannot use password reset until
   it verifies from a signed-in root session.
-- Freezing an Account ends its Sessions but does not yet pause its Standing
-  Work or an already running Worker.
 - Freezing a Space guarantees it stops serving. Stopping its Workers is
   best-effort; an unreachable Supervisor may leave a container until the next
   cleanup.
@@ -377,9 +380,6 @@ The commands are also available as `neha operator accounts`,
   single-Space deployment keeps both.
 - Self-service restore during the seven-day retention is not here yet; an
   Operator restores it from `/admin` or the CLI.
-- Leaving and removing a Member do not yet preview affected Bot and Standing
-  Work counts; notifying other creators of Standing Work on the Member's Bot is
-  still to come.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or
   Board cards.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and

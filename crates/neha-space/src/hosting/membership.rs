@@ -67,6 +67,77 @@ impl Hosting {
         self.depart_member(id, target_id, false).await
     }
 
+    /// Counts what a Member's own Leave would dispose.
+    pub(crate) async fn leave_impact(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        id: Id,
+    ) -> Result<crate::commands::plane::DepartureImpact, HostingError> {
+        self.departure_impact(id, account.id, account.id, true)
+            .await
+    }
+
+    /// Counts what removing one Member would dispose, for the Space Owner.
+    pub(crate) async fn remove_impact(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+        id: Id,
+        target_id: Id,
+    ) -> Result<crate::commands::plane::DepartureImpact, HostingError> {
+        self.departure_impact(id, owner.id, target_id, false).await
+    }
+
+    async fn departure_impact(
+        self: &Arc<Self>,
+        id: Id,
+        caller: Id,
+        target_id: Id,
+        self_leave: bool,
+    ) -> Result<crate::commands::plane::DepartureImpact, HostingError> {
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .filter(|space| space.deleted_at.is_none() && space.status == "active")
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if self_leave {
+            if target_id != caller {
+                return Err(HostingError::Forbidden("leave previews are self-only"));
+            }
+            if space.owner_account_id == caller {
+                return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
+            }
+            if !self.store.space_member_active(id, target_id).await? {
+                return Err(HostingError::NotFound("no such Space"));
+            }
+        } else {
+            if space.owner_account_id != caller {
+                return Err(HostingError::NotFound("no such Space"));
+            }
+            if target_id == space.owner_account_id {
+                return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
+            }
+            if !self.store.space_member_present(id, target_id).await? {
+                return Err(HostingError::NotFound("no such Member"));
+            }
+        }
+        let runtime = self
+            .open_runtime(&space.address)
+            .await
+            .map_err(|_| HostingError::Unavailable("the Space is unavailable".to_owned()))?;
+        let subject = self.subject(id, target_id);
+        let Some(local) = runtime
+            .server
+            .identity
+            .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+            .await
+            .map_err(HostingError::Identity)?
+        else {
+            return Ok(crate::commands::plane::DepartureImpact::default());
+        };
+        Ok(runtime.server.departure_impact(local.id))
+    }
+
     /// Returns the active Members of a Space, but only to its Owner.
     pub async fn space_members(
         &self,

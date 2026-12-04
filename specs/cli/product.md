@@ -458,7 +458,11 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 
 `neha space members <address>` lists an owned Space's active Members. `neha space member remove <address> <email>` removes a non-Owner Member after confirmation.
 
-`neha space leave <address>` leaves a joined Space after confirmation. A `503 cleanup_pending` answer is a successful leave: the CLI removes the saved Space and prints “你已离开，清理将在后台完成”. `neha space delete <address> --name <name>` deletes an owned Space after an exact-name check.
+Before confirmation, `member remove` and `leave` print aggregate counts of the affected Bots, shared Bots, other Members' Standing Work, shared and private Pages, and Groups needing a successor. A failed preview says the impact is unknown and does not block the action. `--yes` prints the same counts without prompting.
+
+`neha space leave <address>` leaves a joined Space after confirmation and the same impact summary.
+
+A `503 cleanup_pending` answer is a successful leave: the CLI removes the saved Space and prints “你已离开，清理将在后台完成”. `neha space delete <address> --name <name>` deletes an owned Space after an exact-name check.
 
 `neha deployment backup --data <root> --to <snapshot>` snapshots an offline deployment: the Hosting root, host database, every Space Home, and a manifest of sizes, modes, and SHA-256 digests. It refuses a missing host database, a non-empty destination, a destination inside the source, a symbolic link in the tree, or a Space whose lock is held.
 

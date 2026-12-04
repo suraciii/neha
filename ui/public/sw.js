@@ -6,7 +6,7 @@
  * served from the cache first, and a stable name revalidates.
  */
 
-const SHELL = "neha-shell-v6";
+const SHELL = "neha-shell-v7";
 
 // Web Push payloads carry what happened, not a sentence: the device picks the
 // words for its own language. The page's locale is not available here.
@@ -17,6 +17,10 @@ const COPY = {
     approval: "Needs your approval.",
     credential: "Waits for a credential.",
     question: "Has a question for you.",
+    standing_stopped: "A Standing Work you created stopped.",
+    title: {
+      standing_stopped: "Standing Work stopped",
+    },
   },
   zh: {
     finished: "完成了一次运行。",
@@ -24,6 +28,10 @@ const COPY = {
     approval: "等待你的审批。",
     credential: "等待你提供凭据。",
     question: "有一个问题要问你。",
+    standing_stopped: "你创建的 Standing Work 已停止。",
+    title: {
+      standing_stopped: "Standing Work 已停止",
+    },
   },
 };
 
@@ -248,8 +256,11 @@ self.addEventListener("push", (event) => {
     payload = {};
   }
   const state = self.registration;
-  const title = typeof payload.title === "string" && payload.title ? payload.title : "Neha";
   const kind = typeof payload.kind === "string" ? payload.kind : "";
+  const language = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+  const title =
+    COPY[language].title?.[kind] ??
+    (typeof payload.title === "string" && payload.title ? payload.title : "Neha");
   const url = typeof payload.url === "string" && payload.url.startsWith("/") ? payload.url : "/";
   const options = {
     body: notificationBody(kind, title, payload.actor),

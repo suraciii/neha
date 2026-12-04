@@ -51,6 +51,26 @@ pub(crate) async fn member_active(
         })
 }
 
+/// Counts of a Member's Space-side resources that leaving or removal disposes.
+///
+/// The preview names no Bot, Page, Group, or Standing Work: the caller only
+/// learns how much will change.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub(crate) struct DepartureImpact {
+    /// Bots the Member owns.
+    pub owned_bots: usize,
+    /// Owned Bots other Members may use.
+    pub shared_bots: usize,
+    /// Standing Work other Members created on those Bots.
+    pub affected_other_standing_work: usize,
+    /// Shared Pages that move to the Space Owner as read-only.
+    pub shared_pages_to_archive: usize,
+    /// Private Pages that will be deleted.
+    pub private_pages_deleted: usize,
+    /// Groups whose owner must choose an in-Group successor.
+    pub groups_needing_successor: usize,
+}
+
 /// Every shared handle a command handler can use.
 ///
 /// The HTTP server and each Run pump hold this same plane. A Bot management
@@ -98,6 +118,76 @@ impl CommandPlane {
     /// Returns whether a local Account still belongs to this delegated Space.
     pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
         member_active(&self.identity, &self.auth_mode, account).await
+    }
+
+    /// Counts what leaving disposes, without naming any private resource.
+    pub(crate) fn departure_impact(&self, account: Id) -> DepartureImpact {
+        use neha::record::BotAccess;
+        let state = self.state.lock().expect("state lock");
+        let owned_bots: Vec<Id> = state
+            .bots
+            .values()
+            .filter(|bot| bot.owner == account)
+            .map(|bot| bot.id)
+            .collect();
+        let shared_bots = owned_bots
+            .iter()
+            .filter(|id| {
+                state
+                    .bots
+                    .get(id)
+                    .is_some_and(|bot| bot.access != BotAccess::OwnerOnly)
+            })
+            .count();
+        let affected_other_standing_work = state
+            .standing_work
+            .values()
+            .filter(|work| work.creator != account && owned_bots.contains(&work.bot))
+            .count();
+        let shared_pages_to_archive = state
+            .pages
+            .values()
+            .filter(|page| {
+                page.view.owner == account
+                    && page.view.access != neha::record::PageAccess::OwnerOnly
+                    && !page.view.read_only
+            })
+            .count();
+        let private_pages_deleted = state
+            .pages
+            .values()
+            .filter(|page| {
+                page.view.owner == account
+                    && page.view.access == neha::record::PageAccess::OwnerOnly
+            })
+            .count();
+        let groups_needing_successor = state
+            .groups
+            .values()
+            .filter(|group| {
+                group.owner == account
+                    && group.members.iter().any(|member| {
+                        matches!(
+                            member.member,
+                            neha::record::GroupMemberRef::User { id } if id != account
+                        )
+                    })
+            })
+            .count();
+        DepartureImpact {
+            owned_bots: owned_bots.len(),
+            shared_bots,
+            affected_other_standing_work,
+            shared_pages_to_archive,
+            private_pages_deleted,
+            groups_needing_successor,
+        }
+    }
+
+    /// Stops every Run that acts for one Account or uses one of its Bots.
+    pub(crate) async fn stop_account_runs(&self, account: Id) -> Result<(), ApiError> {
+        let context = self.context(Id::new());
+        crate::commands::member_leave::stop_account_runs(&context, account).await
     }
 
     /// Builds the context one command uses for a connection.

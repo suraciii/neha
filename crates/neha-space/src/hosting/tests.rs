@@ -4334,6 +4334,221 @@ async fn admin_endpoints_are_operator_only_and_list_accounts_and_spaces() {
 }
 
 #[tokio::test]
+async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Freeze Run").await;
+    let space_id = space["id"].as_str().expect("the Space id");
+    let address = space["address"].as_str().expect("the Space address");
+    let space_key: Id = space_id.parse().expect("the Space key");
+    let (member, member_cookie) = fixture.account_cookie("freeze-run@example.com", 1).await;
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &space_invitation_token(&invitation))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (space_host, space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_key)
+        .cloned()
+        .expect("the open Space");
+    let server = Arc::clone(&runtime.server);
+    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let (_local, run, work) = {
+        let local = server
+            .identity
+            .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+            .await
+            .expect("the Member identity")
+            .expect("the local Member");
+        let owner = server
+            .identity
+            .owner_account()
+            .await
+            .expect("the Owner identity")
+            .expect("the local Owner");
+        let computer = Id::new();
+        crate::commands::append(
+            &server.store,
+            &server.state,
+            Id::new(),
+            "freeze-computer".to_owned(),
+            vec![neha::record::EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(local.id),
+                json!({
+                    "computer": computer,
+                    "owner": local.id,
+                    "kind": "local",
+                    "workspace": "/tmp/freeze",
+                    "name": "Laptop",
+                    "sharing": "shared",
+                    "space": false,
+                }),
+            )],
+            None,
+            None,
+        )
+        .await
+        .expect("the Computer");
+        let created = execute_test_command(
+            &server,
+            &local,
+            CommandCall::BotCreate(neha::surface::BotCreate {
+                name: "Frozen".to_owned(),
+                computer: Some(neha::surface::BotComputer::Id(computer)),
+                thinking: None,
+                model: None,
+                picture: None,
+            }),
+        )
+        .await
+        .expect("the Bot");
+        let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
+        let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
+        let run = Id::new();
+        crate::commands::append(
+            &server.store,
+            &server.state,
+            Id::new(),
+            "freeze-queued-run".to_owned(),
+            vec![
+                neha::record::EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                        "settles_command": false,
+                    }),
+                )
+                .acting(local.id),
+            ],
+            None,
+            None,
+        )
+        .await
+        .expect("the queued Run");
+        let group = execute_test_command(
+            &server,
+            &local,
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Frozen group".to_owned(),
+                users: vec![owner.id],
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await
+        .expect("the Group")["group"]
+            .as_str()
+            .expect("the Group id")
+            .parse::<Id>()
+            .expect("a Group identifier");
+        let work = server
+            .standing_ops()
+            .create(
+                Id::new(),
+                "freeze-standing".to_owned(),
+                bot,
+                group,
+                owner.id,
+                "Frozen schedule".to_owned(),
+                neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                    every_seconds: Some(300),
+                    ..Default::default()
+                }),
+                "Do not run".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .expect("the Standing Work")
+            .work;
+        (local, run, work)
+    };
+
+    assert!(
+        crate::server::DelegatedAuth::member_active(
+            fixture._running.hosting.as_ref(),
+            space_id,
+            &subject,
+        )
+        .await
+        .unwrap()
+    );
+    let disabled = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{}", member.id),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+    assert!(
+        !crate::server::DelegatedAuth::member_active(
+            fixture._running.hosting.as_ref(),
+            space_id,
+            &subject,
+        )
+        .await
+        .unwrap()
+    );
+    {
+        let state = server.state.lock().unwrap();
+        assert_eq!(
+            state.runs[&run].status,
+            crate::state::RunStatus::Cancelled,
+            "the frozen Account's queued Run must end"
+        );
+        assert!(!matches!(
+            state.runs[&run].status,
+            crate::state::RunStatus::Queued
+                | crate::state::RunStatus::Running
+                | crate::state::RunStatus::Waiting
+        ));
+    }
+    let fired = server
+        .standing_ops()
+        .fire(
+            work,
+            neha::time::Timestamp::now(),
+            true,
+            Id::new(),
+            None,
+            None,
+        )
+        .await
+        .expect("the frozen Firing");
+    assert!(matches!(
+        fired,
+        crate::standing::FireResult::Fired(neha::record::StandingOutcome::Skipped {
+            reason: neha::record::StandingSkipReason::AccountDisabled
+        })
+    ));
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn disabling_an_account_revokes_its_sessions_and_restore_allows_login() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
@@ -7405,6 +7620,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             links: &server.links,
             expiry: &server.expiry,
             control: &server.standing,
+            server: None,
         }
         .create(
             Id::new(),
@@ -8398,6 +8614,281 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
     let state = server.state.lock().unwrap();
     assert!(!state.pages.contains_key(&page));
     assert!(state.reads_page(page, owner_local.id).is_none());
+}
+
+#[tokio::test]
+async fn departure_previews_count_the_members_resources_without_names() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Impact").await;
+    let space_id = space["id"].as_str().expect("the Space id");
+    let address = space["address"].as_str().expect("the Space address");
+    let space_key: Id = space_id.parse().expect("the Space key");
+    let (member, member_cookie) = fixture.account_cookie("impact@example.com", 1).await;
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &space_invitation_token(&invitation))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    fixture.exchange_handoff(&handoff, address).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_key)
+        .cloned()
+        .expect("the open Space");
+    let server = Arc::clone(&runtime.server);
+    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let member_local = server
+        .identity
+        .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+        .await
+        .expect("the Member identity")
+        .expect("the local Member");
+    let owner_local = server
+        .identity
+        .owner_account()
+        .await
+        .expect("the Owner identity")
+        .expect("the local Owner");
+    let computer = Id::new();
+    crate::commands::append(
+        &server.store,
+        &server.state,
+        Id::new(),
+        "impact-computer".to_owned(),
+        vec![neha::record::EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(member_local.id),
+            json!({
+                "computer": computer,
+                "owner": member_local.id,
+                "kind": "local",
+                "workspace": "/tmp/impact",
+                "name": "Secret Computer",
+                "sharing": "shared",
+                "space": false,
+            }),
+        )],
+        None,
+        None,
+    )
+    .await
+    .expect("the Computer");
+    let created = execute_test_command(
+        &server,
+        &member_local,
+        CommandCall::BotCreate(neha::surface::BotCreate {
+            name: "Secret Bot".to_owned(),
+            computer: Some(neha::surface::BotComputer::Id(computer)),
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await
+    .expect("the Bot");
+    let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
+    let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
+    execute_test_command(
+        &server,
+        &member_local,
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot,
+            access: neha::record::BotAccess::Everyone,
+        }),
+    )
+    .await
+    .expect("the shared Bot");
+    let shared_page = Id::new();
+    append_test_page(
+        &server,
+        bot,
+        chat,
+        member_local.id,
+        shared_page,
+        "Secret Shared Page",
+    )
+    .await;
+    execute_test_command(
+        &server,
+        &member_local,
+        CommandCall::PageSharing {
+            page: shared_page,
+            access: neha::record::PageAccess::Space,
+        },
+    )
+    .await
+    .expect("the shared Page");
+    let private_page = Id::new();
+    append_test_page(
+        &server,
+        bot,
+        chat,
+        member_local.id,
+        private_page,
+        "Secret Private Page",
+    )
+    .await;
+    let group = execute_test_command(
+        &server,
+        &member_local,
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "Secret Group".to_owned(),
+            users: vec![owner_local.id],
+            bots: vec![bot],
+            public: false,
+        }),
+    )
+    .await
+    .expect("the Group")["group"]
+        .as_str()
+        .expect("the Group id")
+        .parse::<Id>()
+        .expect("a Group identifier");
+    let work = server
+        .standing_ops()
+        .create(
+            Id::new(),
+            "impact-standing".to_owned(),
+            bot,
+            group,
+            owner_local.id,
+            "Secret Standing".to_owned(),
+            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                every_seconds: Some(300),
+                ..Default::default()
+            }),
+            "Keep this private".to_owned(),
+            "UTC".to_owned(),
+        )
+        .await
+        .expect("the other Member's Standing Work")
+        .work;
+    let owner_chat = execute_test_command(&server, &owner_local, CommandCall::ChatOpen { bot })
+        .await
+        .expect("the Owner Chat")["chat"]["id"]
+        .as_str()
+        .expect("the Chat id")
+        .parse::<Id>()
+        .expect("a Chat identifier");
+    let chat_work = server
+        .standing_ops()
+        .create(
+            Id::new(),
+            "impact-chat-standing".to_owned(),
+            bot,
+            owner_chat,
+            owner_local.id,
+            "Private Standing".to_owned(),
+            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                every_seconds: Some(300),
+                ..Default::default()
+            }),
+            "Keep this private too".to_owned(),
+            "UTC".to_owned(),
+        )
+        .await
+        .expect("the Chat Standing Work")
+        .work;
+    assert!(
+        server
+            .state
+            .lock()
+            .unwrap()
+            .standing_work
+            .contains_key(&work)
+    );
+
+    let leave = fixture
+        .get(
+            &format!("/api/host/spaces/{space_id}/leave-impact"),
+            DOMAIN,
+            Some(&member_cookie),
+        )
+        .await;
+    assert_eq!(leave.status(), StatusCode::OK);
+    let leave_text = leave.text().await.expect("the leave impact");
+    let leave: Value = serde_json::from_str(&leave_text).expect("leave impact JSON");
+    assert_eq!(leave["owned_bots"], json!(1));
+    assert_eq!(leave["shared_bots"], json!(1));
+    assert_eq!(leave["shared_pages_to_archive"], json!(1));
+    assert_eq!(leave["private_pages_deleted"], json!(1));
+    assert_eq!(leave["groups_needing_successor"], json!(1));
+    assert_eq!(leave["affected_other_standing_work"], json!(2));
+
+    let remove = fixture
+        .get(
+            &format!(
+                "/api/host/spaces/{space_id}/members/{}/remove-impact",
+                member.id
+            ),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(remove.status(), StatusCode::OK);
+    assert_eq!(remove.json::<Value>().await.expect("remove impact"), leave);
+    let refused = fixture
+        .get(
+            &format!(
+                "/api/host/spaces/{space_id}/members/{}/remove-impact",
+                member.id
+            ),
+            DOMAIN,
+            Some(&member_cookie),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    for name in [
+        "Secret Bot",
+        "Secret Shared Page",
+        "Secret Private Page",
+        "Secret Group",
+    ] {
+        assert!(!leave_text.contains(name), "the preview names {name}");
+    }
+
+    server
+        .remove_delegated_member(&subject, 1)
+        .await
+        .expect("the Member cleanup");
+    {
+        let state = server.state.lock().unwrap();
+        assert!(!state.standing_work.contains_key(&work));
+        assert!(!state.standing_work.contains_key(&chat_work));
+        let notice = state
+            .messages
+            .iter()
+            .find(|message| {
+                message.text.contains(
+                    "A Standing Work you created stopped because its Bot's owner left this Space.",
+                )
+            })
+            .expect("the affected creator is told");
+        assert!(notice.mentions.is_empty());
+        assert_eq!(notice.chat, group);
+    }
+    let events = server
+        .store
+        .events_from(neha::seq::Seq::ZERO, 2000)
+        .await
+        .expect("the record")
+        .events;
+    for stopped in [work, chat_work] {
+        assert!(events.iter().any(|event| {
+            event.kind == EventKind::StandingWorkStopped
+                && event.data["work"].as_str() == Some(&stopped.to_string())
+        }));
+    }
 }
 
 #[tokio::test]

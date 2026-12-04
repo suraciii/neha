@@ -21,6 +21,7 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
         links: context.links,
         expiry: &context.expiry,
         control: context.standing,
+        server: None,
     }
 }
 
@@ -115,21 +116,40 @@ pub(super) async fn run_now(
     if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let (creator, bot) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .standing_work
+            .get(&work)
+            .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+        (view.creator, view.bot)
+    };
+    let bot_owner = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .bots
+        .get(&bot)
+        .map(|bot| bot.owner);
+    for user in std::iter::once(creator).chain(bot_owner) {
+        if !crate::commands::plane::member_active(context.identity, context.auth_mode, user).await?
+        {
+            return Err(ApiError::forbidden(
+                "the standing work owner is no longer active in this Space",
+            ));
+        }
+    }
     let mut result = ops(context)
         .run_now(account.id, command, fingerprint, work)
         .await?;
     result["user"] = json!(account.id);
-    let bot = context
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .standing_work
-        .get(&work)
-        .map(|work| work.bot);
     Ok(Outcome {
         committed: None,
         result,
-        queued: bot.into_iter().collect(),
+        queued: vec![bot],
         events: Vec::new(),
     })
 }
@@ -194,6 +214,7 @@ pub(crate) async fn tool(
         links: log.links,
         expiry: &log.expiry,
         control: log.standing,
+        server: None,
     };
     let command = Id::from_deterministic(0, &[b"standing-tool", action.as_uuid().as_bytes()]);
     let fingerprint = format!("standing-tool:{command}");
@@ -285,6 +306,35 @@ pub(crate) async fn tool(
                 .await?;
         }
         neha_loop::tools::StandingWorkCall::Run { work } => {
+            // A Bot tool call can arrive after the creator was frozen; the
+            // record must not gain a RunQueued event that the pump will refuse.
+            let (creator, bot) = {
+                let state = log
+                    .state
+                    .lock()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                let view = state
+                    .standing_work
+                    .get(&work)
+                    .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+                (view.creator, view.bot)
+            };
+            let owner = log
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?
+                .bots
+                .get(&bot)
+                .map(|bot| bot.owner);
+            if let Some(plane) = log.plane {
+                for user in std::iter::once(creator).chain(owner) {
+                    if !plane.delegated_member_active(user).await? {
+                        return Err(ApiError::forbidden(
+                            "the standing work owner is no longer active in this Space",
+                        ));
+                    }
+                }
+            }
             operations
                 .run_now(log.acting, command, fingerprint, work)
                 .await?;

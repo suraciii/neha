@@ -57,10 +57,15 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
         .route("/api/host/spaces/{id}/leave", post(leave))
+        .route("/api/host/spaces/{id}/leave-impact", get(leave_impact))
         .route("/api/host/spaces/{id}/members", get(list_space_members))
         .route(
             "/api/host/spaces/{id}/members/{account_id}/remove",
             post(remove_space_member),
+        )
+        .route(
+            "/api/host/spaces/{id}/members/{account_id}/remove-impact",
+            get(remove_impact),
         )
         .route("/api/host/spaces/{id}/delete", post(delete_space))
         .route(
@@ -277,6 +282,11 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
             HostingError::RateLimited => Self::rate_limited("too many requests"),
+            HostingError::FreezeIncomplete(message) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "freeze_incomplete",
+                message,
+            },
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
             other => {
                 tracing::warn!(
@@ -880,6 +890,37 @@ async fn enter(
         .enter_space(&authed.account, &authed.session, id)
         .await?;
     Ok(Json(json!({"url": url})))
+}
+
+async fn leave_impact(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let impact = hosting.leave_impact(&authed.account, id).await?;
+    Ok(Json(json!(impact)))
+}
+
+async fn remove_impact(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath((id, account_id)): AxumPath<(String, String)>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let target: Id = account_id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Member"))?;
+    let impact = hosting.remove_impact(&authed.account, id, target).await?;
+    Ok(Json(json!(impact)))
 }
 
 async fn leave(

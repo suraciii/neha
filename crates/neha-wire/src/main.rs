@@ -140,6 +140,7 @@ fn main() {
         neha::record::StandingWorkFingerprint,
         neha::record::StandingWorkFired,
         neha::record::StandingWorkRemoved,
+        neha::record::StandingWorkStopped,
         neha::record::StandingWorkUpdate,
         neha::record::TakeoverAnswer,
         neha::record::UserInFlightMode,

@@ -6,6 +6,7 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import Icon from "@/shared/ui/Icon";
 import { call, HostError } from "../model/hostApi";
 import type { Space, SpaceMember } from "../model/hostTypes";
+import { type DepartureImpact, DepartureImpactPreview, parseDepartureImpact } from "./SpaceDialogs";
 
 function isSpaceMember(value: unknown): value is SpaceMember {
   if (!value || typeof value !== "object") return false;
@@ -41,14 +42,19 @@ export default function SpaceMembersDialog(props: SpaceMembersDialogProps) {
   const [armedMember, setArmedMember] = createSignal<SpaceMember | null>(null);
   const [removingId, setRemovingId] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal<string | null>(null);
+  const [impact, setImpact] = createSignal<DepartureImpact | null>(null);
+  const [impactLoading, setImpactLoading] = createSignal(false);
+  const [impactFailed, setImpactFailed] = createSignal(false);
   let panel: HTMLDivElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   let cancelButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
   let armedTrigger: HTMLButtonElement | undefined;
   let alive = true;
+  let impactRequest = 0;
   const titleId = createUniqueId();
   const hintId = createUniqueId();
+  const impactId = createUniqueId();
   const errorId = createUniqueId();
   const restore = props.restoreFocus;
 
@@ -80,6 +86,7 @@ export default function SpaceMembersDialog(props: SpaceMembersDialogProps) {
 
   onCleanup(() => {
     alive = false;
+    impactRequest += 1;
     if (restore?.isConnected) restore.focus();
   });
 
@@ -108,12 +115,38 @@ export default function SpaceMembersDialog(props: SpaceMembersDialogProps) {
     armedTrigger = trigger;
     setActionError(null);
     setArmedMember(member);
+    void loadImpact(member);
     queueMicrotask(() => cancelButton?.focus());
+  }
+
+  async function loadImpact(member: SpaceMember) {
+    const request = ++impactRequest;
+    setImpact(null);
+    setImpactLoading(true);
+    setImpactFailed(false);
+    try {
+      const answer = await call<unknown>(
+        "GET",
+        `/api/host/spaces/${encodeURIComponent(props.space.id)}/members/${encodeURIComponent(member.account_id)}/remove-impact`,
+      );
+      if (!alive || request !== impactRequest) return;
+      const parsed = parseDepartureImpact(answer);
+      if (parsed) setImpact(parsed);
+      else setImpactFailed(true);
+    } catch {
+      if (alive && request === impactRequest) setImpactFailed(true);
+    } finally {
+      if (alive && request === impactRequest) setImpactLoading(false);
+    }
   }
 
   function cancelRemoval() {
     if (removingId() !== null) return;
     const trigger = armedTrigger;
+    impactRequest += 1;
+    setImpact(null);
+    setImpactLoading(false);
+    setImpactFailed(false);
     setArmedMember(null);
     setActionError(null);
     queueMicrotask(() => {
@@ -123,6 +156,10 @@ export default function SpaceMembersDialog(props: SpaceMembersDialogProps) {
   }
 
   function finishRemoval(member: SpaceMember, cleanupPending: boolean) {
+    impactRequest += 1;
+    setImpact(null);
+    setImpactLoading(false);
+    setImpactFailed(false);
     setMembers(
       (current) => current?.filter((entry) => entry.account_id !== member.account_id) ?? current,
     );
@@ -260,6 +297,16 @@ export default function SpaceMembersDialog(props: SpaceMembersDialogProps) {
                               email: member.email,
                             })}
                           </legend>
+                          <div class="inline-confirm__hint">
+                            <DepartureImpactPreview
+                              id={impactId}
+                              title="host.space_members.impact_title"
+                              impact={impact}
+                              loading={impactLoading}
+                              failed={impactFailed}
+                              onRetry={() => void loadImpact(member)}
+                            />
+                          </div>
                           <div class="inline-confirm__actions">
                             <button
                               ref={cancelButton}
@@ -278,7 +325,7 @@ export default function SpaceMembersDialog(props: SpaceMembersDialogProps) {
                               aria-label={t("host.space_members.remove_confirm_aria", {
                                 email: member.email,
                               })}
-                              aria-describedby={`${hintId}${actionError() ? ` ${errorId}` : ""}`}
+                              aria-describedby={`${hintId} ${impactId}${actionError() ? ` ${errorId}` : ""}`}
                               disabled={removingId() !== null}
                               onClick={() => void remove(member)}
                             >
