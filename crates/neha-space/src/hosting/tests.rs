@@ -1620,6 +1620,7 @@ async fn delegated_spaces_reject_ownership_and_role_commands_over_the_socket() {
                 | ServerFrame::Event { .. }
                 | ServerFrame::Snapshot { .. }
                 | ServerFrame::Heartbeat { .. }
+                | ServerFrame::ComputerChanged { .. }
                 | ServerFrame::ProtocolError { .. } => {}
             }
         }

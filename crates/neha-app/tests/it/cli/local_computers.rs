@@ -2,6 +2,70 @@
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_display_allows_the_computer_to_connect_without_a_screen() {
+    if !local_computer_ready() {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session/credential.json");
+    let (_server, url) = space_with_admin(directory.path(), None);
+    let machine = MachineEnv::under(&home, &directory.path().join("machine"));
+    let paired = computer_command(
+        &machine,
+        &credential,
+        &["computer", "pair", "--space", &url, "--yes"],
+    );
+    assert!(paired.status.success());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // X11 uses TCP port 6000 plus the display number.
+    let display = listener.local_addr().unwrap().port() - 6000;
+    let mut command = Command::new(BIN);
+    machine.apply(&mut command);
+    command
+        .args(["computer", "run"])
+        .env("DISPLAY", format!("127.0.0.1:{display}"));
+    let mut daemon = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut silent, _) = listener.accept().await.unwrap();
+        // Hold the setup reply forever. The daemon reaps its probe, so this
+        // peer observes EOF and the Space can acknowledge the greeting.
+        let mut setup = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut silent, &mut setup)
+            .await
+            .unwrap();
+        assert!(!setup.is_empty());
+        let signed_in = neha_app::client::test_support::load_credential_from(&credential).unwrap();
+        loop {
+            let views =
+                neha_app::client::command(&signed_in, neha::surface::CommandCall::ComputerList)
+                    .await
+                    .unwrap();
+            let local = views
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["kind"] == "local")
+                .unwrap();
+            if local["online"] == true {
+                assert_eq!(local["screen"], false);
+                assert_eq!(local["permissions"][0]["state"], "unknown");
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("an unresponsive X11 display must not hold the Computer offline");
+    daemon.kill().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_runs_on_a_local_computer() {
     if !local_computer_ready() {

@@ -238,7 +238,11 @@ The v11 greeting reports `supports_screen` and a `permissions` list of `{kind, s
 
 The Space projects the current connection's observations as `ComputerView.screen` and `permissions`. A `query_permissions` frame requests a complete `permissions` frame to replace the observations on that connection. Disconnecting clears them.
 
+A client that advertises `computer_changes` receives `computer_changed` with the Computer ID when its channel connects, disconnects, or reports different permissions. Only a client authorized to read that Computer directly or through a Bot receives the notice. Open panels reload their views through the same authorized queries.
+
 An asleep Hosted worker offers a screen so that watching can wake it. The Local backend captures the Linux X11 display when it opens successfully. The Space refuses a Local watch before opening a viewer session.
+
+The Local daemon bounds X11 discovery before opening its channel. If the display misses the deadline, the daemon connects with `supports_screen` false and reports its platform permissions.
 
 A screen's picture and its input take separate paths. The Computer serves the picture as a frame stream that accepts no input, so a client cannot move the pointer through it. A viewer's keyboard and mouse arrive separately, and the Computer injects them only while that viewer's User holds control.
 

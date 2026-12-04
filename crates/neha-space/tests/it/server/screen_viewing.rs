@@ -175,15 +175,23 @@ async fn a_process_local_hosted_computer_refuses_a_screen_at_once() {
     running.shutdown().await;
 }
 
-// A Local Computer may report a platform screen in a later release, but the
-// Space does not relay that screen in P3-1: both the viewer route and the
-// control command refuse it explicitly instead of leaving a client waiting.
+// A Local screen is status-only, including when the machine declares it ready.
 #[tokio::test]
 async fn a_local_computer_refuses_remote_viewing_and_control_at_once() {
     let (_dir, running, invite) = running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let mut device = connect_computer(&running, &machine, computer).await;
+    let mut device = raw_computer(&running, &machine).await;
+    device
+        .send(Message::Text(
+            json!({"type":"hello", "version":CHANNEL_VERSION,
+                "computer":computer, "workspace":"/tmp", "sandbox":true, "supports_screen":true
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
     wait_online(&mut socket, computer).await;
     let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
     command(
@@ -234,9 +242,9 @@ async fn a_local_computer_refuses_remote_viewing_and_control_at_once() {
 // Chat offers one whether or not its worker is awake.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_backed_hosted_computer_declares_a_screen() {
-    let (_dir, running, invite, _tokens, supervisor_task) = worker_running().await;
-    let (mut socket, _owner) = admin(&running, &invite).await;
-    let (_bot, _chat, computer) = hosted_bot(&mut socket).await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, computer) = hosted_bot(&mut socket).await;
 
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     let view = listed
@@ -244,6 +252,18 @@ async fn a_worker_backed_hosted_computer_declares_a_screen() {
         .and_then(|views| views.iter().find(|view| view["id"] == json!(computer)))
         .expect("the Bot's Computer is listed");
     assert_eq!(view["screen"], json!(true), "the Chat offers its screen");
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let mut worker = connect_worker_with_screen(&running, &tokens, computer, Some(false)).await;
+    assert_eq!(next_viewer_text(&mut viewer).await["code"], "no_screen");
+    assert!(running.test_fields().screens.watched_bots().is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut worker))
+            .await
+            .is_err()
+    );
+    drop(worker);
+    drop(viewer);
 
     socket.close(None).await.unwrap();
     supervisor_task.abort();

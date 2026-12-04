@@ -233,6 +233,13 @@ async fn serve_viewer(
             end_session(&server, &session).await;
             return;
         }
+        // An asleep worker's screen was a deployment default. The channel
+        // that actually woke must offer the screen before it gets this request.
+        if link.declared_screen() == Some(false) {
+            end_session(&server, &session).await;
+            refuse_viewer(&mut sink, "this Computer has no screen", Some("no_screen")).await;
+            return;
+        }
         if !link.notify(HostFrame::ScreenOpen {
             session: session.clone(),
             bot: bot.to_string(),

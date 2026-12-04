@@ -565,7 +565,7 @@ async fn handle_computer_socket(
                 }
                 match serde_json::from_str::<DeviceFrame>(text.as_str()) {
                     Ok(DeviceFrame::Pong) => last_pong = Instant::now(),
-                    Ok(DeviceFrame::Permissions { permissions }) => link.update_permissions(permissions),
+                    Ok(DeviceFrame::Permissions { permissions }) => server.links.update_permissions(&link, permissions),
                     // A second Hello is a protocol error, not a heartbeat.
                     Ok(DeviceFrame::Hello { .. }) => break,
                     // A screen says why it stopped on the control channel;

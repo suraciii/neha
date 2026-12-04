@@ -146,7 +146,7 @@ The Space refreshes a connected Computer’s permission observations.
 
 ## What a Bot can do
 
-A Bot runs commands and reads and writes files. On a Computer that has a screen, it also operates that screen, and on a Hosted Computer that screen carries a browser. Programs with windows of their own run only on a Local Computer.
+A Bot runs commands and reads and writes files. On a worker-backed Hosted Computer it also operates its own desktop and browser. The Local Computer panel shows screen capability and permissions.
 
 A Bot on a Hosted Computer starts in its own directory inside its Computer's Workspace, and its shell can reach the rest of that Workspace.
 

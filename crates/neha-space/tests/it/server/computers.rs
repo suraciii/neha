@@ -5,8 +5,15 @@ use super::*;
 #[tokio::test]
 async fn local_screen_observations_belong_to_the_active_channel() {
     let (_dir, running, invite) = running().await;
-    let (mut socket, _) = admin(&running, &invite).await;
+    let (mut socket, owner) = admin(&running, &invite).await;
     let (computer, token) = paired_computer(&mut socket, &running).await;
+    let mut notices = open_socket_with(
+        &running,
+        &owner,
+        &[neha::surface::COMPUTER_CHANGES_CAPABILITY],
+    )
+    .await;
+    let changed = ServerFrame::ComputerChanged { computer };
     let mut device = raw_computer(&running, &token).await;
     let permissions = json!([{"kind":"atspi", "state":"unknown"}]);
     let mut hello = json!({"type":"hello", "version":CHANNEL_VERSION, "computer":computer,
@@ -16,6 +23,7 @@ async fn local_screen_observations_belong_to_the_active_channel() {
         .await
         .unwrap();
     wait_online(&mut socket, computer).await;
+    assert_eq!(next_frame(&mut notices).await, changed);
     let view = |views: Value| {
         views
             .as_array()
@@ -32,25 +40,26 @@ async fn local_screen_observations_belong_to_the_active_channel() {
     send_device(
         &mut device,
         DeviceFrame::Permissions {
-            permissions: vec![],
+            permissions: vec![neha_computer::channel::PlatformPermission {
+                kind: "atspi".into(),
+                state: "denied".into(),
+            }],
         },
     )
     .await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
-            if listed["permissions"] == json!([]) {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("a report replaces the connection's permissions");
+    assert_eq!(next_frame(&mut notices).await, changed);
+    let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
+    assert_eq!(
+        listed["permissions"],
+        json!([{"kind":"atspi", "state":"denied"}])
+    );
 
     device.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
+    assert_eq!(next_frame(&mut notices).await, changed);
     let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
     assert_eq!(listed["screen"], false);
+    assert_eq!(listed["permissions"], json!([]));
     hello.as_object_mut().unwrap().remove("supports_screen");
     hello.as_object_mut().unwrap().remove("permissions");
     let mut reconnected = raw_computer(&running, &token).await;
@@ -63,6 +72,7 @@ async fn local_screen_observations_belong_to_the_active_channel() {
     assert_eq!(listed["screen"], false);
     assert_eq!(listed["permissions"], json!([]));
     drop(reconnected);
+    drop(notices);
     drop(socket);
     running.shutdown().await;
 }

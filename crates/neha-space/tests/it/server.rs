@@ -3863,6 +3863,15 @@ async fn worker_running() -> (
 
 /// Connects a Hosted Computer's worker channel.
 async fn connect_worker(running: &Running, tokens: &WorkerTokens, computer: Id) -> Socket {
+    connect_worker_with_screen(running, tokens, computer, None).await
+}
+
+async fn connect_worker_with_screen(
+    running: &Running,
+    tokens: &WorkerTokens,
+    computer: Id,
+    supports_screen: Option<bool>,
+) -> Socket {
     let mut token = None;
     for _ in 0..500 {
         token = tokens
@@ -3889,7 +3898,7 @@ async fn connect_worker(running: &Running, tokens: &WorkerTokens, computer: Id) 
             supports_full_access: Some(false),
             supports_cwd: Some(false),
             path_style: Some(Default::default()),
-            supports_screen: None,
+            supports_screen,
             permissions: vec![],
             origin: None,
         },

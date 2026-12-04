@@ -1211,6 +1211,7 @@ async fn command_on(socket: &mut Socket, command: CommandCall) -> Result<Value> 
             Ok(
                 ServerFrame::Accepted { .. }
                 | ServerFrame::Committed { .. }
+                | ServerFrame::ComputerChanged { .. }
                 | ServerFrame::Event { .. }
                 | ServerFrame::Snapshot { .. }
                 | ServerFrame::Hello { .. }

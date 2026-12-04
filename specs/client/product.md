@@ -487,7 +487,7 @@ The panel places the screen status beneath its header and the Computer's details
 
 ### The screen
 
-A Chat with a Bot whose Computer has a screen offers it beside the Messages: the Chat's header opens and hides it, and the Computer panel says where it opens. The screen is a picture of the desktop and carries no input while nobody controls it.
+A Chat offers its Bot's worker-backed Hosted desktop beside the Messages. The header opens and hides it. The Local Computer panel shows the machine's screen and permission status.
 
 What has a screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a display runs commands and files only, and which screen capability a Local Computer reports.
 

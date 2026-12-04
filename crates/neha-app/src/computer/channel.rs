@@ -184,6 +184,8 @@ pub(super) async fn connect_and_serve(
     let frame_limit = WebSocketConfig::default()
         .max_message_size(Some(MAX_CHANNEL_FRAME_BYTES))
         .max_frame_size(Some(MAX_CHANNEL_FRAME_BYTES));
+    // Finish discovery before the Space starts its greeting deadline.
+    let supports_screen = worker || local_screen_available().await;
     let (mut socket, _) =
         tokio_tungstenite::connect_async_with_config(request, Some(frame_limit), true)
             .await
@@ -203,7 +205,7 @@ pub(super) async fn connect_and_serve(
             supports_grants: Some(!worker),
             supports_full_access: Some(!worker),
             supports_cwd: Some(!worker),
-            supports_screen: Some(worker || LocalScreen::from_environment().supports_screen()),
+            supports_screen: Some(supports_screen),
             permissions: desktop_permissions(worker),
             path_style: Some(if cfg!(windows) {
                 neha::folder::PathStyle::Windows
@@ -862,6 +864,50 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             }
         }
     }
+}
+
+/// x11rb performs synchronous name resolution, authentication and server
+/// requests. A process boundary lets the daemon cancel *all* of that work,
+/// including an unresponsive server, without leaking a thread per reconnect.
+#[cfg(target_os = "linux")]
+async fn local_screen_available() -> bool {
+    use std::process::Stdio;
+    if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
+        return false;
+    }
+    let probe = tokio::process::Command::new("/proc/self/exe")
+        .args(["computer", "probe-screen"])
+        .env("TOKIO_WORKER_THREADS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
+    let mut child = match probe {
+        Ok(child) => child,
+        Err(error) => {
+            tracing::warn!(%error, "could not start the Local screen probe");
+            return false;
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+        Ok(Ok(status)) => status.success(),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "could not read the Local screen probe result");
+            false
+        }
+        Err(_) => {
+            // kill() also waits for the child, releasing its X11 connection.
+            let _ = child.kill().await;
+            tracing::warn!("the Local screen probe timed out; connecting without a screen");
+            false
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn local_screen_available() -> bool {
+    false
 }
 
 /// Only the Local desktop runs inside a user's platform permission context.

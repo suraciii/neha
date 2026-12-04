@@ -273,14 +273,20 @@ impl ComputerLink {
         }
     }
 
-    pub(crate) fn update_permissions(
+    pub(crate) fn declared_screen(&self) -> Option<bool> {
+        self.screen.lock().expect("computer screen lock").available
+    }
+
+    fn update_permissions(
         &self,
         permissions: Vec<neha_computer::channel::PlatformPermission>,
-    ) {
-        self.screen
-            .lock()
-            .expect("computer screen lock")
-            .permissions = permissions;
+    ) -> bool {
+        let mut screen = self.screen.lock().expect("computer screen lock");
+        if screen.permissions == permissions {
+            return false;
+        }
+        screen.permissions = permissions;
+        true
     }
 
     /// Returns a receiver that turns `true` once the channel is closing.
@@ -588,6 +594,8 @@ fn decode_picture(picture: WirePicture) -> Option<PictureBytes> {
 /// Every Computer channel a Space has, by Computer.
 pub struct ComputerLinks {
     links: Mutex<HashMap<Id, Arc<ComputerLink>>>,
+    /// Invalidates live views without writing runtime observations to the record.
+    changes: tokio::sync::broadcast::Sender<Id>,
     /// Whether Hosted Computers run in worker containers, so a Hosted
     /// Computer's channel is as necessary as a Local Computer's.
     hosted_workers: bool,
@@ -632,6 +640,7 @@ impl ComputerLinks {
     pub fn new() -> Self {
         Self {
             links: Mutex::new(HashMap::new()),
+            changes: tokio::sync::broadcast::Sender::new(128),
             hosted_workers: false,
             public_host: Mutex::new(None),
             access: Mutex::new(HashMap::new()),
@@ -688,6 +697,24 @@ impl ComputerLinks {
             _ => false,
         };
         (available, declared.permissions)
+    }
+
+    pub(crate) fn changes(&self) -> tokio::sync::broadcast::Receiver<Id> {
+        self.changes.subscribe()
+    }
+
+    pub(crate) fn update_permissions(
+        &self,
+        link: &Arc<ComputerLink>,
+        permissions: Vec<neha_computer::channel::PlatformPermission>,
+    ) {
+        if link.update_permissions(permissions)
+            && self
+                .link(link.computer)
+                .is_some_and(|current| Arc::ptr_eq(&current, link))
+        {
+            let _ = self.changes.send(link.computer);
+        }
     }
 
     /// Only the isolated Hosted desktop serves live viewing and Bot actions.
@@ -796,6 +823,7 @@ impl ComputerLinks {
         if let Some(replaced) = replaced {
             replaced.close();
         }
+        let _ = self.changes.send(computer);
         link
     }
 
@@ -815,7 +843,9 @@ impl ComputerLinks {
             current
         };
         link.close();
-
+        if current {
+            let _ = self.changes.send(link.computer);
+        }
         current
     }
 
@@ -864,6 +894,7 @@ impl ComputerLinks {
         let Some(link) = link else {
             return true;
         };
+        let _ = self.changes.send(computer);
         let mut stopped = link.writer_stopped_signal();
         link.close();
         if tokio::time::timeout(FRAME_TIMEOUT, stopped.wait_for(|stopped| *stopped))
