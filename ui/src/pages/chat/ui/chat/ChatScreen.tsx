@@ -1,5 +1,6 @@
 import type { Component } from "solid-js";
 import { createEffect, createSignal, Show } from "solid-js";
+import { computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import type { ScreenPanelProps } from "../ScreenPanel";
@@ -13,7 +14,7 @@ type ScreenPanelComponent = Component<ScreenPanelProps>;
 
 type ChatScreenProps = Pick<
   ChatViewProps,
-  "screenOpen" | "bot" | "onScreenToggle" | "claim" | "onClaimed"
+  "computer" | "screenOpen" | "bot" | "onScreenToggle" | "claim" | "onClaimed"
 >;
 
 export default function ChatScreen(props: ChatScreenProps) {
@@ -22,7 +23,7 @@ export default function ChatScreen(props: ChatScreenProps) {
   createEffect(
     () => {
       const bot = props.bot;
-      if (!props.screenOpen || !bot) return null;
+      if (!props.screenOpen || !computerOffersScreen(props.computer) || !bot) return null;
       return { id: bot.id };
     },
     (request) => {
@@ -39,7 +40,7 @@ export default function ChatScreen(props: ChatScreenProps) {
   );
 
   return (
-    <Show when={props.screenOpen && props.bot}>
+    <Show when={props.screenOpen && computerOffersScreen(props.computer) && props.bot}>
       {(bot) => (
         <Show
           when={screenPanelFailed()}

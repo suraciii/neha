@@ -1,7 +1,7 @@
 // The Chat's Computer panel: the third column a wide viewport shows beside the
 // roster and the conversation. It states what the record knows about the
-// visible Chat's Computer and work, and its screen frame says plainly that the
-// live screen and its controls are not here yet.
+// visible Chat's Computer and work, and its screen frame says what screen
+// capability is available without pretending a remote screen is open.
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -94,7 +94,7 @@ describe("the Chat's Computer panel", () => {
 
     // The screen frame is a placeholder and says what is not here.
     const screen = element(view, ".computer__screen");
-    expect(screen.textContent).toContain("The live screen is not available yet.");
+    expect(screen.textContent).toContain("The local screen is unavailable.");
     expect(view.container.querySelector(".computer__note")).toBeNull();
     // No control stands in the panel, and nothing pretends to show a screen. A
     // fake control or preview would have to carry a role or a tab stop to be
@@ -309,7 +309,7 @@ describe("the Chat's Computer panel", () => {
     flush(() => setLocale("zh-CN"));
     const view = await openChat();
     expect(element(view, "#computer-panel-title").textContent).toBe("计算机");
-    expect(element(view, ".computer__screen").textContent).toContain("屏幕预览还不可用。");
+    expect(element(view, ".computer__screen").textContent).toContain("本机屏幕不可用。");
     expect(view.container.querySelector(".computer__note")).toBeNull();
     expect(fact(view, "名称")).toBe("Workstation");
     expect(fact(view, "类型")).toBe("本地计算机");

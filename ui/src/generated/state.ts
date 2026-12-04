@@ -505,16 +505,13 @@ sharing: ComputerSharing,
  */
 space: boolean, 
 /**
- * Whether the Chat offers this Computer's screen.
- *
- * Only a worker-backed Hosted Computer has one: a Computer the Space runs
- * in its own process has no display, and a Local Computer has no screen
- * yet. A machine will declare its screen at its greeting, as it declares
- * the access capabilities its runtime serves. The projection leaves this
- * false; the view overlays this Space's deployment, as it overlays the
- * access a machine declares.
+ * Whether this Computer has a screen backend.
  */
 screen: boolean, 
+/**
+ * The connected machine's latest platform permission observations.
+ */
+permissions: Array<PlatformPermission>, 
 /**
  * Whether a worker-backed Desktop is asleep.
  */
@@ -899,6 +896,19 @@ done: number,
  * How many entries the plan holds.
  */
 total: number, };
+
+/**
+ * One platform's observation of a desktop permission.
+ */
+export type PlatformPermission = { 
+/**
+ * Platform-defined name, such as `screen_recording`.
+ */
+kind: string, 
+/**
+ * `unknown` until the platform can report a state.
+ */
+state: string, };
 
 /**
  * A Provider connected to the Space.

@@ -446,6 +446,8 @@ pub struct SkillView {
     pub seq: Seq,
 }
 
+pub use neha_computer::channel::PlatformPermission;
+
 /// A Computer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -466,16 +468,12 @@ pub struct ComputerView {
     pub sharing: ComputerSharing,
     /// Whether it is its owner's Space Computer.
     pub space: bool,
-    /// Whether the Chat offers this Computer's screen.
-    ///
-    /// Only a worker-backed Hosted Computer has one: a Computer the Space runs
-    /// in its own process has no display, and a Local Computer has no screen
-    /// yet. A machine will declare its screen at its greeting, as it declares
-    /// the access capabilities its runtime serves. The projection leaves this
-    /// false; the view overlays this Space's deployment, as it overlays the
-    /// access a machine declares.
+    /// Whether this Computer has a screen backend.
     #[serde(default)]
     pub screen: bool,
+    /// The connected machine's latest platform permission observations.
+    #[serde(default)]
+    pub permissions: Vec<PlatformPermission>,
     /// Whether a worker-backed Desktop is asleep.
     #[serde(default)]
     pub asleep: bool,

@@ -82,19 +82,24 @@ async fn a_stop_after_repeated_subscriptions_reopens_immediately() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_ends_active_screens_before_the_home_opens() {
-    let (dir, running, invite) = running().await;
-    let (mut socket, owner) = admin(&running, &invite).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
-    let moved = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMove { bot, computer },
+    let directory = tempfile::tempdir().unwrap();
+    let (supervisor, tokens, supervisor_task) = worker_supervisor().await;
+    let running = start_with_worker_config(
+        test_home(directory.path()),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor.clone(),
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
     )
-    .await;
-    assert_eq!(moved["bot"]["computer"], json!(computer));
+    .await
+    .unwrap();
+    let invite = running.invite.clone().expect("a fresh Space invites");
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
     // An active browser viewer and the Computer's screen line for it: both
     // upgrades hold a server handle when the stop starts.
@@ -109,7 +114,9 @@ async fn a_stop_ends_active_screens_before_the_home_opens() {
     .unwrap();
     picture_request.headers_mut().insert(
         "authorization",
-        format!("Bearer {machine}").parse().unwrap(),
+        format!("Bearer {}", worker_token(&tokens, computer))
+            .parse()
+            .unwrap(),
     );
     let (mut picture, _) = tokio_tungstenite::connect_async(picture_request)
         .await
@@ -126,9 +133,18 @@ async fn a_stop_ends_active_screens_before_the_home_opens() {
     );
 
     running.shutdown().await;
-    let restarted = neha_space::start(test_home(dir.path()), 0)
-        .await
-        .expect("the home opens immediately after a stop");
+    let restarted = start_with_worker_config(
+        test_home(directory.path()),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .expect("the home opens immediately after a stop");
 
     for (label, peer) in [
         ("browser viewer", &mut viewer),
@@ -163,5 +179,7 @@ async fn a_stop_ends_active_screens_before_the_home_opens() {
     );
 
     drop(socket);
+    provider_task.abort();
+    supervisor_task.abort();
     restarted.shutdown().await;
 }

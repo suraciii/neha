@@ -915,10 +915,12 @@ const en = {
   "computer.space": "Space Computer",
 
   // The Chat's Computer panel: the third column a wide viewport shows beside
-  // the conversation. Its frame states whether the Computer declares a screen
-  // and, when it does not, what it does instead.
+  // the conversation. Its frame states the Computer's screen capability and
+  // the platform permissions the connected machine reports.
   "computer.panel.title": "Computer",
-  "computer.panel.live": "The live screen is not available yet.",
+  "computer.panel.localScreen": "This Computer reports a local screen.",
+  "computer.panel.localScreenNote": "Screen sharing is not available yet.",
+  "computer.panel.localNoScreen": "The local screen is unavailable.",
   "computer.panel.screen": "The live screen opens from the Chat's Screen control.",
   "computer.panel.desktopAsleep": "The Desktop is asleep. Open the screen to wake it.",
   "computer.panel.desktopStarting": "The Desktop is starting.",
@@ -927,6 +929,15 @@ const en = {
   "computer.panel.noScreen": "This Computer has no screen.",
   "computer.panel.noScreenNote": "It runs commands and files only.",
   "computer.panel.details": "Details",
+  "computer.panel.permissions": "Permissions",
+  "computer.permission.accessibility": "Accessibility",
+  "computer.permission.screenRecording": "Screen Recording",
+  "computer.permission.atspi": "AT-SPI",
+  "computer.permission.portalScreencast": "Screen Capture Portal",
+  "computer.permission.other": "Screen access",
+  "computer.permission.unknown": "Unknown",
+  "computer.permission.denied": "Denied",
+  "computer.permission.granted": "Granted",
   "computer.state.starting": "Setting up",
   "computer.state.asleep": "Asleep",
   "computer.state.awake": "Awake",
@@ -2723,10 +2734,12 @@ const zh: Record<MessageKey, string> = {
   "computer.space": "Space 计算机",
 
   // The Chat's Computer panel: the third column a wide viewport shows beside
-  // the conversation. Its frame states whether the Computer declares a screen
-  // and, when it does not, what it does instead.
+  // the conversation. Its frame states the Computer's screen capability and
+  // the platform permissions the connected machine reports.
   "computer.panel.title": "计算机",
-  "computer.panel.live": "屏幕预览还不可用。",
+  "computer.panel.localScreen": "这台计算机报告有本机屏幕。",
+  "computer.panel.localScreenNote": "尚不能共享屏幕。",
+  "computer.panel.localNoScreen": "本机屏幕不可用。",
   "computer.panel.screen": "在聊天的 Screen 里打开屏幕。",
   "computer.panel.desktopAsleep": "桌面正在休眠。打开屏幕即可唤醒。",
   "computer.panel.desktopStarting": "桌面正在启动。",
@@ -2734,6 +2747,15 @@ const zh: Record<MessageKey, string> = {
   "computer.panel.noScreen": "这个计算机没有屏幕。",
   "computer.panel.noScreenNote": "它只能运行命令和读写文件。",
   "computer.panel.details": "详情",
+  "computer.panel.permissions": "权限",
+  "computer.permission.accessibility": "系统访问",
+  "computer.permission.screenRecording": "屏幕录制",
+  "computer.permission.atspi": "AT-SPI",
+  "computer.permission.portalScreencast": "桌面录制",
+  "computer.permission.other": "屏幕访问",
+  "computer.permission.unknown": "未知",
+  "computer.permission.denied": "已拒绝",
+  "computer.permission.granted": "已授权",
   "computer.state.starting": "启动中",
   "computer.state.asleep": "休眠",
   "computer.state.awake": "已唤醒",

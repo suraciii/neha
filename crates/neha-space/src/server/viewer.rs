@@ -101,20 +101,15 @@ pub(super) async fn screen(
                         })
                         .to_string(),
                     )
-                } else if kind.as_deref() == Some("hosted") && !server.links.hosted_workers() {
-                    // A process-local Hosted Computer has no channel that
-                    // could carry a screen: waiting out the attach limit
-                    // cannot produce a picture, and a viewer told it was
-                    // offline would be told the wrong reason. This asks
-                    // whether the channel can exist, not whether the Chat
-                    // offers the screen (the view's `screen` is that separate,
-                    // user-visible capability). A Local Computer is not
-                    // refused here: its channel answers for its own screen,
-                    // so a future desktop capability needs no change to this
-                    // route.
+                } else if !server
+                    .links
+                    .offers_screen(computer, kind.as_deref().unwrap_or_default())
+                {
                     Some(
                         serde_json::json!({
-                            "error": "this Computer has no screen",
+                            "error": if kind.as_deref() == Some("local") {
+                                "remote viewing of this Local screen is unavailable"
+                            } else { "this Computer has no screen" },
                             "code": "no_screen",
                         })
                         .to_string(),

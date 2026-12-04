@@ -312,7 +312,7 @@ pub(crate) async fn control_release(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let (computer, screened) = {
+    let computer = {
         let state = context
             .state
             .lock()
@@ -325,15 +325,17 @@ pub(crate) async fn control_release(
             .computers
             .get(&computer)
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
-        // Only a Hosted Computer run by a worker has a screen.
-        let screened = computer_view.kind == "hosted" && context.workers;
-        (computer, screened)
+        if !context.links.offers_screen(computer, &computer_view.kind) {
+            return Err(ApiError::invalid_argument(
+                if computer_view.kind == "local" {
+                    "remote viewing of this Local screen is unavailable"
+                } else {
+                    "the Bot's Computer has no screen"
+                },
+            ));
+        }
+        computer
     };
-    if !screened {
-        return Err(ApiError::invalid_argument(
-            "the Bot's Computer has no screen",
-        ));
-    }
     // The release and the Computer notice happen under the screen's control
     // guard: the state the Space applies and the truth the Computer hears are
     // ordered with every claim and with a reconnect's restatement.

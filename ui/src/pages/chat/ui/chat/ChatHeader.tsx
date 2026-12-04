@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
@@ -218,7 +219,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           <span class="chat__attention-short">{status.attention().short}</span>
         </button>
       </Show>
-      <Show when={props.bot && props.computer?.screen === true}>
+      <Show when={props.bot && computerOffersScreen(props.computer)}>
         <button
           class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
           type="button"

@@ -33,6 +33,7 @@ pub mod output;
 pub mod picture;
 pub mod resident;
 pub mod screen;
+pub mod screen_backend;
 pub mod screen_driver;
 
 #[cfg(windows)]

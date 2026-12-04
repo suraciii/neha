@@ -14,9 +14,10 @@ use anyhow::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
+use neha_computer::screen_backend::{ScreenBackend, ScreenOutput};
 use neha_computer::{
     ActionResult, ActionStatus, ControlEvent, Desktops, DeviceFrame, HeldInput,
-    MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, ScreenDriver, ToolOutput, WirePicture,
+    MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, ToolOutput, WirePicture,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
@@ -228,67 +229,16 @@ async fn screen_action(
     bot: &str,
     command: &neha_computer::screen_driver::ScreenCommand,
 ) -> (ActionResult, Option<WirePicture>) {
-    use neha_computer::screen_driver::ScreenCommand;
-
     if !context.worker {
-        // A Local Computer's screen is the machine's own picture, which comes
-        // with the work on a real desktop.
-        return (ActionResult::failed("this Computer has no screen"), None);
-    }
-    let display = match context.desktops.display(bot).await {
-        Ok(display) => display,
-        Err(error) => return (ActionResult::failed(error.to_string()), None),
-    };
-    if matches!(command, ScreenCommand::Screenshot) {
-        return match neha_computer::screen_driver::picture_when_ready(
-            &format!(":{display}"),
-            Duration::from_secs(20),
-        )
-        .await
-        {
-            Ok(picture) => screenshot_result(picture),
-            Err(error) => (
-                ActionResult::failed(format!("the screen did not show a browser window: {error}")),
-                None,
-            ),
-        };
-    }
-    let Ok(driver) = ScreenDriver::open(&format!(":{display}")) else {
-        return (ActionResult::failed("the screen did not open"), None);
-    };
-    match command {
-        // Screenshot is handled above, before this driver opens; keep a
-        // defensive result instead of a panic if that ever changes.
-        ScreenCommand::Screenshot => (
-            ActionResult::failed("the screen did not show a browser window"),
+        return (
+            ActionResult::failed("Local screen actions are unavailable"),
             None,
-        ),
-        ScreenCommand::Type { text } => match driver.type_text(text) {
-            Ok(typed) => (
-                ActionResult::succeeded(ToolOutput::full(format!("typed {typed}"))),
-                None,
-            ),
-            Err(error) => (ActionResult::failed(error.to_string()), None),
-        },
-        ScreenCommand::Key { keys } => match driver.key_chord(keys) {
-            Ok(()) => (ActionResult::succeeded(ToolOutput::full("done")), None),
-            Err(error) => (ActionResult::failed(error.to_string()), None),
-        },
-        ScreenCommand::CursorPosition => match driver.pointer_position() {
-            Ok((x, y)) => (
-                ActionResult::succeeded(ToolOutput::full(format!("{x},{y}"))),
-                None,
-            ),
-            Err(error) => (ActionResult::failed(error.to_string()), None),
-        },
-        ScreenCommand::Pointer { pointer } => match driver.pointer(*pointer) {
-            Ok(()) => (ActionResult::succeeded(ToolOutput::full("done")), None),
-            Err(error) => (ActionResult::failed(error.to_string()), None),
-        },
-        ScreenCommand::Wait { ms } => {
-            tokio::time::sleep(std::time::Duration::from_millis((*ms).min(60_000))).await;
-            (ActionResult::succeeded(ToolOutput::full("done")), None)
-        }
+        );
+    }
+    match context.desktops.perform(bot, command).await {
+        Ok(ScreenOutput::Picture(picture)) => screenshot_result(picture),
+        Ok(ScreenOutput::Text(text)) => (ActionResult::succeeded(ToolOutput::full(text)), None),
+        Err(reason) => (ActionResult::failed(reason), None),
     }
 }
 
@@ -678,13 +628,7 @@ pub(super) fn inject_control(
     if !routed {
         return;
     }
-    let Some(address) = desktops.address(bot) else {
-        return;
-    };
-    let Ok(driver) = ScreenDriver::open(&format!(":{}", address.display)) else {
-        return;
-    };
-    if driver.inject(event).is_err() {
+    if desktops.inject(bot, &[event]).is_err() {
         return;
     }
     if let Ok(mut controls) = controls.lock() {
@@ -761,15 +705,7 @@ fn send_releases(desktops: &Desktops, bot: &str, releases: &[ControlEvent]) {
     if releases.is_empty() {
         return;
     }
-    let Some(address) = desktops.address(bot) else {
-        return;
-    };
-    let Ok(driver) = ScreenDriver::open(&format!(":{}", address.display)) else {
-        return;
-    };
-    for event in releases {
-        let _ = driver.inject(*event);
-    }
+    let _ = desktops.inject(bot, releases);
 }
 
 /// Releases what every screen of one channel holds down, for a channel that is
@@ -851,16 +787,9 @@ async fn serve_screen(
     channel_stop: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
     if !worker {
-        // A Local Computer's screen is its own machine picture, which comes
-        // with the work on a real desktop; it has no virtual one to serve.
-        return Err("this Computer has no screen".to_owned());
+        return Err("remote viewing of this Local screen is unavailable".to_owned());
     }
-    // The manager opens the picture stream itself, so the bytes come from the
-    // desktop it verified rather than from whatever holds that port now.
-    let (address, desktop) = desktops
-        .attach(bot)
-        .await
-        .map_err(|error| error.to_string())?;
+    let desktop = desktops.watch(bot).await?;
     // A viewer that left while the desktop was starting needs no connection.
     if *cancelled.borrow() {
         return Ok(());
@@ -893,7 +822,6 @@ async fn serve_screen(
         tokio_tungstenite::connect_async_with_config(request, Some(config_socket), true)
             .await
             .map_err(|error| format!("the Space refused the screen connection: {error}"))?;
-    let _ = address;
     bridge_screen(socket, desktop, &mut cancelled, channel_stop).await
 }
 

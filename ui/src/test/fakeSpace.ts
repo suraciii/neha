@@ -277,6 +277,7 @@ const computer = {
   // A Local Computer declares no screen; the fake Space's Hosted Computer
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
+  permissions: [],
   asleep: false,
   starting: false,
   supports_grants: true,
@@ -298,6 +299,7 @@ const otherComputer = {
   sharing: "shared" as Computer["sharing"],
   space: false,
   screen: false,
+  permissions: [],
   asleep: false,
   starting: false,
   supports_grants: true,
@@ -319,6 +321,7 @@ const hostedComputer = {
   space: true,
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
+  permissions: [],
   asleep: false,
   starting: false,
   supports_grants: false,
@@ -1476,6 +1479,7 @@ export const space = {
     space.computer.workspace = "/w";
     space.computer.id = "p1";
     space.computer.screen = false;
+    space.computer.permissions = [];
     space.computer.asleep = false;
     space.computer.starting = false;
     space.otherComputer.kind = "local";
@@ -1486,6 +1490,7 @@ export const space = {
     space.otherComputer.workspace = "/other";
     space.otherComputer.id = "p9";
     space.otherComputer.screen = false;
+    space.otherComputer.permissions = [];
     space.otherComputer.asleep = false;
     space.otherComputer.starting = false;
     space.computer.supports_grants = true;
@@ -1500,6 +1505,7 @@ export const space = {
     space.hostedComputer.sharing = "shared";
     space.hostedComputer.space = true;
     space.hostedComputer.screen = true;
+    space.hostedComputer.permissions = [];
     space.hostedComputer.online = true;
     space.hostedComputer.asleep = false;
     space.hostedComputer.starting = false;
@@ -3014,6 +3020,7 @@ export class FakeCommands {
           sharing: asked.sharing,
           space: false,
           screen: true,
+          permissions: [],
           asleep: space.computersCapability.desktops,
           starting: false,
           supports_grants: false,

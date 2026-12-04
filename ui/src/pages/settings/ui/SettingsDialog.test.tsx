@@ -55,6 +55,7 @@ const computer = {
   sharing: "exclusive",
   space: false,
   screen: false,
+  permissions: [],
   asleep: false,
   starting: false,
   supports_grants: true,

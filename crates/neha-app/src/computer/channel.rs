@@ -15,6 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha_computer::resident::{deliver_file, open_delivery, read_for_run};
+use neha_computer::screen_backend::{LocalScreen, ScreenBackend};
 use neha_computer::{
     ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, DesktopSettings, Desktops, DeviceFrame,
     HostFrame, LocalRuntime, MAX_CHANNEL_FRAME_BYTES, ToolOutput,
@@ -202,6 +203,8 @@ pub(super) async fn connect_and_serve(
             supports_grants: Some(!worker),
             supports_full_access: Some(!worker),
             supports_cwd: Some(!worker),
+            supports_screen: Some(worker || LocalScreen::from_environment().supports_screen()),
+            permissions: desktop_permissions(worker),
             path_style: Some(if cfg!(windows) {
                 neha::folder::PathStyle::Windows
             } else {
@@ -349,11 +352,20 @@ pub(super) async fn serve_channel(
                 match message {
                     Some(Ok(Message::Text(text))) => {
                         match serde_json::from_str::<HostFrame>(text.as_str()) {
-                            // A heartbeat needs no Computer work and must not
-                            // wait on a full queue.
-                            Ok(HostFrame::Ping) => {
-                                let Ok(text) = serde_json::to_string(&DeviceFrame::Pong) else {
-                                    break Err(anyhow::anyhow!("cannot write a heartbeat"));
+                            // Observations run outside the action queue. Periodic
+                            // queries must not pile up behind a long shell command.
+                            Ok(frame @ (HostFrame::Ping | HostFrame::QueryPermissions)) => {
+                                let answer = if frame == HostFrame::Ping {
+                                    DeviceFrame::Pong
+                                } else {
+                                    DeviceFrame::Permissions {
+                                        permissions: desktop_permissions(worker),
+                                    }
+                                };
+                                let Ok(text) = serde_json::to_string(&answer) else {
+                                    break Err(anyhow::anyhow!(
+                                        "cannot write a channel observation"
+                                    ));
                                 };
                                 let size = text.len();
                                 if within_byte_budget(&outbound_bytes, OUTBOUND_QUEUE_BYTES, size)
@@ -707,6 +719,9 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
     } = context;
     match frame {
         HostFrame::Ping => DeviceFrame::Pong,
+        HostFrame::QueryPermissions => DeviceFrame::Permissions {
+            permissions: desktop_permissions(worker),
+        },
         // A screen frame is answered on the screen's own connection, so the
         // worker loop handles it before any frame reaches this call.
         HostFrame::ScreenOpen { session, .. } | HostFrame::ScreenClose { session } => {
@@ -846,6 +861,15 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 Err(message) => DeviceFrame::Failed { id, message },
             }
         }
+    }
+}
+
+/// Only the Local desktop runs inside a user's platform permission context.
+fn desktop_permissions(worker: bool) -> Vec<neha_computer::channel::PlatformPermission> {
+    if worker {
+        vec![]
+    } else {
+        LocalScreen::from_environment().permissions()
     }
 }
 

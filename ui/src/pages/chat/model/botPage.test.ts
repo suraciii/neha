@@ -33,6 +33,7 @@ const computer: Computer = {
   sharing: "exclusive",
   space: true,
   screen: false,
+  permissions: [],
   asleep: false,
   starting: false,
   supports_grants: true,

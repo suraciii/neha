@@ -7,9 +7,10 @@ use super::*;
 // claim and the release.
 #[tokio::test]
 async fn a_viewer_takes_control_and_only_its_input_reaches_the_computer() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
-    let (_computer, bot, mut device) = bot_on_machine(&mut socket, &running).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
     let mut controller = open_viewer(&running, bot, &owner).await;
     let (session, served_bot) = next_screen_open(&mut device).await;
@@ -149,19 +150,18 @@ async fn a_viewer_takes_control_and_only_its_input_reaches_the_computer() {
 
     controller.close(None).await.ok();
     watcher.close(None).await.ok();
-    device.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // Control belongs to the account: a viewer that disconnects hands the screen
 // to nobody, and the same account's reconnection keeps it.
 #[tokio::test]
 async fn control_survives_a_reconnect_inside_the_grace() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     neha_space::test_support::server::set_control_grace(&running, Duration::from_secs(5));
     let (mut socket, owner) = admin(&running, &invite).await;
-    let (_computer, bot, mut device) = bot_on_machine(&mut socket, &running).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
     let mut first = open_viewer(&running, bot, &owner).await;
     let (session, _) = next_screen_open(&mut device).await;
@@ -216,19 +216,18 @@ async fn control_survives_a_reconnect_inside_the_grace() {
     assert_eq!(changes[0]["session"], json!(session));
 
     second.close(None).await.ok();
-    device.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // A screen whose account never comes back goes to its Bots after the grace,
 // and the Computer is told so.
 #[tokio::test]
 async fn control_ends_when_the_grace_passes() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     neha_space::test_support::server::set_control_grace(&running, Duration::from_millis(200));
     let (mut socket, owner) = admin(&running, &invite).await;
-    let (_computer, bot, mut device) = bot_on_machine(&mut socket, &running).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
     let mut viewer = open_viewer(&running, bot, &owner).await;
     let (session, _) = next_screen_open(&mut device).await;
@@ -266,9 +265,7 @@ async fn control_ends_when_the_grace_passes() {
     assert_eq!(changes[1]["session"], json!(session));
     assert_eq!(changes[1]["controller"], changes[0]["controller"]);
 
-    device.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // A grace whose end the record refuses is tried again under the screen's
@@ -1501,20 +1498,12 @@ async fn a_control_release_inside_the_grace_gives_the_screen_back() {
 // refusing the Bot's actions for a screen that was given back.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_queue_release_closes_the_channel_and_reconnects_free() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _admin_token) = admin(&running, &invite).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMove { bot, computer },
-    )
-    .await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, admin_token) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
-    let mut viewer = open_viewer(&running, bot, &_admin_token).await;
+    let mut viewer = open_viewer(&running, bot, &admin_token).await;
     let (session, _) = next_screen_open(&mut device).await;
     claim(&mut viewer).await;
     match next_control_mode(&mut device).await {
@@ -1579,7 +1568,7 @@ async fn a_full_queue_release_closes_the_channel_and_reconnects_free() {
 
     // The Computer reconnects: the Space restates what it holds, which is
     // nothing, so the fresh channel accepts the Bot's actions.
-    let mut reconnected = connect_computer(&running, &machine, computer).await;
+    let mut reconnected = connect_worker(&running, &tokens, computer).await;
     assert!(
         tokio::time::timeout(
             Duration::from_millis(500),
@@ -1595,10 +1584,8 @@ async fn a_full_queue_release_closes_the_channel_and_reconnects_free() {
     assert_eq!(changes[1]["session"], json!(session));
 
     reconnected.close(None).await.ok();
-    device.close(None).await.ok();
     viewer.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // A release that lands while a Computer reconnects is ordered with the
@@ -1684,18 +1671,10 @@ async fn a_release_that_races_a_reconnect_is_not_overwritten_by_a_stale_restate(
 // the Space holds nothing afterwards.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claim_that_races_a_move_is_ordered_before_the_move_ends_control() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, token) = admin(&running, &invite).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMove { bot, computer },
-    )
-    .await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
     let target = command(
         &mut socket,
         Id::new(),
@@ -1777,9 +1756,7 @@ async fn a_claim_that_races_a_move_is_ordered_before_the_move_ends_control() {
     );
 
     viewer.close(None).await.ok();
-    device.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // A release names the screen the account holds: a screen nobody controls is
@@ -1825,7 +1802,19 @@ async fn a_control_release_for_a_bot_without_a_screen_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_waiting_for_control_resumes_after_a_restart() {
     let directory = tempfile::tempdir().unwrap();
-    let running = start(test_home(directory.path()), 0).await.unwrap();
+    let (supervisor, tokens, supervisor_task) = worker_supervisor().await;
+    let running = start_with_worker_config(
+        test_home(directory.path()),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor.clone(),
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
@@ -1836,17 +1825,9 @@ async fn a_run_waiting_for_control_resumes_after_a_restart() {
         text("done"),
     ])
     .await;
-    command(&mut socket, Id::new(), provider_add(base)).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-    let (bot, chat, _bot_computer) = create_bot(&mut socket).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMove { bot, computer },
-    )
-    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    let computer: Id = serde_json::from_value(shown["computer"]["id"].clone()).unwrap();
 
     // A User claims the screen, and the run's first action stands aside.
     let mut viewer = open_viewer(&running, bot, &token).await;
@@ -1869,17 +1850,22 @@ async fn a_run_waiting_for_control_resumes_after_a_restart() {
     device.close(None).await.ok();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = start_with_worker_config(
+        test_home(&root),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
     let mut socket = open_socket(&restarted, &token).await;
-    let mut device = connect_computer(&restarted, &machine, computer).await;
+    let mut device = connect_worker(&restarted, &tokens, computer).await;
 
-    // The resumed run asks for the Local Computer's first use, then runs the
-    // action it stood before.
-    wait_status(&mut socket, run, "waiting").await;
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(approval["reason"], "first_use_local");
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, false).await;
+    // The resumed run asks the Model again and runs its next action.
     let (id, action) = match next_host_frame(&mut device).await {
         HostFrame::Action { id, action, .. } => (id, action),
         other => panic!("expected the stood-aside action, got {other:?}"),
@@ -1916,6 +1902,7 @@ async fn a_run_waiting_for_control_resumes_after_a_restart() {
     device.close(None).await.ok();
     socket.close(None).await.unwrap();
     provider_task.abort();
+    supervisor_task.abort();
     restarted.shutdown().await;
 }
 

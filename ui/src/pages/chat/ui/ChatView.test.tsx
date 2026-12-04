@@ -52,6 +52,7 @@ const computer: Computer = {
   sharing: "exclusive",
   space: false,
   screen: false,
+  permissions: [],
   asleep: false,
   starting: false,
   supports_grants: true,
@@ -126,6 +127,7 @@ interface Overrides {
   busy?: boolean;
   canStop?: boolean;
   stopping?: boolean;
+  screenOpen?: boolean;
   onStop?: () => void;
   activity?: ChatViewProps["activity"];
   onBot?: () => void;
@@ -187,7 +189,7 @@ function view(overrides: Overrides = {}) {
     onAllowAll: overrides.onAllowAll ?? (() => undefined),
     onBack: () => undefined,
     onBot: overrides.onBot ?? (() => undefined),
-    screenOpen: false,
+    screenOpen: overrides.screenOpen ?? false,
     onScreenToggle: () => undefined,
     waiting: null,
     waitingRun: null,
@@ -287,13 +289,22 @@ describe("ChatView", () => {
     await waitFor(() => expect(onGroupAction).toHaveBeenCalledWith("leave"));
   });
 
-  it("offers the Screen control only for a Computer that declares a screen", () => {
+  it("offers the Screen control only for a Hosted Computer that declares a screen", () => {
     // A Hosted Computer the Space runs in its own process has no display.
     const without = view({ computer: { ...computer, kind: "hosted", screen: false } });
     expect(without.container.querySelector(".chat__screen")).toBeNull();
 
     const withScreen = view({ computer: { ...computer, kind: "hosted", screen: true } });
     expect(element(withScreen.container, ".chat__screen")).toBeTruthy();
+
+    // A Local Computer's screen capability is status-only in this release. A
+    // stale open request must not mount the remote screen either.
+    const local = view({
+      computer: { ...computer, kind: "local", screen: true },
+      screenOpen: true,
+    });
+    expect(local.container.querySelector(".chat__screen")).toBeNull();
+    expect(local.container.querySelector(".screen")).toBeNull();
   });
 
   it("sends on Enter and keeps Shift+Enter for a new line", async () => {

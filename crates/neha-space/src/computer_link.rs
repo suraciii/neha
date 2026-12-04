@@ -197,6 +197,9 @@ type Pending = oneshot::Sender<Answer>;
 pub struct ComputerLink {
     /// The Computer this channel serves.
     pub computer: Id,
+    /// Screen observations belong to this connection. A replaced channel can
+    /// only update its own observations.
+    screen: Mutex<ScreenDeclaration>,
     /// The writer half of the Computer's WebSocket.
     frames: mpsc::Sender<HostFrame>,
     /// The requests whose answers are still owed, by Space-assigned id.
@@ -209,6 +212,15 @@ pub struct ComputerLink {
     writer_stopped: watch::Sender<bool>,
     /// The writer's abort handle; the socket handler owns its join.
     writer_abort: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+/// The screen capabilities this machine declared in its current greeting.
+#[derive(Clone, Debug, Default)]
+pub struct ScreenDeclaration {
+    /// An omitted field leaves the deployment's screen default in effect.
+    pub available: Option<bool>,
+    /// Latest complete observation from the backend.
+    pub permissions: Vec<neha_computer::channel::PlatformPermission>,
 }
 
 /// One picture a Computer sent back for an action.
@@ -245,12 +257,13 @@ impl PictureBytes {
 
 impl ComputerLink {
     /// Builds a link over a frame writer.
-    fn new(computer: Id, frames: mpsc::Sender<HostFrame>) -> Self {
+    fn new(computer: Id, frames: mpsc::Sender<HostFrame>, screen: ScreenDeclaration) -> Self {
         let (closer, _) = watch::channel(false);
         let (writer_stopped, _) = watch::channel(false);
 
         Self {
             computer,
+            screen: Mutex::new(screen),
             frames,
             pending: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
@@ -258,6 +271,16 @@ impl ComputerLink {
             writer_stopped,
             writer_abort: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn update_permissions(
+        &self,
+        permissions: Vec<neha_computer::channel::PlatformPermission>,
+    ) {
+        self.screen
+            .lock()
+            .expect("computer screen lock")
+            .permissions = permissions;
     }
 
     /// Returns a receiver that turns `true` once the channel is closing.
@@ -540,6 +563,7 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         DeviceFrame::ScreenFailed { .. }
         | DeviceFrame::ScreenStopped { .. }
         | DeviceFrame::Hello { .. }
+        | DeviceFrame::Permissions { .. }
         | DeviceFrame::Pong => None,
     }
 }
@@ -646,18 +670,30 @@ impl ComputerLinks {
         self.hosted_workers
     }
 
-    /// Returns whether a Chat offers a Computer of `kind` its Screen.
-    ///
-    /// Only a worker-backed Hosted Computer has a live screen: a Computer the
-    /// Space runs in its own process has no display, and a Local Computer has
-    /// no screen yet. Its machine will declare one at its greeting, as it
-    /// declares the access capabilities its runtime serves.
-    ///
-    /// This is the user-visible capability, not whether a screen's channel
-    /// can exist: the screen route owns that question.
+    /// Returns the active screen declaration, applying the deployment default
+    /// for an asleep worker or a greeting that omitted the capability.
     #[must_use]
-    pub fn offers_screen(&self, kind: &str) -> bool {
-        kind == "hosted" && self.hosted_workers()
+    pub fn screen(
+        &self,
+        computer: Id,
+        kind: &str,
+    ) -> (bool, Vec<neha_computer::channel::PlatformPermission>) {
+        let declared = self
+            .link(computer)
+            .map(|link| link.screen.lock().expect("computer screen lock").clone())
+            .unwrap_or_default();
+        let available = match kind {
+            "hosted" => self.hosted_workers() && declared.available.unwrap_or(true),
+            "local" => declared.available.unwrap_or(false),
+            _ => false,
+        };
+        (available, declared.permissions)
+    }
+
+    /// Only the isolated Hosted desktop serves live viewing and Bot actions.
+    #[must_use]
+    pub fn offers_screen(&self, computer: Id, kind: &str) -> bool {
+        kind == "hosted" && self.screen(computer, kind).0
     }
 
     /// Returns whether the Computer's channel is up.
@@ -721,7 +757,7 @@ impl ComputerLinks {
         frames: mpsc::Sender<HostFrame>,
         access: AccessCapabilities,
     ) -> Arc<ComputerLink> {
-        self.connect_with_origin(computer, frames, access, None)
+        self.connect_with_origin(computer, frames, access, None, ScreenDeclaration::default())
     }
 
     /// Registers a Computer's new channel and the origin it reaches.
@@ -731,6 +767,7 @@ impl ComputerLinks {
         frames: mpsc::Sender<HostFrame>,
         access: AccessCapabilities,
         origin: Option<String>,
+        screen: ScreenDeclaration,
     ) -> Arc<ComputerLink> {
         self.access
             .lock()
@@ -750,7 +787,7 @@ impl ComputerLinks {
                     .remove(&computer);
             }
         }
-        let link = Arc::new(ComputerLink::new(computer, frames));
+        let link = Arc::new(ComputerLink::new(computer, frames, screen));
         let replaced = self
             .links
             .lock()

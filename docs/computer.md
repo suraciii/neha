@@ -239,7 +239,7 @@ A worker-backed Hosted Computer wakes when it has queued work and stops after an
 
 On a worker-backed deployment, a Desktop may be renamed, woken, or stopped from the browser client's Settings → Personal → Personal Computers list, and an empty Desktop may be deleted there. Choosing a Bot's chip on a Desktop opens that Bot's Chat and Screen. A Desktop with a Bot is refused until its Bots move off, and the Space Computer is never deleted. The operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-The Space and the daemon must use the same version. The channel speaks version 10, and the Space refuses a daemon whose channel version does not match. A daemon left on an older version connects and is refused; restart it with the matching `neha computer run`.
+The Space and the daemon must use the same version. The channel speaks version 11. If the Space refuses a v10 daemon, update both to the same release and restart `neha computer run`.
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.
 

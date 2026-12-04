@@ -303,6 +303,8 @@ async fn handle_computer_socket(
                             supports_full_access,
                             supports_cwd,
                             path_style,
+                            supports_screen,
+                            permissions,
                             origin,
                         }) => Some((
                             version,
@@ -316,6 +318,7 @@ async fn handle_computer_socket(
                                 path_style,
                             ),
                             origin,
+                            computer_link::ScreenDeclaration { available: supports_screen, permissions },
                         )),
                         _ => None,
                     }
@@ -327,7 +330,7 @@ async fn handle_computer_socket(
     // A daemon that cannot fence its machine never runs unless the Space
     // operator explicitly opted in to unsandboxed Local Computers. A connection
     // that names another Computer would act as that Computer: both are refused.
-    let Some((version, named, sandbox, access, origin)) = hello else {
+    let Some((version, named, sandbox, access, origin, screen)) = hello else {
         return;
     };
     if version != CHANNEL_VERSION
@@ -403,9 +406,10 @@ async fn handle_computer_socket(
         .send(HostFrame::Welcome)
         .await
         .expect("the fresh channel queue accepts its first frame");
+    let refresh_permissions = !screen.permissions.is_empty();
     let link = server
         .links
-        .connect_with_origin(computer, frames.clone(), access, origin);
+        .connect_with_origin(computer, frames.clone(), access, origin, screen);
     drop(revoking);
     // When a Computer reconnects, it replaces its old link and this handler
     // must stop: the Space already failed the old link's requests, and two
@@ -561,6 +565,7 @@ async fn handle_computer_socket(
                 }
                 match serde_json::from_str::<DeviceFrame>(text.as_str()) {
                     Ok(DeviceFrame::Pong) => last_pong = Instant::now(),
+                    Ok(DeviceFrame::Permissions { permissions }) => link.update_permissions(permissions),
                     // A second Hello is a protocol error, not a heartbeat.
                     Ok(DeviceFrame::Hello { .. }) => break,
                     // A screen says why it stopped on the control channel;
@@ -593,6 +598,9 @@ async fn handle_computer_socket(
                 // full the Computer is already wedged, and its requests will
                 // fail on their own deadline.
                 let _ = frames.try_send(HostFrame::Ping);
+                if refresh_permissions {
+                    let _ = frames.try_send(HostFrame::QueryPermissions);
+                }
             }
         }
     }

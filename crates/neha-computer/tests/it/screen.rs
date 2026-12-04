@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use neha_computer::channel::ControlEvent;
 use neha_computer::screen::{DesktopSettings, Desktops, ScreenAddress};
+use neha_computer::screen_backend::{LocalScreen, ScreenBackend, ScreenOutput};
+use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::screen_driver::keysym_of;
 use neha_computer::{Pointer, ScreenDriver};
 
@@ -34,7 +36,7 @@ fn script(path: &Path, contents: &str) -> std::path::PathBuf {
 /// The browser is whichever X client the machine provides: a gate image has no
 /// browser, so an `xterm` stands in for it and the test still proves that a
 /// screen connects, shows a window, and answers a viewer.
-fn desktop_programs() -> Option<(String, String, String)> {
+fn desktop_programs(root: &Path) -> Option<(String, String, String)> {
     if !present("Xvnc") || !present("openbox") {
         return None;
     }
@@ -48,16 +50,10 @@ fn desktop_programs() -> Option<(String, String, String)> {
     // A terminal does not take Chromium's flags, so a wrapper ignores them and
     // the desktop still has a window that stays up.
     present("xterm").then(|| {
-        let wrapper =
-            std::env::temp_dir().join(format!("neha-screen-browser-{}.sh", std::process::id()));
-        std::fs::write(
-            &wrapper,
+        let wrapper = script(
+            &root.join("browser.sh"),
             "#!/bin/sh\nexec xterm -bg white -fg black -e sleep 600\n",
-        )
-        .expect("the wrapper");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
-            .expect("executable");
+        );
         (
             "Xvnc".to_owned(),
             "openbox".to_owned(),
@@ -80,14 +76,35 @@ fn settings(display: u16, programs: &(String, String, String)) -> DesktopSetting
 
 #[tokio::test]
 async fn a_desktop_serves_a_view_only_vnc_screen() {
-    let Some(programs) = desktop_programs() else {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(programs) = desktop_programs(root.path()) else {
         eprintln!("skipped: this machine has no Xvnc and window manager");
         return;
     };
-    let root = tempfile::tempdir().expect("a temporary workspace");
     let desktops = Desktops::new(root.path(), settings(93, &programs));
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
     assert_eq!(address, ScreenAddress::of(93));
+
+    // Use this disposable display as the Local daemon's session. No process
+    // environment is changed, and no input reaches the developer's desktop.
+    assert!(!LocalScreen::new(None).supports_screen());
+    assert!(!LocalScreen::new(Some("invalid-display".into())).supports_screen());
+    let local = LocalScreen::new(Some(format!(":{}", address.display)));
+    assert!(local.supports_screen());
+    let ScreenOutput::Picture(picture) = local
+        .perform("bot-1", &ScreenCommand::Screenshot)
+        .await
+        .unwrap()
+    else {
+        panic!("a Local X11 screenshot carries pixels");
+    };
+    assert_eq!((picture.display_width, picture.display_height), (640, 480));
+    assert!(local.watch("bot-1").await.is_err());
+    assert!(
+        local
+            .inject("bot-1", &[ControlEvent::Pointer { x: 0, y: 0 }])
+            .is_err()
+    );
 
     // The VNC server speaks first: a screen that hovers is a screen a viewer
     // can watch.
@@ -124,7 +141,8 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
 
 #[tokio::test]
 async fn a_screenshot_waits_for_its_browser_window() {
-    let Some(programs) = desktop_programs() else {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(programs) = desktop_programs(root.path()) else {
         eprintln!("skipped: this machine has no Xvnc and window manager");
         return;
     };
@@ -134,7 +152,6 @@ async fn a_screenshot_waits_for_its_browser_window() {
         eprintln!("skipped: this machine has no X client to delay");
         return;
     }
-    let root = tempfile::tempdir().expect("a temporary workspace");
     let browser = root.path().join("delayed-browser.sh");
     script(
         &browser,
@@ -169,11 +186,11 @@ async fn a_screenshot_waits_for_its_browser_window() {
 
 #[tokio::test]
 async fn a_bot_reads_its_screen_and_moves_the_pointer_on_it() {
-    let Some(programs) = desktop_programs() else {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(programs) = desktop_programs(root.path()) else {
         eprintln!("skipped: this machine has no Xvnc and window manager");
         return;
     };
-    let root = tempfile::tempdir().expect("a temporary workspace");
     let desktops = Desktops::new(root.path(), settings(89, &programs));
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
 
@@ -240,11 +257,11 @@ async fn a_bot_reads_its_screen_and_moves_the_pointer_on_it() {
 
 #[tokio::test]
 async fn one_computer_serves_two_bots_on_two_displays() {
-    let Some(programs) = desktop_programs() else {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(programs) = desktop_programs(root.path()) else {
         eprintln!("skipped: this machine has no Xvnc and window manager");
         return;
     };
-    let root = tempfile::tempdir().expect("a temporary workspace");
     let desktops = Desktops::new(
         root.path(),
         DesktopSettings {

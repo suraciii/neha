@@ -119,6 +119,14 @@
   text-align: start;
 }
 
+/* The platform permissions a Local Computer reports. They use the same quiet
+   label-value rows as the Computer's details, without a second card shell. */
+.computer__permissions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 /* A quiet section label over the rows it names. */
 .computer__section {
   color: var(--ink-4);

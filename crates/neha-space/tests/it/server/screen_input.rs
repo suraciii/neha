@@ -7,10 +7,11 @@ use super::*;
 // desktop after the control ended.
 #[tokio::test]
 async fn a_pending_pointer_move_is_not_sent_after_a_release() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(300));
     let (mut socket, token) = admin(&running, &invite).await;
-    let (_computer, bot, mut device) = bot_on_machine(&mut socket, &running).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
     let mut controller = open_viewer(&running, bot, &token).await;
     let (session, _) = next_screen_open(&mut device).await;
@@ -56,9 +57,7 @@ async fn a_pending_pointer_move_is_not_sent_after_a_release() {
     expect_no_control(&mut device).await;
 
     controller.close(None).await.ok();
-    device.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // A key-up the bounded Computer queue cannot take ends the input session: the
@@ -66,18 +65,10 @@ async fn a_pending_pointer_move_is_not_sent_after_a_release() {
 // delivery it never made.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_queue_on_a_key_up_ends_the_input_session() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, token) = admin(&running, &invite).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMove { bot, computer },
-    )
-    .await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
     let mut viewer = open_viewer(&running, bot, &token).await;
     let (session, _) = next_screen_open(&mut device).await;
@@ -145,7 +136,7 @@ async fn a_full_queue_on_a_key_up_ends_the_input_session() {
 
     release_writer.notify_one();
     let _ = tokio::time::timeout(Duration::from_secs(5), waiting).await;
-    let mut reconnected = connect_computer(&running, &machine, computer).await;
+    let mut reconnected = connect_worker(&running, &tokens, computer).await;
     assert!(
         tokio::time::timeout(
             Duration::from_millis(500),
@@ -157,10 +148,8 @@ async fn a_full_queue_on_a_key_up_ends_the_input_session() {
     );
 
     reconnected.close(None).await.ok();
-    device.close(None).await.ok();
     viewer.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // A coalesced pointer move the bounded queue cannot flush must not swallow the
@@ -169,18 +158,10 @@ async fn a_full_queue_on_a_key_up_ends_the_input_session() {
 // already released.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_queue_on_the_pointer_flush_ends_the_input_session() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, token) = admin(&running, &invite).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMove { bot, computer },
-    )
-    .await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
     let mut viewer = open_viewer(&running, bot, &token).await;
     let (session, _) = next_screen_open(&mut device).await;
@@ -292,7 +273,7 @@ async fn a_full_queue_on_the_pointer_flush_ends_the_input_session() {
     // up what the ended channel still held.
     release_writer.notify_one();
     let _ = tokio::time::timeout(Duration::from_secs(5), waiting).await;
-    let mut reconnected = connect_computer(&running, &machine, computer).await;
+    let mut reconnected = connect_worker(&running, &tokens, computer).await;
     assert!(
         tokio::time::timeout(
             Duration::from_millis(500),
@@ -304,28 +285,18 @@ async fn a_full_queue_on_the_pointer_flush_ends_the_input_session() {
     );
 
     reconnected.close(None).await.ok();
-    device.close(None).await.ok();
     viewer.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // A coalesced pointer move the bounded queue cannot take is still dropped on
 // its own: pointer motion holds no key or button, so it ends no session.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_queue_that_drops_a_coalesced_pointer_move_keeps_the_session() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, token) = admin(&running, &invite).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMove { bot, computer },
-    )
-    .await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
     let mut viewer = open_viewer(&running, bot, &token).await;
     let (session, _) = next_screen_open(&mut device).await;
@@ -415,10 +386,8 @@ async fn a_full_queue_that_drops_a_coalesced_pointer_move_keeps_the_session() {
 
     release_writer.notify_one();
     let _ = tokio::time::timeout(Duration::from_secs(5), waiting).await;
-    device.close(None).await.ok();
     viewer.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // A claim whose record write fails acknowledges nothing and tells the Computer

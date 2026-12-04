@@ -2,6 +2,71 @@
 
 use super::*;
 
+#[tokio::test]
+async fn local_screen_observations_belong_to_the_active_channel() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _) = admin(&running, &invite).await;
+    let (computer, token) = paired_computer(&mut socket, &running).await;
+    let mut device = raw_computer(&running, &token).await;
+    let permissions = json!([{"kind":"atspi", "state":"unknown"}]);
+    let mut hello = json!({"type":"hello", "version":CHANNEL_VERSION, "computer":computer,
+        "workspace":"/tmp", "sandbox":true, "supports_screen":true, "permissions":permissions});
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+    let view = |views: Value| {
+        views
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == json!(computer))
+            .unwrap()
+            .clone()
+    };
+    let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
+    assert_eq!(listed["screen"], true);
+    assert_eq!(listed["permissions"], permissions);
+
+    send_device(
+        &mut device,
+        DeviceFrame::Permissions {
+            permissions: vec![],
+        },
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
+            if listed["permissions"] == json!([]) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("a report replaces the connection's permissions");
+
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+    let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
+    assert_eq!(listed["screen"], false);
+    hello.as_object_mut().unwrap().remove("supports_screen");
+    hello.as_object_mut().unwrap().remove("permissions");
+    let mut reconnected = raw_computer(&running, &token).await;
+    reconnected
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+    let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
+    assert_eq!(listed["screen"], false);
+    assert_eq!(listed["permissions"], json!([]));
+    drop(reconnected);
+    drop(socket);
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_on_a_real_computer_round_trips_an_action() {
     let (_dir, running, invite) = running().await;

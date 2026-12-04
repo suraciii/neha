@@ -2760,6 +2760,8 @@ async fn send_hello_with_origin(
         supports_full_access: Some(access.full_access),
         supports_cwd: Some(access.supports_cwd),
         path_style: Some(access.path_style),
+        supports_screen: None,
+        permissions: vec![],
         origin,
     };
     socket
@@ -2824,18 +2826,6 @@ async fn send_device(socket: &mut Socket, frame: DeviceFrame) {
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
         .await
         .unwrap();
-}
-
-/// Pairs a Computer, connects a fake machine, and puts one Bot on it.
-async fn bot_on_machine(socket: &mut Socket, running: &Running) -> (Id, Id, Socket) {
-    let (computer, machine) = paired_computer(socket, running).await;
-    let device = connect_computer(running, &machine, computer).await;
-    wait_online(socket, computer).await;
-    let (bot, _chat, _bot_computer) = create_bot(socket).await;
-    let moved = command(socket, Id::new(), CommandCall::BotMove { bot, computer }).await;
-    assert_eq!(moved["bot"]["computer"], json!(computer));
-
-    (computer, bot, device)
 }
 
 /// Opens a viewer's connection to one Bot's screen.
@@ -3899,6 +3889,8 @@ async fn connect_worker(running: &Running, tokens: &WorkerTokens, computer: Id) 
             supports_full_access: Some(false),
             supports_cwd: Some(false),
             path_style: Some(Default::default()),
+            supports_screen: None,
+            permissions: vec![],
             origin: None,
         },
     )
@@ -3926,6 +3918,33 @@ async fn worker_bot(
     wait_online(socket, computer).await;
 
     (bot, chat, device)
+}
+
+/// Creates a worker-backed screen fixture and returns its Computer as well as
+/// the Bot, Chat, channel, and Provider task.
+async fn worker_screen_bot(
+    socket: &mut Socket,
+    running: &Running,
+    tokens: &WorkerTokens,
+    script: Vec<ScriptedReply>,
+) -> (Id, Id, Id, Socket, tokio::task::JoinHandle<()>) {
+    let (base, provider_task) = scripted_provider(script).await;
+    let (bot, chat, device) = worker_bot(socket, running, tokens, base, true).await;
+    let shown = command(socket, Id::new(), CommandCall::BotShow { bot }).await;
+    let computer: Id = serde_json::from_value(shown["computer"]["id"].clone()).unwrap();
+
+    (bot, chat, computer, device, provider_task)
+}
+
+/// Returns the credential a fake Supervisor issued for one worker.
+fn worker_token(tokens: &WorkerTokens, computer: Id) -> String {
+    tokens
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(seen, _)| *seen == computer)
+        .map(|(_, token)| token.clone())
+        .expect("the worker has a credential")
 }
 
 /// Ends a worker-backed test Space and the tasks that served it.

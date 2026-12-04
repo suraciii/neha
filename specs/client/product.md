@@ -489,7 +489,7 @@ The panel places the screen status beneath its header and the Computer's details
 
 A Chat with a Bot whose Computer has a screen offers it beside the Messages: the Chat's header opens and hides it, and the Computer panel says where it opens. The screen is a picture of the desktop and carries no input while nobody controls it.
 
-What has a screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a display runs commands and files only, and that a Local Computer's screen arrives later.
+What has a screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a display runs commands and files only, and which screen capability a Local Computer reports.
 
 The panel names whether the Bot or the User has the screen. It offers Take control while a Bot has it, and I'm done while the User does. A claim on a screen another User holds is refused, and the panel says the screen is in use.
 
@@ -895,9 +895,9 @@ The owner revokes a Local Computer from the Personal Computers list. The revocat
 
 [Computer](../computer/product.md#revoking-a-local-computer) covers revocation.
 
-The Personal Computers list shows a Permissions block for a Local Computer that declares screen-control support. Before the Computer reports them, the block shows the unknown state; after a report it shows one row for each reported permission, naming the permission and its state. An empty report shows no rows.
+The Personal Computers list shows a Permissions block for a Local Computer that reports permission kinds. Before the Computer reports them, the block shows the unknown state; after a report it shows one row for each reported permission, naming the permission and its state. An empty report shows no rows.
 
-Each row offers Check again. On the Computer's machine the row also offers Open system settings; on another machine it says where the permission is granted. A permission the Computer reports as unknown shows unknown, never granted or denied.
+The Computer reports each permission state. A User grants permissions in the system settings on that machine.
 
 A Bot moves on its own details panel, between the Computers its owner owns.
 
@@ -960,7 +960,8 @@ A failed command keeps the record the client already shows. The client retries n
 
 ## Gaps
 
-- A Local Computer's screen remains unavailable; the Chat offers Screen only for a Computer that declares one.
+- Local screen viewing and control are unavailable. The Chat offers Screen for a worker-backed Hosted desktop.
+- Per-permission Check again and Open system settings controls remain unimplemented.
 - Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.

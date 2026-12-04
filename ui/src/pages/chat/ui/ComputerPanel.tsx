@@ -1,6 +1,12 @@
-import { Show } from "solid-js";
-import type { Bot, ChatStatus, Computer, RunActivity } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { For, Show } from "solid-js";
+import {
+  type Bot,
+  type ChatStatus,
+  type Computer,
+  computerOffersScreen,
+  type RunActivity,
+} from "@/shared/api";
+import { permissionKind, permissionState, t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { computerKind, computerSharing } from "../model/computer";
@@ -34,9 +40,9 @@ function statusOf(status: ChatStatus): string {
 }
 
 // The Computer a Bot works on, as the Chat shows it beside the roster: its
-// name, kind, status, sharing, and the Workspace the Space names. Only a
-// Computer that declares a screen offers one in the Chat; the frame says what
-// the others do instead.
+// name, kind, status, sharing, and the Workspace the Space names. A Local
+// Computer's screen capability is status-only; the frame says what the client
+// can offer without inventing a remote screen.
 export default function ComputerPanel(props: ComputerPanelProps) {
   const plan = () => planProgress(props.activity?.plan ?? []);
   const step = () => props.activity?.step ?? 0;
@@ -45,11 +51,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     const { done, total } = plan();
     return total === 0 ? 0 : Math.round((done / total) * 100);
   };
+  const screenOffered = () => computerOffersScreen(props.computer);
   // A Desktop states its worker's phase; a Computer without a screen keeps the
   // online or offline word the record and its channel agree on.
   const desktopState = (): "asleep" | "starting" | "awake" | null => {
     const computer = props.computer;
-    if (computer?.screen !== true) return null;
+    if (computer === null || !screenOffered()) return null;
     if (computer.starting) return "starting";
     if (computer.asleep) return "asleep";
     return "awake";
@@ -89,26 +96,56 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </Show>
       </div>
 
-      <div class={["computer__screen", { "computer__screen--compact": !props.computer?.screen }]}>
+      <div class={["computer__screen", { "computer__screen--compact": !screenOffered() }]}>
         <Icon name="monitor" size="lg" />
         <p class="computer__screen-text">
-          {props.computer?.screen === true
+          {screenOffered()
             ? desktopState() === "asleep"
               ? t("computer.panel.desktopAsleep")
               : desktopState() === "starting"
                 ? t("computer.panel.desktopStarting")
                 : t("computer.panel.screen")
-            : props.computer?.kind === "hosted"
-              ? t("computer.panel.noScreen")
-              : t("computer.panel.live")}
+            : props.computer?.kind === "local"
+              ? props.computer.screen === true
+                ? t("computer.panel.localScreen")
+                : t("computer.panel.localNoScreen")
+              : props.computer?.kind === "hosted"
+                ? t("computer.panel.noScreen")
+                : t("chat.loading")}
         </p>
       </div>
-      <Show when={props.computer?.screen === true || props.computer?.kind === "hosted"}>
+      <Show
+        when={
+          screenOffered() ||
+          props.computer?.kind === "hosted" ||
+          (props.computer?.kind === "local" && props.computer.screen === true)
+        }
+      >
         <p class="computer__note">
-          {props.computer?.screen === true
+          {screenOffered()
             ? t("computer.panel.screenNote")
-            : t("computer.panel.noScreenNote")}
+            : props.computer?.kind === "local"
+              ? t("computer.panel.localScreenNote")
+              : t("computer.panel.noScreenNote")}
         </p>
+      </Show>
+
+      <Show when={(props.computer?.permissions?.length ?? 0) > 0}>
+        <section class="computer__permissions" aria-labelledby="computer-permissions-title">
+          <h3 class="computer__section" id="computer-permissions-title">
+            {t("computer.panel.permissions")}
+          </h3>
+          <dl class="computer__facts">
+            <For each={props.computer?.permissions ?? []}>
+              {(permission) => (
+                <div class="computer__fact">
+                  <dt>{permissionKind(permission.kind)}</dt>
+                  <dd>{permissionState(permission.state)}</dd>
+                </div>
+              )}
+            </For>
+          </dl>
+        </section>
       </Show>
 
       <Show
