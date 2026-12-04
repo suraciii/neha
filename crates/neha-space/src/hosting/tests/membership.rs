@@ -2291,7 +2291,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
     let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
         .expect("a handoff URL");
     fixture.exchange_handoff(&handoff, address).await;
-    let (run, bot, _device) = {
+    let (run, bot, messages_before) = {
         let runtime = fixture
             ._running
             .hosting
@@ -2414,6 +2414,8 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
                         "command": Id::new(),
                         "message": Id::new(),
                         "settles_command": false,
+                        // A quiet Watcher check must end without posting.
+                        "quiet": true,
                     }),
                 )
                 .acting(local.id),
@@ -2436,9 +2438,24 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         assert!(
             matches!(resumed, Err(ref error) if error.code() == neha::error::ErrorCode::Forbidden)
         );
+        // The member leaving took their Local Computer with it. Close the
+        // channel first, so the pump sees the Run's Computer offline before it
+        // selects the queue; that is the order a loaded machine reaches, and
+        // the Run must end in it too.
+        drop(device);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while server.links.online(computer) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the Computer channel closes with its member");
+        let messages_before = server.state.lock().unwrap().messages.len();
         server.runs.enqueue_deps(&server.run_deps(), bot);
-        (run, bot, device)
+        (run, bot, messages_before)
     };
+    // The Run ends once the pump finds nothing it can start, so the bound only
+    // has to cover that wake, not the whole wait a starved machine adds.
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let done = fixture
@@ -2481,10 +2498,41 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         .get(&space_key)
         .cloned()
         .expect("the open Space");
-    let state = runtime.server.state.lock().unwrap();
-    assert_eq!(state.runs[&run].status, crate::state::RunStatus::Failed);
-    assert!(state.runs[&run].started.is_none());
-    assert!(state.bots.contains_key(&bot));
+    let (status, started, kept_bot, messages) = {
+        let state = runtime.server.state.lock().unwrap();
+        (
+            state.runs[&run].status,
+            state.runs[&run].started,
+            state.bots.contains_key(&bot),
+            state.messages.len(),
+        )
+    };
+    assert_eq!(status, crate::state::RunStatus::Failed);
+    assert!(started.is_none());
+    assert!(kept_bot);
+    // A quiet check posts nothing: its failure is the Run's end alone.
+    assert_eq!(messages, messages_before);
+    let record = runtime
+        .server
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .expect("the Space record");
+    let ended = record
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(run))
+        .expect("the queued Run's end");
+    assert!(
+        ended.data["reply"].is_null(),
+        "a quiet check's failure names no reply"
+    );
+    assert!(
+        !record.events.iter().any(|event| {
+            event.kind == EventKind::MessageAdded && event.data["run"] == json!(run)
+        }),
+        "a quiet check's failure posts no Message"
+    );
 }
 
 #[tokio::test]

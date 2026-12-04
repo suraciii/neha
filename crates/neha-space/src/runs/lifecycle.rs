@@ -325,25 +325,36 @@ pub async fn fail_queued_run(
     if !run_is_active(state, run.id)? {
         return Ok(());
     }
-    let reply = Id::new();
-    let text = format!("I could not start my run: {reason}");
     let usage = neha::usage::Usage::default();
-    let mut drafts = vec![
-        MessageDraft::bot_reply(run.bot, run.acting, run.chat, reply, text.clone(), run.id)
-            .into_draft(),
-        EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(run.bot),
-            json!({
-                "run": run.id,
-                "status": RunStatus::Failed,
-                "reply": reply,
-                "usage": usage,
-                "error": reason,
-            }),
-        )
-        .acting(run.acting),
-    ];
+    // A quiet Watcher check posts nothing: its failure is the Run's end and
+    // nothing a User reads in the Chat.
+    let (reply, text) = if run.quiet {
+        (None, None)
+    } else {
+        let reply = Id::new();
+        let text = format!("I could not start my run: {reason}");
+        (Some(reply), Some(text))
+    };
+    let finished = EventDraft::new(
+        EventKind::RunFinished,
+        Author::Bot(run.bot),
+        json!({
+            "run": run.id,
+            "status": RunStatus::Failed,
+            "reply": reply,
+            "usage": usage,
+            "error": reason,
+        }),
+    )
+    .acting(run.acting);
+    let mut drafts = match (&reply, &text) {
+        (Some(reply), Some(text)) => vec![
+            MessageDraft::bot_reply(run.bot, run.acting, run.chat, *reply, text.clone(), run.id)
+                .into_draft(),
+            finished,
+        ],
+        _ => vec![finished],
+    };
     if let Some(task) =
         crate::commands::task_transition_for_run(state, run, neha::record::TaskState::Failed)
     {
