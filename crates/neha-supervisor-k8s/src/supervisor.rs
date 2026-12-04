@@ -405,7 +405,7 @@ impl Supervisor {
         computer: &str,
         space_id: Option<&str>,
         epoch: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let request_started = tokio::time::Instant::now();
         let _guard = self.lock_space(space_id).await;
         self.reject_purged_worker(computer, space_id).await?;
@@ -506,7 +506,7 @@ impl Supervisor {
             .await?;
         self.clear_pvc_intent(computer, &pvc, RESET_INTENT_ANNOTATION)
             .await?;
-        Ok(())
+        Ok(generation)
     }
 
     /// Returns the current reset state without requiring an epoch.
@@ -542,7 +542,10 @@ impl Supervisor {
                 None => ResetState::None,
             }
         };
-        Ok(ResetStatusResponse { state })
+        Ok(ResetStatusResponse {
+            state,
+            generation: pvc_reset_generation(&pvc)?,
+        })
     }
 
     /// Deletes one Worker, its PVC, token Secret, and reset Jobs.

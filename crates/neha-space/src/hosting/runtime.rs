@@ -159,7 +159,7 @@ impl Hosting {
             )
             .await?;
         self.stop_space_runtime(id).await;
-        if let Err(error) = self.stop_space_workers(id).await {
+        if let Err(error) = self.stop_space_workers(id, true).await {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.delete_workers_failed",
@@ -237,7 +237,7 @@ impl Hosting {
 
         self.stop_space_runtime(id).await;
         let cleanup = async {
-            if self.stop_space_workers(id).await.is_err() {
+            if self.stop_space_workers(id, true).await.is_err() {
                 return Err(HostingError::RestoreIncomplete);
             }
             let current = path.join("db/neha.sqlite3");
@@ -301,15 +301,14 @@ impl Hosting {
         for space in self.store.spaces_by_status("deleted").await? {
             let lifecycle = self.restore_lifecycle_lock(space.id).await;
             let _lifecycle = lifecycle.lock().await;
-            if self
-                .store
-                .space(space.id)
-                .await?
-                .is_none_or(|current| current.status != "deleted")
-            {
+            let Some(current) = self.store.space(space.id).await? else {
+                continue;
+            };
+            if current.status != "deleted" {
                 continue;
             }
-            if let Err(error) = self.stop_space_workers(space.id).await {
+            let expired = current.deleted_at.is_some_and(|at| at <= before);
+            if !expired && let Err(error) = self.stop_space_workers(space.id, true).await {
                 failed_workers.insert(space.id);
                 tracing::warn!(
                     target: "neha::hosting",
@@ -328,12 +327,20 @@ impl Hosting {
             }
             let lifecycle = self.restore_lifecycle_lock(id).await;
             let _lifecycle = lifecycle.lock().await;
-            if self
-                .store
-                .space(id)
-                .await?
-                .is_none_or(|current| current.status != "deleted")
-            {
+            let Some(current) = self.store.space(id).await? else {
+                continue;
+            };
+            if current.status != "deleted" || !current.deleted_at.is_some_and(|at| at <= before) {
+                continue;
+            }
+            if let Err(error) = self.stop_space_workers(id, false).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_workers_failed",
+                    space = %id,
+                    error = %error,
+                    "an expired Space could not purge its Worker storage; its row was retained"
+                );
                 continue;
             }
             if let Err(error) = self.remove_space_directory(id).await {
@@ -471,11 +478,11 @@ impl Hosting {
     }
 
     /// Stops every worker that belongs to one deleted Space.
-    async fn stop_space_workers(&self, id: Id) -> Result<(), String> {
+    async fn stop_space_workers(&self, id: Id, keep_data: bool) -> Result<(), String> {
         let Some(config) = &self.config.worker_config else {
             return Ok(());
         };
-        crate::workers::stop_space_workers(config, &id.to_string()).await
+        crate::workers::stop_space_workers(config, &id.to_string(), keep_data).await
     }
 
     async fn open_space(
@@ -702,8 +709,21 @@ impl Hosting {
                     }
                 }
                 self.stop_space_runtime(id).await;
-                space.status = "disabled".to_owned();
             }
+            if let Err(error) = self.stop_space_workers(id, true).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.freeze_workers_failed",
+                    space = %id,
+                    error = %error,
+                    "a frozen Space could not remove every worker; their cleanup will be retried"
+                );
+                return Err(HostingError::Unavailable(
+                    "the Space is disabled, but Worker cleanup is incomplete; retry the freeze"
+                        .to_owned(),
+                ));
+            }
+            space.status = "disabled".to_owned();
         } else {
             if space.status == "disabled" {
                 if !self.store.set_space_status(id, "active").await? {

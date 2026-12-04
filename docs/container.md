@@ -11,7 +11,7 @@ A **Local Space** is different: the desktop app starts it on your computer and i
 | Init | Creates and owns `data/workspaces` once; exits | Nothing |
 | Caddy | TLS and the public origin | The internet on ports 80 and 443 |
 | Space | The record, API, browser client, Bot loop, notifications, worker lifecycle | Caddy and workers on private Docker networks |
-| Supervisor | Creates, starts, and stops worker containers through the Docker API | The Space and workers on private networks |
+| Supervisor | Manages Workspaces and creates, starts, stops, and removes worker containers through the Docker API | The Space and workers on private networks |
 | Computer worker | One Hosted Computer's files, tools, and shell; connects out to the Space | No network listener |
 
 The Space creates one worker container per Hosted Computer. A Computer's Bots share its worker and its Workspace, each in a directory of its own. The worker mounts only that Computer's Workspace root at `/workspace`.
@@ -76,7 +76,9 @@ sudo chown -R 10001:10001 data
 
 The one-shot `init` service repeats the directory and ownership setup before the Space and Supervisor start. It repairs a fresh host where Docker created `data/workspaces` as root, and it is why a first `up` does not need a second one.
 
-A single-Space deployment mounts only `data/workspaces` at `/workspaces`, read-only. A multi-Space deployment mounts `data/spaces` at `/spaces`, read-only, because each Workspace lives under its Space home. The Supervisor is trusted deployment infrastructure and can read that tree; it resolves and verifies one Computer's Workspace, then maps the verified path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It never passes another Space's home to a worker. It runs as root only because the Docker socket needs that authority.
+A single-Space deployment mounts only `data/workspaces` at `/workspaces`, read-write. A multi-Space deployment mounts `data/spaces` at `/spaces`, read-write, because each Workspace lives under its Space home. The Supervisor is trusted deployment infrastructure and manages that tree; it resolves and verifies one Computer's Workspace, then maps the verified path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It creates a missing Workspace root as UID/GID 10001 and clears or removes Workspaces for reset and deletion. It never passes another Space's home to a worker. It runs as root only because the Docker socket and Workspace management need that authority.
+
+The Space container keeps its existing `./data:/data` mount, but Worker mode does not read or write the Workspace paths under it. The Supervisor owns those paths. During a rolling upgrade, a batch delete without `keep_data` removes containers and preserves Workspace data; only `keep_data=false` purges it.
 
 ## Start the stack
 
@@ -105,7 +107,7 @@ The answer is `ok`. Caddy obtains the certificate on the first request for the d
 
 ## Hosted Computers
 
-A new Bot starts on its owner's Space Computer, a Hosted Computer the Space creates on first use. The Space records the Computer and then asks the Supervisor to create a worker. The worker stays stopped until the Computer has work or `NEHA_WORKER_ALWAYS_ON=1` is set.
+A new Bot starts on its owner's Space Computer, a Hosted Computer the Space creates on first use. The Space records the Computer and then asks the Supervisor to ensure its Workspace root and create a worker. The worker stays stopped until the Computer has work or `NEHA_WORKER_ALWAYS_ON=1` is set.
 
 Send a Message to a Bot and the first run wakes the Computer:
 
@@ -118,6 +120,8 @@ Send a Message to a Bot and the first run wakes the Computer:
 A worker that has stopped starts again on the next Message. A run already in flight when its Computer goes offline is recorded as failed or unknown, as the Computer contract says.
 
 The worker's shell starts in the Bot's own directory under `/workspace`, and the whole Computer Workspace is readable and writable, so Bots on one Computer share files. A worker's `/tmp` is temporary and disappears when the container stops.
+
+Resetting a Hosted Computer clears every entry in its Workspace and keeps the root. Stop a running Worker before you reset it; the Supervisor rejects a reset while that container is running. The Supervisor accepts the reset with `202` and returns its generation. The Space waits until that generation reports complete. Deleting a Hosted Computer asks the Supervisor to remove both its worker and its Workspace.
 
 A worker-backed Hosted Computer has a screen and a browser of its own; [screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A worker has no Vault credential yet.
 
@@ -223,7 +227,7 @@ Back up the data directory before an upgrade. The schema migration runs when the
 | --- | --- |
 | The invitation link does not open | DNS points at the host, ports 80 and 443 are open, and `docker compose logs caddy` shows a certificate. |
 | The Space exits at start | `data` must be writable by UID 10001; check its ownership. A `space.start.failed` line names the failing phase and the private report under `data/logs`; [Diagnostics](diagnostics.md) covers the report. |
-| A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, or a Workspace that does not resolve under `/workspaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
+| A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, or a Workspace path that leaves `/workspaces` or `/spaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
 | A worker starts and immediately exits | `docker compose logs <worker container>`; check the Space URL and the public `Host` value the Supervisor injected. |
 | A Bot cannot install a system package | The worker root filesystem is read-only. The Workspace is writable; the operating system is not. |
 | A Bot needs internet but `restricted` is set | Use `auto`, and accept that `auto` has the bridge's LAN and metadata reach. |
@@ -243,14 +247,14 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 
 ## Security limits
 
-- The Supervisor controls the host's Docker daemon. Anyone who can reach its token can create containers with host authority. Keep the token in `.env`, keep the Supervisor on the internal network, and do not publish port 8787.
+- The Supervisor controls the host's Docker daemon and manages the Workspace trees. Anyone who can reach its token can create containers with host authority. Keep the token in `.env`, keep the Supervisor on the internal network, and do not publish port 8787.
 - Workers share the host kernel. The worker container is the isolation boundary this release provides; a stronger per-Computer boundary such as a VM or gVisor is not part of this release.
 - The public origin is Caddy's; do not publish the Space's port 7337.
 - Bots on one Computer share its Workspace and are not isolated from each other.
 
 ## What this release does not do
 
-- Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root while another Bot uses them; deleting the Computer does remove both, after its Bots move off.
+- Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root while another Bot uses them; deleting the Computer asks the Supervisor to remove both after its Bots move off.
 - A worker has no Vault credential yet; its User can watch and take control of its screen ([screen](screen.md)).
 - Worker egress has no per-destination firewall.
 - Kubernetes, multi-host scheduling, and remote Local Computers are out of scope.

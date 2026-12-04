@@ -43,9 +43,9 @@ Only Caddy publishes host ports. The Space binds `0.0.0.0:7337` on a Docker netw
 
 | Process | Responsibility | Must not have |
 | --- | --- | --- |
-| Space | Record, command surface, UI, Bot loop, Model calls, approvals, notifications, worker lifecycle | bwrap, Docker socket, a public port |
+| Space | Record, command surface, UI, Bot loop, Model calls, approvals, notifications, worker lifecycle | bwrap, Docker socket, direct Worker Workspace writes, a public port |
 | Caddy | TLS and the public origin | Computer access |
-| Supervisor | Create, start, stop, and remove worker containers; inject the Computer token and Workspace mount | Record, Vault, or provider keys; a public port |
+| Supervisor | Ensure, reset, and remove Workspaces; create, start, stop, and remove worker containers; inject the Computer token and Workspace mount | Record, Vault, or provider keys; a public port |
 | Computer worker | Run one Hosted Computer's tools, files, and shell; answer the Computer channel | The record, the Vault, the Space home, another Computer's Workspace, or a network listener |
 
 The Supervisor is a control-plane process, not a Computer. A worker is a Computer: it connects out to the Space over the Computer channel and listens on no network port.
@@ -70,7 +70,9 @@ Each worker mounts only `workspaces/<computer-id>` at `/workspace`. It mounts no
 
 Installed Plugin Package archives live in the File store under `plugins/<digest>.tar.gz`, in `blobs` for local storage or in the configured S3 prefix. The Space creates no installed-package directory under its home. A containerized Standalone or Cluster Space refuses `stdio` MCP installation and launch; only a Local or non-containerized Standalone Space can extract and run one.
 
-The Supervisor receives the Workspace path relative to the deployment data directory. A single-Space deployment mounts `data/workspaces` read-only at `/workspaces`; a multi-Space deployment mounts `data/spaces` read-only at `/spaces`. It resolves the real directory there (so a symlink cannot leave the Workspace tree), and maps the verified relative path onto its `NEHA_HOST_DATA_DIR` to produce the Docker bind source. It never receives an arbitrary host path from the Space and never passes another Space's home to a worker. The Supervisor is trusted deployment infrastructure; its read-only mount can see the Space homes it must resolve.
+The Supervisor receives the Workspace path relative to the deployment data directory. A single-Space deployment mounts `data/workspaces` read-write at `/workspaces`; a multi-Space deployment mounts `data/spaces` read-write at `/spaces`. It resolves the real directory there (so a symlink cannot leave the Workspace tree), and maps the verified relative path onto its `NEHA_HOST_DATA_DIR` to produce the Docker bind source. It creates a missing Workspace root as UID/GID 10001, clears reset Workspaces, and removes purged Workspaces through these mounts. It never receives an arbitrary host path from the Space and never passes another Space's home to a worker. The Supervisor is trusted deployment infrastructure; its mounts can see and manage the Space homes it must resolve.
+
+The Compose Space service keeps its existing `./data:/data` bind mount. Worker mode does not use the Workspace paths under that mount; the Supervisor is the only owner of Worker Workspace lifecycle writes. The Worker still writes business files through its writable bind mount. A batch delete without `keep_data` preserves Workspace data for compatibility with older Space versions. Only explicit `keep_data=false` purges it.
 
 SQLite stays on a local filesystem. Do not place the data directory on NFS, SMB, or a network filesystem.
 
@@ -125,9 +127,9 @@ The `auto` mode is a development and first-release default, not a per-destinatio
 
 A new Hosted Computer is provisioned in this order:
 
-1. The Space creates the Computer's Workspace root and records the Computer and any Bot it was created for.
+1. The Space records the Computer and any Bot it was created for.
 2. The lifecycle manager reads or creates one sealed Computer token in `space_secrets` and records it in identity with `INSERT OR IGNORE`.
-3. The manager asks the Supervisor to ensure a worker container with the relative Workspace path and the token. The container is created stopped.
+3. The manager asks the Supervisor to ensure a worker container with the relative Workspace path and the token. The Supervisor ensures the Workspace root exists and creates the container stopped.
 4. When the Computer has queued, running, or waiting work, or when `NEHA_WORKER_ALWAYS_ON` is set, the manager starts the worker.
 5. The worker connects out, greets with its Computer id, and the Space marks the Computer online. A wake-up already waiting then starts.
 
@@ -137,7 +139,7 @@ A worker with no queued, running, or waiting run is stopped after `NEHA_WORKER_I
 
 A failure before step 3 leaves an offline Computer that the manager retries. A failure after step 3 leaves an offline Computer with a token and a stopped or unreachable container; the manager retries the start when work arrives. A space restart reuses the sealed token and asks the Supervisor to ensure the same container, so an existing worker is adopted rather than duplicated.
 
-Reset clears every Bot's directory in the Computer's Workspace, and only when the Computer has no queued, running, or waiting run. The worker may be running but idle during the clear; it opens files per run, so the reset races no open file. Removing a Bot removes its directory when that removal is implemented; the worker and Workspace root stay while another Bot uses them. Only the owner can delete an empty Hosted Computer other than the Space Computer. Deletion removes its worker and then attempts to remove its Workspace root.
+Reset clears every entry in the Computer's Workspace and keeps the root, and only when the Computer has no queued, running, or waiting run. The Space reads the reset generation and sends a reset request. The Supervisor returns `202 Accepted` with the generation it runs. The Space polls until that generation reports `complete`. The Docker Supervisor rejects a reset while the Worker container is running with `409`; the operator stops the Worker first. Removing a Bot removes its directory when that removal is implemented; the worker and Workspace root stay while another Bot uses them. Only the owner can delete an empty Hosted Computer other than the Space Computer. Deletion asks the Supervisor to remove the worker and its Workspace root.
 
 The Supervisor does not delete orphan containers on its own. An operator who deletes the Space's data directory must remove `neha-worker-*` containers explicitly; the guide says how.
 
@@ -162,7 +164,7 @@ The images are built from one checkout:
 
 Images are built locally for the first deployment. Publishing them to a registry is a release step; the names in `deploy/.env.example` are local tags.
 
-The Supervisor's Docker API client uses `/var/run/docker.sock` and API version `v1.43`. It validates Computer ids, requires a Workspace path under the deployment data directory, and returns only after Docker accepted the operation.
+The Supervisor's Docker API client uses `/var/run/docker.sock` and API version `v1.43`. It validates Computer ids, requires a Workspace path under the deployment data directory, and returns only after Docker accepted the operation. Docker reset is synchronous: `POST /v1/workers/{id}/reset` returns `204` after the clear, and `GET /v1/workers/{id}/reset` reports `complete`.
 
 ## Non-goals
 

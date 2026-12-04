@@ -731,7 +731,7 @@ async fn reset_requires_no_pod_or_active_job_and_creates_a_cleanup_job() {
         app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
             .await
             .0,
-        StatusCode::NO_CONTENT
+        StatusCode::ACCEPTED
     );
     let jobs = app.mock.list("jobs");
     assert_eq!(jobs.len(), 1);
@@ -790,7 +790,7 @@ async fn reset_requires_no_pod_or_active_job_and_creates_a_cleanup_job() {
         app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(5), true)
             .await
             .0,
-        StatusCode::NO_CONTENT
+        StatusCode::ACCEPTED
     );
     assert_eq!(app.mock.list("jobs").len(), 1);
 }
@@ -1767,7 +1767,7 @@ async fn a_double_reset_rejects_the_second_request() {
     );
     assert_pending(&second).await;
     release.notify_one();
-    assert_eq!(first.await.unwrap().0, StatusCode::NO_CONTENT);
+    assert_eq!(first.await.unwrap().0, StatusCode::ACCEPTED);
     assert_eq!(second.await.unwrap().0, StatusCode::CONFLICT);
     assert_eq!(app.mock.list("jobs").len(), 1);
 }
@@ -1914,10 +1914,14 @@ async fn reset_status_reports_none_running_failed_and_complete() {
     let (status, body) = app.call("GET", &status_uri, None, None, true).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["state"], json!("none"));
+    assert_eq!(body["generation"], json!(0));
 
-    app.call("POST", &status_uri, None, Some(2), true).await;
+    let (status, body) = app.call("POST", &status_uri, None, Some(2), true).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body["generation"], json!(1));
     let (_, body) = app.call("GET", &status_uri, None, None, true).await;
     assert_eq!(body["state"], json!("running"));
+    assert_eq!(body["generation"], json!(1));
     let failed_job = app.mock.list("jobs")[0]["metadata"]["name"]
         .as_str()
         .unwrap()
@@ -1929,6 +1933,7 @@ async fn reset_status_reports_none_running_failed_and_complete() {
     );
     let (_, body) = app.call("GET", &status_uri, None, None, true).await;
     assert_eq!(body["state"], json!("failed"));
+    assert_eq!(body["generation"], json!(1));
     assert_eq!(
         app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
             .await
@@ -1936,9 +1941,12 @@ async fn reset_status_reports_none_running_failed_and_complete() {
         StatusCode::CONFLICT
     );
 
-    app.call("POST", &status_uri, None, Some(3), true).await;
+    let (status, body) = app.call("POST", &status_uri, None, Some(3), true).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body["generation"], json!(2));
     let (_, body) = app.call("GET", &status_uri, None, None, true).await;
     assert_eq!(body["state"], json!("running"));
+    assert_eq!(body["generation"], json!(2));
     assert!(app.mock.get("jobs", &failed_job).is_none());
     assert_eq!(app.mock.list("jobs").len(), 1);
     let complete_job = app.mock.list("jobs")[0]["metadata"]["name"]
@@ -1952,6 +1960,7 @@ async fn reset_status_reports_none_running_failed_and_complete() {
     );
     let (_, body) = app.call("GET", &status_uri, None, None, true).await;
     assert_eq!(body["state"], json!("complete"));
+    assert_eq!(body["generation"], json!(2));
     assert_eq!(
         app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
             .await
@@ -1995,7 +2004,7 @@ async fn a_failed_reset_has_no_ttl_and_requires_an_explicit_retry() {
         app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(3), true)
             .await
             .0,
-        StatusCode::NO_CONTENT
+        StatusCode::ACCEPTED
     );
     assert!(
         app.mock
@@ -2922,7 +2931,7 @@ async fn a_timed_out_start_keeps_its_lock_until_the_pod_commit() {
     });
     await_reached(&reached).await;
     let (status, body) = start.await.unwrap();
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(
         body["error"]
             .as_str()
@@ -3021,7 +3030,7 @@ async fn a_hard_exit_converges_when_the_old_post_commits_later() {
             .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
             .await
             .0,
-        StatusCode::NO_CONTENT
+        StatusCode::ACCEPTED
     );
     assert_eq!(app.mock.list("jobs").len(), 1);
 }
@@ -3045,7 +3054,7 @@ async fn an_unknown_first_generation_retry_keeps_one_job() {
             .await
     });
     await_reached(&reached).await;
-    assert_eq!(first.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(first.await.unwrap().0, StatusCode::SERVICE_UNAVAILABLE);
     let retry_app = Arc::clone(&app);
     let retry = tokio::spawn(async move {
         retry_app
@@ -3065,6 +3074,38 @@ async fn an_unknown_first_generation_retry_keeps_one_job() {
         jobs[0]["metadata"]["labels"]["neha.reset-generation"],
         json!("1")
     );
+}
+
+#[tokio::test]
+async fn a_recovered_reset_reuses_and_returns_its_generation() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let mut pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    pvc["metadata"]["annotations"]["neha.reset-generation"] = json!("1");
+    pvc["metadata"]["annotations"]["neha.reset-state"] = json!("running");
+    app.mock.seed("persistentvolumeclaims", pvc);
+
+    let (status, body) = app
+        .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body["generation"], json!(1));
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(body["state"], json!("running"));
+    assert_eq!(body["generation"], json!(1));
+    assert_eq!(app.mock.list("jobs").len(), 1);
 }
 
 #[tokio::test]

@@ -240,12 +240,12 @@ pub(super) async fn bot_create(
         }
         Some(BotComputer::Hosted) => {
             let (view, draft) = fresh_hosted(context, account)?;
-            let workspace = std::path::PathBuf::from(&view.workspace);
+            let workspace = local_workspace_rollback(context, true, &view.workspace);
             (
                 view.id,
                 viewed_computer(&view, context.links, context.worker),
                 Some(draft),
-                Some(workspace),
+                workspace,
             )
         }
         Some(BotComputer::Id(computer)) => {
@@ -278,9 +278,7 @@ pub(super) async fn bot_create(
         }
         None => {
             let (view, draft) = ensure_space_computer(context, account)?;
-            let workspace = draft
-                .as_ref()
-                .map(|_| std::path::PathBuf::from(&view.workspace));
+            let workspace = local_workspace_rollback(context, draft.is_some(), &view.workspace);
             (
                 view.id,
                 viewed_computer(&view, context.links, context.worker),
@@ -416,9 +414,8 @@ pub async fn ensure_primary_bot(
     let name = "Neha".to_owned();
     let picture = random_bot_picture();
     let (computer, created_computer) = ensure_space_computer(context, account)?;
-    let workspace = created_computer
-        .as_ref()
-        .map(|_| std::path::PathBuf::from(&computer.workspace));
+    let workspace =
+        local_workspace_rollback(context, created_computer.is_some(), &computer.workspace);
     let mut drafts = Vec::new();
     if let Some(draft) = created_computer {
         drafts.push(draft);
@@ -497,6 +494,16 @@ pub async fn ensure_primary_bot(
         queued: Vec::new(),
         events: appended.events,
     }))
+}
+
+/// Returns the path only when this attempt created a process-local Workspace.
+/// Worker-backed Computers leave all Workspace cleanup to the Supervisor.
+fn local_workspace_rollback(
+    context: &CommandContext<'_>,
+    computer_created: bool,
+    workspace: &str,
+) -> Option<std::path::PathBuf> {
+    (computer_created && context.worker.is_none()).then(|| std::path::PathBuf::from(workspace))
 }
 
 /// Sets or clears the Bot the caller opens first.

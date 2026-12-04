@@ -96,13 +96,13 @@ services:
       NEHA_WORKER_PIDS: ${NEHA_WORKER_PIDS:-256}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # The Supervisor is trusted deployment infrastructure. It sees the
-      # Workspace trees read-only and mounts exactly one verified Workspace
-      # into a worker; a worker never sees another Space's home.
-      - ./data/workspaces:/workspaces:ro
+      # The Supervisor is trusted deployment infrastructure. It manages the
+      # Workspace trees and mounts exactly one verified Workspace into a
+      # worker; a worker never sees another Space's home.
+      - ./data/workspaces:/workspaces:rw
       # Multi-Space workspaces live under each Space's home. The Supervisor
       # validates the Space id before it mounts one Computer Workspace.
-      - ./data/spaces:/spaces:ro
+      - ./data/spaces:/spaces:rw
     networks:
       - internal
       - workers

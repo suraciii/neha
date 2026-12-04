@@ -188,6 +188,14 @@ A User's Space Computer is created when the User first needs it, and additional 
 
 Resetting clears every entry inside the Computer's Workspace and keeps the Workspace root. It restores no file and writes no Event. Repeating the same command returns its recorded result instead of clearing again.
 
+`POST /v1/workers/{id}/reset` returns `202 Accepted` with the reset `generation`. An explicit `400` or `409` refusal means this request was not accepted.
+
+A Kubernetes request-budget timeout returns `503` with `Retry-After`; the accepted operation continues in the background.
+
+`GET /v1/workers/{id}/reset` returns one atomic snapshot of the reset `state` and `generation`.
+
+The Space MUST read the generation before it sends the reset request. It MUST accept `complete` or `failed` only from the generation returned by the POST, or from a newer generation when the POST result is unknown. A terminal state from an older generation does not confirm the new reset.
+
 A reset runs only when no Bot on the Computer has a queued, running, or waiting run. No run starts while a reset is in progress.
 
 A process-local Hosted Computer is online while the Space process runs. A worker-backed Hosted Computer is online while its worker's channel is up.
@@ -231,7 +239,7 @@ Each purged Space retains one approximately 1 KB epoch ConfigMap tombstone. T4 M
 
 Stop, delete, and repeated purge MUST remain idempotent. A purged Space MUST reject `keep_data=true` with `409`.
 
-The Supervisor MUST apply a request budget to mutating handlers. When the budget expires, it MUST return `409` with `request budget exhausted; the operation continues; retry` and leave the detached operation running until it releases its per-Space lock.
+The Supervisor MUST apply a request budget to mutating handlers. When the budget expires, it MUST return `503` with `Retry-After` and `request budget exhausted; the operation continues`, and leave the detached operation running until it releases its per-Space lock.
 
 The request budget is not a total operation timeout. Immediately before a Pod or reset Job POST, the Supervisor MUST CAS-write `neha.start-intent` or `neha.reset-intent=<unix>:<generation>` on the PVC; a successful POST MUST clear it.
 
@@ -450,6 +458,4 @@ On a Local Computer, a Bot uses the machine's own logins.
 
 ## Gaps
 
-- Standalone worker deployments currently create, reset, and remove `workspaces/<computer-id>` directly on the Space's local filesystem rather than delegating Workspace operations to the Supervisor.
-- The Space-side T1-3 integration does not yet send `X-Neha-Epoch`, reset, or `keep_data` requests. Until T1-3 lands, a Space MUST NOT point at the Kubernetes Supervisor; the Kubernetes Supervisor correctly rejects a missing epoch with `400`.
 - Kubernetes `neha-workers` namespace / `RuntimeClass` / `NetworkPolicy` manifests are not yet implemented.

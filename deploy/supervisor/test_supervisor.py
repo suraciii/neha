@@ -69,6 +69,59 @@ class WorkerRequestTests(unittest.TestCase):
         self.assertNotIn("ExposedPorts", request)
         self.assertNotIn("PortBindings", host)
 
+    def test_worker_image_is_optional_and_overrides_the_default(self) -> None:
+        computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
+        workspace = f"workspaces/{computer}"
+        self.assertEqual(
+            supervisor.container_config(computer, workspace, "token")["Image"],
+            supervisor.WORKER_IMAGE,
+        )
+        self.assertEqual(
+            supervisor.container_config(computer, workspace, "token", image=" worker:v2 ")[
+                "Image"
+            ],
+            "worker:v2",
+        )
+        with self.assertRaises(ValueError):
+            supervisor.container_config(computer, workspace, "token", image=" ")
+
+    def test_ensure_worker_creates_the_workspace_root(self) -> None:
+        computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
+        workspace = f"workspaces/{computer}"
+        container_root = supervisor.CONTAINER_WORKSPACES_DIR / computer
+        shutil.rmtree(container_root)
+        created: list[dict] = []
+
+        def fake_docker(
+            method: str, path: str, payload: dict | None = None
+        ) -> dict | None:
+            if method == "GET":
+                raise supervisor.DockerError("Docker GET /containers/json: HTTP 404 not found")
+            created.append(payload or {})
+            return {"Id": "container"}
+
+        with (
+            mock.patch.object(supervisor, "docker", side_effect=fake_docker),
+            mock.patch.object(supervisor.os, "geteuid", return_value=0, create=True),
+            mock.patch.object(supervisor.os, "fchown", create=True) as fchown,
+        ):
+            self.assertEqual(
+                supervisor.ensure_worker(computer, workspace, "token", image="worker:v2"),
+                "container",
+            )
+        self.assertTrue(container_root.is_dir())
+        self.assertEqual(created[0]["Image"], "worker:v2")
+        fchown.assert_called_once()
+        self.assertEqual(fchown.call_args.args[1:], (10001, 10001))
+
+    def test_ensure_worker_validates_computer_ownership_before_docker(self) -> None:
+        computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
+        another = "01a22193-0000-7000-8000-000000000000"
+        with mock.patch.object(supervisor, "docker") as docker:
+            with self.assertRaises(ValueError):
+                supervisor.ensure_worker(computer, f"workspaces/{another}", "token")
+            docker.assert_not_called()
+
     def test_workspace_cannot_leave_the_data_directory(self) -> None:
         for workspace in (
             "workspaces/../../etc",
@@ -140,6 +193,22 @@ class WorkerRequestTests(unittest.TestCase):
                 "01a22199-0000-7000-8000-000000000000",
             )
 
+    def test_a_hosted_workspace_parent_symlink_is_refused_before_create(self) -> None:
+        space = "01a22190-0000-7000-8000-000000000000"
+        computer = "01a22191-0000-7000-8000-000000000000"
+        parent = supervisor.CONTAINER_SPACES_DIR / space
+        outside = tempfile.TemporaryDirectory()
+        try:
+            shutil.rmtree(parent)
+            parent.symlink_to(Path(outside.name).resolve(), target_is_directory=True)
+            with self.assertRaises(ValueError):
+                supervisor.workspace_container_path(
+                    f"spaces/{space}/workspaces/{computer}", space, create=True
+                )
+            self.assertEqual(list(Path(outside.name).iterdir()), [])
+        finally:
+            outside.cleanup()
+
     def test_a_workspace_symlink_with_the_same_name_is_refused(self) -> None:
         computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
         other = "01a22194-0000-7000-8000-000000000000"
@@ -188,6 +257,10 @@ class DeleteWorkerTests(unittest.TestCase):
     computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
 
     def setUp(self) -> None:
+        self.workspaces = tempfile.TemporaryDirectory()
+        self.previous_workspaces = supervisor.CONTAINER_WORKSPACES_DIR
+        supervisor.CONTAINER_WORKSPACES_DIR = Path(self.workspaces.name).resolve()
+        (supervisor.CONTAINER_WORKSPACES_DIR / self.computer).mkdir()
         self.server = supervisor.ThreadingHTTPServer(
             ("127.0.0.1", 0), supervisor.Handler
         )
@@ -199,6 +272,8 @@ class DeleteWorkerTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
+        supervisor.CONTAINER_WORKSPACES_DIR = self.previous_workspaces
+        self.workspaces.cleanup()
 
     def delete(self) -> int:
         connection = http.client.HTTPConnection(
@@ -251,12 +326,23 @@ class DeleteWorkerTests(unittest.TestCase):
         with mock.patch.object(supervisor, "docker", side_effect=fake_docker):
             self.assertEqual(self.delete(), 204)
         self.assertEqual([method for method, _ in calls], ["GET", "DELETE"])
+        self.assertFalse((supervisor.CONTAINER_WORKSPACES_DIR / self.computer).exists())
 
 
-class DeleteSpaceWorkersTests(unittest.TestCase):
-    space = "01a22190-0000-7000-8000-000000000000"
+class ResetTests(unittest.TestCase):
+    computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
 
     def setUp(self) -> None:
+        self.workspaces = tempfile.TemporaryDirectory()
+        self.previous_workspaces = supervisor.CONTAINER_WORKSPACES_DIR
+        supervisor.CONTAINER_WORKSPACES_DIR = Path(self.workspaces.name).resolve()
+        self.root = supervisor.CONTAINER_WORKSPACES_DIR / self.computer
+        self.root.mkdir()
+        supervisor.forget_reset_state(self.computer)
+        self.worker_info = mock.patch.object(
+            supervisor, "find_worker_info", return_value=None
+        )
+        self.worker_info.start()
         self.server = supervisor.ThreadingHTTPServer(
             ("127.0.0.1", 0), supervisor.Handler
         )
@@ -268,6 +354,276 @@ class DeleteSpaceWorkersTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
+        self.worker_info.stop()
+        supervisor.forget_reset_state(self.computer)
+        supervisor.CONTAINER_WORKSPACES_DIR = self.previous_workspaces
+        self.workspaces.cleanup()
+
+    def request(
+        self, method: str, path: str, headers: dict[str, str] | None = None
+    ) -> tuple[int, dict]:
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_address[1], timeout=5
+        )
+        request_headers = {"Authorization": "Bearer test"}
+        request_headers.update(headers or {})
+        try:
+            connection.request(method, path, headers=request_headers)
+            response = connection.getresponse()
+            raw = response.read()
+            return response.status, json.loads(raw) if raw else {}
+        finally:
+            connection.close()
+
+    def test_reset_clears_every_entry_and_keeps_the_root(self) -> None:
+        (self.root / ".hidden").write_text("hidden")
+        nested = self.root / "bot"
+        nested.mkdir()
+        (nested / "work.txt").write_text("work")
+        outside = tempfile.TemporaryDirectory()
+        try:
+            sentinel = Path(outside.name) / "sentinel.txt"
+            sentinel.write_text("outside")
+            (self.root / "alias").symlink_to(sentinel)
+
+            status, body = self.request(
+                "POST",
+                f"/v1/workers/{self.computer}/reset",
+                {"X-Neha-Epoch": "7"},
+            )
+            self.assertEqual((status, body), (202, {"generation": 1}))
+            self.assertTrue(self.root.is_dir())
+            self.assertEqual(list(self.root.iterdir()), [])
+            self.assertEqual(sentinel.read_text(), "outside")
+            status, body = self.request(
+                "GET", f"/v1/workers/{self.computer}/reset"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(body, {"state": "complete", "generation": 1})
+        finally:
+            outside.cleanup()
+
+    def test_reset_status_reports_none_running_and_complete(self) -> None:
+        status, body = self.request("GET", f"/v1/workers/{self.computer}/reset")
+        self.assertEqual((status, body), (200, {"state": "none", "generation": 0}))
+        entered = threading.Event()
+        release = threading.Event()
+        original = supervisor.reset_workspace
+
+        def blocked_reset(computer: str, space_id: str | None = None) -> None:
+            entered.set()
+            if not release.wait(timeout=5):
+                raise RuntimeError("the test did not release reset")
+            original(computer, space_id)
+
+        result: list[tuple[int, dict]] = []
+        with mock.patch.object(supervisor, "reset_workspace", side_effect=blocked_reset):
+            worker = threading.Thread(
+                target=lambda: result.append(
+                    self.request("POST", f"/v1/workers/{self.computer}/reset")
+                )
+            )
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(timeout=5))
+                status, body = self.request(
+                    "GET", f"/v1/workers/{self.computer}/reset"
+                )
+                self.assertEqual(
+                    (status, body), (200, {"state": "running", "generation": 1})
+                )
+                self.assertEqual(
+                    self.request("POST", f"/v1/workers/{self.computer}/start")[0],
+                    409,
+                )
+                self.assertEqual(
+                    self.request("DELETE", f"/v1/workers/{self.computer}")[0],
+                    409,
+                )
+            finally:
+                release.set()
+                worker.join(timeout=5)
+        self.assertEqual(result, [(202, {"generation": 1})])
+        self.assertEqual(
+            self.request("GET", f"/v1/workers/{self.computer}/reset"),
+            (200, {"state": "complete", "generation": 1}),
+        )
+
+    def test_reset_refuses_a_running_worker(self) -> None:
+        (self.root / "sentinel.txt").write_text("keep me")
+        with mock.patch.object(
+            supervisor,
+            "find_worker_info",
+            return_value={"Id": "worker", "State": {"Running": True}},
+        ):
+            status, body = self.request(
+                "POST", f"/v1/workers/{self.computer}/reset"
+            )
+        self.assertEqual(status, 409)
+        self.assertIn("stop the Worker", body["error"])
+        self.assertEqual((self.root / "sentinel.txt").read_text(), "keep me")
+        self.assertEqual(
+            self.request("GET", f"/v1/workers/{self.computer}/reset"),
+            (200, {"state": "none", "generation": 0}),
+        )
+
+    def test_each_accepted_reset_advances_the_generation(self) -> None:
+        for generation in (1, 2):
+            self.assertEqual(
+                self.request("POST", f"/v1/workers/{self.computer}/reset"),
+                (202, {"generation": generation}),
+            )
+            self.assertEqual(
+                self.request("GET", f"/v1/workers/{self.computer}/reset"),
+                (200, {"state": "complete", "generation": generation}),
+            )
+
+    def test_generation_and_running_state_are_published_atomically(self) -> None:
+        key = (None, self.computer)
+        gap = threading.Event()
+        allow = threading.Event()
+
+        class PublishingLock:
+            def __init__(self) -> None:
+                self.lock = threading.RLock()
+                self.generation_written = False
+                self.running_written = False
+                self.gap_armed = False
+
+            def __enter__(self):
+                self.lock.acquire()
+                return self
+
+            def __exit__(self, *_):
+                self.lock.release()
+                if self.gap_armed and self.generation_written and not self.running_written:
+                    self.gap_armed = False
+                    gap.set()
+                    if not allow.wait(timeout=5):
+                        raise RuntimeError("the test did not release the old lock gap")
+
+        publishing = PublishingLock()
+
+        class Generations(dict):
+            def __setitem__(self, item, value):
+                super().__setitem__(item, value)
+                publishing.generation_written = True
+                publishing.gap_armed = True
+
+        class States(dict):
+            def __setitem__(self, item, value):
+                super().__setitem__(item, value)
+                if value == "running":
+                    publishing.running_written = True
+
+        states = States({key: "complete"})
+        generations = Generations({key: 0})
+        reset_results: list[int] = []
+
+        def reset() -> None:
+            reset_results.append(supervisor.reset_worker(self.computer))
+
+        with (
+            mock.patch.object(supervisor, "RESET_STATE_LOCK", publishing),
+            mock.patch.object(supervisor, "RESET_STATES", states),
+            mock.patch.object(supervisor, "RESET_GENERATIONS", generations),
+        ):
+            reset_thread = threading.Thread(target=reset)
+            reset_thread.start()
+            old_gap = gap.wait(timeout=0.2)
+            if old_gap:
+                try:
+                    status, body = self.request(
+                        "GET", f"/v1/workers/{self.computer}/reset"
+                    )
+                    self.assertEqual(
+                        (status, body), (200, {"state": "complete", "generation": 1})
+                    )
+                finally:
+                    allow.set()
+                    reset_thread.join(timeout=5)
+                self.fail(
+                    "GET observed the new generation between the two old lock acquisitions"
+                )
+            allow.set()
+            reset_thread.join(timeout=5)
+            self.assertFalse(reset_thread.is_alive())
+            self.assertEqual(reset_results, [1])
+            self.assertEqual(
+                self.request("GET", f"/v1/workers/{self.computer}/reset"),
+                (200, {"state": "complete", "generation": 1}),
+            )
+
+    def test_reset_refuses_a_symlinked_workspace_and_path_traversal(self) -> None:
+        outside = tempfile.TemporaryDirectory()
+        try:
+            sentinel = Path(outside.name) / "sentinel.txt"
+            sentinel.write_text("outside")
+            shutil.rmtree(self.root)
+            self.root.symlink_to(Path(outside.name), target_is_directory=True)
+            status, _ = self.request(
+                "POST", f"/v1/workers/{self.computer}/reset"
+            )
+            self.assertEqual(status, 400)
+            self.assertEqual(sentinel.read_text(), "outside")
+            self.assertEqual(
+                self.request("POST", "/v1/workers/%2e%2e/reset")[0], 400
+            )
+        finally:
+            outside.cleanup()
+
+    def test_reset_keeps_using_the_opened_parent_directory(self) -> None:
+        (self.root / "work.txt").write_text("clear me")
+        root = supervisor.CONTAINER_WORKSPACES_DIR
+        moved = root.with_name(root.name + "-moved")
+        outside = tempfile.TemporaryDirectory()
+        sentinel = Path(outside.name) / "sentinel.txt"
+        sentinel.write_text("outside")
+        original = supervisor.clear_directory_fd
+
+        def replace_parent(directory_fd: int) -> None:
+            os.rename(root, moved)
+            root.symlink_to(Path(outside.name), target_is_directory=True)
+            original(directory_fd)
+
+        try:
+            with mock.patch.object(
+                supervisor, "clear_directory_fd", side_effect=replace_parent
+            ):
+                supervisor.reset_workspace(self.computer)
+            self.assertEqual(list((moved / self.computer).iterdir()), [])
+            self.assertEqual(sentinel.read_text(), "outside")
+        finally:
+            if root.is_symlink():
+                root.unlink()
+            if moved.exists():
+                os.rename(moved, root)
+            outside.cleanup()
+
+
+class DeleteSpaceWorkersTests(unittest.TestCase):
+    space = "01a22190-0000-7000-8000-000000000000"
+
+    def setUp(self) -> None:
+        self.spaces = tempfile.TemporaryDirectory()
+        self.previous_spaces = supervisor.CONTAINER_SPACES_DIR
+        supervisor.CONTAINER_SPACES_DIR = Path(self.spaces.name).resolve()
+        self.workspaces = supervisor.CONTAINER_SPACES_DIR / self.space / "workspaces"
+        self.workspaces.mkdir(parents=True)
+        (self.workspaces / "sentinel.txt").write_text("keep me")
+        self.server = supervisor.ThreadingHTTPServer(
+            ("127.0.0.1", 0), supervisor.Handler
+        )
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        supervisor.CONTAINER_SPACES_DIR = self.previous_spaces
+        self.spaces.cleanup()
 
     def delete(self, path: str, authorized: bool = True) -> int:
         connection = http.client.HTTPConnection(
@@ -343,6 +699,35 @@ class DeleteSpaceWorkersTests(unittest.TestCase):
             ],
         )
 
+    def test_batch_delete_preserves_workspaces_when_keep_data_is_true(self) -> None:
+        with mock.patch.object(supervisor, "docker", return_value=[]):
+            self.assertEqual(
+                self.delete(f"/v1/spaces/{self.space}/workers?keep_data=true"), 204
+            )
+        self.assertEqual((self.workspaces / "sentinel.txt").read_text(), "keep me")
+
+    def test_legacy_batch_delete_without_query_preserves_workspaces(self) -> None:
+        with mock.patch.object(supervisor, "docker", return_value=[]):
+            self.assertEqual(self.delete(f"/v1/spaces/{self.space}/workers"), 204)
+        self.assertEqual((self.workspaces / "sentinel.txt").read_text(), "keep me")
+
+    def test_batch_delete_purges_workspaces_only_for_explicit_false(self) -> None:
+        with mock.patch.object(supervisor, "docker", return_value=[]):
+            self.assertEqual(
+                self.delete(f"/v1/spaces/{self.space}/workers?keep_data=false"), 204
+            )
+        self.assertFalse(self.workspaces.exists())
+
+    def test_batch_delete_rejects_blank_and_repeated_keep_data(self) -> None:
+        with mock.patch.object(supervisor, "docker") as docker:
+            for query in ("keep_data=", "keep_data=true&keep_data=false", "keep_data=maybe"):
+                with self.subTest(query=query):
+                    self.assertEqual(
+                        self.delete(f"/v1/spaces/{self.space}/workers?{query}"), 400
+                    )
+            docker.assert_not_called()
+        self.assertEqual((self.workspaces / "sentinel.txt").read_text(), "keep me")
+
     def test_batch_delete_reports_partial_failure_for_retry(self) -> None:
         calls: list[tuple[str, str]] = []
 
@@ -376,6 +761,71 @@ class DeleteSpaceWorkersTests(unittest.TestCase):
                     self.assertIn(self.delete(path), (400, 404))
             self.assertEqual(self.delete(f"/v1/spaces/{self.space}/workers", False), 401)
             docker.assert_not_called()
+
+    def test_space_cleanup_holds_the_space_lock_against_ensure(self) -> None:
+        computer = "01a22191-0000-7000-8000-000000000000"
+        entered = threading.Event()
+        release = threading.Event()
+        errors: list[Exception] = []
+
+        def fake_docker(
+            method: str, path: str, payload: dict | None = None
+        ) -> dict | None:
+            if method != "GET":
+                raise AssertionError("cleanup must finish before ensure can create")
+            entered.set()
+            if not release.wait(timeout=5):
+                raise RuntimeError("the test did not release cleanup")
+            return []
+
+        def cleanup() -> None:
+            try:
+                supervisor.delete_space_workers(self.space, True)
+            except Exception as error:  # noqa: BLE001 - surfaced in the test thread
+                errors.append(error)
+
+        with mock.patch.object(supervisor, "docker", side_effect=fake_docker):
+            worker = threading.Thread(target=cleanup)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(timeout=5))
+                with self.assertRaises(supervisor.ConflictError):
+                    supervisor.ensure_worker(
+                        computer,
+                        f"spaces/{self.space}/workspaces/{computer}",
+                        "token",
+                        self.space,
+                    )
+            finally:
+                release.set()
+                worker.join(timeout=5)
+        self.assertEqual(errors, [])
+
+    def test_independent_computers_can_share_the_space_gate(self) -> None:
+        first = "01a22191-0000-7000-8000-000000000000"
+        second = "01a22192-0000-7000-8000-000000000000"
+        entered = threading.Event()
+        release = threading.Event()
+        errors: list[Exception] = []
+
+        def other_computer() -> None:
+            try:
+                with supervisor.computer_operation(second, self.space):
+                    entered.set()
+                    if not release.wait(timeout=5):
+                        raise RuntimeError("the test did not release the Computer")
+            except Exception as error:  # noqa: BLE001 - surfaced in the test thread
+                errors.append(error)
+
+        with supervisor.computer_operation(first, self.space):
+            worker = threading.Thread(target=other_computer)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(timeout=5))
+            finally:
+                release.set()
+                worker.join(timeout=5)
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

@@ -601,8 +601,9 @@ pub mod test_support {
     pub fn migrate_legacy_hosted_workspaces(
         home: &Home,
         state: &mut State,
+        worker_backed: bool,
     ) -> Result<(), ServerError> {
-        super::migrate_legacy_hosted_workspaces(home, state)
+        super::migrate_legacy_hosted_workspaces(home, state, worker_backed)
     }
 
     /// Stores or updates one browser push subscription.

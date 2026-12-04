@@ -1414,7 +1414,7 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
 
 #[cfg(test)]
 mod tests {
-    use super::{observe_recorded_events, terminal_status};
+    use super::{bot_computer_online, observe_recorded_events, terminal_status};
     use crate::state::RunStatus;
 
     fn event(
@@ -1477,5 +1477,43 @@ mod tests {
             None,
             "a run waiting for an approval is not finished"
         );
+    }
+
+    #[test]
+    fn a_tracked_reset_keeps_queued_work_off_the_computer() {
+        let computer = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let mut state = crate::state::State::default();
+        state.computers.insert(
+            computer,
+            serde_json::from_value(serde_json::json!({
+                "id": computer,
+                "owner": bot,
+                "kind": "hosted",
+                "online": false,
+                "workspace": "workspaces/test",
+                "name": "Test",
+                "sharing": "exclusive",
+                "space": false,
+            }))
+            .unwrap(),
+        );
+        state.bots.insert(
+            bot,
+            serde_json::from_value(serde_json::json!({
+                "id": bot,
+                "owner": bot,
+                "name": "Test",
+                "computer": computer,
+                "chat": bot,
+            }))
+            .unwrap(),
+        );
+        let links = crate::computer_link::ComputerLinks::default();
+
+        state.begin_reset(computer);
+        assert!(!bot_computer_online(&state, &links, bot));
+        state.end_reset(computer);
+        assert!(bot_computer_online(&state, &links, bot));
     }
 }
