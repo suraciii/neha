@@ -89,6 +89,11 @@ describe("the Spaces picker", () => {
       "Acme",
       "Old Space",
     ]);
+    expect(
+      Array.from(view.container.querySelectorAll(".spacelist__group-title"), (title) =>
+        title.textContent?.trim(),
+      ),
+    ).toEqual(["On this computer", "Hosted Spaces"]);
     // A saved Space's host is machine data under its name; the waits and the
     // offline state sit on the right.
     expect(rows(view)[1]?.querySelector(".spacelist__host")?.textContent).toBe("acme.example");
@@ -98,6 +103,18 @@ describe("the Spaces picker", () => {
     expect(rows(view)[0]?.getAttribute("aria-current")).toBe("true");
     // The picker opens on its first row.
     await waitFor(() => expect(document.activeElement).toBe(rows(view)[0]));
+  });
+
+  it("does not add a group heading when only Hosted Spaces are saved", async () => {
+    picker(spaces.filter((space) => space.kind === "remote"));
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(2));
+
+    expect(view.container.querySelector(".spacelist__group-title")).toBeNull();
+    expect(rows(view).map((row) => row.querySelector(".spacelist__name")?.textContent)).toEqual([
+      "Acme",
+      "Old Space",
+    ]);
   });
 
   it("closes on Escape", async () => {
@@ -139,7 +156,7 @@ describe("the Spaces picker", () => {
       "Remove Acme from this app?",
     );
     expect(confirm?.querySelector(".spacelist__confirm-text")?.textContent).toBe(
-      "This signs this computer out of the Space.",
+      "This signs this computer out of the Space. It does not leave or delete the Space.",
     );
 
     flush(() => fireEvent.click(button(view, "Remove from this app")));

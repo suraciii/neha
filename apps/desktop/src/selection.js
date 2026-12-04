@@ -96,6 +96,65 @@ function canonicalLocalRedirect(fromOrigin, nextUrl) {
   }
 }
 
+/**
+ * The deployment root that can sign an Account in for one Space.
+ *
+ * A Local Space keeps its stable `neha-<hash>.localhost` browser host, while a
+ * hosted Space sits one label below the deployment's root. A bare domain or an
+ * unrelated IP names no deployment root, so it cannot widen navigation.
+ */
+function rootOriginFor(value) {
+  let current;
+  try {
+    current = new URL(String(value));
+  } catch {
+    return null;
+  }
+  if (current.username || current.password) return null;
+  if (
+    (current.protocol === "http:" || current.protocol === "https:") &&
+    current.hostname === "127.0.0.1"
+  ) {
+    return current.origin;
+  }
+  if (current.protocol === "http:" && /^neha-[a-f0-9]+\.localhost$/.test(current.hostname)) {
+    return `http://localhost${current.port ? `:${current.port}` : ""}`;
+  }
+  if (current.protocol !== "https:") return null;
+  const labels = current.hostname.split(".");
+  const domainLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+  if (
+    labels.length < 3 ||
+    labels.some((label) => !domainLabel.test(label)) ||
+    /^\d+$/.test(labels[labels.length - 1])
+  ) {
+    return null;
+  }
+  return `https://${labels.slice(1).join(".")}${current.port ? `:${current.port}` : ""}`;
+}
+
+/** Whether `nextUrl` is the one root-domain sign-in page for this Space. */
+function canonicalRootLogin(spaceOrigin, nextUrl) {
+  const root = rootOriginFor(spaceOrigin);
+  if (root === null) return false;
+  let next;
+  try {
+    next = new URL(String(nextUrl));
+  } catch {
+    return false;
+  }
+  const space = next.searchParams.getAll("space");
+  return (
+    next.origin === root &&
+    next.pathname === "/login" &&
+    !next.username &&
+    !next.password &&
+    !next.href.includes("#") &&
+    space.length === 1 &&
+    space[0]?.trim().length > 0
+  );
+}
+
 /** The saved entry that `url` belongs to, or -1. */
 function remoteIndexOf(model, url) {
   const key = originKey(url);
@@ -349,6 +408,7 @@ function settledRemoteUrl(model, url) {
 module.exports = {
   LOCAL_KEY,
   addressOf,
+  canonicalRootLogin,
   canonicalLocalRedirect,
   emptyModel,
   evictionVictim,
@@ -360,6 +420,7 @@ module.exports = {
   readModel,
   remoteIndexOf,
   rename,
+  rootOriginFor,
   serialize,
   settledRemoteUrl,
   spaceEntries,

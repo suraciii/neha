@@ -289,8 +289,8 @@ function createView(url, entry = null) {
     if (isExternalHttp(opened)) void shell.openExternal(opened);
     return { action: "deny" };
   });
-  // A Space page keeps its own origin: no navigation leaves the Space, except
-  // the narrow loopback-to-canonical `*.localhost` redirect a local Space uses.
+  // A Space page keeps its own origin, except the loopback-to-canonical
+  // `*.localhost` redirect and the deployment root's one Space sign-in page.
   const spaceKey = url.startsWith(UI_SCHEME) ? null : selection.originKey(url);
   contents.on("will-navigate", (event, next) => {
     if (!navigationAllowed(spaceKey, next)) {
@@ -319,7 +319,12 @@ function createView(url, entry = null) {
 
 /** Records the origin of the page a Space shows, and settles its saved address. */
 function notePage(entry, url) {
-  entry.origin = selection.originKey(url);
+  const shownOrigin = selection.originKey(url);
+  // The root sign-in page is a page for this Space, but it is not the Space's
+  // origin. Keep cookies and sign-out bound to the Space until its own callback.
+  if (shownOrigin === entry.origin || selection.canonicalLocalRedirect(entry.origin, url)) {
+    entry.origin = shownOrigin;
+  }
   // Only a navigation that committed reaches here: the error page a failed load
   // draws does not.
   setOnline(entry, true);
@@ -377,7 +382,10 @@ function navigationAllowed(spaceKey, value) {
   if (next.protocol === UI_SCHEME && next.hostname === "ui") return spaceKey === null;
   if (spaceKey === null) return false;
   if (next.origin === spaceKey) return true;
-  return selection.canonicalLocalRedirect(spaceKey, next.href);
+  return (
+    selection.canonicalLocalRedirect(spaceKey, next.href) ||
+    selection.canonicalRootLogin(spaceKey, next.href)
+  );
 }
 
 

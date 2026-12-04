@@ -137,6 +137,7 @@ describe("DesktopLauncher", () => {
     await waitFor(() =>
       expect(withLocal.container.querySelectorAll(".spacelist__open")).toHaveLength(1),
     );
+    expect(withLocal.container.querySelector(".spacelist__group-title")).toBeNull();
     expect(withLocal.container.querySelector(".desktop__choice")).toBeNull();
     expect(withLocal.container.querySelector(".desktop__consent")).toBeNull();
   });

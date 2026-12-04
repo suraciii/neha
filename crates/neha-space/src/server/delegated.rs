@@ -425,7 +425,18 @@ pub(super) async fn space_page(
     let Ok(Some(root)) = auth.root_origin(space_id).await else {
         return Redirect::to("/").into_response();
     };
-    Redirect::to(&root).into_response()
+    let Ok(mut root) = reqwest::Url::parse(&root) else {
+        return Redirect::to("/").into_response();
+    };
+    root.set_path("/login");
+    root.set_query(None);
+    root.set_fragment(None);
+    root.query_pairs_mut().append_pair("space", space_id);
+    (
+        StatusCode::FOUND,
+        [(axum::http::header::LOCATION, root.as_str())],
+    )
+        .into_response()
 }
 
 /// Files a page needs before it can check a session.

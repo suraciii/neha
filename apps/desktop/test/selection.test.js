@@ -4,12 +4,14 @@ const { test } = require("node:test");
 const {
   LOCAL_KEY,
   addressOf,
+  canonicalRootLogin,
   emptyModel,
   evictionVictim,
   nextAfterRemoval,
   normalizeRemoteUrl,
   probeUrl,
   readModel,
+  rootOriginFor,
   rename,
   serialize,
   settledRemoteUrl,
@@ -47,6 +49,71 @@ test("refuses values that are not URLs", () => {
 test("probes a localhost Space through loopback", () => {
   assert.equal(probeUrl("http://neha-abc.localhost:7337"), "http://127.0.0.1:7337/");
   assert.equal(probeUrl("https://space.example.com"), "https://space.example.com/");
+});
+
+test("derives the deployment root from a local or hosted Space origin", () => {
+  assert.equal(rootOriginFor("http://neha-abc123.localhost:7337/invite#secret"), "http://localhost:7337");
+  assert.equal(rootOriginFor("http://neha-abc123.localhost"), "http://localhost");
+  assert.equal(rootOriginFor("https://acme.example.com:8443/chat"), "https://example.com:8443");
+  assert.equal(rootOriginFor("https://acme.example.com"), "https://example.com");
+  assert.equal(rootOriginFor("http://127.0.0.1:7337/"), "http://127.0.0.1:7337");
+  assert.equal(rootOriginFor("https://127.0.0.1:7337/"), "https://127.0.0.1:7337");
+});
+
+test("a bare domain, unrelated IP, or malformed origin has no deployment root", () => {
+  for (const value of [
+    "https://example.com",
+    "http://localhost:7337",
+    "http://127.0.0.2:7337",
+    "http://[::1]:7337",
+    "ftp://acme.example.com",
+    "https://user:secret@acme.example.com",
+    "not a URL",
+  ]) {
+    assert.equal(rootOriginFor(value), null, value);
+  }
+});
+
+test("allows only the root login page carrying a Space for that deployment", () => {
+  assert.equal(
+    canonicalRootLogin("https://acme.example.com", "https://example.com/login?space=space-123"),
+    true,
+  );
+  assert.equal(
+    canonicalRootLogin("https://acme.example.com", "https://example.com/login?next=%2F&space=space-123"),
+    true,
+  );
+  assert.equal(
+    canonicalRootLogin("http://neha-abc.localhost:7337", "http://localhost:7337/login?space=space-123"),
+    true,
+  );
+  assert.equal(
+    canonicalRootLogin("http://127.0.0.1:7337", "http://127.0.0.1:7337/login?space=space-123"),
+    true,
+  );
+});
+
+test("refuses every root target except the Space's fragment-free login", () => {
+  const space = "https://acme.example.com";
+  for (const target of [
+    "https://example.com/",
+    "https://example.com/spaces",
+    "https://example.com/login/",
+    "https://example.com/login",
+    "https://example.com/login?space=",
+    "https://example.com/login?space=%20",
+    "https://example.com/login?space=space-123&space=other",
+    "https://example.com/login?next=%2F",
+    "https://example.com:8443/login?space=space-123",
+    "http://example.com/login?space=space-123",
+    "https://other.example/login?space=space-123",
+    "https://user@example.com/login?space=space-123",
+    "https://example.com/login?space=space-123#fragment",
+    "https://example.com/login?space=space-123#",
+  ]) {
+    assert.equal(canonicalRootLogin(space, target), false, target);
+  }
+  assert.equal(canonicalRootLogin("https://example.com", "https://example.com/login?space=space-123"), false);
 });
 
 test("reads a list of Spaces, and keeps one entry per origin", () => {

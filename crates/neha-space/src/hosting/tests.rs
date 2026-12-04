@@ -49,6 +49,11 @@ impl Fixture {
         mailer: Option<Mailer>,
     ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
+        let ui = directory.path().join("ui");
+        std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
+        std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>")
+            .expect("the client entry point");
+        std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a listener");
@@ -58,7 +63,7 @@ impl Fixture {
                 root: directory.path().to_path_buf(),
                 domain: DOMAIN.to_owned(),
                 origin: ORIGIN.to_owned(),
-                ui: None,
+                ui: Some(ui),
                 multi_space: false,
                 worker_config,
                 mailer,
@@ -3372,6 +3377,7 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
     assert_eq!(created.status(), StatusCode::OK);
     let created = created.json::<serde_json::Value>().await.expect("a Space");
     let address = created["space"]["address"].as_str().expect("an address");
+    let space_id = created["space"]["id"].as_str().expect("a Space id");
     assert_eq!(created["space"]["name"], json!("Work"));
 
     let entered = fixture
@@ -3397,6 +3403,25 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
         .map(|(_, value)| value.into_owned())
         .expect("a code");
     let space_host = format!("{address}.{DOMAIN}");
+    let login_url = format!("{ORIGIN}/login?space={space_id}");
+
+    for path in ["/", "/chats/one"] {
+        let page = fixture.get(path, &space_host, None).await;
+        assert_eq!(page.status(), StatusCode::FOUND);
+        assert_eq!(
+            page.headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some(login_url.as_str())
+        );
+    }
+
+    let asset = fixture.get("/assets/app.js", &space_host, None).await;
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(
+        asset.text().await.expect("the client asset"),
+        "console.log('neha')"
+    );
 
     let direct = fixture
         .client
@@ -3406,6 +3431,13 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
         .await
         .expect("a response");
     assert!(direct.status().is_redirection());
+    assert_eq!(
+        direct
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=failed")
+    );
     assert!(
         direct
             .headers()
@@ -3419,6 +3451,12 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
         .get(&format!("/__auth?code={code}"), &space_host, None)
         .await;
     assert!(auth.status().is_redirection(), "{}", auth.status());
+    assert_eq!(
+        auth.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/")
+    );
     let cookie_name = auth
         .headers()
         .get_all(reqwest::header::SET_COOKIE)
@@ -3432,6 +3470,17 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
         .expect("a Space cookie");
     let space_cookie = session_cookie(&auth, &cookie_name);
 
+    let page = fixture
+        .get("/chats/one", &space_host, Some(&space_cookie))
+        .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(
+        page.text()
+            .await
+            .expect("the Space page")
+            .contains("<title>Neha")
+    );
+
     let me = fixture
         .get("/api/me", &space_host, Some(&space_cookie))
         .await;
@@ -3439,19 +3488,17 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
     let me = me.json::<serde_json::Value>().await.expect("an account");
     assert_eq!(me["display_name"], json!("Owner"));
 
-    let page = fixture.get("/", &space_host, None).await;
-    assert!(page.status().is_redirection());
-    assert_eq!(
-        page.headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok()),
-        Some(ORIGIN)
-    );
-
     let replay = fixture
         .get(&format!("/__auth?code={code}"), &space_host, None)
         .await;
     assert!(replay.status().is_redirection());
+    assert_eq!(
+        replay
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=failed")
+    );
     assert!(
         replay
             .headers()

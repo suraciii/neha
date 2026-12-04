@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { type SpaceEntry, spaceInitial } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
@@ -37,6 +37,18 @@ export default function SpaceList(props: SpaceListProps) {
   const compact = () => (props.variant ?? "full") === "compact";
   const withActions = () => props.onStartRename !== undefined || props.onStartRemove !== undefined;
   const nameOf = (entry: SpaceEntry) => entry.label.trim() || entry.host;
+  const groupId = createUniqueId();
+  // Keep the established Local-first order. A lone kind needs no heading: the
+  // rows already say where they live, and the launcher's empty state stays clear.
+  const groups = createMemo(() => {
+    const local = props.spaces.filter((entry) => entry.kind === "local");
+    const remote = props.spaces.filter((entry) => entry.kind === "remote");
+    if (local.length === 0 || remote.length === 0) return [];
+    return [
+      { kind: "local", title: "spaces.group.local" as const, entries: local },
+      { kind: "remote", title: "spaces.group.hosted" as const, entries: remote },
+    ];
+  });
 
   // The buttons the arrow keys move between, in the list's order.
   function openButtons(): HTMLButtonElement[] {
@@ -89,6 +101,141 @@ export default function SpaceList(props: SpaceListProps) {
     props.onRename?.(entry, label);
   }
 
+  function row(entry: SpaceEntry) {
+    const renaming = () => props.renaming === entry.key;
+    const removing = () => props.removing === entry.key;
+    return (
+      <li class={`spacelist__row${entry.active ? " is-active" : ""}`}>
+        <Show
+          when={!renaming()}
+          fallback={
+            <form class="spacelist__rename" onSubmit={(event) => save(entry, event)}>
+              <input
+                class="input spacelist__rename-input"
+                aria-label={t("spaces.rename.label")}
+                value={draft()}
+                ref={renameInput}
+                onInput={(event) => setDraft(event.currentTarget.value)}
+              />
+              <button
+                class="spacelist__action"
+                type="submit"
+                aria-label={t("spaces.rename.save")}
+                title={t("spaces.rename.save")}
+                disabled={draft().trim() === ""}
+              >
+                <Icon name="check" size="sm" />
+              </button>
+              <button
+                class="spacelist__action"
+                type="button"
+                aria-label={t("common.cancel")}
+                title={t("common.cancel")}
+                onClick={() => props.onCancelRename?.()}
+              >
+                <Icon name="x" size="sm" />
+              </button>
+            </form>
+          }
+        >
+          <Show
+            when={!removing()}
+            fallback={
+              <fieldset class="spacelist__confirm">
+                <legend class="spacelist__confirm-title">
+                  {t("spaces.remove.confirm", { label: nameOf(entry) })}
+                </legend>
+                <p class="spacelist__confirm-text">{t("spaces.remove.confirmText")}</p>
+                <div class="spacelist__confirm-actions">
+                  <button
+                    class="btn btn--danger"
+                    type="button"
+                    ref={confirmButton}
+                    onClick={() => props.onRemove?.(entry)}
+                  >
+                    {t("spaces.remove.action")}
+                  </button>
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    onClick={() => props.onCancelRemove?.()}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                </div>
+              </fieldset>
+            }
+          >
+            <button
+              class="spacelist__open"
+              type="button"
+              data-space-key={entry.key}
+              aria-current={entry.active ? "true" : undefined}
+              disabled={props.busy === entry.key}
+              onClick={() => props.onOpen(entry)}
+            >
+              <span
+                class={`spacemark${entry.active ? " spacemark--current" : ""}`}
+                aria-hidden="true"
+              >
+                {spaceInitial(nameOf(entry))}
+              </span>
+              <span class="spacelist__text">
+                <span class="spacelist__name">{nameOf(entry)}</span>
+                <Show when={entry.host !== nameOf(entry)}>
+                  <span class="spacelist__host">{entry.host}</span>
+                </Show>
+              </span>
+              <Show when={!entry.online || entry.waiting > 0}>
+                <span class="spacelist__meta">
+                  <Show
+                    when={entry.online}
+                    fallback={<span class="spacelist__offline">{t("spaces.offline")}</span>}
+                  >
+                    <span class="spacelist__waiting">
+                      {t("spaces.waiting", { count: entry.waiting })}
+                    </span>
+                  </Show>
+                </span>
+              </Show>
+            </button>
+            {/* The Local Space is this app's own: it offers neither
+                      Rename nor Remove, because neither can apply to it. */}
+            <Show when={compact() && withActions() && entry.kind === "remote"}>
+              <span class="spacelist__actions">
+                <Show when={props.onStartRename}>
+                  <button
+                    class="spacelist__action"
+                    type="button"
+                    aria-label={t("spaces.rename.aria", { label: nameOf(entry) })}
+                    title={t("spaces.rename")}
+                    onClick={() => {
+                      setDraft(entry.label);
+                      props.onStartRename?.(entry);
+                    }}
+                  >
+                    <Icon name="edit" size="sm" />
+                  </button>
+                </Show>
+                <Show when={props.onStartRemove}>
+                  <button
+                    class="spacelist__action spacelist__action--danger"
+                    type="button"
+                    aria-label={t("spaces.remove.aria", { label: nameOf(entry) })}
+                    title={t("spaces.remove")}
+                    onClick={() => props.onStartRemove?.(entry)}
+                  >
+                    <Icon name="trash" size="sm" />
+                  </button>
+                </Show>
+              </span>
+            </Show>
+          </Show>
+        </Show>
+      </li>
+    );
+  }
+
   return (
     <ul
       class={`spacelist${compact() ? " spacelist--compact" : ""}`}
@@ -96,142 +243,20 @@ export default function SpaceList(props: SpaceListProps) {
       ref={list}
       onKeyDown={onKeyDown}
     >
-      <For each={props.spaces}>
-        {(entry) => {
-          const renaming = () => props.renaming === entry.key;
-          const removing = () => props.removing === entry.key;
-          return (
-            <li class={`spacelist__row${entry.active ? " is-active" : ""}`}>
-              <Show
-                when={!renaming()}
-                fallback={
-                  <form class="spacelist__rename" onSubmit={(event) => save(entry, event)}>
-                    <input
-                      class="input spacelist__rename-input"
-                      aria-label={t("spaces.rename.label")}
-                      value={draft()}
-                      ref={renameInput}
-                      onInput={(event) => setDraft(event.currentTarget.value)}
-                    />
-                    <button
-                      class="spacelist__action"
-                      type="submit"
-                      aria-label={t("spaces.rename.save")}
-                      title={t("spaces.rename.save")}
-                      disabled={draft().trim() === ""}
-                    >
-                      <Icon name="check" size="sm" />
-                    </button>
-                    <button
-                      class="spacelist__action"
-                      type="button"
-                      aria-label={t("common.cancel")}
-                      title={t("common.cancel")}
-                      onClick={() => props.onCancelRename?.()}
-                    >
-                      <Icon name="x" size="sm" />
-                    </button>
-                  </form>
-                }
-              >
-                <Show
-                  when={!removing()}
-                  fallback={
-                    <fieldset class="spacelist__confirm">
-                      <legend class="spacelist__confirm-title">
-                        {t("spaces.remove.confirm", { label: nameOf(entry) })}
-                      </legend>
-                      <p class="spacelist__confirm-text">{t("spaces.remove.confirmText")}</p>
-                      <div class="spacelist__confirm-actions">
-                        <button
-                          class="btn btn--danger"
-                          type="button"
-                          ref={confirmButton}
-                          onClick={() => props.onRemove?.(entry)}
-                        >
-                          {t("spaces.remove.action")}
-                        </button>
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
-                          onClick={() => props.onCancelRemove?.()}
-                        >
-                          {t("common.cancel")}
-                        </button>
-                      </div>
-                    </fieldset>
-                  }
-                >
-                  <button
-                    class="spacelist__open"
-                    type="button"
-                    data-space-key={entry.key}
-                    aria-current={entry.active ? "true" : undefined}
-                    disabled={props.busy === entry.key}
-                    onClick={() => props.onOpen(entry)}
-                  >
-                    <span
-                      class={`spacemark${entry.active ? " spacemark--current" : ""}`}
-                      aria-hidden="true"
-                    >
-                      {spaceInitial(nameOf(entry))}
-                    </span>
-                    <span class="spacelist__text">
-                      <span class="spacelist__name">{nameOf(entry)}</span>
-                      <Show when={entry.host !== nameOf(entry)}>
-                        <span class="spacelist__host">{entry.host}</span>
-                      </Show>
-                    </span>
-                    <Show when={!entry.online || entry.waiting > 0}>
-                      <span class="spacelist__meta">
-                        <Show
-                          when={entry.online}
-                          fallback={<span class="spacelist__offline">{t("spaces.offline")}</span>}
-                        >
-                          <span class="spacelist__waiting">
-                            {t("spaces.waiting", { count: entry.waiting })}
-                          </span>
-                        </Show>
-                      </span>
-                    </Show>
-                  </button>
-                  {/* The Local Space is this app's own: it offers neither
-                      Rename nor Remove, because neither can apply to it. */}
-                  <Show when={compact() && withActions() && entry.kind === "remote"}>
-                    <span class="spacelist__actions">
-                      <Show when={props.onStartRename}>
-                        <button
-                          class="spacelist__action"
-                          type="button"
-                          aria-label={t("spaces.rename.aria", { label: nameOf(entry) })}
-                          title={t("spaces.rename")}
-                          onClick={() => {
-                            setDraft(entry.label);
-                            props.onStartRename?.(entry);
-                          }}
-                        >
-                          <Icon name="edit" size="sm" />
-                        </button>
-                      </Show>
-                      <Show when={props.onStartRemove}>
-                        <button
-                          class="spacelist__action spacelist__action--danger"
-                          type="button"
-                          aria-label={t("spaces.remove.aria", { label: nameOf(entry) })}
-                          title={t("spaces.remove")}
-                          onClick={() => props.onStartRemove?.(entry)}
-                        >
-                          <Icon name="trash" size="sm" />
-                        </button>
-                      </Show>
-                    </span>
-                  </Show>
-                </Show>
-              </Show>
+      <Show when={groups().length > 0} fallback={<For each={props.spaces}>{row}</For>}>
+        <For each={groups()}>
+          {(group) => (
+            <li class="spacelist__group">
+              <h2 class="spacelist__group-title" id={`${groupId}-${group.kind}`}>
+                {t(group.title)}
+              </h2>
+              <ul class="spacelist__rows" aria-labelledby={`${groupId}-${group.kind}`}>
+                <For each={group.entries}>{row}</For>
+              </ul>
             </li>
-          );
-        }}
-      </For>
+          )}
+        </For>
+      </Show>
     </ul>
   );
 }

@@ -192,6 +192,12 @@ function isResetLocation(): boolean {
   return window.location.pathname.replace(/\/+$/, "") === "/reset";
 }
 
+function spaceReturnFromLocation(): string {
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (path !== "/" && path !== "/login") return "";
+  return new URLSearchParams(window.location.search).get("space")?.trim() ?? "";
+}
+
 function hashTokenFromLocation(): string {
   const token = window.location.hash.slice(1);
   if (!token) return "";
@@ -858,6 +864,7 @@ function SpaceMembersDialog(props: SpaceMembersDialogProps) {
 export default function HostApp() {
   const [config, setConfig] = createSignal<Config | null>(null);
   const [loading, setLoading] = createSignal(true);
+  const [returning, setReturning] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [spaces, setSpaces] = createSignal<Space[]>([]);
@@ -881,6 +888,7 @@ export default function HostApp() {
   const [armedSpace, setArmedSpace] = createSignal<string | null>(null);
   const [admin, setAdmin] = createSignal(isAdminLocation());
   const [resetting, setResetting] = createSignal(isResetLocation());
+  const [returnSpaceId, setReturnSpaceId] = createSignal(spaceReturnFromLocation());
 
   const [token, setToken] = createSignal("");
   const [email, setEmail] = createSignal("");
@@ -972,7 +980,7 @@ export default function HostApp() {
       setConfig(value);
       resetEmailVerification();
       if (value.account && !spaceJoining()) {
-        await loadAccountData(value.account);
+        await enterReturnSpace(value.account);
       } else {
         setSpaces([]);
         setInvitations([]);
@@ -1011,13 +1019,67 @@ export default function HostApp() {
     setAdminSpaces(value.spaces);
   }
 
-  async function loadAccountData(value: Account) {
-    const requests = [loadSpaces()];
+  async function loadAccountData(value: Account, availableSpaces?: Space[]) {
+    if (availableSpaces !== undefined) setSpaces(availableSpaces);
+    const requests = availableSpaces === undefined ? [loadSpaces()] : [];
     if (value.is_operator) requests.push(loadInvitations());
     if (admin() && value.is_operator) {
       requests.push(loadAdminAccounts(), loadAdminSpaces());
     }
     await Promise.all(requests);
+  }
+
+  function clearSpaceReturn() {
+    setReturnSpaceId("");
+    const url = new URL(window.location.href);
+    url.searchParams.delete("space");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  }
+
+  async function enterReturnSpace(value: Account) {
+    const spaceId = returnSpaceId();
+    if (!spaceId) {
+      await loadAccountData(value);
+      return;
+    }
+
+    setReturning(true);
+    setError(null);
+    try {
+      let availableSpaces: Space[] | undefined;
+      let target: Space | undefined;
+      try {
+        const answer = await call<{ spaces: Space[] }>("GET", "/api/host/spaces");
+        availableSpaces = answer.spaces;
+        target = availableSpaces.find((space) => space.id === spaceId);
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+        clearSpaceReturn();
+        await loadAccountData(value);
+        return;
+      }
+
+      if (!target) {
+        setError(t("host.login.return_unavailable"));
+        clearSpaceReturn();
+        await loadAccountData(value, availableSpaces);
+        return;
+      }
+
+      try {
+        const answer = await call<{ url: string }>(
+          "POST",
+          `/api/host/spaces/${encodeURIComponent(target.id)}/enter`,
+        );
+        window.location.assign(answer.url);
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+        clearSpaceReturn();
+        await loadAccountData(value, availableSpaces);
+      }
+    } finally {
+      setReturning(false);
+    }
   }
 
   onSettled(() => {
@@ -1085,7 +1147,7 @@ export default function HostApp() {
       resetEmailVerification();
       setPassword("");
       if (spaceJoining()) return;
-      await loadAccountData(account);
+      await enterReturnSpace(account);
     });
   }
 
@@ -2104,7 +2166,7 @@ export default function HostApp() {
 
       <main class={`host__main${admin() ? " host__main--admin" : ""}`}>
         <Show
-          when={!loading()}
+          when={!loading() && !returning()}
           fallback={<p class="host__muted">{t(admin() ? "host.admin.loading" : "host.loading")}</p>}
         >
           <Show when={error()}>
@@ -2904,6 +2966,9 @@ export default function HostApp() {
             <section class="host__card">
               <h1>{t("host.login.title")}</h1>
               <p class="host__muted">{t("host.login.hint")}</p>
+              <Show when={returnSpaceId()}>
+                <p class="host__muted">{t("host.login.return_hint")}</p>
+              </Show>
               <Show when={admin()}>
                 <p class="host__muted">{t("host.admin.login_hint")}</p>
               </Show>

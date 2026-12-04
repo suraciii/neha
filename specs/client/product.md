@@ -74,11 +74,14 @@ On first launch the desktop app opens **Your Spaces**, and the Space chip opens
 Space's label and host. A row also states how many of its Bots wait on the User,
 or that the Space is offline.
 
+When both kinds are present, the list separates **On this computer** from
+**Hosted Spaces**; a list with only one kind shows no heading.
+
 | Item | Where it appears | What it does |
 | --- | --- | --- |
 | A Space's row | **Your Spaces** and **Spaces** | Opens that Space; **Spaces** marks the Space on screen |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
-| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app** and that it signs this computer out of the Space |
+| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it signs this computer out, and that it does not leave or delete the Space |
 | **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation link, and opens that Space's sign-in page or invitation page |
 | **This computer** | **Your Spaces** and **Spaces**, while this computer has no Local Space | Starts a Local Space on this computer and opens its invitation or sign-in page |
 
@@ -103,6 +106,15 @@ Rename nor Remove.
 Removing always forgets the Space on this computer. The app ends this computer's
 session in the Space when the Space answers. A Space that does not answer is
 still forgotten, and the session it holds lasts until it expires.
+
+Remove is not Leave Space and not Delete Space.
+
+A Space with no session sends its page to the deployment root's sign-in page.
+The desktop shell permits only that root page, identified by its `/login` path
+and the Space it names, and keeps the view bound to the Space's cookies.
+
+After sign-in the root page hands the browser back to the same Space without
+asking the User to choose it again.
 
 The window title names the Space's label: `{label} — Neha`. While n Bots in the
 Space wait on the User, the title is `({n}) {label} — Neha`.
