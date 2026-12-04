@@ -646,6 +646,11 @@ async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit
     assert_eq!(added["models"][0]["context_limit"], 3456);
     assert_eq!(added["models"][0]["max_output"], 100);
     assert_eq!(
+        added["models"][0]["field_sources"]["context_limit"],
+        "discovered"
+    );
+    assert_eq!(added["models"][0]["field_sources"]["max_output"], "catalog");
+    assert_eq!(
         added["models"][0]["source"],
         json!({"kind": "catalog", "vendor": "fake", "model": "hybrid"})
     );
@@ -2642,6 +2647,7 @@ async fn a_legacy_custom_model_keeps_its_values_when_refresh_discovers_it() {
         .find(|candidate| candidate["id"] == json!(model))
         .unwrap();
     assert_eq!(reset["reads_images"], false);
+    assert_eq!(reset["field_sources"]["reads_images"], "fallback");
     assert_eq!(reset["context_limit"], 1000, "other fields stay legacy");
     assert_eq!(reset["tools"], true);
     assert_eq!(reset["thinks"], true);
@@ -2677,7 +2683,9 @@ async fn a_legacy_custom_model_keeps_its_values_when_refresh_discovers_it() {
         .find(|candidate| candidate["id"] == json!(model))
         .unwrap();
     assert_eq!(reset["context_limit"], 128_000);
+    assert_eq!(reset["field_sources"]["context_limit"], "fallback");
     assert_eq!(reset["reads_images"], true, "the other override survives");
+    assert_eq!(reset["field_sources"]["reads_images"], "custom");
     assert_eq!(reset["thinks"], true);
 
     socket.close(None).await.unwrap();

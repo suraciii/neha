@@ -319,40 +319,38 @@ fn resolve_model(
         && (overrides.reads_images.is_none()
             || overrides.tools.is_none()
             || overrides.thinking.is_none());
-    let source_kind = match &source {
-        ModelSource::Catalog { .. } => "catalog",
-        ModelSource::Discovered => "discovered",
-        ModelSource::Fallback => "fallback",
-        ModelSource::Legacy => "legacy",
-    };
-    let field = |overridden: bool, available: bool| {
+    let field = |overridden: bool, available_source: Option<&str>| {
         if overridden {
             "custom".to_owned()
-        } else if available {
-            source_kind.to_owned()
+        } else if let Some(source) = available_source {
+            source.to_owned()
         } else {
             "fallback".to_owned()
         }
     };
-    let catalog_limits = catalog.is_some();
-    let catalog_capabilities = catalog.is_some();
+    let context_source = catalog
+        .filter(|(_, model)| model.context_limit_stated)
+        .map(|_| "catalog")
+        .or_else(|| {
+            discovered
+                .and_then(|model| model.context_limit)
+                .map(|_| "discovered")
+        });
+    let output_source = catalog
+        .filter(|(_, model)| model.max_output_stated)
+        .map(|_| "catalog")
+        .or_else(|| {
+            discovered
+                .and_then(|model| model.max_output)
+                .map(|_| "discovered")
+        });
+    let catalog_capabilities = catalog.map(|_| "catalog");
     let field_sources = ModelFieldSources {
-        context_limit: field(
-            overrides.context_limit.is_some(),
-            catalog.is_some_and(|(_, model)| model.context_limit_stated)
-                || discovered.and_then(|model| model.context_limit).is_some(),
-        ),
-        max_output: field(
-            overrides.max_output.is_some(),
-            catalog.is_some_and(|(_, model)| model.max_output_stated)
-                || discovered.and_then(|model| model.max_output).is_some(),
-        ),
+        context_limit: field(overrides.context_limit.is_some(), context_source),
+        max_output: field(overrides.max_output.is_some(), output_source),
         reads_images: field(overrides.reads_images.is_some(), catalog_capabilities),
         tools: field(overrides.tools.is_some(), catalog_capabilities),
-        thinking: field(
-            overrides.thinking.is_some(),
-            catalog_limits || catalog_capabilities,
-        ),
+        thinking: field(overrides.thinking.is_some(), catalog_capabilities),
     };
 
     Ok(ResolvedModel {
@@ -1098,6 +1096,53 @@ fn legacy_field_sources(model: &ModelView) -> ModelFieldSources {
     }
 }
 
+/// Keeps the sources a legacy record already published, marks the fields the
+/// edit states as custom, and turns a cleared override back into a legacy
+/// value. A field reset to fallback keeps that recorded fallback.
+fn legacy_edit_field_sources(
+    selected: &ModelView,
+    overrides: &ModelOverrides,
+) -> ModelFieldSources {
+    let mut sources = selected
+        .field_sources
+        .clone()
+        .unwrap_or_else(|| legacy_field_sources(selected));
+    let old = selected.overrides.as_ref();
+    let field = |source: &mut String, current: bool, previous: bool| {
+        if current {
+            *source = "custom".to_owned();
+        } else if previous && source == "custom" {
+            *source = "legacy".to_owned();
+        }
+    };
+    field(
+        &mut sources.context_limit,
+        overrides.context_limit.is_some(),
+        old.is_some_and(|old| old.context_limit.is_some()),
+    );
+    field(
+        &mut sources.max_output,
+        overrides.max_output.is_some(),
+        old.is_some_and(|old| old.max_output.is_some()),
+    );
+    field(
+        &mut sources.reads_images,
+        overrides.reads_images.is_some(),
+        old.is_some_and(|old| old.reads_images.is_some()),
+    );
+    field(
+        &mut sources.tools,
+        overrides.tools.is_some(),
+        old.is_some_and(|old| old.tools.is_some()),
+    );
+    field(
+        &mut sources.thinking,
+        overrides.thinking.is_some(),
+        old.is_some_and(|old| old.thinking.is_some()),
+    );
+    sources
+}
+
 async fn catalog_for(
     context: &CommandContext<'_>,
     provider: &ProviderView,
@@ -1152,20 +1197,50 @@ fn reset_legacy_fields(
                         model.context_limit_stated.then_some(model.context_limit)
                     })
                     .unwrap_or(FALLBACK_CONTEXT_LIMIT);
+                resolved.field_sources.context_limit =
+                    if entry.is_some_and(|(_, model)| model.context_limit_stated) {
+                        "catalog".to_owned()
+                    } else {
+                        "fallback".to_owned()
+                    };
             }
             ModelOverrideField::MaxOutput => {
                 resolved.max_output = entry
                     .and_then(|(_, model)| model.max_output_stated.then_some(model.max_output))
                     .unwrap_or(FALLBACK_MAX_OUTPUT);
+                resolved.field_sources.max_output =
+                    if entry.is_some_and(|(_, model)| model.max_output_stated) {
+                        "catalog".to_owned()
+                    } else {
+                        "fallback".to_owned()
+                    };
             }
             ModelOverrideField::ReadsImages => {
                 resolved.reads_images = entry.is_some_and(|(_, model)| model.reads_images);
+                resolved.field_sources.reads_images = if entry.is_some() {
+                    "catalog"
+                } else {
+                    "fallback"
+                }
+                .to_owned();
             }
             ModelOverrideField::Tools => {
                 resolved.tools = entry.is_none_or(|(_, model)| model.tool_call);
+                resolved.field_sources.tools = if entry.is_some() {
+                    "catalog"
+                } else {
+                    "fallback"
+                }
+                .to_owned();
             }
             ModelOverrideField::Thinking => {
                 resolved.thinking = entry.and_then(|(_, model)| model.thinking_for(protocol));
+                resolved.field_sources.thinking = if entry.is_some() {
+                    "catalog"
+                } else {
+                    "fallback"
+                }
+                .to_owned();
             }
         }
     }
@@ -1413,6 +1488,7 @@ fn resolve_edit(
             }
             resolved.source = ModelSource::Legacy;
             resolved.display_name = selected.display_name.clone();
+            resolved.field_sources = legacy_edit_field_sources(selected, overrides);
             resolved
         }
         _ => {

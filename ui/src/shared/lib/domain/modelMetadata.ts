@@ -47,6 +47,7 @@ export function modelFieldSource(
   field: ModelOverrideField,
 ): FieldSource {
   const recorded = model.field_sources?.[field];
+  if (recorded === "legacy") return "custom";
   if (recorded) return recorded as FieldSource;
   return fieldSource(sourceOf(model, vendor), model.overrides, field);
 }

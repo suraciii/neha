@@ -1,8 +1,6 @@
 //! Provider-add replay compatibility across the empty Model list shapes.
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use neha::surface::{CommandCall, ProviderAdd, ProviderProtocol};
-use sha2::{Digest, Sha256};
 
 use super::super::{alternate_provider_add_fingerprint, fingerprint};
 
@@ -30,13 +28,7 @@ fn an_empty_model_add_accepts_the_shape_that_omitted_models() {
         .unwrap()
         .unwrap();
 
-    let mut value = serde_json::to_value(CommandCall::ProviderAdd(arguments.clone())).unwrap();
-    value.as_object_mut().unwrap().remove("models");
-    let expected = format!(
-        "v1:{}",
-        URL_SAFE_NO_PAD.encode(Sha256::digest(serde_json::to_vec(&value).unwrap()))
-    );
-    assert_eq!(alternate, expected);
+    assert_eq!(alternate, "v1:UCvaeI4mz3wxObbLOoGnPqwLPKU_D6QWda55PTWSPK4");
     assert_ne!(primary, alternate);
 
     let mut named = arguments;
@@ -53,6 +45,14 @@ fn an_empty_model_add_accepts_the_shape_that_omitted_models() {
     named.discover = false;
     assert!(
         alternate_provider_add_fingerprint(&named)
+            .unwrap()
+            .is_none()
+    );
+
+    let mut subset = empty_add();
+    subset.selected_models.push("atlas".to_owned());
+    assert!(
+        alternate_provider_add_fingerprint(&subset)
             .unwrap()
             .is_none()
     );

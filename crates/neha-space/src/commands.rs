@@ -29,7 +29,8 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::surface::{
-    CommandCall, ComputerCreate, ComputerUpdate, ProviderAdd, ProviderProtocol, ThinkingLevel,
+    CommandCall, ComputerCreate, ComputerUpdate, ModelDeclaration, ProviderAdd, ProviderProtocol,
+    ThinkingLevel,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -2074,15 +2075,47 @@ pub(crate) async fn existing_compatible(
 pub(crate) fn alternate_provider_add_fingerprint(
     arguments: &ProviderAdd,
 ) -> Result<Option<String>, ApiError> {
-    if !arguments.models.is_empty() {
+    if !arguments.models.is_empty() || !arguments.selected_models.is_empty() {
         return Ok(None);
     }
-    let mut value = serde_json::to_value(CommandCall::ProviderAdd(arguments.clone()))
-        .map_err(|_| ApiError::internal("bad command"))?;
-    if let Some(object) = value.as_object_mut() {
-        object.remove("models");
+    // Serialize the historical struct shape, not a JSON Value: the struct
+    // order is part of the recorded digest, and removing `models` from the
+    // current internally-tagged Value would remove nothing from `args`.
+    #[derive(serde::Serialize)]
+    struct HistoricalAdd<'a> {
+        protocol: &'a ProviderProtocol,
+        base_url: &'a str,
+        api_key: &'a str,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        declarations: &'a Vec<ModelDeclaration>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        default_model: &'a Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thinking: &'a Option<ThinkingLevel>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        vendor: &'a Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        metadata_vendor: &'a Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        discover: bool,
     }
-    let bytes = serde_json::to_vec(&value).map_err(|_| ApiError::internal("bad command"))?;
+    #[derive(serde::Serialize)]
+    #[serde(tag = "name", content = "args", rename_all = "snake_case")]
+    enum HistoricalCall<'a> {
+        ProviderAdd(HistoricalAdd<'a>),
+    }
+    let bytes = serde_json::to_vec(&HistoricalCall::ProviderAdd(HistoricalAdd {
+        protocol: &arguments.protocol,
+        base_url: &arguments.base_url,
+        api_key: &arguments.api_key,
+        declarations: &arguments.declarations,
+        default_model: &arguments.default_model,
+        thinking: &arguments.thinking,
+        vendor: &arguments.vendor,
+        metadata_vendor: &arguments.metadata_vendor,
+        discover: arguments.discover,
+    }))
+    .map_err(|_| ApiError::internal("bad command"))?;
     let digest = Sha256::digest(&bytes);
     Ok(Some(format!(
         "v1:{}",
