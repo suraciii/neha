@@ -48,8 +48,9 @@ The first launch shows **Your Spaces**:
 
 The list is saved in `desktop-space.json` under the app's user data. Opening it
 also asks each deployment root the Account is signed in to for the Spaces it can
-open, and adds the missing ones to **Hosted Spaces**. A Space removed here stays
-hidden from that sync until Add a Space names it again.
+open, and adds the missing ones to **Hosted Spaces**. A catalog Space that leaves
+the Account is forgotten here, closing its page and clearing its cookies; a Space
+removed here stays hidden until Add a Space names it again.
 
 A later launch opens the Space it showed last. A missing or expired session shows the
 Space's own sign-in page for a Local Space; a Hosted Space goes to the deployment
@@ -63,8 +64,10 @@ beside the Space chip, without forgetting anything. The roster's top line holds
 that chip in the desktop app: the Space's label, and how many Bots wait in the
 other Spaces. Choosing it opens the Spaces page too.
 
-A Space's label is its host until the User renames it on this computer. The label
-stays in the app's own list and never changes the Space's record.
+A synced Space shows its Account name; a Space added by address shows its host.
+Renaming sets this computer's label, and clearing it falls back to the Account
+name, then the host. The label stays in the app's own list and never changes the
+Space's record.
 
 **Remove from this app** asks first, removes the entry, and clears the cookies
 this app holds for that origin. It keeps the deployment root session that the

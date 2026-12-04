@@ -81,10 +81,14 @@ When both kinds are present, the list separates **On this computer** from
 
 Opening the list asks each deployment root the Account is signed in to for the
 active Spaces it can open, and adds the missing ones under **Hosted Spaces**. A
-Space that leaves that catalog stops being listed. A Space the User removed here stays
-hidden from that sync until the User adds it again with **Add a Space**.
+Space the catalog added and no longer lists stops being listed; one the User
+added by address stays.
+
+A Space the User removed here stays hidden from that sync until the User adds it
+again with **Add a Space**.
 
 A root that cannot be reached or has no session leaves the saved list unchanged.
+Rows keep the order the User first added them; a newly synced Space appends.
 
 | Item | Where it appears | What it does |
 | --- | --- | --- |

@@ -714,10 +714,13 @@ function evictBeyondCap() {
  * a reachable answer is left alone; the local list is still usable.
  */
 let catalogSync = null;
+let lastCatalogSync = 0;
 
-/** One catalog pass at a time; a picker refresh joins the pass already running. */
+/** One catalog pass at a time, and at most one every fifteen seconds. */
 function syncCatalog() {
   if (catalogSync !== null) return catalogSync;
+  if (Date.now() - lastCatalogSync < 15_000) return Promise.resolve(false);
+  lastCatalogSync = Date.now();
   catalogSync = syncCatalogNow().finally(() => {
     catalogSync = null;
   });
