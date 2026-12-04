@@ -175,7 +175,7 @@ describe("Standing work", () => {
       expect(row(view, "sw2").textContent).toContain("Quill's report");
       expect(row(view, "sw2").textContent).toContain("Paused");
       expect(action(view, "Resume", "sw2").disabled).toBe(true);
-      expect(element(view, ".standing-work").textContent).not.toContain("delete failed");
+      expect(element(view, ".standing-work").querySelector(".banner--error")).toBeNull();
 
       releasePause();
       await waitFor(() => expect(space.standingUpdates).toEqual([{ work: "sw2", paused: true }]));
