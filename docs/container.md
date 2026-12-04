@@ -160,7 +160,7 @@ sudo tar -C data -czf /safe/neha-data.tgz .
 docker compose start supervisor space
 ```
 
-Restore by stopping the stack, replacing the contents of `data`, restoring ownership to UID 10001, and starting it again. A worker token file lets a restarted Space give the same token to an existing worker. If the file is missing, the Space records a new token; a token an existing worker container still holds stays valid, and a newly created container uses the new token. Keep the file in the backup so a restart and a recreated worker agree.
+Restore by stopping the stack, replacing the contents of `data`, restoring ownership to UID 10001, and starting it again. Use `neha deployment backup` and `neha deployment restore` for a deployment-wide backup; they verify every digest and end old credentials. A manual directory copy keeps worker token files, so an existing worker container keeps its token. The deployment restore removes those files, so delete the old worker containers and let the Supervisor recreate them.
 
 Back up the Caddy volumes too if you want to keep certificates across a rebuild:
 

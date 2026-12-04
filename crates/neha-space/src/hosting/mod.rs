@@ -41,8 +41,9 @@ use crate::proxy::TrustedProxies;
 use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
 
 pub use store::{
-    HostAccount, HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
-    HostSpaceMember, HostStore, SpaceLeave,
+    DATABASE_FILE as HOST_DATABASE_FILE, HostAccount, HostError, HostInvitation, HostSession,
+    HostSpace, HostSpaceInvitation, HostSpaceMember, HostStore,
+    SCHEMA_VERSION as HOST_SCHEMA_VERSION, SpaceLeave,
 };
 
 use address::validate;

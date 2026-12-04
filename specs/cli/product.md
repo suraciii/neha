@@ -460,9 +460,15 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 
 `neha space leave <address>` leaves a joined Space after confirmation. A `503 cleanup_pending` answer is a successful leave: the CLI removes the saved Space and prints “你已离开，清理将在后台完成”. `neha space delete <address> --name <name>` deletes an owned Space after an exact-name check.
 
-`neha deployment backup --data <root> --to <snapshot>` snapshots an offline deployment: the Hosting root, host database, every Space Home, and a manifest of sizes and SHA-256 digests. It refuses a missing host database, a non-empty destination, a destination inside the source, or a symbolic link in the tree.
+`neha deployment backup --data <root> --to <snapshot>` snapshots an offline deployment: the Hosting root, host database, every Space Home, and a manifest of sizes, modes, and SHA-256 digests. It refuses a missing host database, a non-empty destination, a destination inside the source, a symbolic link in the tree, or a running deployment with `*.pid` or `*.sock` files.
 
-`neha deployment restore --from <snapshot> --data <root> [--force]` verifies every digest, requires an empty target or moves it aside with `--force`, then clears Host and Space sessions, invitations, handoffs, Operator tokens, email codes, and Worker token files. External File-store bytes and Worker containers are handled separately.
+`neha deployment verify --from <snapshot>` checks a snapshot's manifest and every digest without restoring it.
+
+`neha deployment restore --from <snapshot> --data <root> [--force]` verifies every digest and requires an empty target, or moves it aside with `--force`.
+
+It then clears Host and Space sessions, invitations, handoffs, Operator tokens, email codes, Worker token files, and Local Computer pairing tokens.
+
+Every Local Computer MUST pair again. External File-store bytes and Worker containers are handled separately.
 
 `neha space invite <address>` prints a one-time Space invitation link. `neha space accept <link-or-token> [--name <local-name>]` shows the Space and inviter, accepts, and points to the deployment root where Your Spaces opens it. A name already used in the Space MUST be replaced with another local name.
 

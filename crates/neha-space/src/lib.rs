@@ -12,6 +12,7 @@ mod commit;
 pub mod computer_link;
 pub mod config;
 mod conversation;
+mod deployment;
 pub mod diagnostics;
 mod dispatch;
 mod error;
@@ -56,7 +57,10 @@ pub mod plugin_index {
 
 pub use blobs::{Blobs, BlobsError};
 pub use config::{Config, ConfigError, S3Storage, Storage};
-pub use home::{Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION};
+pub use deployment::invalidate_restored_credentials;
+pub use home::{
+    DATABASE_FILE as SPACE_DATABASE_FILE, Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION,
+};
 pub use identity::{Account, Identity, IdentityError, MAX_PASSKEYS};
 pub use model::{ChatMessage, ChatReply, ChatRole, ModelClient, ModelError, Usage};
 pub use secrets::{Secrets, SecretsError};

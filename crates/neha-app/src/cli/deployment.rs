@@ -5,6 +5,13 @@
 //! restore validates the complete snapshot, extracts and invalidates restored
 //! credentials in a private staging directory, and only then replaces the
 //! target. Neither command prints file contents.
+//!
+//! The data and snapshot trees must stay offline and unchanged for the whole
+//! command. Regular files are opened without following symlinks and their
+//! device/inode identity is checked; directory identities are checked before
+//! and after each traversal. Standard-library directory reads are still
+//! path-based, so a privileged local process that concurrently replaces a
+//! directory is outside this command's trust model.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -24,7 +31,6 @@ use super::escape_text;
 
 const MANIFEST: &str = "MANIFEST.json";
 const FORMAT: &str = "neha-deployment-backup/1";
-const HOST_DB: &str = "host/host.db";
 const HOST_CREDENTIAL_TABLES: [&str; 7] = [
     "sessions",
     "space_sessions",
@@ -34,28 +40,28 @@ const HOST_CREDENTIAL_TABLES: [&str; 7] = [
     "account_invitations",
     "space_invitations",
 ];
-const SPACE_CREDENTIAL_TABLES: [&str; 7] = [
-    "sessions",
-    "computer_tokens",
-    "computer_codes",
-    "computer_tickets",
-    "device_logins",
-    "invitations",
-    "invitation_notices",
-];
 
 #[derive(Subcommand)]
 pub(super) enum DeploymentCommand {
     /// Copy a stopped deployment into a verified snapshot.
     Backup {
-        /// The Hosting root that contains host/host.db.
+        /// The Hosting root that contains the Host database.
         #[arg(long)]
         data: PathBuf,
         /// The snapshot directory to create.
         #[arg(long)]
         to: PathBuf,
+        /// Skip runtime *.pid and *.sock files even though the service may be running.
+        #[arg(long)]
+        allow_running: bool,
     },
-    /// Restore a snapshot and invalidate its restored credentials.
+    /// Verify a snapshot without changing its target.
+    Verify {
+        /// The snapshot directory containing MANIFEST.json.
+        #[arg(long)]
+        from: PathBuf,
+    },
+    /// Restore a snapshot, invalidate credentials, and require Local Computers to pair again.
     Restore {
         /// The snapshot directory containing MANIFEST.json.
         #[arg(long)]
@@ -75,6 +81,16 @@ struct Manifest {
     created_at: String,
     source: String,
     files: Vec<ManifestFile>,
+    #[serde(default)]
+    neha_version: Option<String>,
+    #[serde(default)]
+    host_schema_version: Option<i64>,
+    #[serde(default)]
+    space_schema_version: Option<i64>,
+    #[serde(default)]
+    space_count: Option<u64>,
+    #[serde(default)]
+    skipped: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -82,6 +98,8 @@ struct ManifestFile {
     path: String,
     size: u64,
     sha256: String,
+    #[serde(default)]
+    mode: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,7 +112,11 @@ enum TargetState {
 struct SnapshotScan {
     files: BTreeMap<String, fs::Metadata>,
     directories: Vec<(String, Permissions)>,
-    root_permissions: Permissions,
+}
+
+struct VerifiedSnapshot {
+    manifest: Manifest,
+    scan: SnapshotScan,
 }
 
 /// A directory removed when an operation fails before it is published.
@@ -123,22 +145,28 @@ impl Drop for CleanupDirectory {
 
 pub(super) async fn run(command: DeploymentCommand) -> Result<()> {
     match command {
-        DeploymentCommand::Backup { data, to } => backup(&data, &to),
+        DeploymentCommand::Backup {
+            data,
+            to,
+            allow_running,
+        } => backup(&data, &to, allow_running),
+        DeploymentCommand::Verify { from } => verify(&from),
         DeploymentCommand::Restore { from, data, force } => restore(&from, &data, force).await,
     }
 }
 
-fn backup(data: &Path, to: &Path) -> Result<()> {
+fn backup(data: &Path, to: &Path, allow_running: bool) -> Result<()> {
     let source = absolute_normalized(data)?;
     reject_symlink_components(&source)?;
     let source_metadata = fs::symlink_metadata(&source)
         .with_context(|| format!("cannot inspect data directory {}", shown(&source)))?;
     ensure!(source_metadata.is_dir(), "data is not a directory");
     ensure!(
-        fs::symlink_metadata(source.join(HOST_DB))
+        fs::symlink_metadata(host_database_path(&source))
             .map(|metadata| metadata.is_file())
             .unwrap_or(false),
-        "data directory has no regular host/host.db"
+        "data directory has no regular {}",
+        host_database_relative()
     );
 
     let target = absolute_normalized(to)?;
@@ -166,18 +194,19 @@ fn backup(data: &Path, to: &Path) -> Result<()> {
     create_private_directory(&partial)?;
     let mut cleanup = CleanupDirectory::new(partial.clone());
     let mut files = Vec::new();
-    let mut directories = vec![(
-        partial.clone(),
-        safe_permissions(&source_metadata.permissions()),
-    )];
+    let mut skipped = Vec::new();
+    let mut directories = vec![(partial.clone(), private_permissions())];
     copy_tree(
         &source,
         &partial,
         Path::new(""),
         &mut files,
+        &mut skipped,
         &mut directories,
+        allow_running,
     )?;
     files.sort_by(|left, right| left.path.cmp(&right.path));
+    skipped.sort();
 
     let source_text = source
         .to_str()
@@ -187,6 +216,11 @@ fn backup(data: &Path, to: &Path) -> Result<()> {
         created_at: utc_timestamp("%Y-%m-%dT%H:%M:%S%.fZ")?,
         source: source_text.to_owned(),
         files,
+        neha_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        host_schema_version: Some(neha_space::hosting::HOST_SCHEMA_VERSION),
+        space_schema_version: Some(neha_space::SCHEMA_VERSION),
+        space_count: Some(count_spaces(&source)?),
+        skipped,
     };
     write_manifest(&partial.join(MANIFEST), &manifest)?;
     for (directory, permissions) in directories.into_iter().rev() {
@@ -222,14 +256,7 @@ async fn restore(from: &Path, data: &Path, force: bool) -> Result<()> {
         "restore target is not empty; use --force to keep it beside the restored data"
     );
 
-    let manifest = read_manifest(&snapshot.join(MANIFEST))?;
-    validate_manifest(&manifest)?;
-    let listed = listed_files(&manifest)?;
-    let scan = scan_snapshot(&snapshot)?;
-    compare_files(&scan, &listed)?;
-    for file in &manifest.files {
-        verify_snapshot_file(&snapshot, &scan, file)?;
-    }
+    let VerifiedSnapshot { manifest, scan } = validate_snapshot(&snapshot)?;
 
     let parent = target
         .parent()
@@ -238,6 +265,8 @@ async fn restore(from: &Path, data: &Path, force: bool) -> Result<()> {
         .prefix(".neha-restore-")
         .tempdir_in(parent)
         .context("cannot create a private restore staging directory")?;
+    fs::set_permissions(staging.path(), private_permissions())
+        .context("cannot restrict the restore staging directory")?;
     let file_permissions = extract_snapshot(&snapshot, &scan, &manifest, staging.path())?;
     invalidate_restored_credentials(staging.path()).await?;
     for (path, permissions) in file_permissions {
@@ -252,8 +281,8 @@ async fn restore(from: &Path, data: &Path, force: bool) -> Result<()> {
         fs::set_permissions(staging.path().join(relative), permissions.clone())
             .context("cannot preserve a restored directory's permissions")?;
     }
-    fs::set_permissions(staging.path(), scan.root_permissions.clone())
-        .context("cannot preserve the restored root directory's permissions")?;
+    fs::set_permissions(staging.path(), private_permissions())
+        .context("cannot restrict the restored root directory")?;
 
     let staging_path = staging.keep();
     let mut cleanup = CleanupDirectory::new(staging_path);
@@ -264,10 +293,44 @@ async fn restore(from: &Path, data: &Path, force: bool) -> Result<()> {
         println!("Previous data kept at {}.", shown(&previous));
     }
     println!("Old sessions, invitations, and Worker tokens are now invalid.");
+    println!("Every Local Computer must pair again.");
     println!(
-        "Before starting the service, recreate Worker containers as described in docs/deploying.md."
+        "Restored files are owned by the user running this command; if the service uses another user (UID 10001 in containers), restore ownership before starting."
+    );
+    println!(
+        "Before starting the deployment, remove old Worker containers as described in docs/container.md#clean-up-orphan-workers; then start the deployment so it can create fresh Workers."
     );
     Ok(())
+}
+
+fn verify(from: &Path) -> Result<()> {
+    let snapshot = absolute_normalized(from)?;
+    reject_symlink_components(&snapshot)?;
+    let verified = validate_snapshot(&snapshot)?;
+    println!(
+        "Snapshot verified: {} ({} files).",
+        shown(&snapshot),
+        verified.manifest.files.len()
+    );
+    Ok(())
+}
+
+fn validate_snapshot(snapshot: &Path) -> Result<VerifiedSnapshot> {
+    ensure!(
+        fs::symlink_metadata(snapshot)
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false),
+        "snapshot is not a directory"
+    );
+    let manifest = read_manifest(&snapshot.join(MANIFEST))?;
+    validate_manifest(&manifest)?;
+    let listed = listed_files(&manifest)?;
+    let scan = scan_snapshot(snapshot)?;
+    compare_files(&scan, &listed)?;
+    for file in &manifest.files {
+        verify_snapshot_file(snapshot, &scan, file)?;
+    }
+    Ok(VerifiedSnapshot { manifest, scan })
 }
 
 fn copy_tree(
@@ -275,8 +338,11 @@ fn copy_tree(
     destination: &Path,
     relative: &Path,
     files: &mut Vec<ManifestFile>,
+    skipped: &mut Vec<String>,
     directories: &mut Vec<(PathBuf, Permissions)>,
+    allow_running: bool,
 ) -> Result<()> {
+    let identity = directory_identity(source)?;
     let mut entries = fs::read_dir(source)
         .with_context(|| format!("cannot read data directory {}", shown(source)))?
         .collect::<std::io::Result<Vec<_>>>()
@@ -294,16 +360,24 @@ fn copy_tree(
             "data contains a symbolic link: {}",
             shown(&relative_path)
         );
-        if skipped_runtime_file(&name) {
-            continue;
+        if metadata.is_file() {
+            reject_hardlink(&metadata, &relative_path)?;
         }
-
         let relative_text = relative_text(&relative_path)?;
         ensure!(
             relative_text != MANIFEST,
             "data contains the reserved snapshot manifest name"
         );
         validate_relative_path(&relative_text)?;
+        if !metadata.is_dir() && skipped_runtime_file(&name) {
+            ensure!(
+                allow_running,
+                "deployment may be running ({}); stop it before backup or pass --allow-running to skip runtime files",
+                shown(&relative_path)
+            );
+            skipped.push(relative_text);
+            continue;
+        }
         let destination_path = destination.join(&name);
         if metadata.is_dir() {
             create_private_directory(&destination_path)?;
@@ -316,14 +390,17 @@ fn copy_tree(
                 &destination_path,
                 &relative_path,
                 files,
+                skipped,
                 directories,
+                allow_running,
             )?;
         } else if metadata.is_file() {
-            let (size, sha256) = copy_and_hash_file(&source_path, &destination_path, None)?;
+            let (size, sha256, mode) = copy_and_hash_file(&source_path, &destination_path, None)?;
             files.push(ManifestFile {
                 path: relative_text,
                 size,
                 sha256,
+                mode: Some(mode),
             });
         } else {
             bail!(
@@ -332,6 +409,7 @@ fn copy_tree(
             );
         }
     }
+    ensure_directory_unchanged(source, identity)?;
     Ok(())
 }
 
@@ -339,7 +417,7 @@ fn copy_and_hash_file(
     source: &Path,
     destination: &Path,
     expected: Option<&ManifestFile>,
-) -> Result<(u64, String)> {
+) -> Result<(u64, String, u32)> {
     let (mut input, metadata) = open_regular_file(source)?;
     if let Some(expected) = expected {
         ensure!(
@@ -378,7 +456,7 @@ fn copy_and_hash_file(
             shown(source)
         );
     }
-    Ok((size, sha256))
+    Ok((size, sha256, normal_file_mode(&metadata)))
 }
 
 fn write_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
@@ -412,14 +490,30 @@ fn validate_manifest(manifest: &Manifest) -> Result<()> {
         .parse::<jiff::Timestamp>()
         .context("backup manifest has an invalid created_at timestamp")?;
     ensure!(
-        manifest.files.iter().any(|file| file.path == HOST_DB),
-        "backup manifest does not include host/host.db"
+        manifest
+            .files
+            .iter()
+            .any(|file| file.path == host_database_relative()),
+        "backup manifest does not include {}",
+        host_database_relative()
     );
     for file in &manifest.files {
         validate_relative_path(&file.path)?;
         ensure!(
             file.sha256.len() == 64 && file.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "backup manifest has an invalid sha256 digest"
+        );
+        ensure!(
+            file.mode.is_none_or(|mode| mode <= 0o777),
+            "backup manifest has unsupported file mode bits"
+        );
+    }
+    let mut skipped = std::collections::BTreeSet::new();
+    for path in &manifest.skipped {
+        validate_relative_path(path)?;
+        ensure!(
+            skipped.insert(path),
+            "backup manifest lists a skipped file more than once"
         );
     }
     Ok(())
@@ -442,7 +536,6 @@ fn scan_snapshot(root: &Path) -> Result<SnapshotScan> {
     let mut scan = SnapshotScan {
         files: BTreeMap::new(),
         directories: Vec::new(),
-        root_permissions: safe_permissions(&root_metadata.permissions()),
     };
     scan_directory(root, root, Path::new(""), &mut scan)?;
     Ok(scan)
@@ -454,6 +547,7 @@ fn scan_directory(
     relative: &Path,
     scan: &mut SnapshotScan,
 ) -> Result<()> {
+    let identity = directory_identity(directory)?;
     let mut entries = fs::read_dir(directory)
         .with_context(|| format!("cannot read snapshot directory {}", shown(directory)))?
         .collect::<std::io::Result<Vec<_>>>()
@@ -484,6 +578,7 @@ fn scan_directory(
                 .push((relative_text, safe_permissions(&metadata.permissions())));
             scan_directory(root, &path, &relative_path, scan)?;
         } else if metadata.is_file() {
+            reject_hardlink(&metadata, &relative_path)?;
             ensure!(
                 scan.files.insert(relative_text, metadata).is_none(),
                 "snapshot contains a duplicate file path"
@@ -495,6 +590,7 @@ fn scan_directory(
             );
         }
     }
+    ensure_directory_unchanged(directory, identity)?;
     Ok(())
 }
 
@@ -572,14 +668,15 @@ fn extract_snapshot(
         copy_and_hash_file(&source, &destination, Some(file))?;
         let metadata = fs::symlink_metadata(&source).context("cannot inspect snapshot file")?;
         if !transient_restored_file(&file.path) {
-            file_permissions.push((destination, safe_permissions(&metadata.permissions())));
+            let mode = file.mode.unwrap_or_else(|| normal_file_mode(&metadata));
+            file_permissions.push((destination, permissions_for_mode(mode, &metadata)));
         }
     }
     Ok(file_permissions)
 }
 
 async fn invalidate_restored_credentials(root: &Path) -> Result<()> {
-    invalidate_database(&root.join(HOST_DB), &HOST_CREDENTIAL_TABLES).await?;
+    invalidate_database(&host_database_path(root), &HOST_CREDENTIAL_TABLES).await?;
     let spaces = root.join("spaces");
     let spaces_metadata = match fs::symlink_metadata(&spaces) {
         Ok(metadata) => metadata,
@@ -602,15 +699,9 @@ async fn invalidate_restored_credentials(root: &Path) -> Result<()> {
         if !metadata.is_dir() {
             continue;
         }
-        let database = space.join("db").join("neha.sqlite3");
-        match fs::symlink_metadata(&database) {
-            Ok(metadata) if metadata.is_file() => {
-                invalidate_database(&database, &SPACE_CREDENTIAL_TABLES).await?;
-            }
-            Ok(_) => bail!("restored Space database is not a regular file"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("cannot inspect a restored Space database"),
-        }
+        neha_space::invalidate_restored_credentials(&space)
+            .await
+            .with_context(|| format!("cannot invalidate restored Space {}", shown(&space)))?;
         remove_worker_tokens(&space.join("state").join("workers"))?;
     }
     Ok(())
@@ -827,6 +918,42 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
+fn host_database_relative() -> String {
+    format!("host/{}", neha_space::hosting::HOST_DATABASE_FILE)
+}
+
+fn host_database_path(root: &Path) -> PathBuf {
+    root.join("host")
+        .join(neha_space::hosting::HOST_DATABASE_FILE)
+}
+
+fn count_spaces(root: &Path) -> Result<u64> {
+    let spaces = root.join("spaces");
+    let metadata = match fs::symlink_metadata(&spaces) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error).context("cannot inspect the Spaces directory"),
+    };
+    ensure!(
+        metadata.is_dir() && !metadata.file_type().is_symlink(),
+        "spaces is not a directory"
+    );
+    let mut count = 0;
+    for entry in fs::read_dir(&spaces).context("cannot read the Spaces directory")? {
+        let entry = entry.context("cannot read a Space entry")?;
+        let metadata =
+            fs::symlink_metadata(entry.path()).context("cannot inspect a Space directory")?;
+        ensure!(
+            !metadata.file_type().is_symlink(),
+            "spaces contains a symbolic link"
+        );
+        if metadata.is_dir() {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 fn sibling_with_suffix(target: &Path, suffix: &str) -> Result<PathBuf> {
     let parent = target.parent().context("target has no parent directory")?;
     let mut name: OsString = target
@@ -907,9 +1034,13 @@ fn transient_restored_file(path: &str) -> bool {
     let Some(name) = Path::new(path).file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    ["-wal", "-shm", "-journal"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
+    if name == "neha-1.sqlite3" {
+        return true;
+    }
+    ["-wal", "-shm", "-journal"].iter().any(|suffix| {
+        name.strip_suffix(suffix)
+            .is_some_and(|stem| stem.ends_with(".db") || stem.ends_with(".sqlite3"))
+    })
 }
 
 fn remove_directory_tree(path: &Path) {
@@ -956,6 +1087,7 @@ fn open_regular_file(path: &Path) -> Result<(File, fs::Metadata)> {
         .metadata()
         .with_context(|| format!("cannot inspect opened file {}", shown(path)))?;
     ensure!(opened.is_file(), "not a regular file: {}", shown(path));
+    reject_hardlink(&opened, path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
@@ -1003,6 +1135,98 @@ fn safe_permissions(permissions: &Permissions) -> Permissions {
     {
         permissions.clone()
     }
+}
+
+fn private_permissions() -> Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        Permissions::from_mode(0o700)
+    }
+    #[cfg(not(unix))]
+    {
+        Permissions::new()
+    }
+}
+
+fn normal_file_mode(metadata: &fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.permissions().mode() & 0o777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        0o600
+    }
+}
+
+fn permissions_for_mode(mode: u32, metadata: &fs::Metadata) -> Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = metadata;
+        Permissions::from_mode(mode)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut permissions = metadata.permissions();
+        permissions.set_readonly(mode & 0o200 == 0);
+        permissions
+    }
+}
+
+fn reject_hardlink(metadata: &fs::Metadata, path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        ensure!(
+            metadata.nlink() == 1,
+            "hard-linked files are not allowed: {}",
+            shown(path)
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (metadata, path);
+    }
+    Ok(())
+}
+
+fn directory_identity(path: &Path) -> Result<Option<(u64, u64)>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        let directory = options
+            .open(path)
+            .with_context(|| format!("cannot open directory {}", shown(path)))?;
+        let metadata = directory
+            .metadata()
+            .with_context(|| format!("cannot inspect opened directory {}", shown(path)))?;
+        ensure!(metadata.is_dir(), "not a directory: {}", shown(path));
+        Ok(Some((metadata.dev(), metadata.ino())))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(None)
+    }
+}
+
+fn ensure_directory_unchanged(path: &Path, identity: Option<(u64, u64)>) -> Result<()> {
+    if identity.is_some() {
+        ensure!(
+            directory_identity(path)? == identity,
+            "directory changed while it was being read: {}",
+            shown(path)
+        );
+    }
+    Ok(())
 }
 
 fn utc_timestamp(format: &str) -> Result<String> {

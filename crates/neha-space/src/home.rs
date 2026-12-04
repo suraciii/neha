@@ -15,7 +15,7 @@ use thiserror::Error;
 pub use crate::schema::SCHEMA_VERSION;
 
 /// The file name of the Space's database inside `db`.
-const DATABASE_FILE: &str = "neha.sqlite3";
+pub const DATABASE_FILE: &str = "neha.sqlite3";
 
 /// How long a start ignores a busy home lock that may belong to a fork.
 ///
@@ -212,7 +212,7 @@ impl Home {
     }
 }
 
-fn rename_legacy_database(root: &Path) -> Result<(), HomeError> {
+pub(crate) fn rename_legacy_database(root: &Path) -> Result<(), HomeError> {
     let db = root.join("db");
     let current = db.join(DATABASE_FILE);
     let legacy = db.join(LEGACY_DATABASE_FILE);

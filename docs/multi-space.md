@@ -242,17 +242,37 @@ requires a new invitation.
 An Operator stops the deployment, then runs
 `neha deployment backup --data <root> --to <snapshot>`. The snapshot is a
 verified directory copy of the Hosting root: the host database, every Space
-Home, configuration, and its manifest of file sizes and SHA-256 digests.
-External File stores (S3) are snapshotted by the provider's own tooling; the
-deployment snapshot records the configuration but does not copy object bytes.
-Worker containers are not copied; rebuild them after a restore.
+Home (including each Space's `config.toml`), and a manifest of file sizes,
+modes, and SHA-256 digests. A running deployment is refused while `*.pid` or
+`*.sock` files are present.
+
+The snapshot covers `NEHA_HOME` only. Deployment environment variables
+(`NEHA_DOMAIN`, mail, Supervisor token), the compose `.env`, TLS, and Caddy
+configuration live outside it and must be backed up separately. External File
+stores (S3) are snapshotted by the provider's own tooling; the snapshot records
+their configuration but does not copy object bytes. Worker containers are not
+copied; rebuild them after a restore.
 
 Restore with `neha deployment restore --from <snapshot> --data <root>`. The
 target must be empty, or `--force` moves the old tree aside first. Restore
 verifies every digest before replacing anything. It then ends every Host and
-Space Session, Space invitation, handoff, Operator token, email code, and
-Worker token so old credentials cannot return. Recreate hosted Workers after
-the deployment starts; accounts, Spaces, Records, and Workspaces remain.
+Space Session, account and Space invitation, handoff, Operator token, email
+code, Worker token, and Local Computer pairing token. Every Local Computer must
+pair again. Accounts, Spaces, Records, Workspaces, passwords, and passkeys
+remain.
+
+In a container deployment, run the command on the host while the stack is
+stopped, then restore ownership to UID 10001 before starting:
+
+```bash
+sudo chown -R 10001:10001 data
+docker compose start supervisor space
+```
+
+A `--force` restore renames the old tree, so it needs a real host filesystem,
+not a bind mount inside a container. Rebuild hosted Workers after the
+deployment starts, following
+[container.md](container.md#clean-up-orphan-workers).
 
 ## Removing a Member
 

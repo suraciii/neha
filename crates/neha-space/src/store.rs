@@ -535,6 +535,41 @@ impl Store {
 
         Ok(())
     }
+
+    /// Clears credentials that must not survive an offline deployment restore.
+    pub(crate) async fn invalidate_restored_credentials(&self) -> Result<(), StoreError> {
+        const TABLES: [&str; 8] = [
+            "sessions",
+            "computer_tokens",
+            "computer_codes",
+            "computer_tickets",
+            "device_logins",
+            "invitations",
+            "invitation_notices",
+            "tokens",
+        ];
+
+        let rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .fetch_all(&self.reader)
+            .await?;
+        let existing: std::collections::BTreeSet<String> = rows
+            .into_iter()
+            .map(|row| row.get::<String, _>("name"))
+            .collect();
+        let mut transaction = self.reader.begin().await?;
+        for table in TABLES {
+            if existing.contains(table) {
+                sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
+        transaction.commit().await?;
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&self.reader)
+            .await?;
+        Ok(())
+    }
 }
 
 fn spawn_writer(

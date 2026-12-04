@@ -4,10 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 
+use reqwest::header::{COOKIE, HOST, ORIGIN, SET_COOKIE};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -60,17 +63,11 @@ impl Fixture {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentials() {
     let fixture = seeded_fixture().await;
+    set_mode(&fixture.data, 0o755);
     fs::create_dir(&fixture.snapshot).expect("an empty snapshot target");
     set_mode(&fixture.snapshot, 0o500);
 
-    let backup = deploy(&[
-        "deployment",
-        "backup",
-        "--data",
-        path(&fixture.data),
-        "--to",
-        path(&fixture.snapshot),
-    ]);
+    let backup = backup(&fixture.data, &fixture.snapshot);
     assert_success(&backup);
     assert_no_secret(&backup);
 
@@ -78,6 +75,14 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     let manifest: Value = serde_json::from_slice(&manifest_bytes).expect("manifest JSON");
     assert_eq!(manifest["format"], "neha-deployment-backup/1");
     assert_eq!(manifest["source"], path(&fixture.data));
+    assert_eq!(manifest["neha_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        manifest["host_schema_version"],
+        neha_space::hosting::HOST_SCHEMA_VERSION
+    );
+    assert_eq!(manifest["space_schema_version"], neha_space::SCHEMA_VERSION);
+    assert_eq!(manifest["space_count"], 1);
+    assert_eq!(manifest["skipped"], json!(["service.pid", "service.sock"]));
     manifest["created_at"]
         .as_str()
         .expect("created_at")
@@ -100,22 +105,32 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     }
     for required in [
         "config/secret.env",
+        "scripts/run.sh",
         "host/host.db",
-        "runtime.sock",
-        "server.pid",
+        "runtime.sock/keep.txt",
+        "server.pid/keep.txt",
+        "service.sock",
+        "service.pid",
     ] {
-        if required.ends_with(".sock") || required.ends_with(".pid") {
+        if required == "service.sock" || required == "service.pid" {
             assert!(!listed.contains_key(required));
             assert!(!fixture.snapshot.join(required).exists());
         } else {
             assert!(listed.contains_key(required));
         }
     }
+    assert_eq!(listed["scripts/run.sh"]["mode"], 0o755);
+    assert_eq!(listed["config/secret.env"]["mode"], 0o600);
     assert!(listed.contains_key(&format!("spaces/{SPACE_ID}/db/neha.sqlite3")));
     assert!(listed.contains_key(&format!("spaces/{SPACE_ID}/state/workers/worker.token")));
     assert_eq!(mode(&fixture.snapshot), 0o700);
     assert_eq!(mode(&fixture.snapshot.join("MANIFEST.json")), 0o600);
     assert_eq!(mode(&fixture.snapshot.join("config/secret.env")), 0o600);
+    assert_eq!(mode(&fixture.snapshot.join("scripts/run.sh")), 0o600);
+    let verified = deploy(&["deployment", "verify", "--from", path(&fixture.snapshot)]);
+    assert_success(&verified);
+    assert_no_secret(&verified);
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("Snapshot verified"));
 
     let restored = fixture._root.path().join("restored");
     fs::create_dir(&restored).expect("an empty restore target");
@@ -131,14 +146,26 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     assert_no_secret(&restore);
     let stdout = String::from_utf8_lossy(&restore.stdout);
     assert!(stdout.contains("Old sessions, invitations, and Worker tokens"));
-    assert!(stdout.contains("docs/deploying.md"));
+    assert!(stdout.contains("docs/container.md#clean-up-orphan-workers"));
+    assert!(stdout.contains("owned by the user running this command"));
+    assert!(stdout.contains("Local Computer must pair again"));
+    assert!(stdout.contains("UID 10001"));
 
     assert_eq!(
         fs::read_to_string(restored.join("config/secret.env")).expect("restored config"),
         CONFIG_SECRET
     );
-    assert!(!restored.join("runtime.sock").exists());
-    assert!(!restored.join("server.pid").exists());
+    assert!(!restored.join("service.sock").exists());
+    assert!(!restored.join("service.pid").exists());
+    assert_eq!(
+        fs::read_to_string(restored.join("runtime.sock/keep.txt")).expect("socket directory data"),
+        "socket directory"
+    );
+    assert_eq!(
+        fs::read_to_string(restored.join("server.pid/keep.txt")).expect("pid directory data"),
+        "pid directory"
+    );
+    assert_eq!(mode(&restored.join("scripts/run.sh")), 0o755);
     assert!(
         restored
             .join("spaces")
@@ -211,6 +238,27 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_uses_snapshot_modes_when_an_old_manifest_omits_them() {
+    let fixture = seeded_fixture().await;
+    assert_success(&backup(&fixture.data, &fixture.snapshot));
+    let legacy = fixture._root.path().join("legacy-snapshot");
+    clone_directory(&fixture.snapshot, &legacy);
+    change_manifest(&legacy, |manifest| {
+        let file = manifest["files"]
+            .as_array_mut()
+            .expect("manifest files")
+            .iter_mut()
+            .find(|file| file["path"] == "scripts/run.sh")
+            .expect("the executable entry");
+        file.as_object_mut().expect("a file entry").remove("mode");
+    });
+    set_mode(&legacy.join("scripts/run.sh"), 0o711);
+    let restored = fixture._root.path().join("restored");
+    assert_success(&restore(&legacy, &restored, false));
+    assert_eq!(mode(&restored.join("scripts/run.sh")), 0o711);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restore_handles_sqlite_wal_sidecars_without_restoring_stale_credentials() {
     let fixture = Fixture::new();
     fs::create_dir_all(fixture.data.join("host")).expect("the Host directory");
@@ -243,6 +291,133 @@ async fn restore_handles_sqlite_wal_sidecars_without_restoring_stale_credentials
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_migrates_a_legacy_space_database_and_rejects_its_old_token() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.data.join("host")).expect("the Host directory");
+    let mut host = connect_new(&fixture.data.join("host/host.db")).await;
+    sqlx::query("CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)")
+        .execute(&mut host)
+        .await
+        .expect("Host accounts");
+    host.close().await.expect("close the Host database");
+
+    let legacy = fixture
+        .data
+        .join("spaces")
+        .join(SPACE_ID)
+        .join("db/neha-1.sqlite3");
+    create_legacy_space_database(&legacy, "legacy-token").await;
+    assert_success(&backup(&fixture.data, &fixture.snapshot));
+
+    let restored = fixture._root.path().join("restored");
+    assert_success(&restore(&fixture.snapshot, &restored, false));
+    let space = restored.join("spaces").join(SPACE_ID);
+    assert!(!space.join("db/neha-1.sqlite3").exists());
+    assert!(space.join("db/neha.sqlite3").is_file());
+    assert_eq!(mode(&space.join("db/neha.sqlite3")), 0o600);
+    let mut database = connect(&space.join("db/neha.sqlite3")).await;
+    assert_eq!(count(&mut database, "sessions").await, 0);
+    assert_eq!(count(&mut database, "accounts").await, 1);
+    database.close().await.expect("close the migrated database");
+
+    let home = neha_space::Home::resolve(&space).expect("resolve the restored Space");
+    let identity = neha_space::Identity::open(&home)
+        .await
+        .expect("restart the restored Space identity");
+    assert_eq!(
+        identity
+            .authenticate("legacy-token")
+            .await
+            .expect("authenticate"),
+        None,
+        "a token migrated from the legacy table must not survive restore"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_multi_space_deployment_round_trip_rejects_the_old_cookie() {
+    let root = tempfile::tempdir().expect("a deployment directory");
+    let data = root.path().join("data");
+    let snapshot = root.path().join("snapshot");
+    let restored = root.path().join("restored");
+    let mut first = RunningDeployment::start(&data);
+    let operator_token =
+        fs::read_to_string(data.join("host/operator-token")).expect("the one-time Operator token");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("an HTTP client");
+    let setup = client
+        .post(format!("{}/api/host/setup", first.base))
+        .header(ORIGIN, "http://localhost")
+        .header(HOST, "localhost")
+        .json(&json!({
+            "token": operator_token,
+            "email": "owner@example.com",
+            "display_name": "Owner",
+            "password": "correct horse battery",
+        }))
+        .send()
+        .await
+        .expect("set up the Operator");
+    assert!(setup.status().is_success(), "setup: {}", setup.status());
+    let old_cookie = response_cookie(&setup);
+    let created = client
+        .post(format!("{}/api/host/spaces", first.base))
+        .header(ORIGIN, "http://localhost")
+        .header(HOST, "localhost")
+        .header(COOKIE, &old_cookie)
+        .json(&json!({ "name": "Home", "address": "home" }))
+        .send()
+        .await
+        .expect("create a real Space");
+    assert!(
+        created.status().is_success(),
+        "create: {}",
+        created.status()
+    );
+    first.stop();
+
+    assert_success(&backup_with_runtime(&data, &snapshot, false));
+    let verified = deploy(&["deployment", "verify", "--from", path(&snapshot)]);
+    assert_success(&verified);
+    assert_success(&restore(&snapshot, &restored, false));
+
+    let mut second = RunningDeployment::start(&restored);
+    let old = client
+        .get(format!("{}/api/host/me", second.base))
+        .header(HOST, "localhost")
+        .header(COOKIE, &old_cookie)
+        .send()
+        .await
+        .expect("check the old Host cookie");
+    assert_eq!(old.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let login = client
+        .post(format!("{}/api/host/login", second.base))
+        .header(ORIGIN, "http://localhost")
+        .header(HOST, "localhost")
+        .json(&json!({
+            "email": "owner@example.com",
+            "password": "correct horse battery",
+        }))
+        .send()
+        .await
+        .expect("sign in after restore");
+    assert!(login.status().is_success(), "login: {}", login.status());
+    let new_cookie = response_cookie(&login);
+    let me = client
+        .get(format!("{}/api/host/me", second.base))
+        .header(HOST, "localhost")
+        .header(COOKIE, new_cookie)
+        .send()
+        .await
+        .expect("read the restored Account");
+    assert!(me.status().is_success(), "me: {}", me.status());
+    second.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_rejects_unsafe_sources_and_targets_without_leaving_partials() {
     let linked = seeded_fixture().await;
     let outside = linked._root.path().join("outside.txt");
@@ -254,6 +429,32 @@ async fn backup_rejects_unsafe_sources_and_targets_without_leaving_partials() {
     assert_no_secret(&output);
     assert!(!linked.snapshot.exists());
     assert!(!with_suffix(&linked.snapshot, ".partial").exists());
+
+    let hardlinked = seeded_fixture().await;
+    fs::hard_link(
+        hardlinked.data.join("config/secret.env"),
+        hardlinked.data.join("hard-linked-secret"),
+    )
+    .expect("a source hard link");
+    let output = backup(&hardlinked.data, &hardlinked.snapshot);
+    assert_failure(&output);
+    assert_no_secret(&output);
+    assert!(!hardlinked.snapshot.exists());
+    assert!(!with_suffix(&hardlinked.snapshot, ".partial").exists());
+
+    let running = seeded_fixture().await;
+    let output = backup_with_runtime(&running.data, &running.snapshot, false);
+    assert_failure(&output);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--allow-running"));
+    assert!(!running.snapshot.exists());
+    assert_success(&backup(&running.data, &running.snapshot));
+
+    let socket = seeded_fixture().await;
+    let _listener = UnixListener::bind(socket.data.join("live.sock")).expect("a live Unix socket");
+    let output = backup_with_runtime(&socket.data, &socket.snapshot, false);
+    assert_failure(&output);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--allow-running"));
+    assert_success(&backup(&socket.data, &socket.snapshot));
 
     let nonempty = seeded_fixture().await;
     fs::create_dir(&nonempty.snapshot).expect("a non-empty snapshot");
@@ -294,8 +495,10 @@ async fn restore_rejects_tampered_missing_extra_traversing_and_linked_snapshot_e
         "traversal",
         "absolute",
         "symlink",
+        "hardlink",
         "missing-manifest",
         "wrong-version",
+        "unsafe-mode",
     ] {
         let root = tempfile::tempdir().expect("a case directory");
         let snapshot = root.path().join("snapshot");
@@ -323,11 +526,21 @@ async fn restore_rejects_tampered_missing_extra_traversing_and_linked_snapshot_e
                 std::os::unix::fs::symlink(outside, snapshot.join("config/secret.env"))
                     .expect("a snapshot symbolic link");
             }
+            "hardlink" => {
+                fs::remove_file(snapshot.join("config/secret.env")).expect("remove a file");
+                let outside = root.path().join("outside.txt");
+                fs::write(&outside, CONFIG_SECRET).expect("an outside file");
+                fs::hard_link(&outside, snapshot.join("config/secret.env"))
+                    .expect("a snapshot hard link");
+            }
             "missing-manifest" => {
                 fs::remove_file(snapshot.join("MANIFEST.json")).expect("remove the manifest")
             }
             "wrong-version" => change_manifest(&snapshot, |manifest| {
                 manifest["format"] = json!("neha-deployment-backup/999");
+            }),
+            "unsafe-mode" => change_manifest(&snapshot, |manifest| {
+                manifest["files"][0]["mode"] = json!(0o4755);
             }),
             _ => unreachable!(),
         }
@@ -335,6 +548,9 @@ async fn restore_rejects_tampered_missing_extra_traversing_and_linked_snapshot_e
         let output = restore(&snapshot, &target, false);
         assert_failure(&output);
         assert_no_secret(&output);
+        let verified = deploy(&["deployment", "verify", "--from", path(&snapshot)]);
+        assert_failure(&verified);
+        assert_no_secret(&verified);
         assert!(!target.exists(), "{case} left a restore target");
         assert!(!root.path().join("escape.txt").exists(), "{case} escaped");
         assert_no_staging(root.path());
@@ -435,6 +651,13 @@ async fn restore_ignores_credential_tables_that_do_not_exist() {
         .execute(&mut space)
         .await
         .expect("an event");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {}",
+        neha_space::SCHEMA_VERSION
+    )))
+    .execute(&mut space)
+    .await
+    .expect("the current schema version");
     space.close().await.expect("close the Space database");
 
     assert_success(&backup(&fixture.data, &fixture.snapshot));
@@ -460,6 +683,9 @@ async fn seeded_fixture() -> Fixture {
     for directory in [
         fixture.data.join("host"),
         fixture.data.join("config"),
+        fixture.data.join("scripts"),
+        fixture.data.join("runtime.sock"),
+        fixture.data.join("server.pid"),
         fixture.data.join("spaces").join(SPACE_ID).join("db"),
         fixture
             .data
@@ -476,8 +702,18 @@ async fn seeded_fixture() -> Fixture {
         &fixture.data.join("config/secret.env"),
         CONFIG_SECRET.as_bytes(),
     );
-    write_private(&fixture.data.join("runtime.sock"), b"socket");
-    write_private(&fixture.data.join("server.pid"), b"1234");
+    write_private(
+        &fixture.data.join("scripts/run.sh"),
+        b"#!/bin/sh\necho ok\n",
+    );
+    set_mode(&fixture.data.join("scripts/run.sh"), 0o755);
+    write_private(&fixture.data.join("service.sock"), b"socket");
+    write_private(&fixture.data.join("service.pid"), b"1234");
+    write_private(
+        &fixture.data.join("runtime.sock/keep.txt"),
+        b"socket directory",
+    );
+    write_private(&fixture.data.join("server.pid/keep.txt"), b"pid directory");
     write_private(
         &fixture
             .data
@@ -537,6 +773,13 @@ async fn seeded_fixture() -> Fixture {
         .await
         .expect("a Space credential table");
     }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {}",
+        neha_space::SCHEMA_VERSION
+    )))
+    .execute(&mut space)
+    .await
+    .expect("the current schema version");
     space.close().await.expect("close the Space database");
     set_mode(
         &fixture
@@ -547,6 +790,121 @@ async fn seeded_fixture() -> Fixture {
         0o600,
     );
     fixture
+}
+
+async fn create_legacy_space_database(path: &Path, token: &str) {
+    fs::create_dir_all(path.parent().expect("a database parent")).expect("the database directory");
+    let mut connection = connect_new(path).await;
+    for statement in [
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "INSERT INTO meta (key, value) VALUES ('last_seq', '0')",
+        "CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, class TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL)",
+        "CREATE INDEX events_command ON events(command)",
+        "CREATE TABLE commands (command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, result TEXT)",
+        "CREATE TABLE accounts (id TEXT PRIMARY KEY, display_name TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+        "CREATE TABLE tokens (token_hash BLOB PRIMARY KEY, account_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        "PRAGMA user_version = 1",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .expect(statement);
+    }
+    sqlx::query(
+        "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
+         VALUES ('22222222-2222-4222-8222-222222222222', 'Legacy Owner', 'unused', 1, 0)",
+    )
+    .execute(&mut connection)
+    .await
+    .expect("a legacy account");
+    sqlx::query("INSERT INTO tokens (token_hash, account_id, created_at) VALUES (?, ?, ?)")
+        .bind(Sha256::digest(token.as_bytes()).as_slice())
+        .bind("22222222-2222-4222-8222-222222222222")
+        .bind(neha::time::Timestamp::now().as_microseconds())
+        .execute(&mut connection)
+        .await
+        .expect("a legacy token");
+    connection.close().await.expect("close the legacy database");
+    set_mode(path, 0o600);
+}
+
+struct RunningDeployment {
+    child: Child,
+    base: String,
+}
+
+impl RunningDeployment {
+    fn start(root: &Path) -> Self {
+        let child = Command::new(BIN)
+            .args(["serve", "--multi-space", "--port", "0"])
+            .env("NEHA_HOME", root)
+            .env("NEHA_DOMAIN", "localhost")
+            .env("NEHA_PUBLIC_URL", "http://localhost")
+            .env("NEHA_LOG", "off")
+            .env_remove("NEHA_MASTER_KEY")
+            .env_remove("NEHA_UI_DIR")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start a real multi-Space deployment");
+        let mut deployment = Self {
+            child,
+            base: String::new(),
+        };
+        let stdout = deployment.child.stdout.take().expect("the service stdout");
+        let mut line = String::new();
+        let mut reader = BufReader::new(stdout);
+        loop {
+            line.clear();
+            let read = reader
+                .read_line(&mut line)
+                .expect("read the service readiness line");
+            if read == 0 {
+                let status = deployment.child.wait().expect("the failed service exits");
+                panic!("the multi-Space deployment exited before readiness: {status}");
+            }
+            if line.starts_with("Neha is listening on http://") {
+                break;
+            }
+        }
+        deployment.base = line
+            .split_whitespace()
+            .last()
+            .expect("the listening address")
+            .to_owned();
+        deployment
+    }
+
+    fn stop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let status = Command::new("kill")
+                .arg("-TERM")
+                .arg(self.child.id().to_string())
+                .status()
+                .expect("signal the deployment");
+            assert!(status.success(), "the deployment accepts SIGTERM");
+        }
+        self.child.wait().expect("the deployment stops");
+    }
+}
+
+impl Drop for RunningDeployment {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn response_cookie(response: &reqwest::Response) -> String {
+    response
+        .headers()
+        .get(SET_COOKIE)
+        .expect("a session cookie")
+        .to_str()
+        .expect("a printable session cookie")
+        .split(';')
+        .next()
+        .expect("the cookie pair")
+        .to_owned()
 }
 
 fn deploy(arguments: &[&str]) -> Output {
@@ -560,14 +918,22 @@ fn deploy(arguments: &[&str]) -> Output {
 }
 
 fn backup(data: &Path, snapshot: &Path) -> Output {
-    deploy(&[
+    backup_with_runtime(data, snapshot, true)
+}
+
+fn backup_with_runtime(data: &Path, snapshot: &Path, allow_running: bool) -> Output {
+    let mut arguments = vec![
         "deployment",
         "backup",
         "--data",
         path(data),
         "--to",
         path(snapshot),
-    ])
+    ];
+    if allow_running {
+        arguments.push("--allow-running");
+    }
+    deploy(&arguments)
 }
 
 fn restore(snapshot: &Path, data: &Path, force: bool) -> Output {

@@ -153,7 +153,7 @@ A Member ending their own Space Membership. It takes effect at once, keeps autho
 A Space Owner ending another Account's Membership in that Space. It has the same immediate access loss and resource disposal as leaving, leaves the Account and its other Spaces untouched, and requires a new invitation to return.
 
 **Deployment backup**:
-A verified offline snapshot of the Hosting root, host database, and every Space Home. Restoring one ends all prior credentials and requires rebuilding Workers.
+A verified offline snapshot of the Hosting root, host database, and every Space Home. Restoring one ends all old Sessions, invitations, handoffs, one-time codes, Worker credentials, and Local Computer pairings; accounts, passwords, passkeys, and Space data remain. Workers are rebuilt.
 
 **Deleted Space**:
 A Space its Owner removed. It stops serving at once, leaves every Space listing, releases its Owner's Space quota, and keeps its data for seven cold days. Its address stays sealed and is not reusable.
