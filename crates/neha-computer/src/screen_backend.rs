@@ -149,10 +149,10 @@ impl LocalScreen {
         #[cfg(target_os = "linux")]
         return self.driver().map(drop).map_err(std::io::Error::other);
         #[cfg(not(target_os = "linux"))]
-        self.picture().map(drop)
+        self.watch_picture().map(drop)
     }
 
-    fn picture(&self) -> std::io::Result<Picture> {
+    fn raw_picture(&self) -> std::io::Result<Picture> {
         #[cfg(target_os = "linux")]
         let picture = self
             .driver()
@@ -166,7 +166,11 @@ impl LocalScreen {
         #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         return Err(std::io::Error::other("screen capture is unavailable"));
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-        watch::visible_picture(picture)
+        Ok(picture)
+    }
+
+    fn watch_picture(&self) -> std::io::Result<Picture> {
+        watch::visible_picture(self.raw_picture()?)
     }
 }
 
@@ -206,7 +210,12 @@ impl ScreenBackend for LocalScreen {
 
     async fn perform(&self, _: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
         if matches!(command, ScreenCommand::Screenshot) {
-            self.picture()
+            // An X11 Bot screenshot can capture a display before its first paint.
+            #[cfg(target_os = "linux")]
+            let picture = self.raw_picture();
+            #[cfg(not(target_os = "linux"))]
+            let picture = self.watch_picture();
+            picture
                 .map(ScreenOutput::Picture)
                 .map_err(|e| e.to_string())
         } else {
@@ -219,6 +228,10 @@ impl ScreenBackend for LocalScreen {
     }
 
     async fn watch(&self, _: &str) -> Result<Self::Stream, String> {
+        #[cfg(target_os = "linux")]
+        if self.display.is_none() {
+            return Err("this Computer has no screen".to_owned());
+        }
         LocalWatch::open(self.display.as_deref()).map_err(|e| e.to_string())
     }
 }

@@ -175,7 +175,7 @@ jobs:
     # five macOS runner slots.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -195,12 +195,36 @@ jobs:
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Exercise the macOS Local Computer fence
         run: 'cargo test --locked -p neha-computer --lib local::'
+      - name: Query live Screen Recording permission through the daemon
+        run: cargo test --locked -p neha-app --test it --all-features computer::a_local_daemon_reports_only_its_platform_permissions -- --exact
       - name: Probe and request a frame without Screen Recording access
         run: |
           cargo build --locked --bin neha
           dir=$(mktemp -d /private/tmp/neha-watch.XXXXXX)
           chmod 755 "$dir"
           cp target/debug/neha eng/test_headless_watch.py "$dir/"
+          sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
+
+  macos-intel:
+    name: macOS Intel link
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Cross-link the Intel CLI with the Swift bridge
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --locked --target x86_64-apple-darwin --bin neha
+          xcrun vtool -show-build target/x86_64-apple-darwin/debug/neha | grep -E 'minos 12\.3(\.0)?$'
+          if ! arch -x86_64 /usr/bin/true; then sudo softwareupdate --install-rosetta --agree-to-license; fi
+          dir=$(mktemp -d /private/tmp/neha-intel.XXXXXX)
+          chmod 755 "$dir"
+          cp target/x86_64-apple-darwin/debug/neha eng/test_headless_watch.py "$dir/"
+          "$dir/neha" --version
           sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
 
   # Windows-only code is checked after merge.
@@ -236,7 +260,8 @@ jobs:
         run: |
           cargo build --locked --bin neha
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $argsForProbe = '"{0}" "{1}"' -f (Resolve-Path eng/test_headless_watch.py), (Resolve-Path target/debug/neha.exe)
+          $log = Join-Path $env:RUNNER_TEMP 'headless-watch.log'
+          $argsForProbe = '"{0}" "{1}" "{2}"' -f (Resolve-Path eng/test_headless_watch.py), (Resolve-Path target/debug/neha.exe), $log
           $action = New-ScheduledTaskAction -Execute (Get-Command python.exe).Source -Argument $argsForProbe
           $task = Register-ScheduledTask -TaskName NehaHeadlessWatch -Action $action -User SYSTEM
           try {
@@ -246,6 +271,8 @@ jobs:
               Start-Sleep -Milliseconds 500
               $info = $task | Get-ScheduledTaskInfo
             } while ($info.LastTaskResult -in @(267009, 267011) -and (Get-Date) -lt $limit)
+            if (!(Test-Path $log)) { throw "Python probe did not write diagnostics (task exit $($info.LastTaskResult))" }
+            Get-Content $log
             if ($info.LastTaskResult -ne 0) { throw "Headless probe exited $($info.LastTaskResult)" }
           } finally { $task | Unregister-ScheduledTask -Confirm:$false }
 

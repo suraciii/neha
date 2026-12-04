@@ -20,7 +20,7 @@ sysinfo = { version = "0.38.4", default-features = false, features = ["system"] 
 tempfile = "3"
 thiserror.workspace = true
 ts-rs.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 # The screen: pixels and JPEG on every machine the desktop runs on, input only
 # on a machine with an X server to inject into.

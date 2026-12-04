@@ -7,7 +7,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Graphics::Gdi::*,
-    System::{RemoteDesktop::*, StationsAndDesktops::*},
+    System::{RemoteDesktop::*, StationsAndDesktops::*, Threading::GetCurrentProcessId},
     UI::{
         HiDpi::*,
         WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN},
@@ -23,6 +23,10 @@ fn check_desktop() -> io::Result<()> {
     // Query our session, then require the interactive desktop by name (UAC
     // and the lock screen run on a different desktop, even for an admin).
     unsafe {
+        let mut session = 0;
+        if ProcessIdToSessionId(GetCurrentProcessId(), &mut session) == 0 || session == 0 {
+            return Err(unavailable());
+        }
         let mut state = null_mut();
         let mut size = 0;
         if WTSQuerySessionInformationW(
@@ -72,13 +76,13 @@ pub(super) fn capture() -> io::Result<crate::Picture> {
     // All handles below are local to this thread and dropped in reverse order.
     // The top-down, 32-bit DIB guarantees four bytes per pixel without padding.
     unsafe {
+        check_desktop()?;
         let dpi = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
         if AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), dpi) == 0
             && SetProcessDpiAwarenessContext(dpi) == 0
         {
             return Err(io::Error::other("per-monitor DPI awareness unavailable"));
         }
-        check_desktop()?;
         let width = GetSystemMetrics(SM_CXSCREEN);
         let height = GetSystemMetrics(SM_CYSCREEN);
         if width <= 0 || height <= 0 {

@@ -28,7 +28,7 @@ impl LocalScreen {
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
         while input.read(&mut [0])? != 0 {
-            let picture = self.picture()?;
+            let picture = self.watch_picture()?;
             output.write_all(&picture.width.to_be_bytes())?;
             output.write_all(&picture.height.to_be_bytes())?;
             output.write_all(&(picture.bytes.len() as u32).to_be_bytes())?;
@@ -42,7 +42,7 @@ impl LocalScreen {
 /// One Local viewer's byte stream and the task that owns its capture process.
 pub struct LocalWatch {
     stream: DuplexStream,
-    server: tokio::task::JoinHandle<io::Result<u64>>,
+    server: Option<tokio::task::JoinHandle<io::Result<u64>>>,
 }
 
 impl LocalWatch {
@@ -59,18 +59,63 @@ impl LocalWatch {
             .env("TOKIO_WORKER_THREADS", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
         let input = child.stdin.take().expect("piped stdin");
         let output = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
         let server = tokio::spawn(async move {
-            let result = rfb::serve(peer, Capture { input, output }).await;
-            let _ = child.kill().await;
-            result
+            // Drain diagnostics while serving so a noisy native backend cannot
+            // fill stderr and stall its frame pipe. Keep only the final error.
+            let serve = async {
+                let result = rfb::serve(peer, Capture { input, output }).await;
+                let _ = child.kill().await;
+                result
+            };
+            let (result, diagnostic) = tokio::join!(serve, capture_diagnostic(stderr));
+            result.map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "Local screen unavailable: {}",
+                        diagnostic.as_deref().unwrap_or(&error.to_string())
+                    ),
+                )
+            })
         });
-        Ok(Self { stream, server })
+        Ok(Self {
+            stream,
+            server: Some(server),
+        })
     }
+
+    // The peer pipe closes as soon as RFB stops, just before the capture task
+    // finishes. Deliver its result to the channel instead of hiding it as EOF.
+    fn poll_result(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(task) = &mut self.server {
+            let result = std::task::ready!(Pin::new(task).poll(cx));
+            self.server = None;
+            result??;
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+async fn capture_diagnostic(mut stderr: impl AsyncRead + Unpin) -> Option<String> {
+    let mut last = std::collections::VecDeque::with_capacity(512);
+    let mut buf = [0; 512];
+    while let Ok(n) = stderr.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        last.drain(..(last.len() + n).saturating_sub(buf.len()));
+        last.extend(&buf[..n]);
+    }
+    String::from_utf8_lossy(last.make_contiguous())
+        .lines()
+        .last()
+        .map(|s| s.trim_start_matches("Error: ").to_owned())
 }
 struct Capture<W, R> {
     input: W,
@@ -105,7 +150,9 @@ impl<W: AsyncWrite + Unpin + Send, R: AsyncRead + Unpin + Send> rfb::Pictures fo
 }
 impl Drop for LocalWatch {
     fn drop(&mut self) {
-        self.server.abort();
+        if let Some(task) = &self.server {
+            task.abort();
+        }
     }
 }
 
@@ -115,7 +162,16 @@ impl AsyncRead for LocalWatch {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, buf)
+        let filled = buf.filled().len();
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        std::task::ready!(Pin::new(&mut self.stream).poll_read(cx, buf))?;
+        if buf.filled().len() == filled {
+            self.poll_result(cx)
+        } else {
+            Poll::Ready(Ok(()))
+        }
     }
 }
 impl AsyncWrite for LocalWatch {
@@ -124,7 +180,13 @@ impl AsyncWrite for LocalWatch {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buf)
+        match std::task::ready!(Pin::new(&mut self.stream).poll_write(cx, buf)) {
+            Ok(n) => Poll::Ready(Ok(n)),
+            Err(error) => {
+                std::task::ready!(self.poll_result(cx))?;
+                Poll::Ready(Err(error))
+            }
+        }
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_flush(cx)
@@ -138,6 +200,23 @@ impl AsyncWrite for LocalWatch {
 mod tests {
     use super::rfb::Pictures;
     use super::*;
+
+    #[tokio::test]
+    async fn closing_the_frame_pipe_delivers_the_capture_failure() {
+        let (stream, peer) = tokio::io::duplex(16);
+        let task = tokio::spawn(async move {
+            drop(peer);
+            Err(io::Error::other("screen_recording: denied"))
+        });
+        let mut watch = LocalWatch {
+            stream,
+            server: Some(task),
+        };
+        assert_eq!(
+            watch.read_u8().await.unwrap_err().to_string(),
+            "screen_recording: denied"
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_stalled_capture_expires_even_after_a_partial_header() {

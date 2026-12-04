@@ -1080,7 +1080,13 @@ async fn a_local_daemon_reports_only_its_platform_permissions() {
             .collect::<Vec<_>>(),
         kinds
     );
-    assert!(permissions.iter().all(|p| p.state == "unknown"));
+    for permission in permissions {
+        if permission.kind == "screen_recording" {
+            assert!(matches!(permission.state.as_str(), "granted" | "denied"));
+        } else {
+            assert_eq!(permission.state, "unknown");
+        }
+    }
 }
 
 #[tokio::test]
