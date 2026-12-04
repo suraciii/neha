@@ -188,6 +188,13 @@ function writeModel(next) {
   return model;
 }
 
+/** Records a root whose sign-in page this app actually reached. */
+function rememberRoot(value) {
+  const root = selection.normalizedRoot(value);
+  if (root === null || model.roots?.includes(root)) return;
+  writeModel({ ...model, roots: [...(model.roots ?? []), root] });
+}
+
 function labelFor(key) {
   if (key === selection.LOCAL_KEY) return "This computer";
   const url = selection.addressOf(model, key);
@@ -326,6 +333,9 @@ function notePage(entry, url) {
   // Only a navigation that committed reaches here: the error page a failed load
   // draws does not.
   setOnline(entry, true);
+  if (selection.canonicalRootLogin(entry.origin, url)) {
+    rememberRoot(selection.rootOriginFor(entry.origin));
+  }
   if (!ownsPage) return;
   entry.origin = shownOrigin;
   const settled = selection.settledRemoteUrl(model, url);
@@ -673,6 +683,14 @@ function refreshPicker() {
   pickerView.webContents.send("desktop:spaces-changed");
 }
 
+/** Tells every trusted list that its rows changed. */
+function refreshSpaceLists() {
+  refreshPicker();
+  if (launcherView && !launcherView.webContents.isDestroyed()) {
+    launcherView.webContents.send("desktop:spaces-changed");
+  }
+}
+
 /** Drops the least recently used Space beyond the cap, never the active one. */
 function evictBeyondCap() {
   while (spaces.size > MAX_RESIDENT) {
@@ -687,6 +705,117 @@ function evictBeyondCap() {
     log(`dropping the saved view for ${key}`);
     spaces.delete(key);
     entry.view.webContents.close();
+  }
+}
+
+/**
+ * Reads the Spaces the Account can open at each deployment root it already
+ * knows, and folds them into this computer's list. A root without a session or
+ * a reachable answer is left alone; the local list is still usable.
+ */
+let catalogSync = null;
+let lastCatalogSync = 0;
+
+/** One catalog pass at a time, and at most one every fifteen seconds. */
+function syncCatalog() {
+  if (catalogSync !== null) return catalogSync;
+  if (Date.now() - lastCatalogSync < 15_000) return Promise.resolve(false);
+  lastCatalogSync = Date.now();
+  catalogSync = syncCatalogNow().finally(() => {
+    catalogSync = null;
+  });
+  return catalogSync;
+}
+
+/** Reads at most `limit` bytes from a response before parsing anything. */
+async function readLimited(response, limit) {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const text = await response.text();
+    if (text.length > limit) throw new Error("the catalog was too large");
+    return text;
+  }
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      throw new Error("the catalog was too large");
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+async function syncCatalogNow() {
+  let changed = false;
+  for (const root of model.roots ?? []) {
+    try {
+      const response = await session.defaultSession.fetch(`${root}/api/host/spaces`, {
+        redirect: "error",
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (!response.ok) continue;
+      const declared = Number(response.headers.get("content-length") ?? "0");
+      if (Number.isFinite(declared) && declared > 1_000_000) continue;
+      const body = JSON.parse(await readLimited(response, 1_000_000));
+      if (!Array.isArray(body?.spaces) || body.spaces.length > 100) continue;
+      const before = new Set(model.remotes.map((entry) => selection.originKey(entry.url)));
+      const next = selection.mergeCatalog(model, root, body.spaces);
+      if (JSON.stringify(next) === JSON.stringify(model)) continue;
+      writeModel(next);
+      changed = true;
+      const kept = new Set(next.remotes.map((entry) => selection.originKey(entry.url)));
+      for (const key of before) {
+        if (key === null || kept.has(key)) continue;
+        await dropCatalogSpace(key);
+      }
+    } catch (error) {
+      log(`could not read the Spaces at ${root}:`, error.message);
+    }
+  }
+  return changed;
+}
+
+/** Forgets a Space the catalog no longer lists, including its page and cookies. */
+async function dropCatalogSpace(key) {
+  const entry = spaces.get(key);
+  if (entry) {
+    const wasActive = activeKey === entry.key;
+    spaces.delete(entry.key);
+    entry.view.webContents.close();
+    if (wasActive) activeKey = null;
+  }
+  await clearSpaceCookies(entry?.origin ?? key);
+  installMenu();
+  if (activeKey === null && !pickerOpen) {
+    try {
+      const next = selection.nextAfterRemoval(model);
+      if (next) await showSpace(next);
+      else await showLauncher();
+    } catch (error) {
+      log("the next Space did not open:", error.message);
+      await showLauncher();
+    }
+    applyWindowTitle();
+    pushAttention();
+  }
+}
+
+/** Clears the cookies one Space holds, keeping the deployment root session. */
+async function clearSpaceCookies(origin) {
+  try {
+    const cookies = await session.defaultSession.cookies.get({ url: origin });
+    for (const cookie of cookies) {
+      if (!selection.isSpaceCookie(cookie.name)) continue;
+      await session.defaultSession.cookies.remove(origin, cookie.name);
+    }
+  } catch (error) {
+    log("could not clear the Space's cookies:", error.message);
   }
 }
 
@@ -985,17 +1114,7 @@ async function removeSpace(key) {
   // address the User typed: a loopback address redirects to the Space's own
   // host, and that host holds the cookie.
   const origin = entry?.origin ?? key;
-  try {
-    const cookies = await session.defaultSession.cookies.get({ url: origin });
-    for (const cookie of cookies) {
-      // The deployment's root sign-in cookie may also be visible here when the
-      // root itself was saved. It belongs to every Space, so Remove keeps it.
-      if (!selection.isSpaceCookie(cookie.name)) continue;
-      await session.defaultSession.cookies.remove(origin, cookie.name);
-    }
-  } catch (error) {
-    log("could not clear the Space's cookies:", error.message);
-  }
+  await clearSpaceCookies(origin);
   if (entry) {
     const wasActive = activeKey === entry.key;
     spaces.delete(entry.key);
@@ -1080,7 +1199,13 @@ function closePicker() {
   pickerAnchor = null;
   removeView(pickerView);
   const active = activeView();
-  if (active) active.webContents.focus();
+  if (active) {
+    active.webContents.focus();
+    return;
+  }
+  const next = selection.nextAfterRemoval(model);
+  if (next) void showSpace(next).catch((error) => log("cannot open that Space:", error.message));
+  else void showLauncher();
 }
 
 // ----------------------------------------------------------------------- menu ---
@@ -1180,7 +1305,11 @@ function registerIpc() {
   // The trusted pages' list. A Space page never reaches these.
   ipcMain.handle("desktop:spaces-list", async (event) => {
     if (!isTrustedPage(event.sender)) return { spaces: [], last: null };
-    return spaceEntries();
+    const answer = spaceEntries();
+    void syncCatalog().then((changed) => {
+      if (changed) refreshSpaceLists();
+    });
+    return answer;
   });
 
   ipcMain.handle("desktop:spaces-open", async (event, key) => {

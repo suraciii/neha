@@ -67,8 +67,12 @@ export default function DesktopLauncher() {
   // it while System is chosen.
   onSettled(() => {
     const stopTheme = watchSystemTheme();
+    const stopChanges = list?.onChanged(() => void load());
     void load();
-    return () => stopTheme();
+    return () => {
+      stopTheme();
+      stopChanges?.();
+    };
   });
 
   // The field a first run opens is the field the reader types in.

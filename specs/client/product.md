@@ -79,6 +79,17 @@ or that the Space is offline.
 When both kinds are present, the list separates **On this computer** from
 **Hosted Spaces**; a list with only one kind shows no heading.
 
+Opening the list asks each deployment root the Account is signed in to for the
+active Spaces it can open, and adds the missing ones under **Hosted Spaces**. A
+Space the catalog added and no longer lists stops being listed; one the User
+added by address stays.
+
+A Space the User removed here stays hidden from that sync until the User adds it
+again with **Add a Space**.
+
+A root that cannot be reached or has no session leaves the saved list unchanged.
+Rows keep the order the User first added them; a newly synced Space appends.
+
 | Item | Where it appears | What it does |
 | --- | --- | --- |
 | A Space's row | **Your Spaces** and **Spaces** | Opens that Space; **Spaces** marks the Space on screen |
@@ -98,16 +109,18 @@ sign-in.
 The Space chip names the Space by its label and shows how many Bots wait in the
 other Spaces; choosing it opens **Spaces**.
 
-A Space reached over an address takes its host as its label until the User
-renames it in **Spaces**. The label belongs to this computer and never changes
-the Space's record.
+A synced Space shows its Account name; one reached over an address without a
+catalog entry shows its host. Renaming in **Spaces** sets this computer's label,
+and clearing it falls back to the Account name, then the host. The label belongs
+to this computer and never changes the Space's record.
 
 The Local Space's label is fixed at **This computer**. Its row offers neither
 Rename nor Remove.
 
 Removing forgets the Space on this computer and clears the cookies it can see
 for that Space. It keeps the deployment root session that the other saved Spaces
-share, and it never leaves or deletes the Space.
+share, and it never leaves or deletes the Space. The Space stays hidden from the
+Account catalog until the User adds it again.
 
 Remove is not Leave Space and not Delete Space.
 

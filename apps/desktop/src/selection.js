@@ -54,7 +54,7 @@ function probeUrl(origin) {
 
 /** A saved list with nothing in it. */
 function emptyModel() {
-  return { local: null, remotes: [], last: null };
+  return { local: null, remotes: [], dismissed: [], roots: [], last: null };
 }
 
 /**
@@ -136,6 +136,28 @@ function rootOriginFor(value) {
   return `https://${labels.slice(1).join(".")}${current.port ? `:${current.port}` : ""}`;
 }
 
+/**
+ * The exact deployment root a request may carry credentials to.
+ *
+ * A saved Space's parent host is only a candidate; this accepts a clean HTTPS
+ * origin or a loopback HTTP origin, with no path, query, fragment, or userinfo.
+ */
+function normalizedRoot(value) {
+  let url;
+  try {
+    url = new URL(String(value));
+  } catch {
+    return null;
+  }
+  if (url.username || url.password || url.search || url.hash) return null;
+  if (url.pathname !== "/") return null;
+  if (url.protocol === "https:") return url.origin;
+  if (url.protocol !== "http:") return null;
+  return isLoopbackHost(url.hostname) && !url.hostname.endsWith(".localhost")
+    ? url.origin
+    : null;
+}
+
 /** Whether `nextUrl` is the one root-domain sign-in page for this Space. */
 function canonicalRootLogin(spaceOrigin, nextUrl) {
   const root = rootOriginFor(spaceOrigin);
@@ -180,9 +202,32 @@ function remoteIndexOf(model, url) {
 /** Reads the saved body into the model, or null when it names no list. */
 function readModel(body) {
   if (typeof body !== "object" || body === null) return null;
+  if (body.version === 3) return readV3(body);
   if (body.version === 2) return readV2(body);
   if (body.version === 1) return fromV1(body);
   return null;
+}
+
+function readV3(body) {
+  const model = readV2(body);
+  if (!model) return null;
+  const dismissed = new Set(model.dismissed);
+  if (Array.isArray(body.dismissed)) {
+    for (const value of body.dismissed) {
+      if (typeof value !== "string") continue;
+      const key = originKey(value);
+      if (key !== null) dismissed.add(key);
+    }
+  }
+  model.dismissed = [...dismissed];
+  if (Array.isArray(body.roots)) {
+    for (const value of body.roots) {
+      if (typeof value !== "string") continue;
+      const root = normalizedRoot(value);
+      if (root !== null && !model.roots.includes(root)) model.roots.push(root);
+    }
+  }
+  return model;
 }
 
 function readV2(body) {
@@ -196,12 +241,20 @@ function readV2(body) {
       const key = originKey(entry.url);
       if (key === null) return null;
       const label = typeof entry.label === "string" ? entry.label.trim() : "";
+      const name = typeof entry.name === "string" ? entry.name.trim() : "";
       const known = model.remotes.find((candidate) => originKey(candidate.url) === key);
       if (known) {
         known.url = entry.url;
         if (label) known.label = label;
+        if (name) known.name = name;
+        if (entry.catalog === true) known.catalog = true;
       } else {
-        model.remotes.push({ url: entry.url, ...(label ? { label } : {}) });
+        model.remotes.push({
+          url: entry.url,
+          ...(label ? { label } : {}),
+          ...(name ? { name } : {}),
+          ...(entry.catalog === true ? { catalog: true } : {}),
+        });
       }
     }
   }
@@ -238,11 +291,16 @@ function readLast(value, model) {
 
 /** The body the shell writes: the model with its version named. */
 function serialize(model) {
-  const body = { version: 2 };
+  const body = { version: 3 };
   if (model.local) body.local = { localComputer: model.local.localComputer === true };
-  body.remotes = model.remotes.map((entry) =>
-    entry.label ? { url: entry.url, label: entry.label } : { url: entry.url },
-  );
+  body.remotes = model.remotes.map((entry) => ({
+    url: entry.url,
+    ...(entry.label ? { label: entry.label } : {}),
+    ...(entry.name ? { name: entry.name } : {}),
+    ...(entry.catalog === true ? { catalog: true } : {}),
+  }));
+  if (model.dismissed?.length) body.dismissed = model.dismissed;
+  if (model.roots?.length) body.roots = model.roots;
   if (model.last) body.last = model.last;
   return body;
 }
@@ -261,14 +319,85 @@ function withRemote(model, url, label) {
     if (trimmed) entry.label = trimmed;
     else delete entry.label;
   }
-  return { ...model, remotes, last: key };
+  return {
+    ...model,
+    remotes,
+    dismissed: (model.dismissed ?? []).filter((value) => value !== key),
+    last: key,
+  };
 }
 
 /** Forgets the remote Space whose origin is `key`. */
 function withoutRemote(model, key) {
   const remotes = model.remotes.filter((entry) => originKey(entry.url) !== key);
   const last = model.last === key ? null : model.last;
-  return { ...model, remotes, last };
+  const dismissed = [...(model.dismissed ?? []).filter((value) => value !== key), key];
+  return { ...model, remotes, dismissed, last };
+}
+
+/**
+ * Merges the Spaces an Account can open at one deployment root.
+ *
+ * The list is a directory, not an authority: an existing label stays, a Space
+ * the User removed here stays removed, and a Space that left the catalog stops
+ * being listed for that root. Other roots are untouched.
+ */
+function mergeCatalog(model, root, spaces) {
+  if (!Array.isArray(spaces)) return model;
+  try {
+    new URL(root);
+  } catch {
+    return model;
+  }
+  const wanted = new Map();
+  for (const space of spaces) {
+    if (typeof space?.address !== "string" || space.address.trim() === "") return model;
+    if (space.status !== undefined && space.status !== "active") continue;
+    const address = space.address.trim().toLowerCase();
+    // One DNS label, as the root's own address rules require. A catalog entry
+    // must not be able to name another host, port, or path.
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(address)) return model;
+    let url;
+    try {
+      const base = new URL(root);
+      url = `${base.protocol}//${address}.${base.host}/`;
+    } catch {
+      return model;
+    }
+    const key = originKey(url);
+    if (key === null || rootOriginFor(url) !== root) return model;
+    wanted.set(key, typeof space.name === "string" ? space.name.trim() : "");
+  }
+  const dismissed = model.dismissed ?? [];
+  const remotes = [];
+  const seen = new Set();
+  for (const entry of model.remotes) {
+    const key = originKey(entry.url);
+    if (key === null) continue;
+    const underRoot = rootOriginFor(entry.url) === root;
+    if (underRoot && entry.catalog === true && !wanted.has(key)) continue;
+    if (wanted.has(key)) {
+      seen.add(key);
+      const copy = { ...entry };
+      const name = wanted.get(key);
+      if (name) copy.name = name;
+      remotes.push(copy);
+    } else {
+      remotes.push(entry);
+    }
+  }
+  for (const [key, name] of wanted) {
+    if (seen.has(key) || dismissed.includes(key)) continue;
+    remotes.push({ url: `${key}/`, ...(name ? { name } : {}), catalog: true });
+  }
+  const last =
+    model.last === LOCAL_KEY && model.local
+      ? LOCAL_KEY
+      : model.last !== null && remotes.some((entry) => originKey(entry.url) === model.last)
+        ? model.last
+        : null;
+  const roots = model.roots?.includes(root) ? model.roots : [...(model.roots ?? []), root];
+  return { ...model, remotes, roots, last };
 }
 
 /** Records the one Local Space, or clears it when `local` is null. */
@@ -304,10 +433,12 @@ function addressOf(model, key) {
   return entry ? entry.url : null;
 }
 
-/** The label a Space shows: its own name, and otherwise its host. */
-function spaceLabel(url, label) {
-  const trimmed = typeof label === "string" ? label.trim() : "";
-  if (trimmed) return trimmed;
+/** The label a Space shows: this computer's name, the Account name, or its host. */
+function spaceLabel(url, label, name) {
+  const local = typeof label === "string" ? label.trim() : "";
+  if (local) return local;
+  const account = typeof name === "string" ? name.trim() : "";
+  if (account) return account;
   try {
     return new URL(url).host;
   } catch {
@@ -351,7 +482,7 @@ function spaceEntries(model, state = {}) {
     if (key === null) continue;
     entries.push({
       key,
-      label: spaceLabel(entry.url, entry.label),
+      label: spaceLabel(entry.url, entry.label, entry.name),
       host: spaceHost(entry.url),
       kind: "remote",
       active: state.activeKey === key,
@@ -442,4 +573,6 @@ module.exports = {
   withLocal,
   withRemote,
   withoutRemote,
+  mergeCatalog,
+  normalizedRoot,
 };

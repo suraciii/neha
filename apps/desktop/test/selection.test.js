@@ -9,8 +9,10 @@ const {
   evictionVictim,
   nextAfterRemoval,
   normalizeRemoteUrl,
+  normalizedRoot,
   probeUrl,
   isSpaceCookie,
+  mergeCatalog,
   readModel,
   rootOriginFor,
   rename,
@@ -158,7 +160,7 @@ test("migrates the first saved shape", () => {
 });
 
 test("refuses a body that names no list", () => {
-  assert.equal(readModel({ version: 3 }), null);
+  assert.equal(readModel({ version: 4 }), null);
   assert.equal(readModel({ version: 2, remotes: [{ url: "not a url" }] }), null);
   assert.equal(readModel(null), null);
 });
@@ -166,8 +168,132 @@ test("refuses a body that names no list", () => {
 test("writes back the shape it read", () => {
   const model = withRemote(withRemote(emptyModel(), "https://acme.example/"), "https://studio.example/");
   const body = serialize(model);
-  assert.equal(body.version, 2);
+  assert.equal(body.version, 3);
   assert.deepEqual(readModel(body), model);
+});
+
+test("only a clean deployment origin may receive the catalog request", () => {
+  assert.equal(normalizedRoot("https://example.com/"), "https://example.com");
+  assert.equal(normalizedRoot("https://example.com:8443/"), "https://example.com:8443");
+  assert.equal(normalizedRoot("http://localhost:7399/"), "http://localhost:7399");
+  assert.equal(normalizedRoot("http://127.0.0.1:7399/"), "http://127.0.0.1:7399");
+  for (const value of [
+    "http://work.localhost:7399/",
+    "http://example.com/",
+    "https://example.com/spaces",
+    "https://example.com/?x=1",
+    "https://user@example.com/",
+    "ftp://example.com/",
+    "not a URL",
+  ]) {
+    assert.equal(normalizedRoot(value), null, value);
+  }
+});
+
+test("reads only clean roots from the saved model", () => {
+  const model = readModel({
+    version: 3,
+    roots: ["https://example.com/", "http://work.localhost:7399/", "http://example.com/"],
+  });
+  assert.deepEqual(model.roots, ["https://example.com"]);
+});
+
+test("adds the Account's Spaces under a root, then keeps a local removal hidden", () => {
+  let model = withRemote(emptyModel(), "https://acme.example.com/");
+  model = mergeCatalog(model, "https://example.com", [
+    { address: "acme", name: "Acme" },
+    { address: "studio", name: "Studio" },
+  ]);
+  assert.deepEqual(
+    model.remotes.map((entry) => [entry.url, entry.name, entry.catalog === true]),
+    [
+      ["https://acme.example.com/", "Acme", false],
+      ["https://studio.example.com/", "Studio", true],
+    ],
+  );
+  assert.deepEqual(
+    spaceEntries(model).filter((entry) => entry.kind === "remote").map((entry) => entry.label),
+    ["Acme", "Studio"],
+  );
+
+  model = withoutRemote(model, "https://studio.example.com");
+  model = mergeCatalog(model, "https://example.com", [
+    { address: "acme", name: "Acme" },
+    { address: "studio", name: "Studio" },
+  ]);
+  assert.equal(addressOf(model, "https://studio.example.com"), null);
+
+  model = mergeCatalog(model, "https://example.com", [{ address: "acme", name: "Acme" }]);
+  assert.deepEqual(
+    model.remotes.map((entry) => entry.url),
+    ["https://acme.example.com/"],
+  );
+});
+
+test("a dismissal survives a restart and an explicit add clears it", () => {
+  let model = withRemote(emptyModel(), "https://acme.example.com/");
+  model = withoutRemote(model, "https://acme.example.com");
+  const restarted = readModel(serialize(model));
+  assert.equal(addressOf(restarted, "https://acme.example.com"), null);
+  assert.deepEqual(restarted.dismissed, ["https://acme.example.com"]);
+
+  const added = withRemote(restarted, "https://acme.example.com/");
+  assert.deepEqual(added.dismissed, []);
+  assert.equal(addressOf(added, "https://acme.example.com"), "https://acme.example.com/");
+});
+
+test("one root's catalog leaves another root's Spaces alone", () => {
+  let model = mergeCatalog(emptyModel(), "https://one.example.com", [
+    { address: "acme", name: "Acme" },
+  ]);
+  model = mergeCatalog(model, "https://two.example.net", [{ address: "studio", name: "Studio" }]);
+  model = mergeCatalog(model, "https://one.example.com", []);
+  assert.deepEqual(
+    model.remotes.map((entry) => entry.url),
+    ["https://studio.two.example.net/"],
+  );
+  assert.deepEqual(model.roots, ["https://one.example.com", "https://two.example.net"]);
+});
+
+test("paused catalog entries are not added", () => {
+  const model = mergeCatalog(emptyModel(), "https://example.com", [
+    { address: "acme", name: "Acme", status: "active" },
+    { address: "paused", name: "Paused", status: "disabled" },
+  ]);
+  assert.deepEqual(
+    model.remotes.map((entry) => entry.url),
+    ["https://acme.example.com/"],
+  );
+});
+
+test("a renamed Space falls back to its Account name, then its host", () => {
+  let model = mergeCatalog(emptyModel(), "https://example.com", [
+    { address: "acme", name: "Acme" },
+  ]);
+  const key = "https://acme.example.com";
+  assert.equal(spaceEntries(model)[0].label, "Acme");
+  model = rename(model, key, "Mine");
+  assert.equal(spaceEntries(model)[0].label, "Mine");
+  model = rename(model, key, "");
+  assert.equal(spaceEntries(model)[0].label, "Acme");
+});
+
+test("a catalog entry cannot name another host, and the Local choice survives", () => {
+  let model = withLocal(emptyModel(), { localComputer: false });
+  const before = model;
+  model = mergeCatalog(model, "https://example.com", [
+    { address: "acme", name: "Acme" },
+    { address: "../evil.example", name: "Evil" },
+    { address: "studio:8443", name: "Port" },
+    { address: "ok.example", name: "Other root" },
+  ]);
+  assert.equal(model, before);
+  model = mergeCatalog(model, "https://example.com", [{ address: "acme", name: "Acme" }]);
+  assert.deepEqual(
+    model.remotes.map((entry) => entry.url),
+    ["https://acme.example.com/"],
+  );
+  assert.equal(model.last, LOCAL_KEY);
 });
 
 test("forgets one Space and clears a last choice that named it", () => {
@@ -175,6 +301,7 @@ test("forgets one Space and clears a last choice that named it", () => {
   assert.equal(model.last, "https://acme.example");
   const after = withoutRemote(model, "https://acme.example");
   assert.deepEqual(after.remotes, []);
+  assert.deepEqual(after.dismissed, ["https://acme.example"]);
   assert.equal(after.last, null);
   assert.equal(addressOf(after, "https://acme.example"), null);
 });
