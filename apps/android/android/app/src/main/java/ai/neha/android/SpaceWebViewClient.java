@@ -32,6 +32,10 @@ final class SpaceWebViewClient extends WebViewClient {
         String scheme = lower(url.getScheme());
         if (scheme.equals("http") || scheme.equals("https")) {
             if (activity.isSpaceAddress(url.toString())) return false;
+            if (activity.isBlockedCanonical(url.toString())) {
+                activity.showError();
+                return true;
+            }
             activity.openExternal(url);
             return true;
         }
@@ -46,6 +50,11 @@ final class SpaceWebViewClient extends WebViewClient {
         if (url == null) return;
         Uri uri = Uri.parse(url);
         String scheme = lower(uri.getScheme());
+        if ((scheme.equals("http") || scheme.equals("https")) && activity.isBlockedCanonical(url)) {
+            view.stopLoading();
+            activity.showError();
+            return;
+        }
         if ((scheme.equals("http") || scheme.equals("https")) && !activity.isSpaceAddress(url)) {
             // Android does not deliver a main-frame POST to
             // shouldOverrideUrlLoading. Stop the page before its content can

@@ -3,23 +3,33 @@ package ai.neha.android;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
+import android.webkit.CookieManager;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import org.json.JSONObject;
 
 /**
  * The shell half of Neha's Android app.
  *
- * <p>This plugin is available only to the bundled address and error pages. The
+ * <p>This plugin is available only to the bundled chooser and error pages. The
  * Space's own page runs in a separate WebView without this bridge: the Space is
  * user-supplied, so it may use its own client but never the shell's native
  * operations.
  */
 @CapacitorPlugin(name = "NehaSpace")
 public class NehaSpacePlugin extends Plugin {
+
+    private static final int SIGNOUT_TIMEOUT_MS = 5000;
 
     private SpaceStore store;
 
@@ -30,8 +40,21 @@ public class NehaSpacePlugin extends Plugin {
 
     @PluginMethod
     public void state(PluginCall call) {
+        SpaceList list = store.spaces();
+        JSArray spaces = new JSArray();
+        for (String origin : list.origins()) {
+            JSObject space = new JSObject();
+            space.put("origin", origin);
+            space.put("label", label(origin));
+            space.put("active", origin.equals(list.activeOrigin()));
+            spaces.put(space);
+        }
         JSObject result = new JSObject();
-        result.put("origin", store.origin());
+        Object active = list.activeOrigin();
+        result.put("origin", active == null ? JSONObject.NULL : active);
+        result.put("spaces", spaces);
+        result.put("active", active == null ? JSONObject.NULL : active);
+        result.put("limit", SpaceList.MAX_SPACES);
         call.resolve(result);
     }
 
@@ -49,9 +72,90 @@ public class NehaSpacePlugin extends Plugin {
             call.reject("The Android shell is not available.");
             return;
         }
-        store.saveOrigin(address.origin());
+        try {
+            if (!store.add(address.origin())) {
+                call.reject("You can save up to 20 Spaces. Remove one before adding another.");
+                return;
+            }
+        } catch (IllegalArgumentException refused) {
+            call.reject(refused.getMessage());
+            return;
+        }
         call.resolve();
         activity.openSpace(address.page());
+    }
+
+    @PluginMethod
+    public void switchSpace(PluginCall call) {
+        MainActivity activity = shell();
+        if (activity == null) {
+            call.reject("The Android shell is not available.");
+            return;
+        }
+        String origin;
+        try {
+            origin = SpaceAddress.parse(call.getString("origin")).origin();
+        } catch (IllegalArgumentException refused) {
+            call.reject(refused.getMessage());
+            return;
+        }
+        String saved = store.switchTo(origin);
+        if (saved == null) {
+            call.reject("That Space is not saved on this device.");
+            return;
+        }
+        call.resolve();
+        activity.openSpace(saved + "/");
+    }
+
+    @PluginMethod
+    public void forget(PluginCall call) {
+        MainActivity activity = shell();
+        if (activity == null) {
+            call.reject("The Android shell is not available.");
+            return;
+        }
+        String origin;
+        try {
+            origin = SpaceAddress.parse(call.getString("origin")).origin();
+        } catch (IllegalArgumentException refused) {
+            call.reject(refused.getMessage());
+            return;
+        }
+        String saved = store.savedOrigin(origin);
+        if (saved == null) {
+            call.reject("That Space is not saved on this device.");
+            return;
+        }
+        call.setKeepAlive(true);
+        new Thread(
+            () -> {
+                boolean logoutConfirmed = signOut(saved);
+                MainActivity current = shell();
+                if (current == null) {
+                    call.reject("The Android shell is not available.");
+                    return;
+                }
+                current.runOnUiThread(
+                    () -> {
+                        SpaceList list = store.spaces();
+                        String active = list.activeOrigin();
+                        boolean removedActive = saved.equals(active);
+                        if (!store.forget(saved)) {
+                            call.reject("That Space is not saved on this device.");
+                            return;
+                        }
+                        JSObject result = new JSObject();
+                        result.put("logoutConfirmed", logoutConfirmed);
+                        call.resolve(result);
+                        if (removedActive) {
+                            current.showChooser(logoutConfirmed ? null : "?notice=logout-unconfirmed");
+                        }
+                    }
+                );
+            },
+            "neha-space-signout"
+        ).start();
     }
 
     @PluginMethod
@@ -109,6 +213,67 @@ public class NehaSpacePlugin extends Plugin {
 
     private MainActivity shell() {
         return getActivity() instanceof MainActivity ? (MainActivity) getActivity() : null;
+    }
+
+    private static String label(String origin) {
+        return SpaceAddress.labelOf(origin);
+    }
+
+    /** Best-effort desktop-equivalent sign-out; local removal always follows. */
+    private static boolean signOut(String origin) {
+        String cookieHeader = null;
+        try {
+            cookieHeader = CookieManager.getInstance().getCookie(origin);
+        } catch (RuntimeException ignored) {
+            // A missing or unreadable jar must not prevent local removal.
+            return false;
+        }
+        if (cookieHeader == null || cookieHeader.isEmpty()) return true;
+
+        boolean confirmed = false;
+        HttpURLConnection connection = null;
+        try {
+            byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+            URL url = new URL(origin + "/api/logout");
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("POST");
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(SIGNOUT_TIMEOUT_MS);
+            connection.setReadTimeout(SIGNOUT_TIMEOUT_MS);
+            connection.setRequestProperty("Cookie", cookieHeader);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(body.length);
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(body);
+            }
+            int status = connection.getResponseCode();
+            confirmed = status >= 200 && status < 300;
+        } catch (IOException | RuntimeException ignored) {
+            // Offline or refused Spaces are still removed from this device.
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+        expireCookies(origin, cookieHeader);
+        return confirmed;
+    }
+
+    private static void expireCookies(String origin, String cookieHeader) {
+        if (cookieHeader == null || cookieHeader.isEmpty()) return;
+        try {
+            CookieManager cookies = CookieManager.getInstance();
+            String secure = origin.startsWith("https://") ? "; Secure" : "";
+            for (String part : cookieHeader.split(";")) {
+                int equals = part.indexOf('=');
+                if (equals <= 0) continue;
+                String name = part.substring(0, equals).trim();
+                if (name.isEmpty() || name.startsWith("$")) continue;
+                cookies.setCookie(origin, name + "=; Max-Age=0; Path=/" + secure);
+            }
+        } catch (RuntimeException ignored) {
+            // Cookie eviction is best-effort too.
+        }
     }
 
     private boolean isLocal(Uri url) {

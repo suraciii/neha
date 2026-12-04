@@ -1,20 +1,62 @@
-// The first screen the app shows, and the screen Back returns to from a
-// Space's root. It only collects an address; the native plugin owns the rules
-// and the Space itself owns sign-in.
+// The app's first screen, and the screen Back returns to from a Space's root.
+// The native plugin owns address validation and the saved list; the Space owns
+// sign-in and its session.
 (() => {
   const form = document.getElementById("form");
   const input = document.getElementById("address");
   const submit = document.getElementById("submit");
+  const cancel = document.getElementById("cancel");
+  const add = document.getElementById("add");
   const error = document.getElementById("error");
   const note = document.getElementById("note");
+  const empty = document.getElementById("empty");
+  const spacesSection = document.getElementById("spaces-section");
+  const spaces = document.getElementById("spaces");
+  const rows = new Map();
 
-  /** The native half of the shell, when this page runs inside it. */
-  const plugin = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NehaSpace) || null;
+  let savedSpaces = [];
+  let activeOrigin = null;
+  let confirmation = null;
+  let spaceLimit = 20;
 
-  function showError(message) {
-    error.textContent = message;
+  const nativePlugin = () =>
+    (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NehaSpace) || null;
+
+  /** The page-facing API, including the Java keyword `switch`. */
+  function plugin() {
+    const bridge = nativePlugin();
+    if (!bridge) return null;
+    return {
+      state: () => bridge.state(),
+      connect: (options) => bridge.connect(options),
+      switch: (options) => {
+        // Capacitor 8's PluginMethod annotation cannot alias a method name, and
+        // Java cannot declare a method named `switch`. The Capacitor proxy
+        // fabricates a function for every property, so call the real name
+        // directly rather than probing for an alias.
+        return bridge.switchSpace(options);
+      },
+      forget: (options) => bridge.forget(options),
+    };
+  }
+
+  function labelFor(origin) {
+    try {
+      return new URL(origin).host || origin;
+    } catch {
+      return origin;
+    }
+  }
+
+  function message(reason, fallback) {
+    return typeof reason === "string" ? reason : (reason && reason.message) || fallback;
+  }
+
+  function showError(text, invalid = false) {
+    error.textContent = text;
     error.hidden = false;
-    input.setAttribute("aria-invalid", "true");
+    if (invalid) input.setAttribute("aria-invalid", "true");
+    error.scrollIntoView({ block: "nearest" });
   }
 
   function clearError() {
@@ -23,33 +65,267 @@
     input.removeAttribute("aria-invalid");
   }
 
-  function setBusy(busy) {
+  function setFormBusy(busy) {
     submit.disabled = busy;
+    cancel.disabled = busy;
+    input.disabled = busy;
     submit.textContent = busy ? "Connecting…" : "Continue";
+    form.setAttribute("aria-busy", String(busy));
+    updateAddButton();
+  }
+
+  function updateAddButton() {
+    const full = savedSpaces.length >= spaceLimit;
+    add.disabled = full || submit.disabled;
+    add.textContent = full ? "Space limit reached" : "Add another";
+    add.title = full ? `You can save up to ${spaceLimit} Spaces.` : "";
+  }
+
+  function control(label, className, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = label;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  function normalizeState(state) {
+    const active = typeof state.active === "string" ? state.active : state.origin || null;
+    let spaces = Array.isArray(state.spaces) ? state.spaces.slice() : [];
+    // Older shells returned only { origin }. Keep that shape readable while the
+    // native and web halves are updated together.
+    if (!spaces.length && state.origin) {
+      spaces = [{ origin: state.origin, label: labelFor(state.origin), active: true }];
+    }
+    return spaces
+      .filter((space) => space && typeof space.origin === "string" && space.origin)
+      .map((space) => ({
+        origin: space.origin,
+        label: space.label || labelFor(space.origin),
+        active: space.origin === active,
+      }));
+  }
+
+  function applyState(state) {
+    spaceLimit = Number.isInteger(state.limit) && state.limit > 0 ? state.limit : 20;
+    savedSpaces = normalizeState(state);
+    const active = savedSpaces.find((space) => space.active);
+    activeOrigin = active ? active.origin : null;
+    renderSpaces();
+    if (savedSpaces.length) {
+      hideForm();
+    } else {
+      showForm(false);
+    }
+  }
+
+  function renderSpaces() {
+    rows.clear();
+    confirmation = null;
+    spaces.replaceChildren();
+    for (const space of savedSpaces) {
+      const row = document.createElement("li");
+      row.className = "space-row";
+      if (space.active) row.setAttribute("aria-current", "true");
+
+      const copy = document.createElement("div");
+      copy.className = "space-copy";
+      const nameLine = document.createElement("div");
+      nameLine.className = "space-name-line";
+      const name = document.createElement("span");
+      name.className = "space-name";
+      name.textContent = space.label;
+      nameLine.append(name);
+      if (space.active) {
+        const active = document.createElement("span");
+        active.className = "active-mark";
+        active.textContent = "Active";
+        nameLine.append(active);
+      }
+      copy.append(nameLine);
+
+      const actions = document.createElement("div");
+      actions.className = "space-actions";
+      const open = control(space.active ? "Open" : "Switch", "quiet row-action switch-action", () => {
+        void switchTo(space);
+      });
+      open.setAttribute("aria-label", `${space.active ? "Open" : "Switch to"} ${space.label}`);
+      const remove = control("Remove", "quiet row-action remove-action", () => {
+        armRemove(space, row, remove);
+      });
+      remove.setAttribute("aria-label", `Remove and sign out ${space.label}`);
+      actions.append(open, remove);
+
+      row.append(copy, actions);
+      spaces.append(row);
+      rows.set(space.origin, row);
+    }
+    updateAddButton();
+  }
+
+  function showForm(focus = true) {
+    form.hidden = false;
+    cancel.hidden = savedSpaces.length === 0;
+    spacesSection.hidden = true;
+    add.hidden = true;
+    empty.hidden = savedSpaces.length !== 0;
+    if (focus) input.focus();
+  }
+
+  function hideForm() {
+    form.hidden = true;
+    input.value = "";
+    setFormBusy(false);
+    clearError();
+    spacesSection.hidden = savedSpaces.length === 0;
+    add.hidden = savedSpaces.length === 0;
+    empty.hidden = savedSpaces.length !== 0;
+  }
+
+  function setRowBusy(row, busy) {
+    row.classList.toggle("is-busy", busy);
+    row.querySelectorAll("button").forEach((button) => {
+      button.disabled = busy;
+    });
+  }
+
+  function focusAction(origin, selector) {
+    const row = rows.get(origin);
+    const button = row && row.querySelector(selector);
+    if (button) button.focus();
+  }
+
+  async function refresh() {
+    const bridge = plugin();
+    if (!bridge) throw new Error("Open this screen in the Neha app to load your Spaces.");
+    applyState(await bridge.state());
+  }
+
+  async function switchTo(space) {
+    clearError();
+    const bridge = plugin();
+    if (!bridge) {
+      showError("Open this screen in the Neha app to switch Spaces.");
+      return;
+    }
+    const row = rows.get(space.origin);
+    if (!row) return;
+    setRowBusy(row, true);
+    row.querySelector(".switch-action").textContent = "Opening…";
+    try {
+      await bridge.switch({ origin: space.origin });
+    } catch (reason) {
+      renderSpaces();
+      focusAction(space.origin, ".switch-action");
+      showError(message(reason, "That Space could not be opened."));
+    }
+  }
+
+  function armRemove(space, row, removeButton) {
+    clearError();
+    if (confirmation) cancelConfirmation(false);
+    const actions = row.querySelector(".space-actions");
+    actions.hidden = true;
+
+    const panel = document.createElement("div");
+    panel.className = "confirm";
+    panel.setAttribute("role", "group");
+    panel.setAttribute("aria-label", `Confirm removing and signing out ${space.label}`);
+    const text = document.createElement("p");
+    text.textContent = `Remove ${space.label} from Neha? This signs this device out. It does not leave or delete the Space.`;
+    const buttons = document.createElement("div");
+    buttons.className = "confirm-actions";
+    const cancelButton = control("Cancel", "quiet row-action", () => cancelConfirmation());
+    const confirmButton = control("Remove", "quiet row-action danger", () => {
+      void forgetSpace(space, row);
+    });
+    confirmButton.setAttribute("aria-label", `Remove and sign out ${space.label}`);
+    buttons.append(cancelButton, confirmButton);
+    panel.append(text, buttons);
+    row.append(panel);
+    confirmation = { row, actions, panel, removeButton };
+    cancelButton.focus();
+  }
+
+  function cancelConfirmation(restoreFocus = true) {
+    if (!confirmation) return;
+    const current = confirmation;
+    confirmation = null;
+    current.panel.remove();
+    current.actions.hidden = false;
+    if (restoreFocus) current.removeButton.focus();
+  }
+
+  async function forgetSpace(space, row) {
+    clearError();
+    const bridge = plugin();
+    if (!bridge) {
+      showError("Open this screen in the Neha app to remove a Space.");
+      return;
+    }
+    setRowBusy(row, true);
+    const confirmButton = row.querySelector(".confirm .danger");
+    if (confirmButton) confirmButton.textContent = "Removing…";
+    let logoutConfirmed = true;
+    try {
+      const result = await bridge.forget({ origin: space.origin });
+      logoutConfirmed = !result || result.logoutConfirmed !== false;
+    } catch (reason) {
+      renderSpaces();
+      focusAction(space.origin, ".remove-action");
+      showError(message(reason, "That Space could not be removed."));
+      return;
+    }
+    // Forgetting the active Space makes the native shell reload this page.
+    if (space.origin === activeOrigin) return;
+    let refreshed = false;
+    try {
+      await refresh();
+      refreshed = true;
+    } catch {
+      savedSpaces = savedSpaces.filter((saved) => saved.origin !== space.origin);
+      renderSpaces();
+    }
+    if (refreshed) clearError();
+    add.focus();
+    if (!logoutConfirmed) {
+      showError("Removed from this device, but sign-out could not be confirmed.");
+    } else if (!refreshed) {
+      showError("Space removed, but the saved list could not be refreshed.");
+    }
+  }
+
+  function cleanChooserQuery() {
+    const url = new URL(window.location.href);
+    const notice = url.searchParams.get("notice");
+    if (!url.searchParams.has("choose") && !notice) return null;
+    url.searchParams.delete("choose");
+    url.searchParams.delete("notice");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+    return notice;
   }
 
   async function start() {
+    const notice = cleanChooserQuery();
     const bridge = plugin();
     if (!bridge) {
-      document.body.classList.remove("booting");
+      showForm(false);
+      empty.hidden = true;
       note.hidden = false;
       note.textContent = "This screen runs inside the Neha app.";
+      document.body.classList.remove("booting");
       return;
     }
-    // A later launch opens the last Space natively. This screen shows the
-    // saved address when Back from the Space's first page opens it with
-    // ?choose=1; a first launch has no saved address and shows the empty form.
-    const choosing = new URLSearchParams(window.location.search).has("choose");
     try {
-      if (choosing) {
-        const state = await bridge.state();
-        if (state && state.origin) {
-          input.value = state.origin;
-          input.select();
-        }
+      await refresh();
+      if (notice === "logout-unconfirmed") {
+        showError("Removed from this device, but sign-out could not be confirmed.");
       }
     } catch {
-      // A missing saved Space is the normal first launch.
+      showForm(false);
+      empty.hidden = true;
+      showError("Saved Spaces could not be loaded. You can still add a Space.");
     }
     document.body.classList.remove("booting");
   }
@@ -59,26 +335,56 @@
     clearError();
     const address = input.value.trim();
     if (!address) {
-      showError("Enter the address of your Space.");
+      showError("Enter the address of your Space.", true);
       input.focus();
       return;
     }
     const bridge = plugin();
     if (!bridge) {
-      showError("Open this screen in the Neha app to connect.");
+      showError("Open this screen in the Neha app to connect.", true);
       return;
     }
-    setBusy(true);
+    setFormBusy(true);
     try {
       await bridge.connect({ address });
     } catch (reason) {
-      setBusy(false);
-      showError((reason && reason.message) || "That address is not a Space.");
+      setFormBusy(false);
+      showError(message(reason, "That address is not a Space."), true);
       input.focus();
     }
   });
 
+  add.addEventListener("click", () => {
+    if (confirmation) cancelConfirmation(false);
+    clearError();
+    showForm();
+  });
+
+  cancel.addEventListener("click", () => {
+    if (submit.disabled) return;
+    hideForm();
+    add.focus();
+  });
+
   input.addEventListener("input", clearError);
+
+  window.nehaChooserBack = () => {
+    if (confirmation) {
+      cancelConfirmation();
+      return true;
+    }
+    if (!form.hidden && savedSpaces.length && !submit.disabled) {
+      hideForm();
+      add.focus();
+      return true;
+    }
+    return false;
+  };
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (window.nehaChooserBack()) event.preventDefault();
+  });
 
   void start();
 })();

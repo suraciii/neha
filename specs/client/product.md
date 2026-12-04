@@ -129,7 +129,7 @@ origin in the system WebView.
 The pages, the session, and the record are therefore the Space's; the shell
 keeps no copy of them.
 
-The Space's page has no native interface. Only the app's own address and retry
+The Space's page has no native interface. Only the app's own chooser and retry
 pages get the shell's native plugin; a provider sign-in window shares the cookie
 jar but gets no native interface.
 
@@ -137,12 +137,32 @@ On first launch the app asks for a Space address. It takes an `https://`
 address or an invitation link, and it opens that page so the Space's own join
 or sign-in screen receives the invitation secret.
 
-A loopback `http://` address is accepted for development. A later launch opens
-the Space it opened last.
+A loopback `http://` address is accepted for development. The app remembers up
+to 20 Spaces in the order they were added, one entry per hostname because the
+WebView's cookies are shared across ports and schemes. The same origin activates
+its saved entry; a different origin on a saved hostname is refused rather than
+silently replacing it.
+
+Switch and Remove accept only the exact saved origin. A later launch opens the
+Space it opened last.
 
 The app shows one Space at a time. On the Space's first page, the system Back
-action opens the address screen; Back there leaves the app. An open Chat or
-surface still closes before the address screen opens.
+action opens the Spaces list; Back there leaves the app. The list marks the
+active Space and offers Switch, Remove, and Add another.
+
+Back closes an open Add another form or Remove confirmation before it leaves
+the app.
+
+A Space switched to keeps the WebView's cookie session. Remove signs this device
+out with a best-effort `POST /api/logout`, clears the host-only `Path=/` cookies
+it can see, and forgets the local entry even when sign-out fails or cannot be
+confirmed.
+
+Remove does not promise to clear cookies on other paths, such as an MCP sign-in
+nonce, and it never leaves or deletes the Space.
+
+Removing the active Space returns to the Spaces list. An open Chat or surface
+still closes before the Spaces list opens.
 
 A link outside the Space opens in the system browser. A File a Message carries
 downloads through Android's Downloads. A Space that cannot be reached shows a

@@ -101,6 +101,36 @@ final class SpaceAddress {
         return a != null && a.equals(b);
     }
 
+    /** The cookie-scoped hostname of an absolute http(s) URL, or null. */
+    static String hostnameOf(String url) {
+        String origin = originOf(url);
+        URI uri = origin == null ? null : parseUri(origin);
+        if (uri == null) return null;
+        String host = uri.getHost();
+        return host == null ? null : host.toLowerCase(Locale.ROOT);
+    }
+
+    /** The hostname shown for a saved Space, including a non-default port. */
+    static String labelOf(String url) {
+        String origin = originOf(url);
+        URI uri = origin == null ? null : parseUri(origin);
+        if (uri == null) return url;
+        String host = uri.getHost();
+        if (host == null || host.isEmpty()) return url;
+        return uri.getPort() == -1 ? host : authority(host, uri.getPort());
+    }
+
+    /**
+     * Whether two addresses name the same already-loaded document. A fragment
+     * change may not produce a new WebView commit callback, so the shell can
+     * reveal the existing document immediately. An exact retry still waits for
+     * a commit because the hidden document may be the failed one.
+     */
+    static boolean sameDocument(String current, String next) {
+        if (current == null || next == null || current.equals(next)) return false;
+        return documentUrl(current).equals(documentUrl(next));
+    }
+
     /** The normalized origin of an absolute http(s) URL, or null. */
     static String originOf(String url) {
         if (url == null) return null;
@@ -132,17 +162,28 @@ final class SpaceAddress {
      * so the shell saves the canonical one.
      */
     static boolean canonicalLocalRedirect(String savedOrigin, String shownUrl) {
+        String saved = originOf(savedOrigin);
         String shown = originOf(shownUrl);
-        if (shown == null) return false;
-        URI saved = parseUri(savedOrigin);
+        if (saved == null || shown == null) return false;
+        URI savedUri = parseUri(saved);
         URI next = parseUri(shown);
-        if (saved == null || next == null) return false;
-        String savedHost = saved.getHost();
+        if (savedUri == null || next == null) return false;
+        if (!"http".equalsIgnoreCase(savedUri.getScheme())) return false;
+        if (!"http".equalsIgnoreCase(next.getScheme())) return false;
+        if (savedUri.getRawUserInfo() != null || next.getRawUserInfo() != null) return false;
+        int savedPort = savedUri.getPort();
+        int nextPort = next.getPort();
+        if (!validPort(savedPort) || !validPort(nextPort)) return false;
+        String savedHost = savedUri.getHost();
         String nextHost = next.getHost();
         if (savedHost == null || nextHost == null) return false;
-        if (saved.getPort() != next.getPort()) return false;
+        if (savedPort != nextPort) return false;
         if (!isLoopbackAddress(savedHost)) return false;
         return LOCAL_HOST.matcher(nextHost.toLowerCase(Locale.ROOT)).matches();
+    }
+
+    private static boolean validPort(int port) {
+        return port >= -1 && port <= 65535;
     }
 
     static boolean isLoopback(String host) {
@@ -167,6 +208,11 @@ final class SpaceAddress {
         } catch (URISyntaxException ex) {
             return null;
         }
+    }
+
+    private static String documentUrl(String value) {
+        int fragment = value.indexOf('#');
+        return fragment >= 0 ? value.substring(0, fragment) : value;
     }
 
     private static String authority(String host, int port) {

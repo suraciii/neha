@@ -3,29 +3,40 @@
 The Android shell of Neha. It is a Capacitor 8 project outside the core Rust
 workspace. The shell loads a Space's own origin in a WebView, so the browser
 client, its sign-in, and its session cookie stay in the Space; the app only adds
-the address screen, the Back action, downloads, external links, and the offline
+the Space chooser, the Back action, downloads, external links, and the offline
 screen.
 
 The Space runs in a WebView of its own, without Capacitor's bridge. The bundled
-address and error pages run in Capacitor's WebView and are the only pages that
+chooser and error pages run in Capacitor's WebView and are the only pages that
 may call the shell plugin. Both WebViews share Android's cookie jar, so the
 Space's session and a provider sign-in still work.
 
 ## What the shell adds
 
-- **The address screen** on first launch and when Back reaches a Space's first
-  page. It accepts `https://`, an invitation link, or loopback `http://` for
-  development. The exact page is loaded, so an invitation's fragment reaches
-  the Space's own join screen.
+- **The Space chooser** on first launch and when Back reaches a Space's first
+  page. It lists saved Spaces by hostname, shows a non-default port when one is
+  present, marks the active Space, and offers Switch, Remove, and Add another.
+  Add another is disabled when all 20 slots are occupied.
+  The address form accepts `https://`, an invitation link, or loopback `http://`
+  for development. The exact page is loaded, so an invitation's fragment
+  reaches the Space's own join screen.
 - **A plain Space WebView.** The remote page gets no JavaScript interface and
   no Capacitor bridge; it may use its own client and session, not the shell's
   native operations.
-- **One saved Space**, because Android's WebView keeps one cookie jar and the
-  app shows one Space at a time. Only the origin is saved; an invitation page
-  is used once.
+- **Saved Spaces**, up to 20, with one active Space at a time. Android's cookie
+  jar is scoped by hostname rather than port or scheme, so another address for
+  the same hostname is refused rather than silently replacing the saved origin.
+  Switch and Remove accept only the exact saved origin. Only the origin is
+  saved; an invitation page is used once. Remove signs this device out with a
+  best-effort `POST /api/logout` and clears the host-only `Path=/` cookies it can
+  see, but the local entry is removed even if sign-out fails or cannot be
+  confirmed. Cookies on other paths, such as an MCP sign-in nonce, may remain.
+  Remove never leaves or deletes the Space. Removing the active Space returns to
+  the chooser, and removing the last saved Space leaves its empty address form.
 - **Back** steps the client's own route history, so an open Chat, library, or
-  other surface closes first. On the Space's first page it opens the address
-  screen, and on the address screen it leaves the app.
+  other surface closes first. On the Space's first page it opens the chooser,
+  where it closes an open Add another form or Remove confirmation before leaving
+  the app.
 - **External links** open in the system browser. The Space's pages stay in
   their WebView; a provider sign-in page gets a temporary window of its own.
 - **A provider sign-in** opened by the Space runs in an in-app window that
@@ -50,7 +61,7 @@ Space's session and a provider sign-in still work.
 
 ```bash
 pnpm --dir apps/android install --frozen-lockfile
-pnpm --dir apps/android test              # JVM unit tests for the address rules
+pnpm --dir apps/android test              # JVM tests for address and saved-Space rules
 pnpm --dir apps/android run apk:debug    # app-debug.apk
 pnpm --dir apps/android run apk:release  # signed when the signing variables are set
 ```
