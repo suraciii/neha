@@ -8,14 +8,36 @@ export interface BoardTaskState {
   seq: number;
   boards: BoardView[];
   tasks: TaskView[];
-  boardCreates: unknown[];
-  boardUpdates: unknown[];
-  boardDeletes: unknown[];
-  taskCreates: unknown[];
-  taskPromotes: unknown[];
-  taskUpdates: unknown[];
-  taskCancels: unknown[];
-  taskReopens: unknown[];
+  boardCreates: { name: string; claimants: string[]; tags: string[] }[];
+  boardUpdates: {
+    board: string;
+    name?: string | null;
+    claimants?: string[] | null;
+    tags?: string[] | null;
+  }[];
+  boardDeletes: string[];
+  taskCreates: {
+    group: string;
+    text: string;
+    assignee?: string | null;
+    tags: string[];
+    needs: string[];
+  }[];
+  taskPromotes: {
+    message: string;
+    assignee?: string | null;
+    tags: string[];
+    needs: string[];
+  }[];
+  taskUpdates: {
+    task: string;
+    clear_assignee?: boolean;
+    assignee?: string | null;
+    tags?: string[] | null;
+    needs?: string[] | null;
+  }[];
+  taskCancels: string[];
+  taskReopens: string[];
 }
 
 export function resetBoardTask(state: BoardTaskState): void {
