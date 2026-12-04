@@ -1,0 +1,313 @@
+import { createSignal, For, Show } from "solid-js";
+import type { Bot, InstalledPackage, McpServer, PackageBrowseView, Skill } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
+import {
+  botsUsingPackage,
+  ownedBots,
+  packageConnection,
+  packageServerIds,
+} from "../model/selectors";
+import ConnectionMark from "./ConnectionMark";
+import PluginBotControls from "./PluginBotControls";
+import PluginConnection from "./PluginConnection";
+
+export interface AddedViewProps {
+  accountId: string;
+  isAdmin: boolean;
+  members: number;
+  bots: Bot[];
+  packages: InstalledPackage[];
+  servers: McpServer[];
+  skills: Skill[];
+  browse: PackageBrowseView | null;
+  busy: boolean;
+  error: string | null;
+  scope: "space" | "user";
+  onScopeChange: (scope: "space" | "user") => void;
+  onPackageOpen: (plugin: string) => Promise<void>;
+  onServerConnect: (server: string, token: string) => Promise<void>;
+  onServerSignIn: (server: string, scope: "space" | "user") => Promise<void>;
+  onServerRetry: (server: string) => Promise<void>;
+  onServerRemove: (server: string) => Promise<boolean>;
+  onBotServer: (bot: string, server: string, enabled: boolean) => Promise<boolean>;
+  onSkillRemove: (skill: string) => Promise<boolean>;
+  onBotSkill: (bot: string, skill: string, enabled: boolean) => Promise<boolean>;
+}
+
+function run(action: () => Promise<void>) {
+  void action().catch(() => undefined);
+}
+
+function botCount(count: number): string {
+  return count === 1
+    ? t("plugins.bots.count.one", { count })
+    : t("plugins.bots.count.many", { count });
+}
+
+// Added is one list of packages plus the custom MCP servers and Skills that
+// exist. Each kind appears only when it has rows, and management opens in place.
+export default function AddedView(props: AddedViewProps) {
+  const [managing, setManaging] = createSignal<{ kind: "server" | "skill"; id: string } | null>(
+    null,
+  );
+  const [removeArmed, setRemoveArmed] = createSignal(false);
+  const directServers = () => props.servers.filter((server) => server.plugin == null);
+  const customSkills = () => props.skills.filter((skill) => skill.plugin == null);
+  const bots = () => ownedBots(props.bots, props.accountId);
+  const empty = () =>
+    props.packages.length === 0 && directServers().length === 0 && customSkills().length === 0;
+  const loading = () =>
+    props.busy &&
+    props.packages.length === 0 &&
+    props.servers.length === 0 &&
+    props.skills.length === 0;
+  const removableServer = (server: McpServer) =>
+    server.by === props.accountId || (props.isAdmin && server.scope === "space");
+  const removableSkill = (skill: Skill) =>
+    skill.library === "space" ? props.isAdmin : bots().some((bot) => bot.id === skill.bot);
+
+  function toggle(kind: "server" | "skill", id: string) {
+    if (props.busy) return;
+    setRemoveArmed(false);
+    setManaging((current) => (current?.kind === kind && current.id === id ? null : { kind, id }));
+  }
+
+  function packageServers(pkg: InstalledPackage): McpServer[] {
+    const ids = new Set(packageServerIds(pkg));
+    return props.servers.filter((server) => ids.has(server.server));
+  }
+
+  function packageRow(pkg: InstalledPackage) {
+    const entry = () => props.browse?.packages.find((known) => known.name === pkg.name);
+    const count = () => botsUsingPackage(pkg, props.bots).length;
+    return (
+      <div class="library__row" data-package={pkg.plugin}>
+        <Show when={entry()?.icon}>
+          {(icon) => <img class="plugin-row__icon" src={icon()} alt="" />}
+        </Show>
+        <div class="library__server">
+          <div class="library__name">
+            <h3>{pkg.name}</h3>
+            <Show when={entry()?.description}>
+              {(description) => <span class="muted">{description()}</span>}
+            </Show>
+          </div>
+          <div class="plugin-row__meta">
+            <ConnectionMark state={() => packageConnection(packageServers(pkg))} />
+            <span class="muted">{botCount(count())}</span>
+            <Show when={!pkg.enabled}>
+              <span class="badge">{t("package.disabled")}</span>
+            </Show>
+          </div>
+        </div>
+        <div class="library__actions">
+          <button
+            class="btn btn--quiet"
+            type="button"
+            disabled={props.busy}
+            onClick={() => run(() => props.onPackageOpen(pkg.plugin))}
+          >
+            {t("plugins.manage")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  function serverRow(server: McpServer) {
+    const open = () => managing()?.kind === "server" && managing()?.id === server.server;
+    const count = () =>
+      botsUsingPackage({ servers: [{ server: server.server }], skills: [] }, props.bots).length;
+    return (
+      <>
+        <div class="library__row" data-server={server.server}>
+          <div class="library__server">
+            <div class="library__name">
+              <h3>{server.name}</h3>
+            </div>
+            <div class="plugin-row__meta">
+              <ConnectionMark
+                state={() => (server.connected ? "connected" : (server.reason ?? "idle"))}
+              />
+              <span class="muted">{botCount(count())}</span>
+            </div>
+          </div>
+          <div class="library__actions">
+            <button
+              class="btn btn--quiet"
+              type="button"
+              aria-expanded={open() ? "true" : "false"}
+              disabled={props.busy}
+              onClick={() => toggle("server", server.server)}
+            >
+              {t("plugins.manage")}
+            </button>
+          </div>
+        </div>
+        <Show when={open()}>
+          <div class="plugin-manage" data-manage-server={server.server}>
+            <PluginConnection
+              servers={[server]}
+              accountId={props.accountId}
+              isAdmin={props.isAdmin}
+              members={props.members}
+              busy={props.busy}
+              scope={props.scope}
+              onScopeChange={props.onScopeChange}
+              onSignIn={props.onServerSignIn}
+              onConnect={props.onServerConnect}
+              onRetry={props.onServerRetry}
+            />
+            <PluginBotControls
+              contents={{ servers: [{ server: server.server }], skills: [] }}
+              bots={bots()}
+              busy={props.busy}
+              onSet={(bot, enabled) => props.onBotServer(bot, server.server, enabled)}
+            />
+            <Show when={removableServer(server)}>
+              <InlineConfirm
+                armed={removeArmed()}
+                label={t("common.remove")}
+                ariaLabel={t("plugins.customMcp.removeNamed", { name: server.name })}
+                confirmLabel={t("common.remove")}
+                hint={t("plugins.customMcp.removeHint", { name: server.name })}
+                disabled={props.busy}
+                onArm={() => setRemoveArmed(true)}
+                onCancel={() => setRemoveArmed(false)}
+                onConfirm={async () => {
+                  const removed = await props.onServerRemove(server.server);
+                  if (removed) {
+                    setManaging(null);
+                    setRemoveArmed(false);
+                  }
+                }}
+              />
+            </Show>
+          </div>
+        </Show>
+      </>
+    );
+  }
+
+  function skillRow(skill: Skill) {
+    const open = () => managing()?.kind === "skill" && managing()?.id === skill.id;
+    const skillBots = () =>
+      skill.library === "space" ? bots() : bots().filter((bot) => bot.id === skill.bot);
+    const count = () =>
+      botsUsingPackage({ servers: [], skills: [{ skill: skill.id }] }, props.bots).length;
+    return (
+      <>
+        <div class="library__row" data-skill={skill.id}>
+          <div class="library__server">
+            <div class="library__name">
+              <h3>{skill.name}</h3>
+            </div>
+            <p class="library__description">{skill.description}</p>
+            <span class="muted">{botCount(count())}</span>
+          </div>
+          <div class="library__actions">
+            <button
+              class="btn btn--quiet"
+              type="button"
+              aria-expanded={open() ? "true" : "false"}
+              disabled={props.busy}
+              onClick={() => toggle("skill", skill.id)}
+            >
+              {t("plugins.manage")}
+            </button>
+          </div>
+        </div>
+        <Show when={open()}>
+          <div class="plugin-manage" data-manage-skill={skill.id}>
+            <Show when={skill.scripts.length > 0}>
+              <div class="fact">
+                <span class="fact__label">{t("skills.scriptFiles")}</span>
+                <span class="fact__value mono">
+                  {skill.scripts.map((script) => script.name).join(", ")}
+                </span>
+              </div>
+            </Show>
+            <PluginBotControls
+              contents={{ servers: [], skills: [{ skill: skill.id }] }}
+              bots={skillBots()}
+              busy={props.busy}
+              onSet={(bot, enabled) => props.onBotSkill(bot, skill.id, enabled)}
+            />
+            <Show when={removableSkill(skill)}>
+              <InlineConfirm
+                armed={removeArmed()}
+                label={t("common.remove")}
+                ariaLabel={t("skills.removeNamed", { name: skill.name })}
+                confirmLabel={t("common.remove")}
+                hint={t("plugins.customSkill.removeHint", { name: skill.name })}
+                disabled={props.busy}
+                onArm={() => setRemoveArmed(true)}
+                onCancel={() => setRemoveArmed(false)}
+                onConfirm={async () => {
+                  const removed = await props.onSkillRemove(skill.id);
+                  if (removed) {
+                    setManaging(null);
+                    setRemoveArmed(false);
+                  }
+                }}
+              />
+            </Show>
+          </div>
+        </Show>
+      </>
+    );
+  }
+
+  return (
+    <div class="library" data-plugins-tab="added">
+      <Show when={props.error}>
+        <p class="banner banner--error" role="alert">
+          <Icon name="alert" size="sm" />
+          {props.error}
+        </p>
+      </Show>
+      <Show
+        when={!loading()}
+        fallback={<p class="muted library__loading">{t("library.loading")}</p>}
+      >
+        <Show when={empty()} fallback={null}>
+          <p class="muted browse__empty">{t("plugins.added.empty")}</p>
+        </Show>
+        <Show when={props.packages.length > 0}>
+          <section class="library__group" data-group="packages" aria-label={t("plugins.packages")}>
+            <div class="library__head">
+              <h2>{t("plugins.packages")}</h2>
+            </div>
+            <For each={props.packages}>{(pkg) => packageRow(pkg)}</For>
+          </section>
+        </Show>
+        <Show when={directServers().length > 0}>
+          <section
+            class="library__group"
+            data-group="direct"
+            aria-label={t("plugins.customMcp.title")}
+          >
+            <div class="library__head">
+              <h2>{t("plugins.customMcp.title")}</h2>
+            </div>
+            <For each={directServers()}>{(server) => serverRow(server)}</For>
+          </section>
+        </Show>
+        <Show when={customSkills().length > 0}>
+          <section
+            class="library__group"
+            data-group="skills"
+            aria-label={t("plugins.customSkill.title")}
+          >
+            <div class="library__head">
+              <h2>{t("plugins.customSkill.title")}</h2>
+            </div>
+            <For each={customSkills()}>{(skill) => skillRow(skill)}</For>
+          </section>
+        </Show>
+      </Show>
+    </div>
+  );
+}

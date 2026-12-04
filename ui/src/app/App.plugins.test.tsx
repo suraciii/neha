@@ -1,0 +1,177 @@
+// The unified Added tab and Manual add panel: custom MCP servers and Skills
+// keep their own creation and management paths beside installed packages.
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+
+import { bindUrl, indexPreview, space } from "@/test/fakeSpace";
+import { button, element, openPlugins, renderApp, useView, type View } from "@/test/view";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+useView();
+
+function click(target: HTMLElement) {
+  flush(() => fireEvent.click(target));
+}
+
+function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  flush(() => fireEvent.input(input, { target: { value } }));
+}
+
+async function openAdded(view: View) {
+  await openPlugins(view);
+  click(element(view, '[data-plugins-tab-button="added"]'));
+  await waitFor(() =>
+    expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+  );
+}
+
+async function openManual(view: View) {
+  await openPlugins(view);
+  click(button(view, "Manual add"));
+  await waitFor(() => expect(view.container.querySelector("[data-manual-add]")).toBeTruthy());
+}
+
+describe("Plugins Added and Manual add", () => {
+  it("lists packages and custom capabilities only when they exist", async () => {
+    space.skills = [
+      ...space.skills,
+      {
+        id: "k2",
+        name: "Private notes",
+        description: "Keeps notes for its own Bot.",
+        body: "Write the notes.",
+        scripts: [],
+        library: "bot",
+        bot: "b1",
+        plugin: null,
+      },
+    ];
+    const view = renderApp();
+    await openAdded(view);
+
+    await waitFor(() => expect(element(view, '[data-package="g1"]')).toBeTruthy());
+    expect(element(view, '[data-package="g1"]').textContent).toContain("Sign-in required");
+    expect(element(view, '[data-package="g1"]').textContent).toContain("1 Bot");
+    expect(element(view, '[data-server="s1"]').textContent).toContain("Connected");
+    expect(element(view, '[data-skill="k2"]').textContent).toContain("Private notes");
+
+    const manage = [...element(view, '[data-server="s1"]').querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Manage",
+    );
+    if (!manage) throw new Error("no custom server Manage button");
+    click(manage);
+    await waitFor(() => expect(view.container.querySelector("[data-manage-server]")).toBeTruthy());
+    expect(view.container.querySelector("[data-manage-server]")?.textContent).toContain(
+      "Connected by",
+    );
+  });
+
+  it("adds a Member's own MCP server and hides Space scope in a one-member Space", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.users = [{ id: "u1", display_name: "Ada", role: "member", authenticator: false }];
+    const view = renderApp();
+    await openManual(view);
+
+    expect(view.container.textContent).not.toContain("From a repository or URL");
+    expect(view.container.querySelector('select[name="server_scope"]')).toBeNull();
+    type(element<HTMLInputElement>(view, 'input[name="server_name"]'), "Docs");
+    type(
+      element<HTMLInputElement>(view, 'input[name="server_url"]'),
+      "https://mcp.example.com/docs",
+    );
+    const token = element<HTMLInputElement>(view, 'input[name="server_token"]');
+    type(token, "member-secret");
+    flush(() => fireEvent.submit(element(view, 'form[data-form="mcp-add"]')));
+
+    await waitFor(() => expect(space.asked).toContain("mcp_add"));
+    expect(space.sent.at(-1)).toEqual({
+      name: "Docs",
+      url: "https://mcp.example.com/docs",
+      scope: "user",
+      credential: "member-secret",
+    });
+    expect(token.value).toBe("");
+    expect(view.container.innerHTML).not.toContain("member-secret");
+  });
+
+  it("creates a custom Skill in the Member's Bot library", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    const view = renderApp();
+    await openManual(view);
+    click(button(view, "Custom Skills"));
+
+    type(element<HTMLInputElement>(view, 'input[name="skill_name"]'), "daily-notes");
+    type(element<HTMLInputElement>(view, 'input[name="skill_description"]'), "Keeps a daily note.");
+    type(element<HTMLTextAreaElement>(view, 'textarea[name="skill_body"]'), "Write one note.");
+    flush(() => fireEvent.submit(element(view, 'form[data-form="skill-add"]')));
+
+    await waitFor(() => expect(space.asked).toContain("skill_add"));
+    const added = space.sent.at(-1) as { library: string; bot: string; document: string };
+    expect(added.library).toBe("bot");
+    expect(added.bot).toBe("b1");
+    expect(added.document).toContain("daily-notes");
+    expect(added.document).toContain("Write one note.");
+  });
+
+  it("previews and installs a repository package only for an Admin", async () => {
+    const source = "https://github.com/example/custom@0123456789abcdef";
+    space.sourcePreviews[source] = indexPreview(
+      {
+        index: 0,
+        name: "custom",
+        version: "2.0.0",
+        description: null,
+        category: null,
+        keywords: [],
+        installed: false,
+        icon: null,
+        installed_version: null,
+        update_available: false,
+      },
+      { source },
+    );
+    const view = renderApp();
+    await openManual(view);
+    click(button(view, "From a repository or URL"));
+    type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
+    flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
+
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    expect(space.asked).toContain("plugin_preview");
+    click(button(view, "Install"));
+    click(button(view, "Confirm"));
+    await waitFor(() => expect(space.asked).toContain("plugin_install_pinned"));
+    expect(space.frames.find((frame) => frame.name === "plugin_install_pinned")?.args).toEqual({
+      source,
+      digest: space.sourcePreviews[source]?.digest,
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-add-flow]")).toBeTruthy());
+  });
+
+  it("keeps a blocked browser sign-in reachable while it polls", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const view = renderApp();
+    await openManual(view);
+    type(element<HTMLInputElement>(view, 'input[name="server_name"]'), "Docs");
+    type(
+      element<HTMLInputElement>(view, 'input[name="server_url"]'),
+      "https://mcp.example.com/docs",
+    );
+    click(button(view, "Sign in with the server"));
+
+    await waitFor(() =>
+      expect(element(view, "[data-sign-in-fallback] a").getAttribute("href")).toBe(bindUrl("i1")),
+    );
+    space.signInState = "finished";
+    await waitFor(() => expect(space.asked).toContain("mcp_sign_in_status"), { timeout: 4000 });
+    await waitFor(() => expect(space.servers.some((server) => server.name === "Docs")).toBe(true));
+    await waitFor(() => expect(view.container.querySelector("[data-sign-in-fallback]")).toBeNull());
+  });
+});

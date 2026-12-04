@@ -626,20 +626,18 @@ describe("App roster", () => {
     await waitFor(() => expect(element(view, ".auth")).toBeTruthy());
   });
 
-  it("reaches both libraries from the Plugins row, with no dead Skills link", async () => {
+  it("opens the unified Plugins page on Discover and reaches Added", async () => {
     const view = await openChat();
     expect(element(view, ".roster__plugins").textContent).toBe("Plugins");
     fireEvent.click(element(view, ".roster__plugins"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
     await waitFor(() =>
-      expect(element(view, ".library__head h1").textContent).toBe("Integrations"),
+      expect(view.container.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
     );
 
-    // The Integrations library reaches Skills, and Skills reaches back.
-    fireEvent.click(button(view, "Skills"));
-    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
-    fireEvent.click(button(view, "Integrations"));
+    fireEvent.click(element(view, '[data-plugins-tab-button="added"]'));
     await waitFor(() =>
-      expect(element(view, ".library__head h1").textContent).toBe("Integrations"),
+      expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
 
     // The library's own Back returns to the roster.

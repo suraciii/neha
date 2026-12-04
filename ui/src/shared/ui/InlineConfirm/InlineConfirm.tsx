@@ -4,8 +4,8 @@ import Icon from "@/shared/ui/Icon";
 
 // A destructive action stays on its row until the User confirms it. The first
 // press only arms the action; Cancel and Escape put the keyboard back without
-// writing. The component never registers a shortcut layer: Settings and the
-// Model picker already own that stack.
+// writing. The component never registers a shortcut layer: the surface that
+// owns it already does.
 export default function InlineConfirm(props: {
   armed: boolean;
   label: string;

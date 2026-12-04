@@ -716,49 +716,66 @@ describe("the mobile client", () => {
     await waitFor(() => expect(space.sent).toHaveLength(1));
   });
 
-  it("walks the Skills library back out of the phone's history", async () => {
-    // The Plugins row opens a library. Skills sits beside Integrations in it, and
-    // the library is a step of its own, so the system Back leaves it for the
-    // roster rather than skipping it, and Forward lands on the library again.
+  it("walks the unified Plugins page back out of the phone's history", async () => {
+    // Plugins is one history step. Choosing Added rewrites that step, so system
+    // Back leaves the page for the roster rather than walking an old second
+    // library view.
     history.replaceState(null, "");
     mobile();
     const view = renderApp();
 
     await waitFor(() => expect(view.container.querySelector(".roster__plugins")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".roster__plugins")));
-    await waitFor(() =>
-      expect(element(view, ".library__head h1").textContent).toBe("Integrations"),
-    );
-    expect(history.state?.view).toBe("integrations");
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+    expect(history.state?.view).toBe("plugins");
+    expect(history.state?.pluginsTab).toBe("discover");
 
-    flush(() => fireEvent.click(button(view, "Skills")));
-    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
-    expect(history.state?.view).toBe("skills");
+    flush(() => fireEvent.click(element(view, '[data-plugins-tab-button="added"]')));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+    );
+    expect(history.state?.view).toBe("plugins");
+    expect(history.state?.pluginsTab).toBe("added");
     await waitFor(() => expect(space.asked).toContain("skill_list"));
 
     history.back();
-    await waitFor(() =>
-      expect(element(view, ".library__head h1").textContent).toBe("Integrations"),
-    );
-    expect(history.state?.view).toBe("integrations");
-
-    // The view's own Back selects the Chats, and the history records the screen
-    // it lands on.
-    flush(() => fireEvent.click(element(view, ".library__head button")));
-    await waitFor(() => expect(history.state?.view).toBe("chats"));
-    expect(view.container.querySelector(".library")).toBeNull();
+    await waitFor(() => expect(view.container.querySelector(".library")).toBeNull());
     expect(rosterRow(view, "Scout")).toBeTruthy();
   });
 
+  it("restores either legacy library route into Plugins without losing its tab", async () => {
+    history.replaceState({ chat: null, view: "skills", section: null, bot: null }, "");
+    mobile();
+    const skills = renderApp();
+    await waitFor(() => expect(element(skills, ".library__head h1").textContent).toBe("Plugins"));
+    await waitFor(() =>
+      expect(skills.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+    );
+    expect(space.asked).toContain("skill_list");
+    cleanup();
+
+    history.replaceState({ chat: null, view: "integrations", section: null, bot: null }, "");
+    const integrations = renderApp();
+    await waitFor(() =>
+      expect(element(integrations, ".library__head h1").textContent).toBe("Plugins"),
+    );
+    await waitFor(() =>
+      expect(integrations.container.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
+    );
+    expect(space.asked).toContain("plugin_browse");
+  });
+
   it("restores a library view from its history entry after a reload", async () => {
-    // A phone reloads into the library its entry names: the decoder reads the
-    // view back as Skills rather than as Chats, and the view reads its list.
+    // A legacy Skills entry reloads into Plugins → Added and reads its list.
     history.replaceState({ chat: null, view: "skills", section: null, bot: null }, "");
     const before = history.length;
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+    );
     await waitFor(() => expect(space.asked).toContain("skill_list"));
     // The restore wrote no entry of its own.
     expect(history.length).toBe(before);

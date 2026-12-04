@@ -526,7 +526,7 @@ describe("i18n", () => {
     expect(t("settings.back")).toBe("返回设置");
     expect(t("roster.start")).toBe("开始聊天");
     expect(t("roster.startChat", { name: "Nova" })).toBe("和 Nova 打个招呼");
-    expect(t("roster.plugins")).toBe("Plugins");
+    expect(t("roster.plugins")).toBe("插件");
     expect(t("roster.settings")).toBe("设置");
     expect(t("roster.signOut")).toBe("登出");
     expect(t("roster.role.admin")).toBe("管理员");

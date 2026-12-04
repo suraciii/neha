@@ -28,9 +28,9 @@ import {
 } from "@/shared/lib/domain";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsReadStatus } from "../model/store";
-import InlineConfirm from "./InlineConfirm";
 import CatalogSection from "./settings/CatalogSection";
 import type { createModelSectionState } from "./settings/sectionState";
 

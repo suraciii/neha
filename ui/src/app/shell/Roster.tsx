@@ -31,10 +31,9 @@ import BotAvatar, {
 import Icon from "@/shared/ui/Icon";
 import { GroupRow, NewGroupSheet } from "./Groups";
 
-// What the main area shows beside the roster: the Chats, a Bot's details panel,
-// or one of the two libraries the Plugins row reaches. The Settings dialog is a
-// surface of its own rather than a view the shell selects.
-export type ShellView = "chats" | "bots" | "integrations" | "skills" | "boards" | "all-tasks";
+// What the main area shows beside the roster: Chats, a Bot's details panel, the
+// unified Plugins page, or the task boards. Settings is a surface of its own.
+export type ShellView = "chats" | "bots" | "plugins" | "boards" | "all-tasks";
 
 // What one roster row says about its Chat, from the record and this page's own
 // memory of it. Waiting comes before Working, and Working before Unread.

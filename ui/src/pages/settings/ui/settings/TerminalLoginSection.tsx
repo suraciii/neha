@@ -1,8 +1,8 @@
 import type { Account } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import CommandSnippet from "../CommandSnippet";
-import InlineConfirm from "../InlineConfirm";
 import { roleLabel } from "./labels";
 import type { createAccountSectionState } from "./sectionState";
 

@@ -151,18 +151,20 @@ export async function openBotTab(view: View, tab: string): Promise<void> {
   expect(shown[0]?.getAttribute("aria-labelledby")).toBe(`bot-tab-${tab}`);
 }
 
-// Opens the Plugins row, which is the Integrations library.
+// Opens the unified Plugins page on Discover.
 export async function openPlugins(view: View): Promise<void> {
   await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
   flush(() => fireEvent.click(element(view, ".roster__plugins")));
-  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Integrations"));
+  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
 }
 
-// Opens the Skills library from the Integrations library it sits beside.
+// Opens Added, where custom MCP servers and Skills live.
 export async function openSkills(view: View): Promise<void> {
   await openPlugins(view);
-  flush(() => fireEvent.click(button(view, "Skills")));
-  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
+  flush(() => fireEvent.click(element(view, '[data-plugins-tab-button="added"]')));
+  await waitFor(() =>
+    expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+  );
 }
 
 // One event the page follows from the record. A test can name who wrote it,

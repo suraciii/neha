@@ -9,6 +9,7 @@ import { createEffect, createSignal, createTrackedEffect, onCleanup, onSettled }
 import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
 import { COMPUTER_PANEL_MEDIA } from "@/pages/chat";
+import type { PluginsTab } from "@/pages/library";
 import { normalizeSettingsSection, type SettingsSection } from "@/pages/settings";
 import type { Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
@@ -31,6 +32,7 @@ import { watchViewportHeight } from "@/shared/lib/viewport";
 export interface Screen {
   chat: string | null;
   view: ShellView;
+  pluginsTab?: PluginsTab;
   settings: boolean;
   search: boolean;
   section: SettingsSection | null;
@@ -78,9 +80,10 @@ export function createRoute(deps: RouteDeps) {
   // third column beside the roster and the conversation. Below it the panel is
   // absent and the conversation keeps the whole main area.
   const [isWide, setIsWide] = createSignal(false);
-  // What the main area shows beside the roster: the Chats, a Bot's details, or
-  // one of the two libraries the Plugins row reaches.
+  // What the main area shows beside the roster: Chats, a Bot's details, Plugins,
+  // or the task boards.
   const [view, setView] = createSignal<ShellView>("chats");
+  const [pluginsTab, setPluginsTab] = createSignal<PluginsTab>("discover");
   // Whether the Settings dialog is open over the client.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   // Whether the search surface is open over the client.
@@ -130,9 +133,11 @@ export function createRoute(deps: RouteDeps) {
   let stopTheme: (() => void) | null = null;
 
   function selectView(next: ShellView) {
+    if (next === "plugins") setPluginsTab("discover");
     remember({
       chat: openId(),
       view: next,
+      pluginsTab: next === "plugins" ? "discover" : pluginsTab(),
       settings: false,
       search: false,
       section: null,
@@ -145,7 +150,7 @@ export function createRoute(deps: RouteDeps) {
   // library page, which follows the section the route names.
   function showView(next: ShellView) {
     setView(next);
-    if (next === "integrations" || next === "skills") {
+    if (next === "plugins") {
       setLibraryOpenings((count) => count + 1);
     }
     if (next === "boards" || next === "all-tasks") {
@@ -180,6 +185,7 @@ export function createRoute(deps: RouteDeps) {
     return {
       chat: openId(),
       view: view(),
+      pluginsTab: pluginsTab(),
       settings: settingsOpen(),
       search: searchOpen(),
       section: settingsOpen() ? settingsSection() : null,
@@ -204,19 +210,32 @@ export function createRoute(deps: RouteDeps) {
     // that names it without a Bot to show (another client's step, or a panel
     // whose Bot is gone) lands on the Chats the panel was opened from, so the
     // main area is never left empty.
+    // Integrations and Skills were the two older library views. Both names now
+    // open Plugins; a Skills bookmark keeps its meaning by opening Added, where
+    // custom Skills live.
     const surface =
       view === "bots" && bot === null
         ? "chats"
         : view === "bots" ||
+            view === "plugins" ||
             view === "integrations" ||
             view === "skills" ||
             view === "boards" ||
             view === "all-tasks"
-          ? view
+          ? view === "integrations" || view === "skills"
+            ? "plugins"
+            : view
           : "chats";
+    const pluginsTab =
+      entry.pluginsTab === "discover" || entry.pluginsTab === "added"
+        ? entry.pluginsTab
+        : view === "skills"
+          ? "added"
+          : "discover";
     return {
       chat: typeof named === "string" ? named : null,
       view: surface,
+      pluginsTab,
       settings,
       search,
       section: normalizeSettingsSection(entry.section),
@@ -229,6 +248,7 @@ export function createRoute(deps: RouteDeps) {
     return (
       left.chat === right.chat &&
       left.view === right.view &&
+      (left.pluginsTab ?? "discover") === (right.pluginsTab ?? "discover") &&
       left.settings === right.settings &&
       left.search === right.search &&
       left.section === right.section &&
@@ -290,6 +310,7 @@ export function createRoute(deps: RouteDeps) {
       if (bot) await chat().selectPageBot(bot);
     }
     setView(shown.view);
+    setPluginsTab(shown.pluginsTab ?? "discover");
     // The Settings dialog reads what it connects from when an entry opens it,
     // the way opening the dialog does.
     setSettingsOpen(shown.settings);
@@ -319,6 +340,7 @@ export function createRoute(deps: RouteDeps) {
   // The shell's reset after a session ends: the Chats view and nothing over it.
   function reset(): void {
     setView("chats");
+    setPluginsTab("discover");
     setSettingsOpen(false);
     setSettingsSection(null);
     chat().setPageBotId(null);
@@ -503,6 +525,13 @@ export function createRoute(deps: RouteDeps) {
     }
   }
 
+  function selectPluginsTab(next: PluginsTab): void {
+    setPluginsTab(next);
+    if (isMobile()) {
+      history.replaceState({ ...screen(), pluginsTab: next }, "");
+    }
+  }
+
   // Leaves the Bot details panel for the Chat whose header opened it, with the
   // header's name taking focus back.
   function closeBotPanel() {
@@ -661,6 +690,7 @@ export function createRoute(deps: RouteDeps) {
     isMobile,
     isWide,
     view,
+    pluginsTab,
     setView,
     settingsOpen,
     setSettingsOpen,
@@ -688,6 +718,7 @@ export function createRoute(deps: RouteDeps) {
     computerEvents,
     setComputerEvents,
     selectView,
+    selectPluginsTab,
     showView,
     isAdmin,
     restoreScreen,

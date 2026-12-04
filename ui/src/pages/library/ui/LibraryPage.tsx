@@ -1,200 +1,374 @@
-// The library page's surface: the Integrations and Skills views, the package
-// and preview pages they open, and the way back to the roster. The shell keeps
-// it mounted for the session and hands it the section the route names, so its
-// lists survive a visit to another surface.
 import type { Accessor } from "solid-js";
-import { Show } from "solid-js";
-import type { Account, Bot, Commands } from "@/shared/api";
+import { createEffect, createSignal, Show, untrack } from "solid-js";
+import type { Account, Bot, Commands, IndexEntryView, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
-import { createLibrary, type LibrarySection } from "../model/library";
-import IntegrationsView from "./IntegrationsView";
+import { createInstallFlow } from "../model/installFlow";
+import { createLibrary, type LibrarySection, type PluginsTab } from "../model/library";
+import { packageServerIds, updateEntry } from "../model/selectors";
+import AddedView from "./AddedView";
+import AddFlowView from "./AddFlowView";
+import ManualAdd from "./ManualAdd";
 import PackageDetailView from "./PackageDetailView";
 import PluginBrowseView from "./PluginBrowseView";
-import SkillsView from "./SkillsView";
 
 export interface LibraryPageProps {
   commands: Commands;
-  // The section the route names, or null while another surface is on screen.
   section: Accessor<LibrarySection | null>;
+  tab: Accessor<PluginsTab>;
+  setTab: (tab: PluginsTab) => void;
   account: Accessor<Account>;
   isAdmin: Accessor<boolean>;
   bots: Accessor<Bot[]>;
   setBots: (bots: Bot[]) => void;
+  // The Space's member count is explicit; Bot count says nothing about it.
+  members: number;
   events: Accessor<number>;
-  // Changes every time the route opens a library view, including a repeat.
   openings: Accessor<number>;
-  onNavigate: (next: "chats" | "integrations" | "skills") => void;
+  onNavigate: (next: "chats" | "plugins") => void;
 }
 
 export default function LibraryPage(props: LibraryPageProps) {
   const { commands, section, account, isAdmin, bots, setBots, events, openings, onNavigate } =
     props;
-  const library = createLibrary({ commands, section, isAdmin, setBots, events, openings });
-  const {
-    integrations,
-    packages,
-    packageDetail,
-    integrationsTab,
-    browseView,
-    browseLoading,
-    browseError,
-    browsePreview,
-    skills,
-    libraryBusy,
-    libraryError,
-    signInFallback,
-  } = library;
-  const { actions } = library;
-  // The account the views name: the shell's account, in the shape they read.
-  const viewAccount = () => ({
-    id: account().id,
-    displayName: account().display_name,
-    isAdmin: account().is_admin === true,
+  const library = createLibrary({
+    commands,
+    section,
+    tab: props.tab,
+    setTab: props.setTab,
+    isAdmin,
+    setBots,
+    events,
+    openings,
   });
+  const { actions } = library;
+  const flow = createInstallFlow({
+    isAdmin,
+    accountId: () => account().id,
+    bots,
+    servers: library.servers,
+    members: () => props.members,
+    error: () => library.browseError() ?? library.libraryError(),
+    previewEntry: actions.previewEntry,
+    installEntry: actions.installEntry,
+    readDetail: actions.readPackage,
+    connect: actions.connectServer,
+    signIn: actions.startServerSignIn,
+    retry: actions.retryServer,
+    setBot: (...args) => untrack(() => actions.setPackageForBot(...args)),
+    setBots: (...args) => untrack(() => actions.setPackageForBots(...args)),
+  });
+  const [manualOpen, setManualOpen] = createSignal(false);
+  const [scope, setScope] = createSignal<"space" | "user">("space");
+  const noop = async () => {};
+  const noopWrite = async () => true;
+
+  createEffect(
+    () => [isAdmin(), props.members] as const,
+    ([admin, members]) => {
+      setScope(admin && members > 1 ? "space" : "user");
+    },
+  );
+  createEffect(
+    () => section() === null,
+    (away) => {
+      if (!away) return;
+      untrack(() => flow.actions.finish());
+      setManualOpen(false);
+    },
+  );
+
+  const addedCount = () =>
+    library.packages().length +
+    library.servers().filter((server) => server.plugin == null).length +
+    library.skills().filter((skill) => skill.plugin == null).length;
+  const detailServers = (page: PackageView) => {
+    const ids = new Set(packageServerIds(page));
+    return library.servers().filter((server) => ids.has(server.server));
+  };
+  const detailUpdateAvailable = (page: PackageView) => {
+    const installed = library.packages().find((pkg) => pkg.plugin === page.plugin);
+    return installed === undefined
+      ? false
+      : (updateEntry(installed, library.browseView())?.update_available ?? false);
+  };
+
+  function selectTab(next: PluginsTab) {
+    flow.actions.finish();
+    setManualOpen(false);
+    actions.selectTab(next);
+  }
+
+  function openManual() {
+    if (manualOpen()) {
+      setManualOpen(false);
+      return;
+    }
+    flow.actions.finish();
+    actions.closePackageDetail();
+    actions.closeBrowsePreview();
+    actions.closeSourcePreview();
+    setManualOpen(true);
+  }
+
+  function installDirectoryEntry(entry: IndexEntryView): Promise<void> {
+    const base = library.browseView()?.indexes[entry.index]?.url;
+    if (base === "builtin://official") return flow.actions.startEntry(entry);
+    return actions.openBrowsePreview(entry);
+  }
+
+  async function installBrowsePreview() {
+    const installed = await actions.installBrowsePreview();
+    if (installed !== null) await flow.actions.startInstalled(installed);
+  }
+
+  async function installSourcePreview() {
+    const installed = await actions.installSourcePreview();
+    if (installed !== null) await flow.actions.startInstalled(installed);
+  }
+
+  async function previewSource(source: string) {
+    const opened = await actions.openSourcePreview(source);
+    if (opened) setManualOpen(false);
+    return opened;
+  }
+
+  async function updateDirectoryEntry(entry: IndexEntryView) {
+    const pkg = library.packages().find((known) => known.name === entry.name);
+    if (pkg !== undefined) await actions.updatePackage(pkg.plugin);
+  }
+
+  function viewFlowDetails(plugin: string) {
+    flow.actions.finish();
+    void actions.openPackageDetail(plugin);
+  }
+
+  function detailView(page: PackageView) {
+    return (
+      <PackageDetailView
+        package={page}
+        servers={detailServers(page)}
+        bots={bots()}
+        accountId={account().id}
+        isAdmin={isAdmin()}
+        members={props.members}
+        busy={library.libraryBusy()}
+        error={library.libraryError()}
+        updateAvailable={detailUpdateAvailable(page)}
+        scope={scope()}
+        onScopeChange={setScope}
+        onBack={actions.closePackageDetail}
+        onEnabled={(enabled) =>
+          page.plugin === null
+            ? Promise.resolve(false)
+            : actions.setPackageEnabled(page.plugin, enabled)
+        }
+        onRemove={actions.removePackage}
+        onUpdate={actions.updatePackage}
+        onConnect={async (server, token) => {
+          await actions.connectServer(server, token);
+        }}
+        onSignIn={actions.startServerSignIn}
+        onRetry={async (server) => {
+          await actions.retryServer(server);
+        }}
+        onBot={async (bot, enabled) => {
+          const skills = page.skills.flatMap((skill) =>
+            skill.skill === null ? [] : [skill.skill],
+          );
+          return actions.setPackageForBot(bot, packageServerIds(page), skills, enabled);
+        }}
+      />
+    );
+  }
+
+  function previewView(preview: { source?: string; view: PackageView }, source: boolean) {
+    return (
+      <PackageDetailView
+        package={preview.view}
+        servers={[]}
+        bots={bots()}
+        accountId={account().id}
+        isAdmin={isAdmin()}
+        members={props.members}
+        busy={library.libraryBusy()}
+        error={library.browseError()}
+        updateAvailable={false}
+        scope={scope()}
+        onScopeChange={setScope}
+        onBack={
+          source
+            ? () => {
+                actions.closeSourcePreview();
+                setManualOpen(true);
+              }
+            : actions.closeBrowsePreview
+        }
+        backLabel={source ? t("plugins.manual.source.back") : t("browse.back")}
+        onConnect={noop}
+        onSignIn={noop}
+        onRetry={noop}
+        onBot={noopWrite}
+        onInstall={isAdmin() ? (source ? installSourcePreview : installBrowsePreview) : undefined}
+        installBusy={library.libraryBusy()}
+      />
+    );
+  }
+
+  function content() {
+    const source = library.sourcePreview();
+    if (source !== null) return previewView(source, true);
+    const browse = library.browsePreview();
+    if (browse !== null) return previewView(browse, false);
+    const page = library.packageDetail();
+    if (page !== null) return detailView(page);
+    if (flow.active()) {
+      return (
+        <AddFlowView
+          flow={flow}
+          accountId={account().id}
+          isAdmin={isAdmin()}
+          members={props.members}
+          busy={flow.busy() || library.libraryBusy()}
+          onViewDetails={viewFlowDetails}
+        />
+      );
+    }
+    if (manualOpen()) {
+      return (
+        <>
+          <Show when={library.libraryError() ?? library.browseError()}>
+            {(error) => (
+              <p class="banner banner--error" role="alert">
+                <Icon name="alert" size="sm" />
+                {error()}
+              </p>
+            )}
+          </Show>
+          <ManualAdd
+            accountId={account().id}
+            isAdmin={isAdmin()}
+            members={props.members}
+            bots={bots()}
+            busy={library.libraryBusy()}
+            onAddIntegration={actions.addIntegration}
+            onSignIn={actions.startSignIn}
+            onAddSkill={actions.addSkill}
+            onPreviewSource={previewSource}
+          />
+        </>
+      );
+    }
+    if (props.tab() === "added") {
+      return (
+        <AddedView
+          accountId={account().id}
+          isAdmin={isAdmin()}
+          members={props.members}
+          bots={bots()}
+          packages={library.packages()}
+          servers={library.servers()}
+          skills={library.skills()}
+          browse={library.browseView()}
+          busy={library.libraryBusy()}
+          error={library.libraryError()}
+          scope={scope()}
+          onScopeChange={setScope}
+          onPackageOpen={actions.openPackageDetail}
+          onServerConnect={async (server, token) => {
+            await actions.connectServer(server, token);
+          }}
+          onServerSignIn={actions.startServerSignIn}
+          onServerRetry={async (server) => {
+            await actions.retryServer(server);
+          }}
+          onServerRemove={actions.removeIntegration}
+          onBotServer={async (bot, server, enabled) => {
+            return actions.setBotIntegration(bot, server, enabled);
+          }}
+          onSkillRemove={actions.removeSkill}
+          onBotSkill={async (bot, skill, enabled) => {
+            return actions.setBotSkill(bot, skill, enabled);
+          }}
+        />
+      );
+    }
+    return (
+      <PluginBrowseView
+        data={library.browseView()}
+        loading={library.browseLoading()}
+        busy={library.libraryBusy()}
+        error={library.browseError()}
+        isAdmin={isAdmin()}
+        onRefresh={() => actions.loadBrowse(true)}
+        onDetails={actions.openBrowsePreview}
+        onInstall={installDirectoryEntry}
+        onUpdate={updateDirectoryEntry}
+      />
+    );
+  }
 
   return (
     <Show when={section() !== null}>
-      {/* A library view fills the main area, so it carries its own
-          way back to the roster. */}
-      <Show
-        when={
-          section() === "skills" ||
-          !isAdmin() ||
-          (packageDetail() === null && browsePreview() === null)
-        }
-      >
-        <header class="library__head">
-          <button
-            class="btn btn--quiet"
-            type="button"
-            aria-label={t("chat.back")}
-            title={t("chat.back")}
-            onClick={() => onNavigate("chats")}
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
-          <h1>{section() === "skills" ? t("skills.title") : t("integrations.title")}</h1>
-          <button
-            class="chip chip--button"
-            type="button"
-            onClick={() => onNavigate(section() === "skills" ? "integrations" : "skills")}
-          >
-            <Icon name={section() === "skills" ? "server" : "book"} size="sm" />
-            {section() === "skills" ? t("integrations.title") : t("skills.title")}
-          </button>
-        </header>
-      </Show>
-      <Show when={section() === "integrations"}>
-        <Show
-          when={isAdmin() ? packageDetail() : null}
-          fallback={
-            <Show
-              when={isAdmin() ? browsePreview() : null}
-              fallback={
-                <div class="library">
-                  <Show when={isAdmin()}>
-                    {/* The installed list and the packages the indexes
-                        offer are two views of one page; the second is
-                        the Admin's, because only the Admin browses and
-                        installs. */}
-                    {/* biome-ignore lint/a11y/useSemanticElements: the buttons are chips, not a form fieldset. */}
-                    <div class="library__tabs" role="group" aria-label={t("integrations.tabs")}>
-                      <button
-                        class={`chip chip--button${integrationsTab() === "installed" ? " is-active" : ""}`}
-                        type="button"
-                        aria-pressed={integrationsTab() === "installed" ? "true" : "false"}
-                        onClick={() => actions.selectIntegrationsTab("installed")}
-                      >
-                        {t("integrations.tab.installed")}
-                      </button>
-                      <button
-                        class={`chip chip--button${integrationsTab() === "browse" ? " is-active" : ""}`}
-                        type="button"
-                        aria-pressed={integrationsTab() === "browse" ? "true" : "false"}
-                        onClick={() => actions.selectIntegrationsTab("browse")}
-                      >
-                        {t("integrations.tab.browse")}
-                      </button>
-                    </div>
-                  </Show>
-                  <Show
-                    when={isAdmin() && integrationsTab() === "browse"}
-                    fallback={
-                      <IntegrationsView
-                        account={viewAccount()}
-                        bots={bots()}
-                        servers={integrations()}
-                        packages={packages()}
-                        busy={libraryBusy()}
-                        error={libraryError()}
-                        signInUrl={signInFallback()}
-                        onScopeChange={() => actions.clearError()}
-                        onAdd={actions.addIntegration}
-                        onConnect={actions.connectIntegration}
-                        onSignIn={actions.startSignIn}
-                        onRemove={actions.removeIntegration}
-                        onBot={actions.setBotIntegration}
-                        onPackageEnabled={actions.setPackageEnabled}
-                        onPackageOpen={actions.openPackageDetail}
-                      />
-                    }
-                  >
-                    <PluginBrowseView
-                      data={browseView()}
-                      loading={browseLoading()}
-                      busy={libraryBusy()}
-                      error={browseError()}
-                      onRefresh={() => actions.loadBrowse(true)}
-                      onDetails={actions.openBrowsePreview}
-                    />
-                  </Show>
-                </div>
-              }
-            >
-              {(preview) => (
-                <PackageDetailView
-                  package={preview().view}
-                  busy={libraryBusy()}
-                  error={browseError()}
-                  onBack={actions.closeBrowsePreview}
-                  backLabel={t("browse.back")}
-                  onInstall={actions.installBrowsePreview}
-                  installBusy={libraryBusy()}
-                />
-              )}
-            </Show>
-          }
+      <header class="library__head">
+        <button
+          class="btn btn--quiet library__back-button"
+          type="button"
+          aria-label={t("chat.back")}
+          title={t("chat.back")}
+          onClick={() => onNavigate("chats")}
         >
-          {(detail) => (
-            <PackageDetailView
-              package={detail()}
-              busy={libraryBusy()}
-              error={libraryError()}
-              onBack={actions.closePackageDetail}
-              onEnabled={(enabled) => {
-                const plugin = detail().plugin;
-                return plugin === null
-                  ? Promise.resolve()
-                  : actions.setPackageEnabled(plugin, enabled);
-              }}
-            />
-          )}
-        </Show>
+          <Icon name="chevron-left" size="sm" />
+        </button>
+        <h1>{t("plugins.title")}</h1>
+        {/* biome-ignore lint/a11y/useSemanticElements: these are tab chips, not a form fieldset. */}
+        <div class="library__tabs" role="group" aria-label={t("plugins.tabs")}>
+          <button
+            class={`chip chip--button${props.tab() === "discover" ? " is-active" : ""}`}
+            type="button"
+            data-plugins-tab-button="discover"
+            aria-pressed={props.tab() === "discover" ? "true" : "false"}
+            onClick={() => selectTab("discover")}
+          >
+            {t("plugins.tab.discover")}
+          </button>
+          <button
+            class={`chip chip--button${props.tab() === "added" ? " is-active" : ""}`}
+            type="button"
+            data-plugins-tab-button="added"
+            aria-pressed={props.tab() === "added" ? "true" : "false"}
+            onClick={() => selectTab("added")}
+          >
+            {t("plugins.tab.added")}
+            <span class="chip__count">{addedCount()}</span>
+          </button>
+        </div>
+        <button
+          class="btn btn--quiet plugin-manual-add"
+          type="button"
+          aria-expanded={manualOpen() ? "true" : "false"}
+          onClick={openManual}
+        >
+          <Icon name="plus" size="sm" />
+          {t("plugins.manual.add")}
+        </button>
+      </header>
+
+      <Show when={library.signInFallback()}>
+        {(address) => (
+          <p class="banner library__signin" role="status" data-sign-in-fallback>
+            <Icon name="link" size="sm" />
+            <span>
+              {t("integrations.signInBlocked")}{" "}
+              <a href={address()} target="_blank" rel="noopener noreferrer">
+                {address()}
+              </a>
+            </span>
+          </p>
+        )}
       </Show>
-      <Show when={section() === "skills"}>
-        <SkillsView
-          account={viewAccount()}
-          bots={bots()}
-          skills={skills()}
-          packages={packages()}
-          busy={libraryBusy()}
-          error={libraryError()}
-          onAdd={actions.addSkill}
-          onRemove={actions.removeSkill}
-          onBot={actions.setBotSkill}
-        />
-      </Show>
+
+      {content()}
     </Show>
   );
 }

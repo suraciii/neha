@@ -151,6 +151,7 @@ export default function App() {
     isMobile,
     isWide,
     view,
+    pluginsTab,
     setView,
     settingsOpen,
     searchOpen,
@@ -166,6 +167,7 @@ export default function App() {
     providerEvents,
     computerEvents,
     selectView,
+    selectPluginsTab,
     isAdmin,
     restoreScreen,
     remember,
@@ -182,7 +184,7 @@ export default function App() {
 
   // The library route is cross-page state; the Chat shell derives what that
   // view means for setup, the conversation, the Bot panel and the frame classes.
-  const libraryView = () => view() === "integrations" || view() === "skills";
+  const libraryView = () => view() === "plugins";
   const boardView = () => view() === "boards" || view() === "all-tasks";
   const boardSection = (): BoardSection | null =>
     view() === "boards" ? "boards" : view() === "all-tasks" ? "all-tasks" : null;
@@ -496,9 +498,8 @@ export default function App() {
     await selectGroup(group);
     openGroupThread(group.id, task.thread);
   }
-  // The shell's route carries the library section the page renders.
-  const librarySection = (): "integrations" | "skills" | null =>
-    view() === "integrations" ? "integrations" : view() === "skills" ? "skills" : null;
+  // The shell's route carries the unified Plugins page.
+  const librarySection = (): "plugins" | null => (view() === "plugins" ? "plugins" : null);
 
   // What the Chat on screen is doing, from the merged projection of its Runs.
   // Every mark the Chat shows, and its composer, read this one word: a Run the
@@ -584,7 +585,7 @@ export default function App() {
                       onSearch={() => openSearch()}
                       searchOpen={searchOpen()}
                       newBotRequest={newBotRequest()}
-                      onPlugins={() => selectView("integrations")}
+                      onPlugins={() => selectView("plugins")}
                       onBoards={() => selectView("boards")}
                       onAllTasks={() => selectView("all-tasks")}
                       onSettings={() => openSettings()}
@@ -609,9 +610,12 @@ export default function App() {
                       <LibraryPage
                         commands={commands}
                         section={librarySection}
+                        tab={pluginsTab}
+                        setTab={selectPluginsTab}
                         account={account}
                         isAdmin={isAdmin}
                         bots={() => chatState.bots}
+                        members={chatState.users.length}
                         setBots={(listed) => updateChat({ bots: listed })}
                         events={libraryEvents}
                         openings={libraryOpenings}
