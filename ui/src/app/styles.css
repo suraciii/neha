@@ -2531,20 +2531,80 @@ button.page-card:active {
   color: var(--accent);
 }
 
-/* The full-access switch: a native control, so focus and the answer stay the
-   platform's own. */
+/* One checkbox row: the label and note stay together, then the control keeps a
+   finger-sized target without letting the native box set the visual shape. */
+.check-row {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.check-row__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.check-row .chip {
+  justify-self: start;
+}
+
 .check {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: var(--text-sm);
+  width: fit-content;
+  min-width: 40px;
+  min-height: 40px;
+  font-size: var(--text-md);
+  cursor: pointer;
 }
 
 .check input {
+  appearance: none;
+  display: grid;
+  place-content: center;
   width: 18px;
   height: 18px;
+  margin: 0;
   flex: none;
-  accent-color: var(--accent);
+  border: 1.5px solid var(--control-line);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--attention-ink);
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-soft),
+    border-color 140ms var(--ease-soft);
+}
+
+.check input::before {
+  width: 4px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  content: "";
+  opacity: 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.check input:checked {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.check input:checked::before {
+  opacity: 1;
+}
+
+.check:has(input:disabled) {
+  color: var(--ink-4);
+  cursor: not-allowed;
+}
+
+.check input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* The risk a widening answer carries, in the attention color: it is the one
@@ -3607,7 +3667,48 @@ textarea.library__script__content {
    paragraph, and the row has the width to give it. */
 .detail-row__value .btn {
   flex: none;
+  justify-self: start;
   white-space: nowrap;
+}
+
+/* A details checkbox keeps its label and control on the first line. The note
+   belongs to both, so it spans the row beneath them instead of making a third
+   stacked line beside the box. */
+.detail-row.check-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--sp-5);
+  align-items: center;
+}
+
+.detail-row.check-row .check-row__text {
+  display: contents;
+}
+
+.detail-row.check-row .row__name {
+  grid-column: 1;
+  grid-row: 1;
+  font-weight: 500;
+}
+
+.detail-row.check-row .check,
+.detail-row.check-row .chip {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+
+.detail-row.check-row .check-row__note,
+.detail-row.check-row .check-row__feedback {
+  grid-column: 1 / -1;
+}
+
+.detail-row.check-row .check-row__note {
+  grid-row: 2;
+  line-height: 1.45;
+}
+
+.detail-row.check-row .check-row__feedback {
+  grid-row: 3;
 }
 
 .detail-row .input {
@@ -3668,6 +3769,29 @@ textarea.library__script__content {
 
 .bot-usage__group .bot-section__sub {
   margin-top: 0;
+}
+
+.bot-usage__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: 40px;
+  padding: 0;
+  color: var(--ink-3);
+  font: inherit;
+  text-align: start;
+}
+
+.bot-usage__summary:hover {
+  color: var(--ink);
+}
+
+.bot-usage__summary span:last-child {
+  color: var(--ink-2);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .bot-usage__group .usage-counts__row:first-child {
@@ -4640,6 +4764,19 @@ textarea.library__script__content {
   color: var(--ink-4);
 }
 
+.row-action--danger {
+  color: var(--danger);
+}
+
+.row-action--danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.row-action--danger:disabled {
+  color: var(--ink-4);
+}
+
 .row-action .icon {
   color: var(--ink-4);
 }
@@ -5485,6 +5622,11 @@ textarea.library__script__content {
     width: 100%;
     padding-inline: var(--sp-3);
   }
+  .bot-panel__tabs {
+    flex-wrap: wrap;
+    overflow: visible;
+    row-gap: 4px;
+  }
   .bot-panel__tab {
     min-height: 40px;
     padding-inline: 10px;
@@ -5530,7 +5672,8 @@ textarea.library__script__content {
     display: flex;
     align-items: center;
     gap: 8px;
-    flex: 1;
+    flex: 0 1 auto;
+    max-width: 100%;
     min-width: 0;
     height: 44px;
     padding: 0 14px 0 6px;

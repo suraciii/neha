@@ -4,6 +4,7 @@ import { ApiError as ApiFailure, api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
+import Icon from "@/shared/ui/Icon";
 import type { SettingsReadStatus } from "../model/store";
 import InlineConfirm from "./InlineConfirm";
 import type { createAccountSectionState } from "./settings/sectionState";
@@ -248,6 +249,7 @@ export default function AccountPasskeys(props: {
           disabled={busy() || !supported()}
           onClick={add}
         >
+          <Icon name="plus" size="sm" />
           {t("settings.account.passkeys.add")}
         </button>
       </div>

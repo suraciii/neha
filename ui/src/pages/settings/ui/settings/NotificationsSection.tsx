@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import CheckRow from "@/shared/ui/CheckRow";
 import type { DevicePushSettingController } from "./DevicePushSetting";
 import DevicePushSetting from "./DevicePushSetting";
 import type { createNotificationsSectionState } from "./sectionState";
@@ -27,23 +28,15 @@ export default function NotificationsSection(props: {
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.notifications")}</h2>
         <div class="rows">
-          <div class="row">
-            <span class="row__text">
-              <span class="row__name">{t("notify.space.label")}</span>
-              <span class="row__meta">{t("notify.space.note")}</span>
-            </span>
-            <label class="check">
-              <input
-                type="checkbox"
-                name="space_notifications"
-                aria-label={t("notify.space.label")}
-                checked={!props.spaceMuted}
-                disabled={busy()}
-                onChange={() => void toggleSpaceMute()}
-              />
-              <span>{props.spaceMuted ? t("notify.scope.muted") : t("notify.scope.on")}</span>
-            </label>
-          </div>
+          <CheckRow
+            label={t("notify.space.label")}
+            note={t("notify.space.note")}
+            name="space_notifications"
+            checked={!props.spaceMuted}
+            status={props.spaceMuted ? t("notify.scope.muted") : t("notify.scope.on")}
+            disabled={busy()}
+            onChange={() => void toggleSpaceMute()}
+          />
         </div>
         <Show when={error()}>
           <p class="field__error" role="alert">

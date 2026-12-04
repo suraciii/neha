@@ -273,6 +273,7 @@ describe("App management", () => {
   it("asks twice before it lets a Bot write everywhere", async () => {
     const view = await openBots();
     const fullAccess = field<HTMLInputElement>(view, "full_access");
+    const fullAccessStatus = () => fullAccess.closest(".check")?.textContent ?? "";
 
     // The switch arms the risk first; it writes nothing yet. The risk says what
     // the Bot can read before the confirm button is pressed, not after.
@@ -281,6 +282,8 @@ describe("App management", () => {
     await waitFor(() =>
       expect(element(view, ".risk__text").textContent).toContain("read and change any file"),
     );
+    expect(fullAccessStatus()).toContain("Full access is off.");
+    expect(fullAccessStatus()).not.toContain("Full access is on.");
     const risk = () => element(view, ".risk__text").textContent ?? "";
     // With the sandbox off the Bot can also read Neha's configuration
     // directory: the saved pairing, the machine's token, and CLI sessions.
@@ -298,6 +301,7 @@ describe("App management", () => {
 
     // The answer carries the owner's consent at the current version.
     flush(() => fireEvent.click(fullAccess));
+    expect(fullAccessStatus()).toContain("Full access is off.");
     press(view, "Turn on full access");
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({
@@ -308,12 +312,18 @@ describe("App management", () => {
     await waitFor(() =>
       expect(anyPanelText(view, "What it may do")).toContain("Full access is on."),
     );
+    await waitFor(() => expect(fullAccess.disabled).toBe(false));
 
     // Turning it off needs no answer, and sends no consent.
+    const releaseDisable = space.holdCommand("bot_update");
     flush(() => fireEvent.click(fullAccess));
+    await waitFor(() => expect(fullAccess.disabled).toBe(true));
+    expect(fullAccessStatus()).toContain("Full access is on.");
+    releaseDisable();
     await waitFor(() => expect(space.updates).toHaveLength(2));
     expect(space.updates[1]).toMatchObject({ full_access: false });
     expect(space.updates[1]).not.toHaveProperty("full_access_consent");
+    await waitFor(() => expect(fullAccessStatus()).toContain("Full access is off."));
   });
 
   it("asks twice before it resets a Hosted Computer's Workspace", async () => {
@@ -1404,6 +1414,12 @@ describe("App management", () => {
     space.models = [{ ...thinker, is_default: false }];
     const view = await openSettings();
     expect(element(view, ".provider-line__name").textContent).toBe("provider");
+    const row = element(view, ".rows .row");
+    expect(
+      Array.from(row.querySelectorAll(".row-action")).map((action) => action.textContent),
+    ).toEqual(["Edit", "Remove"]);
+    expect(row.querySelector(".row-action--danger")?.textContent).toBe("Remove");
+    expect(row.querySelector(".btn--quiet")).toBeNull();
 
     // Removing drops every Model the Provider offers, so the first press only
     // arms it.
