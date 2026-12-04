@@ -1,4 +1,3 @@
-
 use super::{
     APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotAccess, BotAccessChanged, BotMoved,
     BotRenamed, BotUpdated, CardData, Compacted, ComputerKind, ComputerSharing, ComputerUpdated,
