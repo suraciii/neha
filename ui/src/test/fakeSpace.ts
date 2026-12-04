@@ -2122,16 +2122,7 @@ export class FakeCommands {
       case "group_grant_revoke":
       case "group_board_set":
       case "group_threads_list":
-        return groupCommand<T>(
-          space,
-          account.id,
-          emit,
-          refuseCommand,
-          groupRole,
-          space.boards,
-          name,
-          args,
-        );
+        return groupCommand<T>(space, account, emit, refuseCommand, groupRole, name, args);
       case "notification_list":
         return {
           mutes: space.storedNotificationMutes.map((mute) => ({

@@ -43,15 +43,13 @@ type GroupCommandName =
 
 export function groupCommand<T>(
   state: GroupState & { boards: BoardView[] },
-  accountId: string,
+  account: { id: string },
   emit: (kind: EventKind, data: Record<string, unknown>) => void,
   refuse: (code: string, message: string) => Error,
   groupRole: (group: Group) => GroupRole | null,
-  boards: BoardView[],
   name: GroupCommandName,
   args: unknown,
 ): T {
-  const account = { id: accountId };
   switch (name) {
     case "group_list":
       return JSON.parse(
@@ -142,7 +140,7 @@ export function groupCommand<T>(
       if (groupRole(group) !== "manage") {
         throw refuse("forbidden", "only a Group manager attaches a Board");
       }
-      if (asked.board && !boards.some((board) => board.board === asked.board)) {
+      if (asked.board && !state.boards.some((board) => board.board === asked.board)) {
         throw refuse("not_found", "no such Board");
       }
       state.groupBoardSets.push(asked);
