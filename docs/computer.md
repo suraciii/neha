@@ -302,6 +302,14 @@ A ref is valid only for the Bot's latest snapshot generation of the same window 
 
 No real-machine acceptance is recorded yet. Before you rely on a platform or on background operation, record the OS version, Neha launch path, signing state, driver status, and the result of each check.
 
+Use the following checklist on Windows 10 Home, Windows 11 Home, and macOS 14 or later. Record the app build, display configuration and scale, permissions, and observed result separately for each machine. Mark skipped checks as untested.
+
+1. On Windows, give a Bot a disposable project folder grant and run a shell in a separate disposable `--cwd`. Check that it can create and remove files in both directories and cannot overwrite or delete a sibling file. Remove the grant, run another action with the updated grants, and inspect the folder ACL for removal of the Bot-specific allow ACE.
+2. On macOS, run checks M-1 through M-4 in [the write fence guide](#the-local-computers-workspace-and-the-write-fence). Check both the denied and granted Screen Recording and Accessibility states. Reconnect after each change. Verify Watch needs Screen Recording and Take control additionally needs Accessibility.
+3. Enable the Local Computer on a clean desktop installation. Check that **Neha → Settings** reports the pinned driver installed. Test Windows without Git Bash. Exercise the six application tools below on a disposable editor and browser, including refusal of Neha's own windows.
+4. From another device, open **Watch**, **Take control**, click and type in a disposable window, and choose **I’m done**. Verify the local application menu at each step. The local Computer panel should show status without a picture of itself. Lock the machine during a watch and check that the viewer reports capture unavailable.
+5. Open two remote viewers. Take control in one and click **Stop Local Computer** on the machine. Both sessions must disconnect, remote input must stop, and the menu must show **Offline** while Chat stays usable. Check that switching Spaces does not bring the daemon back. See [screen limits](screen.md#what-the-panel-does-not-do-yet) for cases to record separately.
+
 | Platform | Accessibility backend | Launch-specific check |
 | --- | --- | --- |
 | Windows | UI Automation | Test the signed desktop app and each proposed Terminal or service launch path. |

@@ -155,7 +155,7 @@ On a Local Computer with full access, the shell starts no sandbox, and the file 
 
 A record that widened a Bot to full access before the owner's answer was versioned replays as granted. The owner turns full access on again with an explicit answer.
 
-On a Local Computer, a run MAY name another existing directory as its working directory. That directory is a file-tool write root for that run alone, and it grants nothing to a later run. A Unix shell also writes there; the Windows shell fence does not.
+On a Local Computer, a run MAY name another existing directory as its working directory. That directory is a file-tool write root for that run alone. The shell can write there when the directory passes the platform fence checks.
 
 On a POSIX Computer, a grant and a run's working directory keep every component name exactly: `logs` and `logs ` are different folders.
 
@@ -265,6 +265,10 @@ Windows requires an active session and the default input desktop. macOS checks S
 The Space admits a Local watch only when the active channel explicitly declares both `supports_screen` and `supports_local_viewing` and the watching account owns both the Computer and the Bot. An omitted `supports_local_viewing` defaults to false, including on v11 daemons that can take a screenshot.
 
 Each viewer uses the authenticated screen WebSocket relay. A Local viewer session runs its RFB 3.8 server in memory in the daemon. It negotiates None security inside the authenticated channel and opens no TCP listener.
+
+The desktop shell reads its own Local daemon's [structured diagnostics](../../eng/diagnostics.md#event-catalog) on stderr. An acknowledged channel is online.
+
+Each connected viewer bridge counts until it ends. The daemon reports the number of live viewers and whether it routes remote input. Channel loss or process exit clears the menu state.
 
 The viewer negotiates Raw or JPEG (encoding 21). The daemon requests bounded pictures over private pipes while a viewer needs them. Ending the watch cancels its capture, including a stalled native display request.
 

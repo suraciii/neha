@@ -20,4 +20,25 @@ function localComputerId(configFile, spaceUrl) {
   }
 }
 
-module.exports = { localComputerId };
+const STATUS_TARGET = "neha::computer::status";
+
+/** Reads only status records from the desktop-managed daemon's JSON stderr. */
+function localComputerStatus(line) {
+  let record;
+  try { record = JSON.parse(line); } catch { return null; }
+  if (record?.target !== STATUS_TARGET || record.service !== "neha-computer") return null;
+  switch (record.event) {
+    case "computer.connected": return "Online";
+    case "computer.disconnected": return "Offline";
+    case "computer.screen.opened":
+    case "computer.screen.closed":
+    case "computer.control.changed":
+      if (!Number.isSafeInteger(record.viewers) || record.viewers < 0 ||
+          typeof record.controlled !== "boolean") return null;
+      if (record.controlled) return "Controlled remotely";
+      return record.viewers > 0 ? "Being watched remotely" : "Online";
+    default: return null;
+  }
+}
+
+module.exports = { localComputerId, localComputerStatus, STATUS_TARGET };

@@ -102,6 +102,7 @@ credential, a path, or an unbounded identity.
 | `neha::catalog` | model catalog refresh |
 | `neha::runs` | run execution |
 | `neha::computer` | Computer pairing and channel |
+| `neha::computer::status` | Local daemon connection and screen activity for the desktop application menu |
 | `neha::worker` | worker lifecycle |
 | `neha::push` | Web Push delivery |
 | `neha::diag` | diagnostics themselves and panics |
@@ -132,6 +133,8 @@ identifiers that connect it to the record, and no content.
 | `mcp.call` | debug or warn | `method`, `transport`, `outcome`, `error_kind` on failure | one MCP call ends |
 | `computer.connected` | debug | `computer_id` | a Computer channel opened |
 | `computer.disconnected` | debug | `computer_id` | a Computer channel closed |
+| `computer.screen.opened`, `computer.screen.closed` | info | `viewers`, `controlled` | a Local viewer bridge opens or ends |
+| `computer.control.changed` | info | `viewers`, `controlled` | the Local daemon updates a remote input route |
 | `computer.action` | debug | `bot_id`, `status` | a Computer process finished one Action |
 | `worker.operation` | debug or warn | `computer_id`, `operation`, `outcome` | one Supervisor request ends |
 | `push.delivery` | debug | `endpoint_host`, `status`, `outcome` | one push delivery ends |

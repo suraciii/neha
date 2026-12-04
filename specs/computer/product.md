@@ -110,6 +110,8 @@ The User who owns both the Bot and its Local Computer can choose Watch from anot
 
 Closing the last watch stops capture. The desktop app on the paired machine shows whether the screen is available or being watched.
 
+The machine user can stop the desktop app's Local Computer and all its remote screen sessions from the [desktop application menu](../client/product.md#the-desktop-entry). Stopping keeps its pairing and Workspace.
+
 Watching leaves Bots running. A remote owner can choose Take control when the Local Computer offers verified input. The physical screen has one controller across all its Bots.
 
 While it is held, their screen and application actions wait. I’m done gives the screen back. Local application control can be ready independently of the pixel screen.

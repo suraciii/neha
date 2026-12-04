@@ -239,8 +239,12 @@ pub(super) async fn connect_and_serve(
     wait_for_welcome(&mut socket).await?;
     acknowledged.store(true, Ordering::Relaxed);
     println!("Connected to {}.", config.space_url);
+    if !worker {
+        tracing::debug!(target: "neha::computer::status", event = "computer.connected",
+            computer_id = %config.computer, "Local Computer connected");
+    }
 
-    serve_channel(
+    let result = serve_channel(
         config,
         hidden,
         denied,
@@ -250,7 +254,12 @@ pub(super) async fn connect_and_serve(
         local_apps,
         local_control,
     )
-    .await
+    .await;
+    if !worker {
+        tracing::debug!(target: "neha::computer::status", event = "computer.disconnected",
+            computer_id = %config.computer, "Local Computer disconnected");
+    }
+    result
 }
 
 /// Waits for the Space's acknowledgement, ignoring heartbeats.

@@ -14,7 +14,9 @@ The daemon checks the screen when it connects. On Linux it uses the X11 display 
 
 A failed capture or an all-black frame ends the watch. Unlock the desktop and reopen **Watch**. Windows secure-desktop transitions, mixed-DPI displays, and macOS permission changes during a watch still need verification on physical machines.
 
-The desktop app on the paired machine shows whether its screen is available or being watched. Watching leaves the Bots running. When the daemon offers verified input, choose **Take control** to use your keyboard and mouse. All Bots on this Local Computer wait before their next screen or application action. Choose **I’m done** to return control. An older daemon offers a read-only watch. The desktop app on the paired machine shows status only.
+Watching leaves the Bots running. When the daemon offers verified input, choose **Take control** to use your keyboard and mouse. All Bots on this Local Computer wait before their next screen or application action. Choose **I’m done** to return control. An older daemon offers a read-only watch.
+
+On the paired machine the Computer panel shows status without opening its own screen. For the Computer started by the desktop app, open the **Local Computer** application menu (press Alt to reveal the menu bar on Windows). It shows **Online**, **Being watched remotely**, or **Controlled remotely**. Choose **Stop Local Computer** to disconnect every viewer and end remote input. When the daemon ends the menu shows **Offline**. The Space stays open. Restart the app and open **This computer** to resume with your saved choice.
 
 ## Watch a Hosted desktop
 

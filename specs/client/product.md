@@ -152,9 +152,11 @@ Opening a Hosted Space starts no Local Space and no Local Computer daemon.
 **This computer** MAY start a Local Computer only when the User selects the
 explicit Local Computer checkbox in the launcher.
 
-On Windows that checkbox is the warning and consent for a daemon whose shell has
-no OS sandbox. The daemon starts only after the local Space has a signed-in
-session. Chat remains usable when it cannot start.
+The daemon starts only after the local Space has a signed-in session. Chat remains usable when it cannot start.
+
+The native **Local Computer** menu shows **Offline**, **Online**, **Being watched remotely**, or **Controlled remotely** for the Computer the app starts. A live controller takes precedence over watchers.
+
+**Stop Local Computer** MUST end its daemon and disconnect its viewers and controller. Switching Spaces or finishing a driver installation MUST NOT restart it during that app session. The menu opens no floating window and adds no screen border or privacy black screen.
 
 The shell archives data from an older desktop alpha whose Admin was created
 automatically with an unknown generated password; it never silently signs that
@@ -493,7 +495,9 @@ The panel places the screen status beneath its header and the Computer's details
 
 A Chat offers its Bot's worker-backed Hosted desktop beside the Messages. The header opens and hides it.
 
-A remote Local Computer that advertises viewing offers its owner Watch and I'm done. On the paired desktop the Local Computer panel shows the machine's screen and viewer status. It opens no viewer connection and loads no noVNC client for that screen.
+A remote Local Computer that advertises viewing offers its owner Watch and I'm done. Take control requires the daemon's input capability.
+
+On the paired desktop the Local Computer panel shows the machine's screen and viewer status. It opens no viewer connection and loads no noVNC client for that screen.
 
 What has a screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a display runs commands and files only, and which screen capability a Local Computer reports.
 
