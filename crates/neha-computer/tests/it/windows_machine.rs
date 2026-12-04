@@ -23,6 +23,28 @@ fn create_junction(link: &std::path::Path, target: &std::path::Path) {
     assert!(link.exists(), "the test junction does not exist");
 }
 
+fn short_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let mut wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    wide.push(0);
+    let mut buffer = vec![0_u16; 32_768];
+    // SAFETY: the input is terminated and the output buffer has the recorded capacity.
+    let length =
+        unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
+    assert!(length > 0 && length as usize <= buffer.len());
+    let short = std::path::PathBuf::from(String::from_utf16(&buffer[..length as usize]).unwrap());
+    if short
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&path.to_string_lossy())
+    {
+        None
+    } else {
+        Some(short)
+    }
+}
+
 #[tokio::test]
 async fn a_windows_machine_reads_and_lists_the_whole_machine() {
     let workspace = tempfile::tempdir().unwrap();
@@ -157,29 +179,15 @@ async fn a_windows_denied_verbatim_path_is_compared_in_dos_form() {
 
 #[tokio::test]
 async fn a_windows_denied_short_name_is_refused_before_a_write() {
-    use std::os::windows::ffi::OsStrExt as _;
-    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
-
     let workspace = tempfile::tempdir().unwrap();
     let grant = tempfile::tempdir().unwrap();
     let hidden = grant.path().join("hidden-configuration");
     std::fs::create_dir(&hidden).unwrap();
     let file = hidden.join("secret.txt");
     std::fs::write(&file, "secret").unwrap();
-    let mut wide = hidden.as_os_str().encode_wide().collect::<Vec<_>>();
-    wide.push(0);
-    let mut buffer = vec![0_u16; 32_768];
-    // SAFETY: the input is terminated and the output buffer has the recorded capacity.
-    let length =
-        unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
-    assert!(length > 0 && length as usize <= buffer.len());
-    let short = std::path::PathBuf::from(String::from_utf16(&buffer[..length as usize]).unwrap());
-    if short
-        .to_string_lossy()
-        .eq_ignore_ascii_case(&hidden.to_string_lossy())
-    {
+    let Some(short) = short_path(&hidden) else {
         return;
-    }
+    };
     let alias = short.join("secret.txt");
     let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
         .unwrap()
@@ -192,6 +200,49 @@ async fn a_windows_denied_short_name_is_refused_before_a_write() {
     });
     assert_eq!(write.await.status, ActionStatus::Failed);
     assert_eq!(std::fs::read_to_string(file).unwrap(), "secret");
+}
+
+#[tokio::test]
+async fn a_windows_denied_short_name_creates_nothing_below_it() {
+    let workspace = tempfile::tempdir().unwrap();
+    let grant = tempfile::tempdir().unwrap();
+    let denied = grant.path().join("denied-configuration");
+    std::fs::create_dir(&denied).unwrap();
+    let Some(alias) = short_path(&denied) else {
+        return;
+    };
+    let target = alias.join("missing").join("file.txt");
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
+        .unwrap()
+        .with_denied(vec![denied.clone()])
+        .with_machine_access(false, &[grant.path().to_string_lossy().into_owned()], None)
+        .unwrap();
+    let write = runtime.execute(Action::WriteFile {
+        path: target.to_string_lossy().into_owned(),
+        content: "changed".to_owned(),
+    });
+    assert_eq!(write.await.status, ActionStatus::Failed);
+    assert!(!denied.join("missing").exists());
+    assert_eq!(std::fs::read_dir(denied).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_windows_failed_target_rolls_back_every_created_ancestor() {
+    let workspace = tempfile::tempdir().unwrap();
+    let grant = tempfile::tempdir().unwrap();
+    let allowed = grant.path().join("allowed-one").join("allowed-two");
+    let target = allowed.join("file<name.txt");
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
+        .unwrap()
+        .with_machine_access(false, &[grant.path().to_string_lossy().into_owned()], None)
+        .unwrap();
+    let write = runtime.execute(Action::WriteFile {
+        path: target.to_string_lossy().into_owned(),
+        content: "changed".to_owned(),
+    });
+    assert_eq!(write.await.status, ActionStatus::Failed);
+    assert!(!grant.path().join("allowed-one").exists());
+    assert_eq!(std::fs::read_dir(grant.path()).unwrap().count(), 0);
 }
 
 #[tokio::test]

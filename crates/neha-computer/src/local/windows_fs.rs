@@ -203,7 +203,9 @@ pub(super) fn open_or_create_machine_folder(
         Ok(folder) => Ok(folder),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let parent = reopen_for_write(workspace).map_err(RuntimeError::Io)?;
-            create_relative_directory(&parent, name).map_err(RuntimeError::Io)
+            create_relative_directory(&parent, name)
+                .map(|(folder, _)| folder)
+                .map_err(RuntimeError::Io)
         }
         Err(error) => Err(RuntimeError::Io(error)),
     }
@@ -400,8 +402,36 @@ pub(super) fn write_machine_file(
     for name in parents {
         let parent = handles.last().expect("the root handle is present");
         match open_relative_directory(parent, name, FILE_GENERIC_READ) {
-            Ok(directory) => handles.push(directory),
+            Ok(directory) => {
+                let directory_path = match opened_path(&directory) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        drop(handles);
+                        cleanup_dirs(created_dirs);
+                        return Err(ByteError::Failed(error.to_string()));
+                    }
+                };
+                if let Err(error) = validate(&directory_path) {
+                    drop(handles);
+                    cleanup_dirs(created_dirs);
+                    return Err(error);
+                }
+                handles.push(directory);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let parent_path = match opened_path(parent) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        drop(handles);
+                        cleanup_dirs(created_dirs);
+                        return Err(ByteError::Failed(error.to_string()));
+                    }
+                };
+                if let Err(error) = validate(&parent_path) {
+                    drop(handles);
+                    cleanup_dirs(created_dirs);
+                    return Err(error);
+                }
                 let writable = match reopen_for_write(parent) {
                     Ok(writable) => writable,
                     Err(error) => {
@@ -410,37 +440,49 @@ pub(super) fn write_machine_file(
                         return Err(ByteError::Failed(error.to_string()));
                     }
                 };
-                let directory = match create_relative_directory(&writable, name) {
-                    Ok(directory) => directory,
+                let (directory, directory_created) =
+                    match create_relative_directory(&writable, name) {
+                        Ok(opened) => opened,
+                        Err(error) => {
+                            drop(handles);
+                            cleanup_dirs(created_dirs);
+                            return Err(ByteError::Failed(error.to_string()));
+                        }
+                    };
+                let directory_path = match opened_path(&directory) {
+                    Ok(path) => path,
                     Err(error) => {
+                        if directory_created {
+                            created_dirs.push(directory);
+                        }
                         drop(handles);
                         cleanup_dirs(created_dirs);
                         return Err(ByteError::Failed(error.to_string()));
                     }
                 };
-                let directory_path = match opened_path(&directory) {
-                    Ok(path) => path,
-                    Err(error) => {
-                        drop(handles);
-                        cleanup_dirs(vec![directory]);
-                        return Err(ByteError::Failed(error.to_string()));
-                    }
-                };
                 if let Err(error) = validate(&directory_path) {
+                    if directory_created {
+                        created_dirs.push(directory);
+                    }
                     drop(handles);
-                    cleanup_dirs(vec![directory]);
+                    cleanup_dirs(created_dirs);
                     return Err(error);
                 }
                 let duplicate = match directory.try_clone() {
                     Ok(duplicate) => duplicate,
                     Err(error) => {
+                        if directory_created {
+                            created_dirs.push(directory);
+                        }
                         drop(handles);
-                        cleanup_dirs(vec![directory]);
+                        cleanup_dirs(created_dirs);
                         return Err(ByteError::Failed(error.to_string()));
                     }
                 };
                 handles.push(duplicate);
-                created_dirs.push(directory);
+                if directory_created {
+                    created_dirs.push(directory);
+                }
             }
             Err(error) => {
                 drop(handles);
@@ -605,7 +647,7 @@ fn open_relative_directory(parent: &File, name: &OsStr, access: u32) -> std::io:
     Ok(file)
 }
 
-fn create_relative_directory(parent: &File, name: &OsStr) -> std::io::Result<File> {
+fn create_relative_directory(parent: &File, name: &OsStr) -> std::io::Result<(File, bool)> {
     match open_relative(
         parent,
         name,
@@ -614,17 +656,17 @@ fn create_relative_directory(parent: &File, name: &OsStr) -> std::io::Result<Fil
         FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
         FILE_ATTRIBUTE_DIRECTORY,
     ) {
-        Ok((directory, _)) => {
+        Ok((directory, created)) => {
             if let Err(error) = verify_directory(&directory) {
                 cleanup_dirs(vec![directory]);
                 return Err(error);
             }
-            Ok(directory)
+            Ok((directory, created))
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let directory = open_relative_directory(parent, name, FILE_GENERIC_READ)?;
             verify_directory(&directory)?;
-            Ok(directory)
+            Ok((directory, false))
         }
         Err(error) => Err(error),
     }
