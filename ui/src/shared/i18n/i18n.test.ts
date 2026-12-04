@@ -76,7 +76,7 @@ describe("i18n", () => {
 
   it("names high-risk Settings confirmations and their consequences", () => {
     expect(t("settings.account.signOut.everywhere.hint")).toBe(
-      "This signs out every client, including this one.",
+      "This signs out every client in every Space, including this one.",
     );
     expect(t("settings.account.passkeys.remove.confirm")).toBe("Remove passkey?");
     expect(t("settings.account.passkeys.remove.hint")).toBe(
@@ -109,7 +109,7 @@ describe("i18n", () => {
 
     flush(() => setLocale("zh-CN"));
     expect(t("settings.account.signOut.everywhere.hint")).toBe(
-      "这会结束所有客户端的会话，包括当前客户端。",
+      "这会结束所有 Space 中所有客户端的会话，包括当前客户端。",
     );
     expect(t("settings.account.passkeys.remove.confirm")).toBe("移除通行密钥？");
     expect(t("settings.account.passkeys.remove.hint")).toBe(
@@ -390,6 +390,23 @@ describe("i18n", () => {
     expect(t("settings.account.authenticator.copy")).toBe("复制密钥");
     expect(t("settings.account.authenticator.copied")).toBe("密钥已复制");
     expect(t("settings.account.authenticator.copy.failed")).toContain("手动");
+  });
+
+  it("guides a Hosted Account to Your Spaces without promising root security controls", () => {
+    expect(t("settings.account.yourSpaces.title")).toBe("Your Spaces");
+    expect(t("settings.account.yourSpaces.open")).toBe("Open Your Spaces");
+    expect(t("settings.account.yourSpaces.note")).toContain("manage the Spaces");
+    expect(t("settings.account.yourSpaces.note")).not.toMatch(/passkey|authenticator/i);
+    expect(t("settings.account.yourSpaces.unavailable")).toBe(
+      "Your Spaces is unavailable for this Space.",
+    );
+
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.account.yourSpaces.title")).toBe("你的 Space");
+    expect(t("settings.account.yourSpaces.open")).toBe("打开你的 Space");
+    expect(t("settings.account.yourSpaces.note")).toContain("管理账户中的 Space");
+    expect(t("settings.account.yourSpaces.note")).not.toMatch(/通行密钥|验证器/);
+    expect(t("settings.account.yourSpaces.unavailable")).toBe("此 Space 暂无法使用“你的 Space”。");
   });
 
   it("invites a User to join as a Member, never as the Admin", () => {

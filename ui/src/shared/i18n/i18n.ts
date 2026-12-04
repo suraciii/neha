@@ -1260,8 +1260,15 @@ const en = {
   "settings.account.session.signOut.done": "Session signed out",
   "settings.account.signOut.client": "Sign out this client",
   "settings.account.signOut.everywhere": "Sign out everywhere",
-  "settings.account.signOut.everywhere.hint": "This signs out every client, including this one.",
+  "settings.account.signOut.everywhere.hint":
+    "This signs out every client in every Space, including this one.",
   "settings.account.signOut.everywhere.armed": "Sign out everywhere?",
+  "settings.account.yourSpaces.title": "Your Spaces",
+  "settings.account.yourSpaces.note":
+    "This Space belongs to a hosted deployment. Open Your Spaces to manage the Spaces on your account.",
+  "settings.account.yourSpaces.open": "Open Your Spaces",
+  "settings.account.yourSpaces.unavailable": "Your Spaces is unavailable for this Space.",
+  "settings.account.yourSpaces.failed": "Your Spaces could not be opened.",
   "settings.account.sessions.note": "IP addresses aren't recorded.",
   "settings.account.sessions.loading": "Loading sessions…",
   "settings.account.sessions.empty": "No other sessions.",
@@ -2997,8 +3004,15 @@ const zh: Record<MessageKey, string> = {
   "settings.account.session.signOut.done": "会话已结束",
   "settings.account.signOut.client": "结束这个客户端的会话",
   "settings.account.signOut.everywhere": "结束所有会话",
-  "settings.account.signOut.everywhere.hint": "这会结束所有客户端的会话，包括当前客户端。",
+  "settings.account.signOut.everywhere.hint":
+    "这会结束所有 Space 中所有客户端的会话，包括当前客户端。",
   "settings.account.signOut.everywhere.armed": "结束所有会话？",
+  "settings.account.yourSpaces.title": "你的 Space",
+  "settings.account.yourSpaces.note":
+    "这个 Space 属于托管部署。打开“你的 Space”管理账户中的 Space。",
+  "settings.account.yourSpaces.open": "打开你的 Space",
+  "settings.account.yourSpaces.unavailable": "此 Space 暂无法使用“你的 Space”。",
+  "settings.account.yourSpaces.failed": "无法打开“你的 Space”。",
   "settings.account.sessions.note": "Space 不记录 IP 地址。",
   "settings.account.sessions.loading": "正在加载会话…",
   "settings.account.sessions.empty": "没有其他会话。",

@@ -14,6 +14,7 @@ export default function MembersSection(
     account: Account;
     users: User[];
     status: SettingsReadStatus;
+    hosted: boolean | null;
     canManage: boolean;
     busy: boolean;
     onRefresh: () => Promise<void>;
@@ -24,10 +25,9 @@ export default function MembersSection(
 ) {
   const { armedTransfer, setArmedTransfer, armedAuthenticatorReset, setArmedAuthenticatorReset } =
     props.state;
-  // What the signed-in account may do here: only the Space Owner changes a role
-  // or transfers the Space.
-  const administers = () => props.account.is_admin;
-  const owns = () => props.account.role === "owner";
+  // The dialog grants management only on a Local Space. Only its Owner changes
+  // a role or transfers the Space; a Hosted roster stays read-only.
+  const owns = () => props.canManage && props.account.role === "owner";
   // The invitation whose revoke the Owner or an Admin armed with a first press,
   // and the User a transfer was armed for. Deleting and transferring change who
   // the Space is, so both ask twice.
@@ -92,7 +92,7 @@ export default function MembersSection(
                       </Show>
                     </span>
                     <span class="row__meta">{roleLabel(user.role)}</span>
-                    <Show when={user.authenticator}>
+                    <Show when={props.hosted === false && user.authenticator}>
                       <span class="row__meta">
                         <Icon name="key" size="sm" /> {t("settings.members.authenticator.on")}
                       </span>
@@ -129,7 +129,9 @@ export default function MembersSection(
                   </Show>
                   {/* A User removes their own with a code in Account; a
                       reset is for another User's. */}
-                  <Show when={administers() && user.authenticator && user.id !== props.account.id}>
+                  <Show
+                    when={props.canManage && user.authenticator && user.id !== props.account.id}
+                  >
                     <InlineConfirm
                       armed={armedAuthenticatorReset() === user.id}
                       label={t("settings.members.authenticator.reset")}

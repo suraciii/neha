@@ -1415,6 +1415,92 @@ async fn join_count(server: &crate::server::SpaceServer, account: Id) -> usize {
 }
 
 #[tokio::test]
+async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Settings").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let _ = fixture.enter_space(&root_cookie, space_id, address).await;
+
+    let (member, member_cookie) = fixture
+        .account_cookie_named("settings-member@example.com", "Settings Member", 1)
+        .await;
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &space_invitation_token(&invitation))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the Member handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let _ = fixture.exchange_handoff(&handoff, address).await;
+
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_key)
+        .cloned()
+        .expect("the open Space");
+    let server = &runtime.server;
+    let owner_local = server
+        .identity
+        .owner_account()
+        .await
+        .expect("the Owner identity")
+        .expect("the local Owner");
+    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let member_local = server
+        .identity
+        .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+        .await
+        .expect("the Member identity")
+        .expect("the local Member");
+    assert!(owner_local.owns());
+    assert_eq!(member_local.role, neha::role::Role::Member);
+
+    let assert_settings = |settings: &Value, welcome_bot: bool, standing_work_paused: bool| {
+        assert_eq!(settings["welcome_bot"], welcome_bot);
+        assert_eq!(settings["standing_work_paused"], standing_work_paused);
+        assert_eq!(settings["hosted"], true);
+        assert_eq!(settings["your_spaces_url"], ORIGIN);
+    };
+    let owner_settings = execute_test_command(server, &owner_local, CommandCall::SpaceSettings)
+        .await
+        .expect("the Owner settings");
+    let member_settings = execute_test_command(server, &member_local, CommandCall::SpaceSettings)
+        .await
+        .expect("the Member settings");
+    assert_settings(&owner_settings, true, false);
+    assert_settings(&member_settings, true, false);
+
+    execute_test_command(
+        server,
+        &owner_local,
+        CommandCall::SpaceUpdate {
+            welcome_bot: false,
+            standing_work_paused: true,
+        },
+    )
+    .await
+    .expect("the delegated General update");
+    let owner_after = execute_test_command(server, &owner_local, CommandCall::SpaceSettings)
+        .await
+        .expect("the Owner settings after the update");
+    let member_after = execute_test_command(server, &member_local, CommandCall::SpaceSettings)
+        .await
+        .expect("the Member settings after the update");
+    assert_settings(&owner_after, false, true);
+    assert_settings(&member_after, false, true);
+}
+
+#[tokio::test]
 async fn delegated_spaces_reject_ownership_and_role_commands_over_the_socket() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;

@@ -82,6 +82,8 @@ export default function SettingsPage(props: SettingsPageProps) {
         bots={props.chat.bots}
         vendors={props.state.vendors}
         catalog={props.state.catalog}
+        hosted={props.state.hosted}
+        yourSpacesUrl={props.state.yourSpacesUrl}
         users={props.state.users}
         invitations={props.state.invitations}
         welcomeBot={props.state.welcomeBot}
@@ -122,7 +124,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         onRefreshPeople={settings.refreshUsers}
         onRefreshProviders={settings.refreshProviders}
         onRefreshPolicies={async () => {
-          await settings.refreshSpacePolicies();
+          await settings.refreshGeneral();
         }}
         onRefreshInvitations={settings.refreshInvitations}
         onRefreshVault={settings.refreshVaultRead}

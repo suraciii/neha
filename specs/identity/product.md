@@ -2,11 +2,13 @@
 
 ## Authority
 
-Owned by identity. [Space](../space/product.md) holds the accounts; [CLI](../cli/product.md) and [Computer](../computer/product.md) join through it.
+Owned by identity. A Local or Standalone Space holds its Accounts; a Delegated
+Space keeps one Membership per root Account. [CLI](../cli/product.md) and
+[Computer](../computer/product.md) join through the Space.
 
 ## Laws
 
-1. Every User of a Space has an account on it.
+1. Every User of a Space has an Account identity. A Local or Standalone Space owns the Account record; a Delegated Space binds a root Account to one local Membership.
 2. A Local Space's first User creates its account through the invitation page; no client creates or signs in an account silently.
 3. A device joins a Space through a code that a signed-in User enters. A Local Computer on the Space's own machine joins through a local ticket instead.
 
@@ -14,13 +16,13 @@ Owned by identity. [Space](../space/product.md) holds the accounts; [CLI](../cli
 
 An account has a display name, a picture, and one or more ways to sign in. An email address is optional and never the account's identity. A display name is taken regardless of the case of its ASCII letters, and a User signs in with it however those are cased.
 
-The first User of a Space becomes its Space Owner. A Local Space creates the first account through the invitation page; a Hosted Space creates it with the invitation link that it prints when it starts.
+The first User of a Local or Standalone Space becomes its Space Owner and creates the Account through the invitation page. A Delegated Space creates its first Membership from the Account that created the Space; it prints no Account invitation.
 
 ## Multi-Space deployments
 
 A multi-Space deployment signs a User in with one Account and keeps one Membership per Space. The deployment page creates the Account; a Space on that deployment creates none.
 
-A hosted Space on that deployment offers no password, passkey, Authenticator, device-code, or invitation sign-in. The deployment page signs the Account in, and the Space accepts a short-lived handoff.
+A Delegated Space offers no password, passkey, Authenticator, device-code, or invitation sign-in. The deployment root signs the Account in, and the Space accepts only a short-lived, one-use handoff at `/__auth`. The handoff belongs to one Account, one Space, and the configured root origin.
 
 An Account's display name supplies the first display name of each Membership. A Membership's role belongs to its Space, and changing it changes no other Space.
 
@@ -36,9 +38,9 @@ An Operator MAY make an Account invitation with a Space quota. It admits one Acc
 
 An existing Account MAY accept it to raise its quota. An invitation whose quota the Account already meets is not used. A quota invitation never makes its holder an Operator.
 
-A hosted Space refuses ownership transfer and role changes until the deployment can follow them.
+A Delegated Space refuses ownership transfer and role changes until the deployment can follow them. Its Members list stays read-only.
 
-A Space Owner MAY make a Space invitation for one Account. It admits that Account as a Member, lasts seven days, and is used once; a person who already belongs joins without using it. It grants no Space quota.
+From the deployment root, a Space Owner MAY make a Space invitation for one Account. It admits that Account as a Member, lasts seven days, and is used once; a person who already belongs joins without using it. It grants no Space quota.
 
 A new Account created from the link starts with no Space quota, and MUST verify its email when the deployment sends email.
 
@@ -48,9 +50,13 @@ An Operator MAY freeze a Space. A frozen Space answers no request except the not
 
 Ending the Account's Session ends every Space credential derived from it. A Space refuses a command from a Session the deployment no longer admits.
 
+Signing out from a Delegated Space ends the root Session, not only the Space's local projection. Signing out everywhere ends every root Session of the Account and every Space credential derived from them.
+
 ## Roles
 
 A Space has one Space Owner, any number of Admins, and every other User is a Member.
+
+The table states each role's powers. A Delegated Space keeps the same roles, but its Members section stays read-only until Membership management.
 
 | Role | What the User MAY do |
 | --- | --- |
@@ -58,11 +64,13 @@ A Space has one Space Owner, any number of Admins, and every other User is a Mem
 | Admin | Invite Users, connect Providers, install Plugins, change the Space's settings, and revoke invitations |
 | Member | Use the Space, read Settings, and own their own Bots, Chats, and Computers |
 
-Every signed-in User MAY read the Space's Users and their roles. Only the Space Owner changes a role, and only the Space Owner transfers the Space. The Space Owner cannot be demoted.
+Every signed-in User MAY read the Space's Users and their roles. On a Local or Standalone Space, only the Space Owner changes a role, and only the Space Owner transfers the Space. The Space Owner cannot be demoted.
 
-The record holds at most one Space Owner. A transfer makes its receiver the Space Owner and its caller an Admin in one Event, so no moment leaves two Owners or none.
+The record holds at most one Space Owner. Where transfer is available, it makes its receiver the Space Owner and its caller an Admin in one Event, so no moment leaves two Owners or none.
 
 ## Signing in
+
+A Local or Standalone Space offers the ways below. A Delegated Space offers none of them; its Users sign in at the deployment root.
 
 | Way | When the Space offers it |
 | --- | --- |
@@ -83,6 +91,8 @@ The lifetime ends a client that has not acted for thirty days, and one that sign
 
 ## Authenticator
 
+This section applies to a Local or Standalone Space. A Delegated Space refuses Authenticator commands.
+
 A User MAY add an Authenticator to their account. The Space shows the key once, as a QR code and as text, and one code turns the Authenticator on.
 
 From then on a password signs the User in only with a code the app shows now, and the User removes the Authenticator with a code. A code passes once: the Space refuses it again within its thirty seconds, and refuses any code older than the last one it took.
@@ -91,11 +101,15 @@ A wrong code ends the sign-in attempt as a wrong password does. A challenge admi
 
 The Space Owner or an Admin MAY remove another User's Authenticator without a code, so a User who lost the app signs in with the password alone and adds a new one. A User removes their own with a code. The Users list shows which Users added one.
 
-A User sees the clients signed in as them: each client's kind, the name it gave itself, when it signed in, when it last acted, and which one is the current client. The list records no address. A removed client is signed out at once, and its open connection closes.
+On a Local or Standalone Space, a User sees the clients signed in as them: each client's kind, the name it gave itself, when it signed in, when it last acted, and which one is the current client. The list records no address. A removed client is signed out at once, and its open connection closes.
+
+A Delegated Space shows no Session list and revokes no individual Session. Its sign-out ends the current root Session or every root Session of the Account.
 
 Changing the password ends the account's other sessions and keeps the one that changed it.
 
 ## Inviting
+
+This section applies to a Local or Standalone Space.
 
 The Space Owner or an Admin makes an invitation link, which admits exactly one new User to the Space as a Member. The link also shows as a QR code, which admits the same one User.
 
@@ -109,15 +123,19 @@ The invited User opens the link in an app or a browser, sets a display name and 
 
 A join also gives the Member their first Bot when the Space can run one; [Bot](../bot/product.md#creating-a-bot) owns Neha and the Chat it brings.
 
-Every Space offers invitations. A Local Space's link works only from a device that can reach that machine.
+Every Local or Standalone Space offers invitations. A Local Space's link works only from a device that can reach that machine.
+
+A Delegated Space creates no Accounts and offers no invitation sign-in. Its Owner or Admin opens the deployment root's Your Spaces page to invite an Account.
 
 ## Devices
 
 The CLI signing in shows a code.
 
-The terminal runs `neha login --device-code`, prints the code and a link, and waits. The link opens Settings → Account with the code entered; a signed-in User approves it there, or runs `neha device approve`. The CLI then joins the Space on that User's behalf and acts as the User.
+On a Local or Standalone Space, the terminal runs `neha login --device-code`, prints the code and a link, and waits. The link opens Settings → Account with the code entered; a signed-in User approves it there, or runs `neha device approve`. The CLI then joins the Space on that User's behalf and acts as the User.
 
-The code admits one terminal token once, expires after fifteen minutes, and never returns the token itself. The Space keeps only the token's hash, and the terminal saves its session credential only after the Space accepts it for an authenticated command.
+A Delegated Space offers no terminal approval in Settings.
+
+On a Local or Standalone Space, the code admits one terminal token once, expires after fifteen minutes, and never returns the token itself. The Space keeps only the token's hash, and the terminal saves its session credential only after the Space accepts it for an authenticated command.
 
 A Local Computer on the Space's own machine needs no code. A User starts the pairing there and confirms it. The Computer belongs to the User the ticket names: the Space Owner for a startup ticket, or the signed-in User who asked for one; [design](design.md#codes) covers the ticket.
 
@@ -132,4 +150,5 @@ The Space gives each of a Bot's Runs its own credential, which lets the Run act 
 - A Local Space does not yet remove a User or demote one as removal; a multi-Space deployment removes Members as [Space](../space/product.md#gaps) describes.
 - Changing a forgotten password, or resetting another User's account.
 - Recovering an account whose Authenticator is lost when no other Admin can reset it.
-- A multi-Space deployment does not yet change a Member's role, transfer a Space, change an Account's email or password, or recover an Account.
+- A Delegated Space's Members section remains read-only. Membership role changes and Space transfer remain unavailable until Membership management.
+- A multi-Space deployment does not yet change an Account's email or password, or recover an Account.

@@ -2,9 +2,9 @@
 //
 // The shell shows two kinds of page. A trusted `neha:` page (the launcher and
 // the picker) can read the Space list and change it. A Space page gets only its
-// own label and a count of the waits in the other Spaces, never the list. The
-// two shapes never meet in one window, so `window.nehaDesktop` is one of them
-// and a page narrows it with `in`.
+// own label and a count of the waits in the other Spaces, never the list. It can
+// also open its deployment's Your Spaces page. The two shapes never meet in one
+// window, so `window.nehaDesktop` is one of them and a page narrows it with `in`.
 
 // One Space as the picker and the launcher list it.
 export interface SpaceEntry {
@@ -63,11 +63,16 @@ export interface SpaceRect {
 }
 
 // A Space page's half of the shell: the picker over its chip, its own label,
-// and how many waits the other Spaces hold. The page never learns which Space
-// they are.
+// how many waits the other Spaces hold, and its deployment entry. The page
+// never learns which other Spaces they are.
 export interface SpacePageBridge {
   openSpaces(rect: SpaceRect): void;
   getSpaceLabel(): Promise<string>;
+  // The clean deployment root the shell derives from this Space, or null when
+  // this Space has no Your Spaces page.
+  hostedRoot(): Promise<string | null>;
+  // Opens that root in the shell's independent root view.
+  openYourSpaces(): Promise<BridgeResult>;
   // The payload names how many waits the other Spaces hold; `label` rides along
   // when the shell changed the name this computer uses for the Space.
   onSpaceAttention(callback: (attention: { waiting: number; label?: string }) => void): () => void;

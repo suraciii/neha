@@ -50,6 +50,8 @@ function bridge(label = "Acme") {
   const api = {
     openSpaces,
     getSpaceLabel: vi.fn().mockResolvedValue(label),
+    hostedRoot: vi.fn().mockResolvedValue("https://example.com"),
+    openYourSpaces: vi.fn().mockResolvedValue({ ok: true }),
     onSpaceAttention: vi.fn(
       (callback: (attention: { waiting: number; label?: string }) => void) => {
         announce = callback;

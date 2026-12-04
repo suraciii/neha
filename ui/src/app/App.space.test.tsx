@@ -50,6 +50,8 @@ describe("the window title", () => {
     (window as Window).nehaDesktop = {
       openSpaces: vi.fn(),
       getSpaceLabel: vi.fn().mockResolvedValue("Acme Studio"),
+      hostedRoot: vi.fn().mockResolvedValue("https://example.com"),
+      openYourSpaces: vi.fn().mockResolvedValue({ ok: true }),
       onSpaceAttention: vi.fn(() => () => {}),
     };
     renderApp();
@@ -94,6 +96,8 @@ describe("the window title", () => {
     (window as Window).nehaDesktop = {
       openSpaces: vi.fn(),
       getSpaceLabel: vi.fn().mockResolvedValue("Acme Studio"),
+      hostedRoot: vi.fn().mockResolvedValue("https://example.com"),
+      openYourSpaces: vi.fn().mockResolvedValue({ ok: true }),
       onSpaceAttention: vi.fn(
         (callback: (attention: { waiting: number; label?: string }) => void) => {
           listeners.push(callback);

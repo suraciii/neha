@@ -106,6 +106,8 @@ function defaults(): Props {
     bots: [bot],
     vendors: [],
     catalog: null,
+    hosted: false,
+    yourSpacesUrl: null,
     users,
     invitations: [],
     welcomeBot: true,
@@ -268,6 +270,81 @@ afterEach(() => {
 });
 
 describe("SettingsDialog section boundaries", () => {
+  it("removes Invitations and falls back from its old Hosted route", () => {
+    const view = renderDialog("invitations", { hosted: true });
+
+    expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
+    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
+      "Preferences",
+    );
+    expect(view.container.textContent).not.toContain("Invitations");
+  });
+
+  it("keeps Local-only controls hidden while the deployment is unknown", () => {
+    const view = renderDialog("members", {
+      hosted: null,
+      users: [users[0] as User, { ...(users[1] as User), authenticator: true }],
+    });
+
+    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe("Members");
+    expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
+    expect(view.container.textContent).toContain("Grace");
+    expect(view.container.textContent).toContain("Member");
+    expect(view.container.textContent).not.toContain("Authenticator on");
+    for (const name of ["Make Admin", "Transfer Space", "Reset Authenticator"]) {
+      expect(view.queryByRole("button", { name })).toBeNull();
+    }
+  });
+
+  it("keeps General writable for a Hosted Space Admin", async () => {
+    const onWelcomeBot = vi.fn(async () => true);
+    const onStandingWorkPaused = vi.fn(async () => true);
+    const view = renderDialog("general", {
+      hosted: true,
+      onWelcomeBot,
+      onStandingWorkPaused,
+    });
+
+    fireEvent.click(field(view.container, "welcome_bot"));
+    await waitFor(() => expect(onWelcomeBot).toHaveBeenCalledWith(false));
+    fireEvent.click(field(view.container, "standing_work_paused"));
+    await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
+  });
+
+  it("keeps only identity, sign-out, and the Your Spaces guide on a Hosted Account", () => {
+    const view = renderDialog("account", {
+      hosted: true,
+      yourSpacesUrl: "https://neha.test",
+    });
+
+    expect(view.container.textContent).toContain("Ada · Owner");
+    expect(button(view.container, "Sign out this client")).toBeTruthy();
+    expect(button(view.container, "Sign out everywhere")).toBeTruthy();
+    expect(view.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
+      "https://neha.test",
+    );
+    for (const absent of [
+      "Passkeys",
+      "Authenticator",
+      "Sessions",
+      "Terminal sign-in",
+      "Change password",
+    ]) {
+      expect(view.container.textContent).not.toContain(absent);
+    }
+    expect(view.container.querySelector('[name="current_password"]')).toBeNull();
+    expect(view.container.querySelector('[name="device_code"]')).toBeNull();
+    expect(api.passkeys).not.toHaveBeenCalled();
+  });
+
+  it("explains when a Hosted Account has no Your Spaces link", () => {
+    const view = renderDialog("account", { hosted: true, yourSpacesUrl: null });
+
+    expect(view.container.textContent).toContain("Your Spaces is unavailable for this Space.");
+    expect(view.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
+    expect(button(view.container, "Sign out this client")).toBeTruthy();
+  });
+
   it("keeps General independent of unrelated write errors and retries its own read", async () => {
     const onRefreshPolicies = vi.fn(async () => {});
     const view = renderDialog("general", {

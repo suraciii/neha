@@ -171,7 +171,14 @@ function answer(name: string): unknown {
     case "presence_report":
       return undefined;
     case "space_settings":
-      return { welcome_bot: true, standing_work_paused: false };
+      return {
+        hosted: false,
+        your_spaces_url: null,
+        welcome_bot: true,
+        standing_work_paused: false,
+      };
+    case "session_list":
+      return [];
     case "computer_capabilities":
       return {
         desktops: false,
@@ -198,9 +205,13 @@ function harness(
     viewer?: Account;
     refreshVault?: () => Promise<VaultRefreshResult>;
     sharedVault?: boolean;
+    hosted?: boolean | null;
   } = {},
 ) {
-  const [state, setState] = createStore(emptySettingsState());
+  const [state, setState] = createStore({
+    ...emptySettingsState(),
+    hosted: options.hosted === undefined ? false : options.hosted,
+  });
   const [chatState, setChatState] = createStore(emptyChatState());
   const [computerEvents, setComputerEvents] = createSignal(0);
   const command = vi.fn(async (name: string) => answer(name));
@@ -301,6 +312,12 @@ function harness(
 }
 
 describe("Settings read state", () => {
+  it("starts without assuming whether the Space is Hosted", () => {
+    const state = emptySettingsState();
+    expect(state.hosted).toBeNull();
+    expect(state.yourSpacesUrl).toBeNull();
+  });
+
   it("keeps the Computer list on failure and clears the error on retry", async () => {
     const { settings, state, setState, command, setComputers } = harness();
     setState((draft) => {
@@ -535,6 +552,117 @@ describe("Settings read state", () => {
     expect(state.catalogLoadStatus).toBe("ready");
     expect(state.providersStatus).toBe("ready");
     expect(state.managing).toBe(false);
+  });
+
+  it("reads Users immediately but waits for a Local deployment before Invitations", async () => {
+    const { settings, state, command } = harness({ hosted: null });
+    const pending = deferred<{
+      hosted: boolean;
+      your_spaces_url: string | null;
+      welcome_bot: boolean;
+      standing_work_paused: boolean;
+    }>();
+    command.mockImplementation(async (name: string) =>
+      name === "space_settings" ? pending.promise : answer(name),
+    );
+
+    const opening = settings.loadSettings();
+    await vi.waitFor(() => expect(state.usersStatus).toBe("ready"));
+    expect(command.mock.calls.map(([name]) => name)).toContain("user_list");
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
+
+    pending.resolve({
+      hosted: false,
+      your_spaces_url: null,
+      welcome_bot: true,
+      standing_work_paused: false,
+    });
+    await opening;
+    expect(command.mock.calls.map(([name]) => name)).toContain("user_list");
+    expect(command.mock.calls.map(([name]) => name)).toContain("invitation_list");
+    expect(state.hosted).toBe(false);
+  });
+
+  it("keeps Members ready when General fails and retries Invitations without rereading Users", async () => {
+    const { settings, state, command } = harness({ hosted: null });
+    let failGeneral = true;
+    command.mockImplementation(async (name: string) => {
+      if (name === "space_settings") {
+        if (failGeneral) throw new Error("General unavailable");
+        return {
+          hosted: false,
+          your_spaces_url: null,
+          welcome_bot: true,
+          standing_work_paused: false,
+        };
+      }
+      return answer(name);
+    });
+
+    await settings.loadSettings();
+
+    expect(state.usersStatus).toBe("ready");
+    expect(state.policiesStatus).toBe("error");
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
+    const userReads = command.mock.calls.filter(([name]) => name === "user_list").length;
+
+    failGeneral = false;
+    expect(await settings.refreshGeneral()).toBe(true);
+
+    expect(state.policiesStatus).toBe("ready");
+    expect(command.mock.calls.filter(([name]) => name === "user_list")).toHaveLength(userReads);
+    expect(command.mock.calls.filter(([name]) => name === "invitation_list")).toHaveLength(1);
+  });
+
+  it("does not reread Invitations on General Retry once Local is known", async () => {
+    const { settings, command } = harness({ hosted: false });
+    command.mockClear();
+
+    expect(await settings.refreshGeneral()).toBe(true);
+
+    expect(command.mock.calls.map(([name]) => name)).toEqual(["space_settings"]);
+  });
+
+  it("skips Invitations and Sessions on a Hosted Space", async () => {
+    const { settings, state, command } = harness();
+    command.mockImplementation(async (name: string) => {
+      if (name === "space_settings") {
+        return {
+          hosted: true,
+          your_spaces_url: "https://neha.test",
+          welcome_bot: true,
+          standing_work_paused: false,
+        };
+      }
+      if (name === "invitation_list" || name === "session_list") {
+        throw new Error("a Hosted Space refuses this read");
+      }
+      return answer(name);
+    });
+
+    await settings.loadSettings();
+    await settings.refreshSessions();
+    await settings.refreshPeople();
+
+    expect(state.hosted).toBe(true);
+    expect(state.yourSpacesUrl).toBe("https://neha.test");
+    expect(state.invitations).toEqual([]);
+    expect(state.invitationsStatus).toBe("idle");
+    expect(state.sessions).toEqual([]);
+    expect(state.sessionsStatus).toBe("idle");
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("session_list");
+  });
+
+  it("does not read Sessions before the deployment answer is known", async () => {
+    const { settings, state, command } = harness({ hosted: null });
+    command.mockClear();
+
+    await settings.refreshSessions();
+
+    expect(command).not.toHaveBeenCalled();
+    expect(state.sessions).toEqual([]);
+    expect(state.sessionsStatus).toBe("idle");
   });
 
   it("keeps General's last policies on failure and clears only its status on retry", async () => {

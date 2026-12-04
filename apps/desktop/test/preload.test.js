@@ -1,0 +1,50 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+const vm = require("node:vm");
+
+const source = fs.readFileSync(path.join(__dirname, "../src/preload.js"), "utf8");
+
+function load(kind, protocol = "https:") {
+  const exposed = {};
+  const calls = [];
+  vm.runInNewContext(source, {
+    require: () => ({
+      contextBridge: {
+        exposeInMainWorld: (name, value) => (exposed[name] = value),
+      },
+      ipcRenderer: {
+        invoke: async (...args) => {
+          calls.push(args);
+          return { ok: true };
+        },
+        on: () => {},
+        removeListener: () => {},
+      },
+    }),
+    process: { argv: [`--neha-${kind}`] },
+    window: { location: { protocol } },
+  });
+  return { exposed, calls };
+}
+
+test("a root page gets no Space list or desktop bridge", () => {
+  const { exposed } = load("root");
+  assert.deepEqual(exposed, {});
+});
+
+test("a Space page can open its root but never receives the Space list", async () => {
+  const { exposed, calls } = load("space");
+  assert.equal(exposed.nehaSpaces, undefined);
+  await exposed.nehaDesktop.hostedRoot();
+  assert.deepEqual(calls[0], ["desktop:hosted-root"]);
+  assert.equal((await exposed.nehaDesktop.openYourSpaces()).ok, true);
+  assert.deepEqual(calls[1], ["desktop:open-your-spaces"]);
+});
+
+test("a trusted page keeps the list bridge", () => {
+  const { exposed } = load("trusted", "neha:");
+  assert.equal(typeof exposed.nehaSpaces.list, "function");
+  assert.equal(typeof exposed.nehaDesktop.chooseLocal, "function");
+});
