@@ -505,7 +505,7 @@ impl HostStore {
         email: &str,
     ) -> Result<Option<(HostAccount, String)>, HostError> {
         let email = normalize_email(email)?;
-        let row = sqlx::query("SELECT * FROM accounts WHERE email = ?")
+        let row = sqlx::query(accounts_query("WHERE email = ?"))
             .bind(&email)
             .fetch_optional(&self.pool)
             .await?;
@@ -608,7 +608,7 @@ impl HostStore {
                 .bind(account_id.to_string())
                 .execute(&mut *transaction)
                 .await?;
-            let row = sqlx::query("SELECT * FROM accounts WHERE id = ?")
+            let row = sqlx::query(accounts_query("WHERE id = ?"))
                 .bind(account_id.to_string())
                 .fetch_one(&mut *transaction)
                 .await?;
@@ -763,7 +763,7 @@ impl HostStore {
 
     /// Returns one account by identifier.
     pub async fn account(&self, account: Id) -> Result<Option<HostAccount>, HostError> {
-        let row = sqlx::query("SELECT * FROM accounts WHERE id = ?")
+        let row = sqlx::query(accounts_query("WHERE id = ?"))
             .bind(account.to_string())
             .fetch_optional(&self.pool)
             .await?;
@@ -775,7 +775,7 @@ impl HostStore {
 
     /// Returns every Account, oldest first.
     pub async fn all_accounts(&self) -> Result<Vec<HostAccount>, HostError> {
-        let rows = sqlx::query("SELECT * FROM accounts ORDER BY created_at, rowid")
+        let rows = sqlx::query(accounts_query("ORDER BY created_at, rowid"))
             .fetch_all(&self.pool)
             .await?;
         rows.iter()
@@ -1025,7 +1025,7 @@ impl HostStore {
                 ))?;
             let quota = u32::try_from(quota)
                 .map_err(|_| HostError::Invitation("the invitation quota is invalid"))?;
-            let row = sqlx::query("SELECT * FROM accounts WHERE id = ?")
+            let row = sqlx::query(accounts_query("WHERE id = ?"))
                 .bind(account_id.to_string())
                 .fetch_one(&mut *connection)
                 .await
@@ -1184,7 +1184,9 @@ impl HostStore {
     ) -> Result<Option<(HostAccount, HostSession)>, HostError> {
         let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
         let row = sqlx::query(
-            "SELECT a.*, s.id AS session_id, s.created_at AS session_created_at, \
+            "SELECT a.id, a.email, a.display_name, a.password_hash, a.is_operator, \
+                    a.space_quota, a.status, a.email_verified, a.created_at, \
+                    s.id AS session_id, s.created_at AS session_created_at, \
                     s.last_seen AS session_last_seen \
              FROM sessions s JOIN accounts a ON a.id = s.account_id \
              WHERE s.token_hash = ? AND s.last_seen > ? AND s.created_at > ? \
@@ -1427,7 +1429,8 @@ impl HostStore {
     /// were stored explicitly.
     pub async fn spaces_for_account(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
-            "SELECT s.* FROM spaces s \
+            "SELECT s.id, s.address, s.name, s.owner_account_id, s.status, s.created_at, \
+                    s.deleted_at FROM spaces s \
              WHERE s.deleted_at IS NULL AND s.status IN ('active', 'disabled') AND \
                    (s.owner_account_id = ? OR EXISTS (\
                          SELECT 1 FROM space_members m \
@@ -1477,7 +1480,7 @@ impl HostStore {
             .await?;
         let connection = &mut *transaction;
         let result = async {
-            let row = sqlx::query("SELECT * FROM spaces WHERE id = ?")
+            let row = sqlx::query(spaces_query("WHERE id = ?"))
                 .bind(space_id.to_string())
                 .fetch_optional(&mut *connection)
                 .await?
@@ -1633,11 +1636,10 @@ impl HostStore {
 
     /// Returns the Spaces one account owns, newest first.
     pub async fn spaces_for_owner(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
-        let rows = sqlx::query(
-            "SELECT * FROM spaces WHERE owner_account_id = ? \
-             AND deleted_at IS NULL AND status IN ('active', 'disabled') \
-             ORDER BY created_at DESC",
-        )
+        let rows = sqlx::query(spaces_query(
+            "WHERE owner_account_id = ? AND deleted_at IS NULL \
+             AND status IN ('active', 'disabled') ORDER BY created_at DESC",
+        ))
         .bind(account.to_string())
         .fetch_all(&self.pool)
         .await?;
@@ -1785,7 +1787,7 @@ impl HostStore {
         token: &str,
     ) -> Result<Option<HostSpaceInvitation>, HostError> {
         let token_hash = hash_token(token);
-        let row = sqlx::query("SELECT * FROM space_invitations WHERE token_hash = ?")
+        let row = sqlx::query(space_invitations_query("WHERE token_hash = ?"))
             .bind(token_hash.as_slice())
             .fetch_optional(&self.pool)
             .await?;
@@ -1804,7 +1806,8 @@ impl HostStore {
         let token_hash = hash_token(token);
         let now = Timestamp::now().as_microseconds();
         let row = sqlx::query(
-            "SELECT i.* FROM space_invitations i \
+            "SELECT i.id, i.space_id, i.created_by, i.created_at, i.expires_at, i.used_at, \
+                    i.used_by FROM space_invitations i \
              JOIN spaces s ON s.id = i.space_id AND s.status = 'active' \
              WHERE i.token_hash = ? AND i.used_at IS NULL AND i.expires_at > ?",
         )
@@ -1879,7 +1882,7 @@ impl HostStore {
         let now = Timestamp::now().as_microseconds();
         let connection = &mut *transaction;
         let result = async {
-            let row = sqlx::query("SELECT * FROM space_invitations WHERE token_hash = ?")
+            let row = sqlx::query(space_invitations_query("WHERE token_hash = ?"))
                 .bind(token_hash.as_slice())
                 .fetch_optional(&mut *connection)
                 .await?
@@ -2009,7 +2012,7 @@ impl HostStore {
         let now = Timestamp::now().as_microseconds();
         let connection = &mut *transaction;
         let result = async {
-            let row = sqlx::query("SELECT * FROM space_invitations WHERE token_hash = ?")
+            let row = sqlx::query(space_invitations_query("WHERE token_hash = ?"))
                 .bind(token_hash.as_slice())
                 .fetch_optional(&mut *connection)
                 .await?
@@ -2145,7 +2148,7 @@ impl HostStore {
 
     /// Returns the Space one address names.
     pub async fn space_by_address(&self, address: &str) -> Result<Option<HostSpace>, HostError> {
-        let row = sqlx::query("SELECT * FROM spaces WHERE address = ?")
+        let row = sqlx::query(spaces_query("WHERE address = ?"))
             .bind(address)
             .fetch_optional(&self.pool)
             .await?;
@@ -2167,10 +2170,9 @@ impl HostStore {
 
     /// Returns every Space that has not been deleted, whatever its state.
     pub async fn all_spaces(&self) -> Result<Vec<HostSpace>, HostError> {
-        let rows = sqlx::query(
-            "SELECT * FROM spaces WHERE deleted_at IS NULL AND status != 'deleted' \
-             ORDER BY created_at",
-        )
+        let rows = sqlx::query(spaces_query(
+            "WHERE deleted_at IS NULL AND status != 'deleted' ORDER BY created_at",
+        ))
         .fetch_all(&self.pool)
         .await?;
         rows.iter()
@@ -2181,7 +2183,7 @@ impl HostStore {
 
     /// Returns the Spaces in one state.
     pub async fn spaces_by_status(&self, status: &str) -> Result<Vec<HostSpace>, HostError> {
-        let rows = sqlx::query("SELECT * FROM spaces WHERE status = ? ORDER BY created_at")
+        let rows = sqlx::query(spaces_query("WHERE status = ? ORDER BY created_at"))
             .bind(status)
             .fetch_all(&self.pool)
             .await?;
@@ -2216,7 +2218,7 @@ impl HostStore {
 
     /// Returns one Space by identifier.
     pub async fn space(&self, id: Id) -> Result<Option<HostSpace>, HostError> {
-        let row = sqlx::query("SELECT * FROM spaces WHERE id = ?")
+        let row = sqlx::query(spaces_query("WHERE id = ?"))
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await?;
@@ -2239,7 +2241,7 @@ impl HostStore {
             .await?;
         let connection = &mut *transaction;
         let result = async {
-            let row = sqlx::query("SELECT * FROM spaces WHERE id = ?")
+            let row = sqlx::query(spaces_query("WHERE id = ?"))
                 .bind(id.to_string())
                 .fetch_optional(&mut *connection)
                 .await?
@@ -2299,10 +2301,10 @@ impl HostStore {
         let result = async {
             let now = Timestamp::now().as_microseconds();
             let retention = i64::try_from(DELETED_SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
-            let row = sqlx::query(
-                "SELECT * FROM spaces WHERE id = ? AND status = 'deleted' \
-                 AND deleted_at IS NOT NULL AND deleted_at > ?",
-            )
+            let row = sqlx::query(spaces_query(
+                "WHERE id = ? AND status = 'deleted' AND deleted_at IS NOT NULL \
+                 AND deleted_at > ?",
+            ))
             .bind(id.to_string())
             .bind(now.saturating_sub(retention))
             .fetch_optional(&mut *connection)
@@ -2379,10 +2381,10 @@ impl HostStore {
 
     /// Returns retained deleted Spaces, newest deletion first.
     pub async fn deleted_spaces(&self) -> Result<Vec<HostSpace>, HostError> {
-        let rows = sqlx::query(
-            "SELECT * FROM spaces WHERE status = 'deleted' AND deleted_at IS NOT NULL \
+        let rows = sqlx::query(spaces_query(
+            "WHERE status = 'deleted' AND deleted_at IS NOT NULL \
              ORDER BY deleted_at DESC, rowid DESC",
-        )
+        ))
         .fetch_all(&self.pool)
         .await?;
         rows.iter()
@@ -2892,6 +2894,35 @@ impl HostStore {
         let mut connection = self.pool.acquire().await?;
         sealed_address_in(&mut connection, address).await
     }
+}
+
+/// The columns every `HostAccount` read expects. Reads name their columns
+/// instead of `SELECT *`: SQLx's SQLite statement cache keeps the column
+/// metadata from prepare time, so a migration that widens a table can leave a
+/// cached statement describing the old width and `SqliteRow::current` panics
+/// indexing it.
+const ACCOUNT_COLUMNS: &str = "id, email, display_name, password_hash, is_operator, \
+     space_quota, status, email_verified, created_at";
+
+/// The columns every `HostSpace` read expects.
+const SPACE_COLUMNS: &str = "id, address, name, owner_account_id, status, created_at, deleted_at";
+
+/// The columns every `HostSpaceInvitation` read expects.
+const SPACE_INVITATION_COLUMNS: &str =
+    "id, space_id, created_by, created_at, expires_at, used_at, used_by";
+
+fn accounts_query(rest: &'static str) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(format!("SELECT {ACCOUNT_COLUMNS} FROM accounts {rest}"))
+}
+
+fn spaces_query(rest: &'static str) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(format!("SELECT {SPACE_COLUMNS} FROM spaces {rest}"))
+}
+
+fn space_invitations_query(rest: &'static str) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(format!(
+        "SELECT {SPACE_INVITATION_COLUMNS} FROM space_invitations {rest}"
+    ))
 }
 
 async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
