@@ -40,7 +40,7 @@ export interface SpacesBridge {
   add(url: string): Promise<BridgeResult>;
   remove(key: string): Promise<BridgeResult>;
   rename(key: string, label: string): Promise<BridgeResult>;
-  /** Reads every saved deployment root and folds new Spaces into this list. */
+  /** Reads every recorded deployment root and folds new Spaces into this list. */
   sync(): Promise<BridgeResult & { changed?: boolean }>;
   close(): void;
   // Calls back when a Space's waiting count changes, so an open picker reads
