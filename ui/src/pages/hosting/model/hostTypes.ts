@@ -17,6 +17,17 @@ export interface Space {
   status: string;
 }
 
+export interface AdminAccount extends Account {
+  status: string;
+}
+
+export interface AdminSpace extends Space {
+  owner_email: string;
+  deleted_at?: number;
+}
+
+export type AdminTab = "invitations" | "accounts" | "spaces";
+
 export interface SpaceMember {
   account_id: string;
   email: string;
