@@ -127,7 +127,7 @@ On a Hosted Computer in the Space process, a Bot's shell runs in a sandbox that 
 
 On a Hosted Computer in a Worker, the shell runs in that container or Pod. The Worker starts no nested sandbox; the container or Pod runtime is the fence.
 
-In a Cluster deployment, core services run in `neha-system` and Workers run in a separate `neha-workers` namespace. The Kubernetes Supervisor holds a namespace-scoped `Role` restricted to `pods`, `persistentvolumeclaims`, `secrets`, and `jobs` in `neha-workers`.
+In a Cluster deployment, core services run in `neha-system` and Workers run in a separate `neha-workers` namespace. The Kubernetes Supervisor holds a namespace-scoped `Role` restricted to `configmaps`, `pods`, `persistentvolumeclaims`, `secrets`, and `jobs` in `neha-workers`.
 
 Untrusted multi-User Cluster deployments MUST isolate Worker Pods with a sandboxed `RuntimeClass` (such as Kata Containers or gVisor). Each Worker Pod runs as non-root UID 10001 with a read-only root filesystem and a tmpfs `/tmp`.
 
@@ -198,15 +198,62 @@ In a Cluster deployment, Kubernetes has no stopped Pod state, so the Kubernetes 
 
 | Supervisor operation | Kubernetes action | Durability and fencing |
 | --- | --- | --- |
-| `POST /v1/workers` | Verify `X-Neha-Epoch`; Server-Side Apply RWO PVC and Worker token Secret | Records high-water `neha.epoch` on durable resources; no Pod runs |
+| `POST /v1/workers` | Verify `X-Neha-Epoch`; create absent RWO PVC and Worker token Secret, or update observed objects with `resourceVersion` | Records high-water `neha.epoch` on durable resources; no Pod runs |
 | `POST /v1/workers/{id}/start` | Verify `X-Neha-Epoch`; create or adopt Worker Pod mounting the PVC | Adopts matching image or recreates on mismatch; blocks during reset |
 | `POST /v1/workers/{id}/stop` | Verify `X-Neha-Epoch`; delete Worker Pod | Releases CPU and memory; keeps PVC and durable `neha.epoch` |
-| `POST /v1/workers/{id}/reset` | Verify `X-Neha-Epoch` and zero Pod/Job attachments (including `Terminating`); run cleanup Job | Clears every entry inside the Computer's Workspace |
-| `DELETE /v1/spaces/{id}/workers?keep_data=true` | Verify `X-Neha-Epoch`; delete Space Worker Pods and token Secrets; retain PVCs | Preserves Workspace data for 7-day retention while ending old credentials |
+| `POST /v1/workers/{id}/reset` | Verify `X-Neha-Epoch` and zero Pod/active Job attachments by PVC reference (including `Terminating`); run cleanup Job | Returns `204` when the reset is accepted, not when the Workspace is empty |
+| `GET /v1/workers/{id}/reset` | Verify the Computer owner; return `none`, `running`, `complete`, or `failed` | Read-only; the Space polls this state before it starts the Worker |
+| `DELETE /v1/spaces/{id}/workers?keep_data=true` | Verify `X-Neha-Epoch`; delete Space Worker Pods and token Secrets; retain PVCs | Preserves Workspace data until an explicit purge; the Space controls the seven-day retention window |
 | `DELETE /v1/workers/{id}` | Verify `X-Neha-Epoch`; delete Worker Pod, PVC, and Secret | Permanently removes one Computer's storage |
-| `DELETE /v1/spaces/{id}/workers?keep_data=false` | Verify `X-Neha-Epoch`; delete all Space Worker Pods, PVCs, Secrets, and epoch metadata | Permanently purges all Space Worker storage |
+| `DELETE /v1/spaces/{id}/workers?keep_data=false` | Verify `X-Neha-Epoch`; delete all Space Worker Pods, PVCs, and Secrets; retain the epoch ConfigMap with `neha.purged=true` | Permanently purges Worker storage while fencing delayed creates |
+
+Omitting `keep_data` MUST behave as `keep_data=true`; only an explicit `false` purges storage, and empty, repeated, or ambiguous values MUST return `400`.
 
 Every mutating Supervisor request in a Cluster deployment MUST carry `X-Neha-Epoch` matching the Space's `fencing_token`. The Supervisor MUST persist the high-water `neha.epoch` on a durable resource that outlives Pod stops (the Per-Worker PVC and per-Space epoch metadata updated with `resourceVersion` concurrency) and MUST reject any lower epoch.
+
+The Kubernetes Supervisor MUST run as one replica. It serializes operations per Space in the process, creates absent resources with create-only semantics, updates observed objects with their `resourceVersion`, and deletes only observed `uid`/`resourceVersion` pairs. A Worker MUST NOT start while the current-generation reset Job has any state other than `Complete`, or while any active reset Job occupies its PVC.
+
+Reset Jobs MUST NOT use a TTL. The PVC annotations `neha.reset-state` and `neha.reset-generation` are the durable reset record; Job state supplements that record.
+
+Each reset Job MUST use the deterministic name `neha-clean-<computer>-g<generation>` and carry the matching `neha.reset-generation` label. A retry of an unknown result MUST reuse that identity and accept an identical existing Job.
+
+A new reset MUST write `running` before it creates its Job. `GET /v1/workers/{id}/reset` MUST only compute state from the PVC and current-generation Job; it MUST NOT write Kubernetes resources.
+
+The epoch-bearing `start` and `reset` paths MUST persist observed terminal or interrupted reset state. A Failed reset MUST remain until an explicit retry deletes it and writes a new `running` record.
+
+Before `keep_data=true` deletes any reset Job, it MUST persist that Job's verified terminal state to the PVC selected by UID and generation. An active or unknown reset MUST persist `failed` because freezing interrupts it.
+
+Complete Jobs and their terminal child Pods MAY be removed lazily by `start` or the next reset. A terminal child Pod owned by a terminal reset Job does not occupy the PVC; an active, terminating, or unowned Pod does.
+
+A purge MUST leave the per-Space epoch ConfigMap as a tombstone with `neha.purged=true`. Create, start, and reset MUST reject a purged Space with `409`.
+
+Each purged Space retains one approximately 1 KB epoch ConfigMap tombstone. T4 MAY reassess tombstones after PostgreSQL fencing lands.
+
+Stop, delete, and repeated purge MUST remain idempotent. A purged Space MUST reject `keep_data=true` with `409`.
+
+The Supervisor MUST apply a request budget to mutating handlers. When the budget expires, it MUST return `409` with `request budget exhausted; the operation continues; retry` and leave the detached operation running until it releases its per-Space lock.
+
+The request budget is not a total operation timeout. Immediately before a Pod or reset Job POST, the Supervisor MUST CAS-write `neha.start-intent` or `neha.reset-intent=<unix>:<generation>` on the PVC; a successful POST MUST clear it.
+
+An intent is resolved only by the deterministic Worker Pod or current-generation reset Job with matching owner, PVC, and generation identity. When that resource is absent, conflicting operations MUST return `503` with `a previous operation is unresolved; retry` and `Retry-After: 5` until `NEHA_SUPERVISOR_INTENT_WINDOW_SECONDS` expires; capacity remains `429` and epoch, purge, and occupancy conflicts remain `409`.
+
+The intent window defaults to 60 seconds: a 50-second apiserver request bound, a 5-second NTP clock margin, and a 5-second preparation budget.
+
+Preparation MUST measure monotonic elapsed time from timestamp capture. If the remaining window cannot cover the apiserver bound plus margin, it MUST renew the timestamp and repeat CAS within bounded retries.
+
+Exhausted retries MUST return `503` with `the operation could not be prepared in time; retry` without issuing the POST.
+
+A POST that lands after the window remains a documented residual risk.
+
+Unix timestamps truncate to whole seconds, so request resolution and periodic cleanup MUST keep an intent unresolved while `age == window` and clear it only when `age > window`.
+
+Startup and periodic reconciliation MUST accept only the canonical `neha-space-epoch-<space_id>` tombstone, list resources while holding the Space lock, and validate all Worker labels plus canonical resource names before deletion. Invalid or foreign objects MUST be preserved with a warning, and DELETE MUST revalidate identity; hard-exit recovery is not unconditional.
+
+The Supervisor MUST bound accepted in-flight operations. When `NEHA_SUPERVISOR_MAX_INFLIGHT` is full, it MUST return `429` with `the Supervisor is at capacity; retry` without spawning another operation.
+
+Shutdown MUST stop accepting new requests, drain accepted operations for at most 25 seconds, and log the number abandoned after that deadline. Operation panics MUST be logged with the operation name and returned as an internal error when a caller is still waiting.
+
+Hosted `public_host` validation MUST match the Docker Supervisor: the deployment domain comes from `NEHA_PUBLIC_HOST` without its port, and the port and Space address MUST contain ASCII digits and letters only. Unicode decimal digits are rejected.
 
 The Worker StorageClass MUST use `volumeBindingMode: WaitForFirstConsumer`. Multi-AZ clusters SHOULD use cross-AZ replicated block storage or per-AZ autoscaling node groups so waking a Worker is not stranded in an exhausted zone.
 
@@ -403,6 +450,6 @@ On a Local Computer, a Bot uses the machine's own logins.
 
 ## Gaps
 
-- The Kubernetes Supervisor (`neha-supervisor-k8s`), Per-Worker PVC lifecycle, `POST /v1/workers/{id}/reset`, `keep_data` soft-delete/purge semantics, and durable `X-Neha-Epoch` fencing are not yet implemented.
 - Standalone worker deployments currently create, reset, and remove `workspaces/<computer-id>` directly on the Space's local filesystem rather than delegating Workspace operations to the Supervisor.
-- Worker channel compatibility across adjacent `N` and `N-1` versions, target worker image tag propagation, and Kubernetes `neha-workers` namespace / `RuntimeClass` / `NetworkPolicy` manifests are not yet implemented.
+- The Space-side T1-3 integration does not yet send `X-Neha-Epoch`, reset, or `keep_data` requests. Until T1-3 lands, a Space MUST NOT point at the Kubernetes Supervisor; the Kubernetes Supervisor correctly rejects a missing epoch with `400`.
+- Kubernetes `neha-workers` namespace / `RuntimeClass` / `NetworkPolicy` manifests are not yet implemented.

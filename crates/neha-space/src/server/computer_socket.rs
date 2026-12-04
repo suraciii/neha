@@ -1,4 +1,11 @@
 //! Computer control channels, screen attachment, and handshake policy.
+//!
+//! A Space accepts Worker channel versions `N` and `N - 1`. A version `N - 1`
+//! Hello omits the version `N` screen and permission fields; the Space records
+//! no screen capability, no Local viewing or application control, and unknown
+//! permissions. It never sends `QueryPermissions` or an application-targeted
+//! `ScreenCommand` to that Computer. Every `ControlEvent` variant predates
+//! version `N`, so control events need no version gate.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
@@ -18,6 +25,7 @@ use neha::id::Id;
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
     CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
+    WireAction,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -233,6 +241,37 @@ fn unauthorized_computer() -> ApiError {
     )
 }
 
+fn supported_channel_version(version: u32) -> bool {
+    (CHANNEL_VERSION - 1..=CHANNEL_VERSION).contains(&version)
+}
+
+fn screen_declaration(
+    version: u32,
+    supports_screen: Option<bool>,
+    supports_local_viewing: bool,
+    supports_local_control: bool,
+    supports_app_control: bool,
+    permissions: Vec<neha_computer::channel::PlatformPermission>,
+) -> computer_link::ScreenDeclaration {
+    if version < CHANNEL_VERSION {
+        computer_link::ScreenDeclaration {
+            available: Some(false),
+            local_viewing: false,
+            local_control: false,
+            apps: false,
+            permissions: Vec::new(),
+        }
+    } else {
+        computer_link::ScreenDeclaration {
+            available: supports_screen,
+            local_viewing: supports_local_viewing,
+            local_control: supports_local_control,
+            apps: supports_app_control,
+            permissions,
+        }
+    }
+}
+
 /// Whether the Space operator explicitly accepted an unsandboxed Local
 /// Computer. The Windows desktop sets this for its bundled Space; a remote
 /// Space operator must set it deliberately.
@@ -249,10 +288,10 @@ pub(super) fn allows_unsandboxed(value: Option<&str>) -> bool {
 /// Serves one Computer's channel until it goes away.
 ///
 /// The first frame must be a `Hello` naming the Computer the token belongs to,
-/// speaking this Space's version, and stating that the machine fences its
-/// Bots. The channel then registers, the run queue wakes, and frames flow both
-/// ways until the connection drops, the Computer stays silent for too long, or
-/// the Computer breaks the protocol.
+/// speaking this Space's version or the preceding version, and stating that
+/// the machine fences its Bots. The channel then registers, the run queue
+/// wakes, and frames flow both ways until the connection drops, the Computer
+/// stays silent for too long, or the Computer breaks the protocol.
 /// Returns the access a Computer's greeting declares.
 ///
 /// A greeting written before the capability fields takes them from its
@@ -321,7 +360,14 @@ async fn handle_computer_socket(
                                 path_style,
                             ),
                             origin,
-                            computer_link::ScreenDeclaration { available: supports_screen, local_viewing: supports_local_viewing, local_control: supports_local_control, apps: supports_app_control, permissions },
+                            screen_declaration(
+                                version,
+                                supports_screen,
+                                supports_local_viewing,
+                                supports_local_control,
+                                supports_app_control,
+                                permissions,
+                            ),
                         )),
                         _ => None,
                     }
@@ -336,25 +382,33 @@ async fn handle_computer_socket(
     let Some((version, named, sandbox, access, origin, screen)) = hello else {
         return;
     };
-    if version != CHANNEL_VERSION
+    if !supported_channel_version(version)
         || named != computer.to_string()
         || (!sandbox && !unsandboxed_computers_allowed())
     {
         let unsandboxed_allowed = unsandboxed_computers_allowed();
-        let reason = if version != CHANNEL_VERSION {
+        let reason = if !supported_channel_version(version) {
             "version_mismatch"
         } else if named != computer.to_string() {
             "name_mismatch"
         } else {
             "sandbox_not_allowed"
         };
-        if version != CHANNEL_VERSION {
-            // A version mismatch is an upgrade, not a fault: say which side is
-            // old enough to fix.
+        let version_rejection = if version < CHANNEL_VERSION - 1 {
+            Some("channel versions differ by more than one release")
+        } else if version > CHANNEL_VERSION {
+            Some("this Computer requires a newer Space")
+        } else {
+            None
+        };
+        if let Some(rejection) = version_rejection {
+            // Adjacent versions are compatible. A wider gap needs an upgrade
+            // on one side before the channel can carry either side's work.
             eprintln!(
-                "neha: this Computer speaks channel version {version}, but this Space speaks {CHANNEL_VERSION}: update the Computer (or the Space) to the same release, then reconnect it"
+                "neha: this Computer speaks channel version {version}, but this Space speaks {CHANNEL_VERSION}; {rejection}, so update the Computer (or the Space), then reconnect it"
             );
         }
+        let rejection = version_rejection.unwrap_or("handshake rejected");
         tracing::warn!(
             target: "neha::computer",
             event = "computer.reject",
@@ -363,7 +417,7 @@ async fn handle_computer_socket(
             sandbox,
             unsandboxed_allowed,
             reason,
-            "Computer handshake rejected"
+            "{rejection}"
         );
         return;
     }
@@ -409,7 +463,7 @@ async fn handle_computer_socket(
         .send(HostFrame::Welcome)
         .await
         .expect("the fresh channel queue accepts its first frame");
-    let refresh_permissions = !screen.permissions.is_empty();
+    let refresh_permissions = version == CHANNEL_VERSION && !screen.permissions.is_empty();
     let link = server
         .links
         .connect_with_origin(computer, frames.clone(), access, origin, screen);
@@ -445,6 +499,24 @@ async fn handle_computer_socket(
                     _ = closing.changed() => break,
                     frame = outgoing.recv() => {
                         let Some(mut frame) = frame else { break; };
+                        if version < CHANNEL_VERSION {
+                            match &frame {
+                                HostFrame::QueryPermissions => continue,
+                                HostFrame::Action {
+                                    action: WireAction::Screen { command },
+                                    ..
+                                } if command.is_app() => {
+                                    // The run-time capability check normally
+                                    // refuses this before dispatch. Keep the
+                                    // wire boundary safe if that check races a
+                                    // reconnect: close instead of sending a
+                                    // version N-only action to version N - 1.
+                                    link.close();
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
                         if !computer_member_active(&writer_server, link.computer).await {
                             link.close();
                             break;
@@ -583,11 +655,18 @@ async fn handle_computer_socket(
                 match serde_json::from_str::<DeviceFrame>(text.as_str()) {
                     Ok(DeviceFrame::Pong) => last_pong = Instant::now(),
                     Ok(DeviceFrame::Permissions { permissions }) => {
-                        if let Err(error) = crate::screens::control::update_permissions(&server, &link, permissions).await {
+                        if version == CHANNEL_VERSION
+                            && let Err(error) = crate::screens::control::update_permissions(
+                                &server,
+                                &link,
+                                permissions,
+                            )
+                            .await
+                        {
                             tracing::warn!(%error, "cannot settle a permission change");
                             break;
                         }
-                    },
+                    }
                     // A second Hello is a protocol error, not a heartbeat.
                     Ok(DeviceFrame::Hello { .. }) => break,
                     // A screen says why it stopped on the control channel;

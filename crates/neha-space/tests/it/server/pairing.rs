@@ -1286,9 +1286,9 @@ async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
     send_hello(&mut unfenced, CHANNEL_VERSION, &computer.to_string(), false).await;
     assert!(closed(&mut unfenced).await);
 
-    // Both ends must be the same release: the previous channel version and
-    // a future one are refused, in either direction of upgrade.
-    for version in [CHANNEL_VERSION - 1, CHANNEL_VERSION + 1] {
+    // Only adjacent versions are compatible. Two releases behind and a future
+    // version are refused in either direction of upgrade.
+    for version in [CHANNEL_VERSION - 2, CHANNEL_VERSION + 1] {
         let mut other = raw_computer(&running, &machine).await;
         send_hello(&mut other, version, &computer.to_string(), true).await;
         assert!(
@@ -1303,6 +1303,48 @@ async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
     device.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
 
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_previous_version_computer_is_accepted_without_v11_capabilities() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _account_token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION - 1,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_grants": true,
+        "supports_full_access": true,
+        "supports_cwd": true,
+        "path_style": "posix",
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    let Message::Text(welcome) = device.next().await.unwrap().unwrap() else {
+        panic!("the previous-version channel must begin with Welcome");
+    };
+    assert_eq!(
+        serde_json::from_str::<HostFrame>(&welcome).unwrap(),
+        HostFrame::Welcome
+    );
+    wait_online(&mut socket, computer).await;
+
+    let links = &running.test_fields().links;
+    let (screen, permissions) = links.screen(computer, "local");
+    assert!(!screen, "a v10 Computer has no declared screen capability");
+    assert!(permissions.is_empty(), "v10 permissions stay unknown");
+    assert!(!links.app_control(computer, "local"));
+
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
