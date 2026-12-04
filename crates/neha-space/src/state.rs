@@ -1552,8 +1552,6 @@ pub struct BotToken {
 /// How long a run token stays accepted without being used.
 pub const BOT_TOKEN_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
-impl State {}
-
 /// One immutable copy of a Page's content.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageVersionView {

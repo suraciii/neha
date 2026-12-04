@@ -127,16 +127,6 @@ impl State {
             .collect()
     }
 
-    /// Returns whether the Space offers a package, or everything not from one.
-    #[must_use]
-    pub fn plugin_offers(&self, plugin: Option<Id>) -> bool {
-        plugin.is_none_or(|plugin| {
-            self.plugins
-                .iter()
-                .any(|view| view.plugin == plugin && view.enabled)
-        })
-    }
-
     /// Returns the enabled skill a Bot has under a name.
     #[must_use]
     pub fn skill_named(&self, bot: Id, name: &str) -> Option<&SkillView> {

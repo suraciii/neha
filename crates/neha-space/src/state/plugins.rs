@@ -9,6 +9,8 @@ use neha::record::{
     Event, PluginDisabled, PluginEnabled, PluginInstalled, PluginRemoved, PluginReported,
 };
 
+use neha::id::Id;
+
 use super::{PluginView, State};
 
 /// Registers an installed Package as enabled.
@@ -88,4 +90,16 @@ pub(super) fn apply_disabled(state: &mut State, data: PluginDisabled) -> Result<
         .ok_or("a disabled package must exist")?;
     plugin.enabled = false;
     Ok(())
+}
+
+impl State {
+    /// Returns whether the Space offers a package, or everything not from one.
+    #[must_use]
+    pub fn plugin_offers(&self, plugin: Option<Id>) -> bool {
+        plugin.is_none_or(|plugin| {
+            self.plugins
+                .iter()
+                .any(|view| view.plugin == plugin && view.enabled)
+        })
+    }
 }
