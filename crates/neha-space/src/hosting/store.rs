@@ -1184,7 +1184,9 @@ impl HostStore {
     ) -> Result<Option<(HostAccount, HostSession)>, HostError> {
         let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
         let row = sqlx::query(
-            "SELECT a.*, s.id AS session_id, s.created_at AS session_created_at, \
+            "SELECT a.id, a.email, a.display_name, a.password_hash, a.is_operator, \
+                    a.space_quota, a.status, a.email_verified, a.created_at, \
+                    s.id AS session_id, s.created_at AS session_created_at, \
                     s.last_seen AS session_last_seen \
              FROM sessions s JOIN accounts a ON a.id = s.account_id \
              WHERE s.token_hash = ? AND s.last_seen > ? AND s.created_at > ? \
@@ -1427,7 +1429,8 @@ impl HostStore {
     /// were stored explicitly.
     pub async fn spaces_for_account(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
-            "SELECT s.* FROM spaces s \
+            "SELECT s.id, s.address, s.name, s.owner_account_id, s.status, s.created_at, \
+                    s.deleted_at FROM spaces s \
              WHERE s.deleted_at IS NULL AND s.status IN ('active', 'disabled') AND \
                    (s.owner_account_id = ? OR EXISTS (\
                          SELECT 1 FROM space_members m \
@@ -1803,7 +1806,8 @@ impl HostStore {
         let token_hash = hash_token(token);
         let now = Timestamp::now().as_microseconds();
         let row = sqlx::query(
-            "SELECT i.* FROM space_invitations i \
+            "SELECT i.id, i.space_id, i.created_by, i.created_at, i.expires_at, i.used_at, \
+                    i.used_by FROM space_invitations i \
              JOIN spaces s ON s.id = i.space_id AND s.status = 'active' \
              WHERE i.token_hash = ? AND i.used_at IS NULL AND i.expires_at > ?",
         )
