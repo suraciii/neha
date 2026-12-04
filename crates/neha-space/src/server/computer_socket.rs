@@ -76,9 +76,7 @@ pub(super) async fn computer_socket(
     // stop waits for it even when the runtime has not polled it yet.
     let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
     let failed_upgrade = Arc::clone(&live_socket);
-    Ok(ws
-        .max_message_size(MAX_CHANNEL_FRAME_BYTES)
-        .max_frame_size(MAX_CHANNEL_FRAME_BYTES)
+    Ok(super::socket::limit_frames(ws, MAX_CHANNEL_FRAME_BYTES)
         .on_failed_upgrade(move |_error| {
             // The handler never ran; its count ends with the failed upgrade.
             drop(failed_upgrade);
@@ -119,9 +117,7 @@ pub(super) async fn computer_screen(
     // a stop waits for it even when the runtime has not polled it yet.
     let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
     let failed_upgrade = Arc::clone(&live_socket);
-    Ok(ws
-        .max_message_size(MAX_SCREEN_FRAME_BYTES)
-        .max_frame_size(MAX_SCREEN_FRAME_BYTES)
+    Ok(super::socket::limit_frames(ws, MAX_SCREEN_FRAME_BYTES)
         .on_failed_upgrade(move |_error| {
             // The handler never ran; its count ends with the failed upgrade.
             drop(failed_upgrade);

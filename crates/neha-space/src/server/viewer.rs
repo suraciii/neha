@@ -72,9 +72,7 @@ pub(super) async fn screen(
     // waits for it even when the runtime has not polled it yet.
     let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
     let failed_upgrade = Arc::clone(&live_socket);
-    Ok(ws
-        .max_message_size(MAX_SCREEN_FRAME_BYTES)
-        .max_frame_size(MAX_SCREEN_FRAME_BYTES)
+    Ok(super::socket::limit_frames(ws, MAX_SCREEN_FRAME_BYTES)
         .on_failed_upgrade(move |_error| {
             // The handler never ran; its count ends with the failed upgrade.
             drop(failed_upgrade);
@@ -370,37 +368,7 @@ async fn serve_viewer(
                             .await;
                             #[cfg(not(any(test, feature = "test-support")))]
                             let outcome = claim_control(&server, &session, account).await;
-                            match outcome {
-                                ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld => {
-                                    pointer.reset();
-                                    flushing = false;
-                                    let text = crate::screens::control_state(true);
-                                    let _ = write_viewer(
-                                        &mut sink,
-                                        Message::Text(text.into()),
-                                    )
-                                    .await;
-                                }
-                                ClaimOutcome::Refused(refusal) => {
-                                    refuse_viewer(
-                                        &mut sink,
-                                        &refusal.to_string(),
-                                        Some("taken"),
-                                    )
-                                    .await;
-                                }
-                                ClaimOutcome::ReadOnly => {
-                                    refuse_viewer(&mut sink, "this Local screen is read-only", Some("read_only")).await;
-                                }
-                                ClaimOutcome::Unrecorded => {
-                                    refuse_viewer(
-                                        &mut sink,
-                                        "the screen's control could not be recorded",
-                                        None,
-                                    )
-                                    .await;
-                                }
-                            }
+                            answer_claim(&mut sink, &mut pointer, &mut flushing, outcome).await;
                         }
                         crate::screens::ViewerFrame::Control {
                             action: crate::screens::ViewerAction::Release,
@@ -409,24 +377,7 @@ async fn serve_viewer(
                             // before leaving control is not theirs to move.
                             pointer.reset();
                             flushing = false;
-                            match release_control(&server, &session).await {
-                                ReleaseOutcome::Released | ReleaseOutcome::AlreadyFree => {
-                                    let text = crate::screens::control_state(false);
-                                    let _ = write_viewer(
-                                        &mut sink,
-                                        Message::Text(text.into()),
-                                    )
-                                    .await;
-                                }
-                                ReleaseOutcome::Unrecorded => {
-                                    refuse_viewer(
-                                        &mut sink,
-                                        "the screen's control could not be recorded",
-                                        None,
-                                    )
-                                    .await;
-                                }
-                            }
+                            answer_release(&mut sink, release_control(&server, &session).await).await;
                         }
                         crate::screens::ViewerFrame::Input { event } => {
                             // A viewer without control moves nothing: its
@@ -728,12 +679,57 @@ async fn forward_control(
     }
 }
 
-/// Waits for a Computer's channel, so a watch can wake a sleeping worker.
+/// Answers one control claim on the viewer's stream.
+///
+/// A viewer that holds the screen is told so and starts from a fresh pointer;
+/// every refusal says why, so the page can name what stands in its way.
+async fn answer_claim(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    pointer: &mut crate::screens::PointerThrottle,
+    flushing: &mut bool,
+    outcome: ClaimOutcome,
+) {
+    match outcome {
+        ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld => {
+            pointer.reset();
+            *flushing = false;
+            let text = crate::screens::control_state(true);
+            let _ = write_viewer(sink, Message::Text(text.into())).await;
+        }
+        ClaimOutcome::Refused(refusal) => {
+            refuse_viewer(sink, &refusal.to_string(), Some("taken")).await;
+        }
+        ClaimOutcome::ReadOnly => {
+            refuse_viewer(sink, "this Local screen is read-only", Some("read_only")).await;
+        }
+        ClaimOutcome::Unrecorded => {
+            refuse_viewer(sink, "the screen's control could not be recorded", None).await;
+        }
+    }
+}
+
+/// Answers one control release on the viewer's stream.
+async fn answer_release(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    outcome: ReleaseOutcome,
+) {
+    match outcome {
+        ReleaseOutcome::Released | ReleaseOutcome::AlreadyFree => {
+            let text = crate::screens::control_state(false);
+            let _ = write_viewer(sink, Message::Text(text.into())).await;
+        }
+        ReleaseOutcome::Unrecorded => {
+            refuse_viewer(sink, "the screen's control could not be recorded", None).await;
+        }
+    }
+}
+
 /// Reads whether the Session still exists without extending it.
 async fn viewer_session_alive(server: &SpaceServer, account: Id, login: Id) -> bool {
     server.session_exists(account, login).await.unwrap_or(false)
 }
 
+/// Waits for a Computer's channel, so a watch can wake a sleeping worker.
 async fn wait_for_link(
     server: &Arc<SpaceServer>,
     computer: Id,
