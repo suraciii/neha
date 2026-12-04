@@ -2,7 +2,7 @@
 import type { PathStyle } from "./folder";
 import type { Role } from "./identity";
 import type { ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution, ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupRole, Handoff, MemoryKind, MemoryScope, MemorySourceKind, PlanEntry, QuestionDecision, QuestionInput, RuleEffect, RunOrigin, RunStatus, RunWaitReason, StandingOutcome, StandingTrigger, TakeoverAnswer, TaskState } from "./record";
-import type { BotPicture, BotResponseMode, ModelOverrides, ModelSource, ProviderDiscoveryMode, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, Thinking, ThinkingLevel } from "./surface";
 import type { Usage } from "./usage";
 
 /**
@@ -907,6 +907,14 @@ status?: string | null,
  * The metadata's release date.
  */
 release_date?: string | null, 
+/**
+ * Whether at least one capability uses the conservative fallback.
+ */
+metadata_unavailable?: boolean | null, 
+/**
+ * Where each field came from, when the record knows.
+ */
+field_sources?: ModelFieldSources | null, 
 /**
  * Whether it is the Space's default.
  */

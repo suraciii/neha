@@ -873,7 +873,7 @@ Opening the picker moves focus to its search field. Up and Down move the active 
 
 Closing the picker returns focus to the Default Model control. Escape closes the picker before it closes the Settings dialog. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
 
-Each Model row starts collapsed and shows its display name when that differs from its identifier. It also shows its source, default marker, deprecated mark, and `metadata unavailable` mark when its source is the conservative fallback.
+Each Model row starts collapsed and shows its display name when that differs from its identifier. It also shows its source, default marker, deprecated mark, and `metadata unavailable` mark when any of its fields uses the conservative fallback.
 
 Every Model, including a catalog Model, expands into a read-only resolved view that an Admin can edit. The editor shows context limit, max output, image support, tools, and thinking. Each field states its resolved value and source: catalog, endpoint, fallback, or custom.
 

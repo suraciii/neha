@@ -52,6 +52,10 @@ pub const THINKING_CAPABILITY: &str = "thinking";
 /// before those fields existed. The recorded event keeps them either way.
 pub const MODEL_METADATA_CAPABILITY: &str = "model_metadata";
 
+/// The capability a caller names to read the fallback and per-field provenance
+/// added after the first Model metadata shape.
+pub const MODEL_METADATA_FIELDS_CAPABILITY: &str = "model_metadata_fields";
+
 /// The capability a caller names to read the picture a Bot was created with.
 ///
 /// A caller that does not name it receives the create shape written before the
@@ -1580,6 +1584,22 @@ impl ModelOverrides {
             && self.tools.is_none()
             && self.thinking.is_none()
     }
+}
+
+/// Where each resolved Model field came from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ModelFieldSources {
+    /// `custom`, `catalog`, `discovered`, `fallback`, or `legacy`.
+    pub context_limit: String,
+    /// See `context_limit`.
+    pub max_output: String,
+    /// See `context_limit`.
+    pub reads_images: String,
+    /// See `context_limit`.
+    pub tools: String,
+    /// See `context_limit`.
+    pub thinking: String,
 }
 
 /// What an Admin states about a Model's thinking levels.

@@ -117,7 +117,7 @@ neha provider preview --base-url https://api.example.com/v1 \
 neha provider preview --base-url https://api.example.com/v1 --discover
 ```
 
-`--model <name>` repeats and is required unless `--discover` is present. `--protocol`, `--metadata-vendor`, and `--default-thinking` are optional. `--api-key <key>` supplies a key for one discovery request; an endpoint that needs no key works without it.
+`--model <name>` repeats and is required unless `--discover` is present. `--protocol`, `--metadata-vendor`, and `--default-thinking` are optional. `NEHA_PROVIDER_KEY` supplies a key for one discovery request; an endpoint that needs no key works without it.
 
 The preview prints the protocol, base URL, metadata vendor, discovery mode, default Model, and each Model's resolved summary. `--default-thinking <level>` prints the default Model's closest effective level.
 
@@ -134,6 +134,8 @@ The preview writes nothing, enters no `command_log`, and neither saves nor logs 
 A Model whose name is unchanged keeps its identity and overrides. A removed Model is retired.
 
 `neha provider list` prints each Provider's identifier, vendor, protocol, and address.
+
+`neha provider remove <provider>` removes the Provider, its Models, and its saved key. A Bot that chose one of its Models keeps that choice and fails on its next Run with the reason.
 
 ### Models
 

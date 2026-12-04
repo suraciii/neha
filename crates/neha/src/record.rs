@@ -1821,6 +1821,12 @@ pub struct ModelData {
     /// The day the metadata says the Model was released.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// Whether at least one capability used the conservative fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_unavailable: Option<bool>,
+    /// Where each field came from, when the record knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_sources: Option<crate::surface::ModelFieldSources>,
 }
 
 /// Models recorded before tools were a capability could call them.

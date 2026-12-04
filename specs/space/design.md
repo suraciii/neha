@@ -68,6 +68,8 @@ A caller that names the `thinking` capability reads a Model's thinking mapping i
 
 A caller that names the `model_metadata` capability reads a Model's resolved metadata and the fields an Admin stated: `source`, `overrides`, `display_name`, `status`, and `release_date` on Model entries, and `metadata_vendor` and `discovery_mode` on a Provider. A caller that does not receives the shape written before those existed, and the Space keeps those fields out of the Provider Event payloads it sends.
 
+A metadata reader that also names `model_metadata_fields` reads `metadata_unavailable` and the per-field `field_sources`; a reader that names only `model_metadata` keeps the earlier metadata shape.
+
 Turning full access on needs the consent version the Space states. An older caller that sends none is refused, and nothing is recorded.
 
 A request that names a working directory carries its write authorization, so a client written before the marker existed is refused and told to upgrade. The CLI sends the marker with `--cwd`; the browser composer names no directory.

@@ -49,6 +49,23 @@ describe("Model metadata sources", () => {
     expect(badgeSource({ ...model, source: { kind: "legacy" } })).toBe("custom");
   });
 
+  it("uses the recorded source of each field", () => {
+    const model = {
+      ...base,
+      source: { kind: "catalog", vendor: "fake", model: "hybrid" } as const,
+      field_sources: {
+        context_limit: "discovered",
+        max_output: "catalog",
+        reads_images: "fallback",
+        tools: "catalog",
+        thinking: "catalog",
+      },
+    };
+    expect(modelFieldSource(model, "fake", "context_limit")).toBe("discovered");
+    expect(modelFieldSource(model, "fake", "max_output")).toBe("catalog");
+    expect(modelFieldSource(model, "fake", "reads_images")).toBe("fallback");
+  });
+
   it("infers an old catalog Model and marks only fallback metadata unavailable", () => {
     expect(modelFieldSource(base, "openai", "tools")).toBe("catalog");
     expect(metadataUnavailable(base, "openai")).toBe(false);

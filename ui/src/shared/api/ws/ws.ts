@@ -488,6 +488,7 @@ export class Commands {
             "standing_work",
             "computer_changes",
             "model_metadata",
+            "model_metadata_fields",
           ],
         };
         const release = pageRelease();

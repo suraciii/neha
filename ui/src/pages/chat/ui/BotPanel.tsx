@@ -191,6 +191,7 @@ export default function BotPanel(props: BotPanelProps) {
   const [pendingPrimary, setPendingPrimary] = createSignal<boolean | null>(null);
   const [pendingManage, setPendingManage] = createSignal<boolean | null>(null);
   const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
+  const [thinkingPreference, setThinkingPreference] = createSignal<ThinkingLevel | null>(null);
   const botNotifications = createNotificationMuteToggle({
     muted: () => props.bot !== null && props.notificationMuted({ kind: "bot", bot: props.bot.id }),
     busy: () => props.bot !== null && props.notificationBusy({ kind: "bot", bot: props.bot.id }),
@@ -224,13 +225,18 @@ export default function BotPanel(props: BotPanelProps) {
   // changing the Bot's own absent choice.
   let thinkingRequest = 0;
   createEffect(
-    () => props.models.find((model) => model.is_default)?.id ?? null,
+    () => `${props.models.find((model) => model.is_default)?.id ?? ""}:${draft().model}`,
     (_id) => {
       const request = ++thinkingRequest;
       void props.commands
         .command<SpaceSettings>("space_settings")
         .then((answer) => {
-          if (request === thinkingRequest) setDefaultThinking(answer.default_thinking ?? null);
+          if (request === thinkingRequest) {
+            setDefaultThinking(answer.default_thinking ?? null);
+            setThinkingPreference(
+              answer.default_thinking_preference ?? answer.default_thinking ?? null,
+            );
+          }
         })
         .catch(() => {
           // The Model choice still works when this optional display read fails.
@@ -270,12 +276,23 @@ export default function BotPanel(props: BotPanelProps) {
   const targets = () => props.computers.filter((known) => known.id !== props.computer?.id);
   const chosen = () => inUse(props.models, draft().model);
   const levels = () => accepted(chosen());
+  function effectiveThinkingFor(modelId: string): ThinkingLevel | null {
+    if (modelId === "") return defaultThinking();
+    const model = props.models.find((known) => known.id === modelId);
+    if (!model?.thinks) return null;
+    const available = (model.thinking?.levels ?? []).map((option) => option.level);
+    if (available.length === 0) return null;
+    const wanted = thinkingPreference() ?? defaultThinking();
+    if (!wanted) return null;
+    return available.includes(wanted) ? wanted : (nearestLevel(available, wanted) ?? null);
+  }
   const hasDefault = () => props.models.some((model) => model.is_default);
   const modelGone = () =>
     draft().model !== "" && !props.models.some((known) => known.id === draft().model);
   const needsDefault = () => draft().model === "" && !hasDefault();
   const thinkingGap = createMemo(() => {
-    const wanted = (draft().thinking || defaultThinking()) as ThinkingLevel | null;
+    const wanted = (draft().thinking ||
+      effectiveThinkingFor(draft().model)) as ThinkingLevel | null;
     if (!wanted || !chosen() || levels().includes(wanted)) return null;
     if (wanted === "off" && levels().length === 0) return null;
     if (levels().length === 0) return { wanted, nearest: "off" as ThinkingLevel };
@@ -432,11 +449,10 @@ export default function BotPanel(props: BotPanelProps) {
 
   function thinkingName(bot: Bot): string {
     if (bot.thinking !== null) return t(`level.${bot.thinking}`);
-    return defaultThinking()
-      ? `${t("bot.model.default")} · ${t("bot.model.thinking.runsAt", {
-          level: t(`level.${defaultThinking() as ThinkingLevel}`),
-        })}`
-      : t("bot.model.default");
+    const effective = effectiveThinkingFor(bot.model ?? "");
+    if (!effective) return t("bot.model.default");
+    const runs = t("bot.model.thinking.runsAt", { level: t(`level.${effective}`) });
+    return bot.model === null ? `${t("bot.model.default")} · ${runs}` : runs;
   }
 
   // The skills and MCP servers the Bot has enabled, named by the Space's lists.
@@ -1231,7 +1247,7 @@ export default function BotPanel(props: BotPanelProps) {
                         model={draft().model}
                         modelName={props.bot?.model_name ?? undefined}
                         thinking={draft().thinking}
-                        defaultThinking={defaultThinking()}
+                        defaultThinking={effectiveThinkingFor(draft().model)}
                         levels={levels()}
                         busy={props.busy}
                         onModel={(model) => void pickModel(model)}

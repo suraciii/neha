@@ -595,6 +595,7 @@ export default function ModelSection(props: ModelSectionProps) {
                             vendors={props.vendors}
                             admin={props.admin}
                             vendor={provider.vendor}
+                            protocol={provider.protocol}
                             busy={props.busy}
                             onSet={props.onSet}
                             onReset={props.onReset}
@@ -696,6 +697,7 @@ function ModelLine(props: {
   vendors: CatalogVendor[];
   admin: boolean;
   vendor: string | null;
+  protocol: string;
   busy: boolean;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
@@ -762,7 +764,17 @@ function ModelLine(props: {
       const parsed = Number(numberDraft());
       return !Number.isInteger(parsed) || parsed <= 0;
     }
-    return editing() === "thinking" && thinkingMode() === "mapping" && !canSaveMapping();
+    if (editing() !== "thinking" || thinkingMode() !== "mapping") return false;
+    if (!canSaveMapping()) return true;
+    return LEVELS.some((level) => row(level).offered && !validThinkingApi(row(level).api));
+  }
+
+  function validThinkingApi(api: string): boolean {
+    const value = api.trim();
+    if (value === "") return true;
+    if (props.protocol !== "anthropic_messages") return true;
+    const tokens = Number(value);
+    return Number.isInteger(tokens) && tokens >= 1024;
   }
 
   async function save() {
@@ -778,7 +790,8 @@ function ModelLine(props: {
     } else {
       const levels = LEVELS.filter((level) => row(level).offered).map((level) => {
         const api = row(level).api.trim();
-        return { level, api: level === "off" || api === "" ? null : api };
+        const value = props.protocol === "anthropic_messages" && api !== "" ? Number(api) : api;
+        return { level, api: level === "off" || api === "" ? null : value };
       });
       overrides = { thinking: { mode: "mapping", levels } };
     }

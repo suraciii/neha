@@ -42,10 +42,12 @@ export function fieldSource(
 }
 
 export function modelFieldSource(
-  model: Pick<Model, "name" | "source" | "overrides">,
+  model: Pick<Model, "name" | "source" | "overrides" | "field_sources">,
   vendor: string | null | undefined,
   field: ModelOverrideField,
 ): FieldSource {
+  const recorded = model.field_sources?.[field];
+  if (recorded) return recorded as FieldSource;
   return fieldSource(sourceOf(model, vendor), model.overrides, field);
 }
 
@@ -61,10 +63,10 @@ export function badgeSource(
 }
 
 export function metadataUnavailable(
-  model: Pick<Model, "name" | "source">,
+  model: Pick<Model, "name" | "source" | "metadata_unavailable">,
   vendor?: string | null,
 ): boolean {
-  return sourceOf(model, vendor).kind === "fallback";
+  return model.metadata_unavailable ?? sourceOf(model, vendor).kind === "fallback";
 }
 
 export function deprecated(model: Pick<PreviewModel, "status"> | Pick<Model, "status">): boolean {
