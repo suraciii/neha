@@ -822,64 +822,137 @@ fn conversation_of_event(event: &neha::record::Event, view: &Visibility) -> Opti
         })
 }
 
+/// What one visibility rule decides, when it applies.
+///
+/// A rule that does not apply says so with `None`; one that applies answers
+/// for good. The order of [`RULES`] is the policy, so a rule never reorders
+/// another: a specific denial runs before a general admission, and the last
+/// rule always answers.
+type Rule = fn(Id, &neha::record::Event, &Visibility) -> Option<bool>;
+
+/// The rules that decide which account reads an event, in the order that is
+/// the policy.
+const RULES: &[Rule] = &[
+    never_run_access,
+    every_bot_deletion,
+    task_in_a_readable_group,
+    board_attached_to_a_readable_group,
+    board_in_its_audience,
+    revoked_bot_restriction,
+    group_deletion_audience,
+    group_grant_audience,
+    group_bot_subscription_audience,
+    group_membership_audience,
+    approval_in_a_readable_group,
+    chat_stream_acl,
+    run_stream_acl,
+    question_terminal_conversation,
+    invitation_change_is_admin,
+    package_change_is_admin,
+    page_content_by_page_acl,
+    page_sharing_change,
+    page_deletion_audience,
+    page_transfer_audience,
+    author_sees_own_event,
+    acting_sees_own_event,
+    kind_default_visibility,
+];
+
 /// Whether one account may see an event, given what the projection lets it
 /// read now.
 pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bool {
-    use neha::record::EventKind;
+    RULES
+        .iter()
+        .find_map(|rule| rule(account, event, view))
+        .unwrap_or(false)
+}
 
-    let administers = view.administers;
-    // The file access a run pinned is the Computer's instruction, not a User's
-    // event: it names the owner's machine paths and no client reads it. Keep it
-    // out of every account's stream, including the acting User's.
-    if event.kind == EventKind::RunAccess {
-        return false;
-    }
-    if event.kind == EventKind::BotDeleted {
-        return true;
-    }
-    if matches!(
+/// The file access a run pinned is the Computer's instruction, not a User's
+/// event: it names the owner's machine paths and no client reads it. Keep it
+/// out of every account's stream, including the acting User's.
+fn never_run_access(_account: Id, event: &neha::record::Event, _view: &Visibility) -> Option<bool> {
+    (event.kind == EventKind::RunAccess).then_some(false)
+}
+
+/// A deletion says only that the Bot is gone; every User drops it.
+fn every_bot_deletion(
+    _account: Id,
+    event: &neha::record::Event,
+    _view: &Visibility,
+) -> Option<bool> {
+    (event.kind == EventKind::BotDeleted).then_some(true)
+}
+
+fn task_in_a_readable_group(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if !matches!(
         event.kind,
         EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged
     ) {
-        let task = event
-            .data
-            .get("task")
-            .and_then(Value::as_str)
-            .and_then(|task| task.parse::<Id>().ok());
-        return task
-            .and_then(|task| view.task_groups.get(&task))
-            .is_some_and(|group| view.readable_groups.contains(group));
+        return None;
     }
-    if event.kind == EventKind::GroupBoardSet {
-        let group = event
-            .data
-            .get("group")
-            .and_then(Value::as_str)
-            .and_then(|group| group.parse::<Id>().ok());
-        return group.is_some_and(|group| view.readable_groups.contains(&group));
+    let task = event
+        .data
+        .get("task")
+        .and_then(Value::as_str)
+        .and_then(|task| task.parse::<Id>().ok());
+    Some(
+        task.and_then(|task| view.task_groups.get(&task))
+            .is_some_and(|group| view.readable_groups.contains(group)),
+    )
+}
+
+fn board_attached_to_a_readable_group(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if event.kind != EventKind::GroupBoardSet {
+        return None;
     }
-    if matches!(
+    let group = event
+        .data
+        .get("group")
+        .and_then(Value::as_str)
+        .and_then(|group| group.parse::<Id>().ok());
+    Some(group.is_some_and(|group| view.readable_groups.contains(&group)))
+}
+
+fn board_in_its_audience(
+    account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if !matches!(
         event.kind,
         EventKind::BoardCreated | EventKind::BoardUpdated | EventKind::BoardDeleted
     ) {
-        let board = event
-            .data
-            .get("board")
-            .and_then(Value::as_str)
-            .and_then(|board| board.parse::<Id>().ok());
-        if event.kind == EventKind::BoardDeleted {
-            // The projection removes the Board before subscribers filter the
-            // event, so the deletion carries the audience it had when it was
-            // committed. A record from before that audience existed was
-            // readable by every account, and a deletion names no new content.
-            let Some(owner) = event.data.get("owner").and_then(Value::as_str) else {
-                return view.administers
-                    || matches!(&event.author, neha::record::Author::User(author) if *author == account);
-            };
-            if owner == account.to_string() || view.administers {
-                return true;
-            }
-            return event
+        return None;
+    }
+    let board = event
+        .data
+        .get("board")
+        .and_then(Value::as_str)
+        .and_then(|board| board.parse::<Id>().ok());
+    if event.kind == EventKind::BoardDeleted {
+        // The projection removes the Board before subscribers filter the
+        // event, so the deletion carries the audience it had when it was
+        // committed. A record from before that audience existed was
+        // readable by every account, and a deletion names no new content.
+        let Some(owner) = event.data.get("owner").and_then(Value::as_str) else {
+            return Some(
+                view.administers
+                    || matches!(&event.author, neha::record::Author::User(author) if *author == account),
+            );
+        };
+        if owner == account.to_string() || view.administers {
+            return Some(true);
+        }
+        return Some(
+            event
                 .data
                 .get("groups")
                 .and_then(Value::as_array)
@@ -890,36 +963,53 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
                             .and_then(|group| group.parse::<Id>().ok())
                             .is_some_and(|group| view.readable_groups.contains(&group))
                     })
-                });
-        }
-        return board.is_some_and(|board| view.readable_boards.contains(&board));
+                }),
+        );
     }
-    if matches!(
+    Some(board.is_some_and(|board| view.readable_boards.contains(&board)))
+}
+
+fn revoked_bot_restriction(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if !matches!(
         event.kind,
         EventKind::MemoryAdded
             | EventKind::MemoryAnswered
             | EventKind::RuleAdded
             | EventKind::SkillAdded
             | EventKind::SkillUpdated
-    ) && let Some(bot) = event
+    ) {
+        return None;
+    }
+    let bot = event
         .data
         .get("bot")
         .and_then(Value::as_str)
-        .and_then(|bot| bot.parse::<Id>().ok())
-        && !view.usable_bots.contains(&bot)
-    {
-        return false;
+        .and_then(|bot| bot.parse::<Id>().ok())?;
+    (!view.usable_bots.contains(&bot)).then_some(false)
+}
+
+fn group_deletion_audience(
+    account: Id,
+    event: &neha::record::Event,
+    _view: &Visibility,
+) -> Option<bool> {
+    if event.kind != EventKind::GroupDeleted {
+        return None;
     }
-    if event.kind == EventKind::GroupDeleted {
-        if event
-            .data
-            .get("was_public")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            return true;
-        }
-        return event
+    if event
+        .data
+        .get("was_public")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Some(true);
+    }
+    Some(
+        event
             .data
             .get("members")
             .and_then(Value::as_array)
@@ -928,225 +1018,346 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
                     .iter()
                     .filter_map(Value::as_str)
                     .any(|member| member.parse::<Id>().ok() == Some(account))
-            });
-    }
-    if matches!(
+            }),
+    )
+}
+
+fn group_grant_audience(
+    account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if !matches!(
         event.kind,
         EventKind::GroupGrantSet | EventKind::GroupGrantRevoked
     ) {
-        let Some(group) = event
-            .data
-            .get("group")
-            .and_then(Value::as_str)
-            .and_then(|group| group.parse::<Id>().ok())
-        else {
-            return false;
-        };
-        let principal = event.data.get("principal").and_then(|principal| {
-            serde_json::from_value::<neha::record::GroupPrincipal>(principal.clone()).ok()
-        });
-        return match principal {
-            Some(neha::record::GroupPrincipal::Everyone) => true,
-            Some(neha::record::GroupPrincipal::User { id }) if id == account => true,
-            _ => view.readable_groups.contains(&group),
-        };
+        return None;
     }
-    if event.kind == EventKind::GroupBotSubscriptionSet {
-        let Some(group) = event
-            .data
-            .get("group")
-            .and_then(Value::as_str)
-            .and_then(|group| group.parse::<Id>().ok())
-        else {
-            return false;
-        };
-        return view.readable_groups.contains(&group);
+    let Some(group) = event
+        .data
+        .get("group")
+        .and_then(Value::as_str)
+        .and_then(|group| group.parse::<Id>().ok())
+    else {
+        return Some(false);
+    };
+    let principal = event.data.get("principal").and_then(|principal| {
+        serde_json::from_value::<neha::record::GroupPrincipal>(principal.clone()).ok()
+    });
+    Some(match principal {
+        Some(neha::record::GroupPrincipal::Everyone) => true,
+        Some(neha::record::GroupPrincipal::User { id }) if id == account => true,
+        _ => view.readable_groups.contains(&group),
+    })
+}
+
+fn group_bot_subscription_audience(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if event.kind != EventKind::GroupBotSubscriptionSet {
+        return None;
     }
-    if matches!(
+    let Some(group) = event
+        .data
+        .get("group")
+        .and_then(Value::as_str)
+        .and_then(|group| group.parse::<Id>().ok())
+    else {
+        return Some(false);
+    };
+    Some(view.readable_groups.contains(&group))
+}
+
+fn group_membership_audience(
+    account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if !matches!(
         event.kind,
         EventKind::GroupCreated | EventKind::GroupMemberAdded | EventKind::GroupMemberRemoved
     ) {
-        let Some(group) = event
-            .data
-            .get("group")
-            .and_then(Value::as_str)
-            .and_then(|group| group.parse::<Id>().ok())
-        else {
-            return false;
-        };
-        if event.kind == EventKind::GroupCreated {
-            return matches!(event.author, neha::record::Author::User(id) if id == account);
-        }
-        let member = event.data.get("member").and_then(|member| {
-            serde_json::from_value::<neha::record::GroupMemberRef>(member.clone()).ok()
-        });
-        return view.readable_groups.contains(&group)
-            || matches!(member, Some(neha::record::GroupMemberRef::User { id }) if id == account);
+        return None;
     }
-    if matches!(
+    let Some(group) = event
+        .data
+        .get("group")
+        .and_then(Value::as_str)
+        .and_then(|group| group.parse::<Id>().ok())
+    else {
+        return Some(false);
+    };
+    if event.kind == EventKind::GroupCreated {
+        return Some(matches!(event.author, neha::record::Author::User(id) if id == account));
+    }
+    let member = event.data.get("member").and_then(|member| {
+        serde_json::from_value::<neha::record::GroupMemberRef>(member.clone()).ok()
+    });
+    Some(
+        view.readable_groups.contains(&group)
+            || matches!(member, Some(neha::record::GroupMemberRef::User { id }) if id == account),
+    )
+}
+
+fn approval_in_a_readable_group(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if !matches!(
         event.kind,
         EventKind::ApprovalRequested | EventKind::ApprovalDecided
-    ) && let Some(conversation) = conversation_of_event(event, view)
-        && view.known_groups.contains(&conversation)
-    {
-        return view.readable_groups.contains(&conversation);
+    ) {
+        return None;
     }
-    // The stream of a Chat belongs to the User who owns it, and only while the
-    // Bot still lets them use it: revoking access takes the Chat, its messages,
-    // and its Cards out of the record that User reads, not only out of its
-    // commands. The projection keeps the Chat; the reader may not.
-    if view.readable_chats_known
-        && let Some(conversation) = conversation_of_event(event, view)
-    {
-        if view.known_groups.contains(&conversation) {
-            if !view.readable_groups.contains(&conversation) {
-                return false;
-            }
-            if matches!(event.kind, EventKind::MessageAdded | EventKind::FileAdded) {
-                return true;
-            }
-        } else if !view.readable_chats.contains(&conversation) {
-            return false;
+    let conversation = conversation_of_event(event, view)?;
+    if !view.known_groups.contains(&conversation) {
+        return None;
+    }
+    Some(view.readable_groups.contains(&conversation))
+}
+
+/// The stream of a Chat belongs to the User who owns it, and only while the
+/// Bot still lets them use it: revoking access takes the Chat, its messages,
+/// and its Cards out of the record that User reads, not only out of its
+/// commands. The projection keeps the Chat; the reader may not.
+fn chat_stream_acl(_account: Id, event: &neha::record::Event, view: &Visibility) -> Option<bool> {
+    if !view.readable_chats_known {
+        return None;
+    }
+    let conversation = conversation_of_event(event, view)?;
+    if view.known_groups.contains(&conversation) {
+        if !view.readable_groups.contains(&conversation) {
+            return Some(false);
         }
+        if matches!(event.kind, EventKind::MessageAdded | EventKind::FileAdded) {
+            return Some(true);
+        }
+    } else if !view.readable_chats.contains(&conversation) {
+        return Some(false);
     }
-    // A Run's stream is the Chat's stream: its replies, steps, actions, and
-    // replies name work the reader only follows while the Chat is readable.
-    // The event carries the Run, and the projection maps it to that Chat.
-    if view.readable_chats_known
-        && !matches!(
+    None
+}
+
+/// A Run's stream is the Chat's stream: its replies, steps, actions, and
+/// replies name work the reader only follows while the Chat is readable.
+/// The event carries the Run, and the projection maps it to that Chat.
+fn run_stream_acl(_account: Id, event: &neha::record::Event, view: &Visibility) -> Option<bool> {
+    if !view.readable_chats_known
+        || matches!(
             event.kind,
             EventKind::QuestionDecided | EventKind::QuestionExpired
         )
-        && let Some(run) = event
-            .data
-            .get("run")
-            .and_then(Value::as_str)
-            .and_then(|run| run.parse::<Id>().ok())
-        && !view.readable_runs.contains(&run)
     {
-        return false;
+        return None;
     }
-    if matches!(
+    let run = event
+        .data
+        .get("run")
+        .and_then(Value::as_str)
+        .and_then(|run| run.parse::<Id>().ok())?;
+    (!view.readable_runs.contains(&run)).then_some(false)
+}
+
+fn question_terminal_conversation(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if !matches!(
         event.kind,
         EventKind::QuestionDecided | EventKind::QuestionExpired
     ) {
-        return conversation_of_event(event, view).is_some_and(|conversation| {
+        return None;
+    }
+    Some(
+        conversation_of_event(event, view).is_some_and(|conversation| {
             if view.known_groups.contains(&conversation) {
                 view.readable_groups.contains(&conversation)
             } else {
                 view.readable_chats.contains(&conversation)
             }
-        });
-    }
-    // The invitation change belongs to the account's current role, not to the
-    // author: a demoted Admin stops seeing it, including changes it made.
-    if event.kind == EventKind::InvitationChanged {
-        return administers;
-    }
-    // So do a package's installation, update, enablement, and report: their payloads
-    // name the package's source, digest, contents, and skipped parts, which
-    // only an Admin reads. Every Admin sees them, and a demoted Admin stops
-    // seeing the ones it wrote.
-    if matches!(
+        }),
+    )
+}
+
+/// The invitation change belongs to the account's current role, not to the
+/// author: a demoted Admin stops seeing it, including changes it made.
+fn invitation_change_is_admin(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    (event.kind == EventKind::InvitationChanged).then_some(view.administers)
+}
+
+/// So does a package's installation, update, enablement, and report: their
+/// payloads name the package's source, digest, contents, and skipped parts,
+/// which only an Admin reads. Every Admin sees them, and a demoted Admin stops
+/// seeing the ones it wrote.
+fn package_change_is_admin(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    matches!(
         event.kind,
         EventKind::PluginInstalled
             | EventKind::PluginUpdated
             | EventKind::PluginEnabled
             | EventKind::PluginDisabled
             | EventKind::PluginReported
-    ) {
-        return administers;
-    }
-    // Page content is read through its own ACL, not through the source Chat
-    // or the Bot that authored it. A Page event names no Chat once it has been
-    // saved, so the projection's readable Pages decide.
-    if matches!(
+    )
+    .then_some(view.administers)
+}
+
+/// Page content is read through its own ACL, not through the source Chat
+/// or the Bot that authored it. A Page event names no Chat once it has been
+/// saved, so the projection's readable Pages decide.
+fn page_content_by_page_acl(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if !matches!(
         event.kind,
         EventKind::PageCreated
             | EventKind::PageSaved
             | EventKind::PageRenamed
             | EventKind::PageArchived
     ) {
-        return event
+        return None;
+    }
+    Some(
+        event
             .data
             .get("page")
             .and_then(Value::as_str)
             .and_then(|page| page.parse::<Id>().ok())
-            .is_some_and(|page| view.readable_pages.contains(&page));
-    }
-    // A sharing change tells both the People who lost access and those who
-    // gained it, so either side of the change admits it. The event carries no
-    // Page title or content.
-    if event.kind == EventKind::PageAccessChanged {
-        let neha::record::Author::User(owner) = event.author else {
-            return false;
-        };
-        let previous = event
-            .data
-            .get("previous")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
-        let access = event
-            .data
-            .get("access")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
-        return owner == account
-            || previous.is_some_and(|access| access.allows(owner, account))
-            || access.is_some_and(|access| access.allows(owner, account));
-    }
-    // A deletion reaches the owner and the readers the Page had when it was
-    // deleted. A reader whose access ended earlier already dropped the Page
-    // when that change arrived.
-    if event.kind == EventKind::PageDeleted {
-        let neha::record::Author::User(owner) = event.author else {
-            return false;
-        };
-        let access = event
-            .data
-            .get("access")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
-        let group = event
-            .data
-            .get("source_chat")
-            .and_then(Value::as_str)
-            .and_then(|group| group.parse::<Id>().ok());
-        if matches!(access, Some(neha::record::PageAccess::Group))
-            && group.is_some_and(|group| view.readable_groups.contains(&group))
-        {
-            return true;
-        }
-        return owner == account || access.is_some_and(|access| access.allows(owner, account));
-    }
-    if event.kind == EventKind::PageTransferred {
-        let from = event
-            .data
-            .get("from")
-            .and_then(Value::as_str)
-            .and_then(|from| from.parse::<Id>().ok());
-        let to = event
-            .data
-            .get("to")
-            .and_then(Value::as_str)
-            .and_then(|to| to.parse::<Id>().ok());
-        let access = event
-            .data
-            .get("access")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
-        return to == Some(account)
-            || from == Some(account)
-            || from.is_some_and(|from| access.is_some_and(|access| access.allows(from, account)));
-    }
-    if matches!(event.author, neha::record::Author::User(author) if author == account) {
-        return true;
-    }
-    if event.acting == Some(account) {
-        return true;
-    }
+            .is_some_and(|page| view.readable_pages.contains(&page)),
+    )
+}
 
-    match event.kind {
+/// A sharing change tells both the People who lost access and those who
+/// gained it, so either side of the change admits it. The event carries no
+/// Page title or content.
+fn page_sharing_change(
+    account: Id,
+    event: &neha::record::Event,
+    _view: &Visibility,
+) -> Option<bool> {
+    if event.kind != EventKind::PageAccessChanged {
+        return None;
+    }
+    let neha::record::Author::User(owner) = event.author else {
+        return Some(false);
+    };
+    let previous = event
+        .data
+        .get("previous")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
+    let access = event
+        .data
+        .get("access")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
+    Some(
+        owner == account
+            || previous.is_some_and(|access| access.allows(owner, account))
+            || access.is_some_and(|access| access.allows(owner, account)),
+    )
+}
+
+/// A deletion reaches the owner and the readers the Page had when it was
+/// deleted. A reader whose access ended earlier already dropped the Page
+/// when that change arrived.
+fn page_deletion_audience(
+    account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    if event.kind != EventKind::PageDeleted {
+        return None;
+    }
+    let neha::record::Author::User(owner) = event.author else {
+        return Some(false);
+    };
+    let access = event
+        .data
+        .get("access")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
+    let group = event
+        .data
+        .get("source_chat")
+        .and_then(Value::as_str)
+        .and_then(|group| group.parse::<Id>().ok());
+    if matches!(access, Some(neha::record::PageAccess::Group))
+        && group.is_some_and(|group| view.readable_groups.contains(&group))
+    {
+        return Some(true);
+    }
+    Some(owner == account || access.is_some_and(|access| access.allows(owner, account)))
+}
+
+fn page_transfer_audience(
+    account: Id,
+    event: &neha::record::Event,
+    _view: &Visibility,
+) -> Option<bool> {
+    if event.kind != EventKind::PageTransferred {
+        return None;
+    }
+    let from = event
+        .data
+        .get("from")
+        .and_then(Value::as_str)
+        .and_then(|from| from.parse::<Id>().ok());
+    let to = event
+        .data
+        .get("to")
+        .and_then(Value::as_str)
+        .and_then(|to| to.parse::<Id>().ok());
+    let access = event
+        .data
+        .get("access")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
+    Some(
+        to == Some(account)
+            || from == Some(account)
+            || from.is_some_and(|from| access.is_some_and(|access| access.allows(from, account))),
+    )
+}
+
+fn author_sees_own_event(
+    account: Id,
+    event: &neha::record::Event,
+    _view: &Visibility,
+) -> Option<bool> {
+    matches!(event.author, neha::record::Author::User(author) if author == account).then_some(true)
+}
+
+fn acting_sees_own_event(
+    account: Id,
+    event: &neha::record::Event,
+    _view: &Visibility,
+) -> Option<bool> {
+    (event.acting == Some(account)).then_some(true)
+}
+
+/// What the rest of the Space reads: the event kinds whose audience is the
+/// whole Space, and the few whose payload carries the scope that decides.
+fn kind_default_visibility(
+    _account: Id,
+    event: &neha::record::Event,
+    view: &Visibility,
+) -> Option<bool> {
+    let administers = view.administers;
+    Some(match event.kind {
         EventKind::UserJoined
         | EventKind::UserRemoved
         | EventKind::UserUpdated
@@ -1193,5 +1404,210 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
             event_bot(event).is_some_and(|bot| view.usable_bots.contains(&bot))
         }
         _ => false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::record::{Author, Event, PageAccess};
+    use neha::seq::Seq;
+    use serde_json::json;
+
+    /// An event written by the kind's author, with the data a test names.
+    fn event(kind: EventKind, author: Author, data: Value) -> Event {
+        Event {
+            seq: Seq::ZERO,
+            kind,
+            version: 1,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            author,
+            acting: None,
+            command: None,
+            data,
+        }
+    }
+
+    /// The account every test reads as.
+    fn reader() -> Id {
+        Id::new()
+    }
+
+    /// A projection where the reader administers nothing and reads nothing.
+    fn view() -> Visibility {
+        Visibility {
+            administers: false,
+            usable_bots: HashSet::new(),
+            owned_bots: HashSet::new(),
+            readable_chats: HashSet::new(),
+            readable_groups: HashSet::new(),
+            posting_groups: HashSet::new(),
+            known_groups: HashSet::new(),
+            readable_runs: HashSet::new(),
+            approval_conversations: HashMap::new(),
+            run_conversations: HashMap::new(),
+            readable_pages: HashSet::new(),
+            task_groups: HashMap::new(),
+            readable_boards: HashSet::new(),
+            readable_chats_known: true,
+        }
+    }
+
+    #[test]
+    fn run_access_names_no_client_even_its_acting_user() {
+        // The reader acts for the Run and may read it, so every later rule
+        // would admit the event: only the first rule keeps it out.
+        let account = reader();
+        let run = Id::new();
+        let mut event = event(
+            EventKind::RunAccess,
+            Author::Bot(Id::new()),
+            json!({"run": run, "file": "a.txt"}),
+        );
+        event.acting = Some(account);
+        let mut view = view();
+        view.readable_runs.insert(run);
+        assert!(!visible_to(account, &event, &view));
+    }
+
+    #[test]
+    fn a_question_decision_reads_its_conversation_not_the_run_acl() {
+        // The Run is not among the reader's readable Runs, but the Question
+        // belongs to a Chat the reader owns: the terminal Question event
+        // follows the Chat, not the Run.
+        let account = reader();
+        let chat = Id::new();
+        let mut view = view();
+        view.readable_chats.insert(chat);
+        let event = event(
+            EventKind::QuestionDecided,
+            Author::Bot(Id::new()),
+            json!({"question": Id::new(), "run": Id::new(), "chat": chat}),
+        );
+        assert!(visible_to(account, &event, &view));
+    }
+
+    #[test]
+    fn an_old_board_deletion_reaches_its_author_and_admins() {
+        // A record from before the deletion carried its audience names no
+        // owner: only the Admin and the User who deleted it learn of it.
+        let account = reader();
+        let board = Id::new();
+        let by_reader = event(
+            EventKind::BoardDeleted,
+            Author::User(account),
+            json!({"board": board}),
+        );
+        assert!(visible_to(account, &by_reader, &view()));
+        let by_someone_else = event(
+            EventKind::BoardDeleted,
+            Author::User(Id::new()),
+            json!({"board": board}),
+        );
+        assert!(!visible_to(account, &by_someone_else, &view()));
+        let mut admin = view();
+        admin.administers = true;
+        assert!(visible_to(account, &by_someone_else, &admin));
+    }
+
+    #[test]
+    fn a_group_creation_reaches_only_its_author() {
+        // The reader belongs to the Group and may read it, so a rule that
+        // admitted members would pass: only the author rule keeps it out.
+        let account = reader();
+        let group = Id::new();
+        let mut view = view();
+        view.known_groups.insert(group);
+        view.readable_groups.insert(group);
+        let theirs = event(
+            EventKind::GroupCreated,
+            Author::User(Id::new()),
+            json!({"group": group}),
+        );
+        assert!(!visible_to(account, &theirs, &view));
+        let mine = event(
+            EventKind::GroupCreated,
+            Author::User(account),
+            json!({"group": group}),
+        );
+        assert!(visible_to(account, &mine, &view));
+    }
+
+    #[test]
+    fn a_page_sharing_change_reaches_both_sides_of_the_change() {
+        let account = reader();
+        let owner = Id::new();
+        let page = Id::new();
+        let mut view = view();
+        view.readable_pages.insert(page);
+        // The reader gains access: the new access admits them.
+        let gained = event(
+            EventKind::PageAccessChanged,
+            Author::User(owner),
+            json!({"page": page, "previous": PageAccess::OwnerOnly, "access": PageAccess::Space}),
+        );
+        assert!(visible_to(account, &gained, &view));
+        // The reader loses it: the previous access still admits them.
+        let lost = event(
+            EventKind::PageAccessChanged,
+            Author::User(owner),
+            json!({"page": page, "previous": PageAccess::Space, "access": PageAccess::Group}),
+        );
+        assert!(visible_to(account, &lost, &view));
+    }
+
+    #[test]
+    fn a_revoked_bot_hides_its_memory_from_its_users() {
+        // The Bot wrote it for the reader (the acting rule would admit it),
+        // but the Bot restriction runs first: a revoked Bot hides its memory
+        // even from the User it acted for.
+        let account = reader();
+        let bot = Id::new();
+        let chat = Id::new();
+        let mut event = event(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            json!({"bot": bot, "memory": Id::new(), "chat": chat}),
+        );
+        event.acting = Some(account);
+        // The Bot restriction runs before the Chat ACL and the acting rule.
+        let mut revoked = view();
+        revoked.readable_chats.insert(chat);
+        assert!(!visible_to(account, &event, &revoked));
+        let mut usable = view();
+        usable.readable_chats.insert(chat);
+        usable.usable_bots.insert(bot);
+        assert!(visible_to(account, &event, &usable));
+    }
+
+    #[test]
+    fn a_plugin_change_reaches_only_admins() {
+        let account = reader();
+        let event = event(
+            EventKind::PluginInstalled,
+            Author::User(account),
+            json!({"package": "demo"}),
+        );
+        assert!(!visible_to(account, &event, &view()));
+        let mut admin = view();
+        admin.administers = true;
+        assert!(visible_to(account, &event, &admin));
+    }
+
+    #[test]
+    fn a_space_event_reaches_every_member_and_a_personal_one_does_not() {
+        let account = reader();
+        let space = event(
+            EventKind::McpServerAdded,
+            Author::User(Id::new()),
+            json!({"scope": "space"}),
+        );
+        assert!(visible_to(account, &space, &view()));
+        let personal = event(
+            EventKind::McpServerAdded,
+            Author::User(Id::new()),
+            json!({"scope": "user"}),
+        );
+        assert!(!visible_to(account, &personal, &view()));
     }
 }
