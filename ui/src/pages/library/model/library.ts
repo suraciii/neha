@@ -621,6 +621,17 @@ export function createLibrary(deps: LibraryDeps) {
     return messageFor(reason);
   }
 
+  function updateRefusal(reason: unknown): string {
+    if (
+      reason instanceof ProtocolError &&
+      reason.code === "invalid_argument" &&
+      reason.message.includes("changed since it was previewed")
+    ) {
+      return t("plugins.update.changed");
+    }
+    return messageFor(reason);
+  }
+
   function cleanupWarning(result: unknown): string | null {
     if (result === null || typeof result !== "object") return null;
     const cleanup = (result as { cleanup?: unknown }).cleanup;
@@ -707,6 +718,53 @@ export function createLibrary(deps: LibraryDeps) {
     if (packages().some((known) => known.name === preview.entry.name)) return null;
     const installed = await installEntry(preview.entry, preview.view);
     return installed;
+  }
+
+  // PR3 installs a same-name package as a lossless update. The directory entry
+  // supplies the index and name; a fresh preview pins the new digest and source.
+  async function updateEntry(entry: IndexEntryView): Promise<PackageView | null> {
+    if (!isAdmin() || libraryBusy() || !loaded.packages) return null;
+    if (!entry.installed || !entry.update_available) return null;
+    const installed = packages().find((known) => known.name === entry.name);
+    if (installed === undefined) return null;
+    const base = browseBase(entry, browseView());
+    if (base === null || installSubmitInFlight) return null;
+    installSubmitInFlight = true;
+    beginLibraryWork();
+    setBrowseError(null);
+    setLibraryError(null);
+    try {
+      const preview = await commands.command<PackageView>(
+        "plugin_preview_index",
+        { index: base, name: entry.name },
+        INDEX_PACKAGE_TIMEOUT_MS,
+      );
+      const result = await commands.command<{ plugin: string }>(
+        "plugin_install_index",
+        {
+          index: base,
+          name: entry.name,
+          expected_digest: preview.digest,
+          expected_source: preview.source,
+        },
+        INDEX_PACKAGE_TIMEOUT_MS,
+      );
+      const warning = cleanupWarning(result);
+      if (warning !== null) setLibraryError(warning);
+      invalidateCapabilities();
+      await refreshLibraries();
+      const detail = await readPackage(result.plugin);
+      if (detail !== null && packageDetail()?.plugin === result.plugin) setPackageDetail(detail);
+      return detail;
+    } catch (reason) {
+      const message = updateRefusal(reason);
+      setBrowseError(message);
+      setLibraryError(message);
+      return null;
+    } finally {
+      installSubmitInFlight = false;
+      endLibraryWork();
+    }
   }
 
   function sourcePreviewCurrent(token: number): boolean {
@@ -968,6 +1026,7 @@ export function createLibrary(deps: LibraryDeps) {
       closeBrowsePreview,
       previewEntry,
       installEntry,
+      updateEntry,
       installBrowsePreview,
       loadBrowse,
       openSourcePreview,

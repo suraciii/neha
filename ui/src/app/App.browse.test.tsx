@@ -4,7 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
-import { space } from "@/test/fakeSpace";
+import { indexEntry, indexPreview, space } from "@/test/fakeSpace";
 import {
   button,
   drain,
@@ -158,11 +158,23 @@ describe("Plugins Discover", () => {
     );
   });
 
-  it("shows update availability without offering a replacement install", async () => {
+  it("updates an installed package from Discover", async () => {
     const view = await boot();
-    expect(row(view, "reports").textContent).toContain("Update available");
+    click(rowButton(row(view, "reports"), "Update"));
+
+    await waitFor(() => expect(row(view, "reports").textContent).toContain("Installed 1.3.0"));
     expect(maybeButton(view, "Update")).toBeNull();
-    expect(space.asked).not.toContain("plugin_install_index");
+    expect(space.packages.find((pkg) => pkg.plugin === "g1")?.version).toBe("1.3.0");
+    expect(space.frames.find((frame) => frame.name === "plugin_preview_index")?.args).toEqual({
+      index: "https://index.example.com",
+      name: "reports",
+    });
+    expect(space.frames.find((frame) => frame.name === "plugin_install_index")?.args).toEqual({
+      index: "https://index.example.com",
+      name: "reports",
+      expected_digest: indexPreview(indexEntry({ name: "reports" })).digest,
+      expected_source: "https://index.example.com/reports",
+    });
   });
 
   it("does not offer Install when an installed index entry opens its preview", async () => {
@@ -193,11 +205,11 @@ describe("Plugins Discover", () => {
 
   it("refreshes directory markers after a package removal event", async () => {
     const view = await boot();
-    expect(row(view, "reports").textContent).toContain("Update available");
+    expect(row(view, "reports").textContent).toContain("Update");
 
     space.removePackage("g1");
     await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
-    expect(row(view, "reports").textContent).not.toContain("Update available");
+    expect(row(view, "reports").textContent).not.toContain("Update");
     expect(row(view, "reports").textContent).not.toContain("Installed 1.2.0");
   });
 

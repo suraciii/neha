@@ -25,6 +25,7 @@ export interface PackageDetailViewProps {
   backLabel?: string;
   onEnabled?: (enabled: boolean) => Promise<boolean>;
   onRemove?: (plugin: string) => Promise<boolean>;
+  onUpdate?: (plugin: string) => Promise<boolean>;
   onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onRetry: (server: string) => Promise<void>;
@@ -109,7 +110,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
     <div
       class="library package-detail"
       data-package-detail={view().plugin ?? "preview"}
-      aria-busy={props.installBusy ? "true" : undefined}
+      aria-busy={props.busy ? "true" : undefined}
     >
       <div class="library__back">
         <button class="btn btn--quiet" type="button" onClick={props.onBack}>
@@ -163,6 +164,20 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             <Show when={!preview() && props.onEnabled}>
               <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={toggle}>
                 {enabled() ? t("integrations.disable") : t("integrations.enable")}
+              </button>
+            </Show>
+            <Show when={!preview() && props.isAdmin && props.updateAvailable && props.onUpdate}>
+              <button
+                class="btn btn--primary"
+                type="button"
+                disabled={props.busy}
+                onClick={() => {
+                  const plugin = view().plugin;
+                  const action = props.onUpdate;
+                  if (plugin !== null && action !== undefined) run(() => action(plugin));
+                }}
+              >
+                {t("plugins.update")}
               </button>
             </Show>
           </div>

@@ -167,6 +167,14 @@ export default function LibraryPage(props: LibraryPageProps) {
     void actions.openPackageDetail(plugin);
   }
 
+  async function updateDetail(plugin: string): Promise<boolean> {
+    const installed = library.packages().find((pkg) => pkg.plugin === plugin);
+    if (installed === undefined) return false;
+    const entry = updateEntry(installed, library.browseView());
+    if (entry === null || !entry.installed || !entry.update_available) return false;
+    return (await actions.updateEntry(entry)) !== null;
+  }
+
   function detailView(page: PackageView) {
     return (
       <PackageDetailView
@@ -188,6 +196,7 @@ export default function LibraryPage(props: LibraryPageProps) {
             : actions.setPackageEnabled(page.plugin, enabled)
         }
         onRemove={actions.removePackage}
+        onUpdate={updateDetail}
         onConnect={async (server, token, scope) => {
           await actions.connectServer(server, token, scope);
         }}
@@ -365,6 +374,9 @@ export default function LibraryPage(props: LibraryPageProps) {
         onRefresh={() => actions.loadBrowse(true)}
         onDetails={actions.openBrowsePreview}
         onInstall={installDirectoryEntry}
+        onUpdate={async (entry) => {
+          await actions.updateEntry(entry);
+        }}
       />
     );
   }

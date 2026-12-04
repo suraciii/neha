@@ -650,36 +650,45 @@ function installPreview(
   const serverRows: McpServer[] = preview.servers.map((declared) => {
     const old = previous?.servers.find((known) => known.name === declared.name);
     const server = declared.server ?? old?.server ?? nextServerId();
-    const state = space.indexServerStates[`${entry.index} ${entry.name} ${declared.name}`] ?? {
-      connected: entry.name === "context7",
-      reason: entry.name === "context7" ? undefined : ("auth_required" as const),
-    };
+    const existing = space.servers.find((known) => known.server === server);
+    const state = existing
+      ? { connected: existing.connected, reason: existing.reason }
+      : (space.indexServerStates[`${entry.index} ${entry.name} ${declared.name}`] ?? {
+          connected: entry.name === "context7",
+          reason: entry.name === "context7" ? undefined : ("auth_required" as const),
+        });
     return {
+      ...existing,
       server,
       name: declared.name,
       transport: declared.transport as McpServer["transport"],
       url: declared.url,
       command: declared.command,
-      scope: "space",
-      user: null,
-      by: account.id,
-      by_name: account.display_name,
+      scope: existing?.scope ?? "space",
+      user: existing?.user ?? null,
+      by: existing?.by ?? account.id,
+      by_name: existing?.by_name ?? account.display_name,
       plugin,
       connected: state.connected,
-      credential: state.connected ? "space" : "none",
+      credential: existing?.credential ?? (state.connected ? "space" : "none"),
       ...(state.connected ? {} : { reason: state.reason ?? ("auth_required" as const) }),
     };
   });
   const skillRows: Skill[] = preview.skills.map((declared) => {
     const old = previous?.skills.find((known) => known.name === declared.name);
+    const id = declared.skill ?? old?.skill ?? nextSkillId();
+    const existing = space.skills.find((known) => known.id === id);
     return {
-      id: declared.skill ?? old?.skill ?? nextSkillId(),
+      ...existing,
+      id,
       name: declared.name,
       description: declared.description,
-      body: "",
-      scripts: [],
-      library: "space",
-      bot: null,
+      body: existing?.body ?? "",
+      scripts: existing?.scripts ?? [],
+      references: existing?.references ?? [],
+      assets: existing?.assets ?? [],
+      library: existing?.library ?? "space",
+      bot: existing?.bot ?? null,
       plugin,
     };
   });

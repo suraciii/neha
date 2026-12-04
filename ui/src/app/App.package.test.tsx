@@ -482,14 +482,68 @@ describe("installed package details", () => {
     );
   });
 
-  it("shows update availability without an Admin update action", async () => {
+  it("updates the open package and rereads its detail", async () => {
+    space.servers = space.servers.map((server) =>
+      server.server === "s2"
+        ? { ...server, connected: true, credential: "space", reason: undefined }
+        : server,
+    );
+    space.bot.mcps = ["s2"];
+    space.bot.skills = ["k1"];
+    const view = renderApp();
+    await openDetails(view);
+    const start = space.frames.length;
+
+    click(button(view, "Update"));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.3.0"),
+    );
+    const names = space.frames.slice(start).map((frame) => frame.name);
+    expect(names.indexOf("plugin_preview_index")).toBeLessThan(
+      names.indexOf("plugin_install_index"),
+    );
+    expect(names.indexOf("plugin_install_index")).toBeLessThan(names.lastIndexOf("plugin_detail"));
+    expect(space.packages.find((pkg) => pkg.plugin === "g1")?.version).toBe("1.3.0");
+    expect(space.servers.find((server) => server.server === "s2")).toMatchObject({
+      connected: true,
+      credential: "space",
+    });
+    expect(space.bot.mcps).toContain("s2");
+    expect(space.bot.skills).toContain("k1");
+  });
+
+  it("keeps the current package page and shows an update refusal", async () => {
+    space.refuse.plugin_install_index = "update refused";
     const view = renderApp();
     await openDetails(view);
 
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
-      "Update available",
-    );
-    expect(maybeButton(view, "Update")).toBeNull();
-    expect(space.asked).not.toContain("plugin_install_index");
+    click(button(view, "Update"));
+    await waitFor(() => expect(view.container.textContent).toContain("update refused"));
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.2.0");
+    expect(button(view, "Update")).toBeTruthy();
+  });
+
+  it("runs only one update while its first detail read is in flight", async () => {
+    const view = renderApp();
+    await openDetails(view);
+    const release = space.holdCommand("plugin_detail");
+    try {
+      const update = button(view, "Update");
+      fireEvent.click(update);
+      fireEvent.click(update);
+      await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
+      expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
+      expect(element(view, "[data-package-detail]").getAttribute("aria-busy")).toBe("true");
+
+      release();
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+          "1.3.0",
+        ),
+      );
+      expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
+    } finally {
+      release();
+    }
   });
 });
