@@ -1,0 +1,1519 @@
+use std::time::Duration;
+
+use super::{HostError, HostStore};
+
+#[tokio::test]
+async fn a_v1_database_gains_account_status_and_invitations() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let host = directory.path().join("host");
+    std::fs::create_dir_all(&host).expect("a host directory");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(host.join("host.db"))
+        .create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("a v1 database");
+    sqlx::query(
+        "CREATE TABLE accounts (\
+             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+             display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+             is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+             created_at INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v1 schema");
+    let id = neha::id::Id::new();
+    sqlx::query(
+        "INSERT INTO accounts \
+         (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+         VALUES (?, 'owner@example.com', 'Owner', 'hash', 1, 3, 1)",
+    )
+    .bind(id.to_string())
+    .execute(&pool)
+    .await
+    .expect("an existing Account");
+    sqlx::query("PRAGMA user_version = 1")
+        .execute(&pool)
+        .await
+        .expect("the v1 version");
+    pool.close().await;
+
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the migrated store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let account = store
+        .account(id)
+        .await
+        .expect("the Account")
+        .expect("the Account");
+    assert_eq!(account.email, "owner@example.com");
+    assert!(account.is_operator);
+    assert_eq!(account.space_quota, 3);
+    assert_eq!(account.status, "active");
+    assert!(!account.email_verified);
+    let (_token, invitation) = store
+        .create_account_invitation(id, 5, std::time::Duration::from_secs(60))
+        .await
+        .expect("an invitation in the migrated database");
+    assert_eq!(invitation.quota, 5);
+}
+
+#[tokio::test]
+async fn a_v2_database_gains_account_status_and_keeps_sessions() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let host = directory.path().join("host");
+    std::fs::create_dir_all(&host).expect("a host directory");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(host.join("host.db"))
+        .create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("a v2 database");
+    sqlx::query(
+        "CREATE TABLE accounts (\
+             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+             display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+             is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+             created_at INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v2 Accounts table");
+    sqlx::query(
+        "CREATE TABLE sessions (\
+             id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+             account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+             created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v2 Sessions table");
+    let account_id = neha::id::Id::new();
+    let session_id = neha::id::Id::new();
+    let token_hash = [7_u8; 32];
+    let now = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query(
+        "INSERT INTO accounts \
+         (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+         VALUES (?, 'member@example.com', 'Member', 'hash', 0, 2, ?)",
+    )
+    .bind(account_id.to_string())
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Account");
+    sqlx::query(
+        "INSERT INTO sessions \
+         (id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES (?, ?, ?, 'browser', '', ?, ?)",
+    )
+    .bind(session_id.to_string())
+    .bind(token_hash.as_slice())
+    .bind(account_id.to_string())
+    .bind(now)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Session");
+    sqlx::query("PRAGMA user_version = 2")
+        .execute(&pool)
+        .await
+        .expect("the v2 version");
+    pool.close().await;
+
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the migrated store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let (account, session) = store
+        .authenticate(&token_hash)
+        .await
+        .expect("the migrated Session")
+        .expect("the live Session");
+    assert_eq!(account.id, account_id);
+    assert_eq!(account.status, "active");
+    assert!(!account.email_verified);
+    assert_eq!(session.id, session_id);
+    assert_eq!(
+        store.session_ids(account_id).await.expect("sessions"),
+        [session_id]
+    );
+}
+
+#[tokio::test]
+async fn a_v3_database_gains_email_codes_and_keeps_accounts_and_sessions() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let host = directory.path().join("host");
+    std::fs::create_dir_all(&host).expect("a host directory");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(host.join("host.db"))
+        .create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("a v3 database");
+    sqlx::query(
+        "CREATE TABLE accounts (\
+             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+             display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+             is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+             status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v3 Accounts table");
+    sqlx::query(
+        "CREATE TABLE sessions (\
+             id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+             account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+             created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v3 Sessions table");
+    let account_id = neha::id::Id::new();
+    let session_id = neha::id::Id::new();
+    let token_hash = [9_u8; 32];
+    let now = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query(
+        "INSERT INTO accounts \
+         (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+         VALUES (?, 'member@example.com', 'Member', 'hash', 0, 2, ?)",
+    )
+    .bind(account_id.to_string())
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Account");
+    sqlx::query(
+        "INSERT INTO sessions \
+         (id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES (?, ?, ?, 'browser', '', ?, ?)",
+    )
+    .bind(session_id.to_string())
+    .bind(token_hash.as_slice())
+    .bind(account_id.to_string())
+    .bind(now)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Session");
+    sqlx::query("PRAGMA user_version = 3")
+        .execute(&pool)
+        .await
+        .expect("the v3 version");
+    pool.close().await;
+
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the migrated store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let (account, session) = store
+        .authenticate(&token_hash)
+        .await
+        .expect("the migrated Session")
+        .expect("the live Session");
+    assert_eq!(account.id, account_id);
+    assert!(!account.email_verified);
+    assert_eq!(session.id, session_id);
+    let code = store
+        .create_email_code("reset", "member@example.com", Duration::from_secs(60))
+        .await
+        .expect("an email code in the migrated database");
+    assert!(
+        store
+            .consume_email_code("reset", "member@example.com", &code)
+            .await
+            .expect("the email code")
+    );
+}
+
+#[tokio::test]
+async fn a_v4_database_gains_email_verification_and_keeps_accounts_and_sessions() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let host = directory.path().join("host");
+    std::fs::create_dir_all(&host).expect("a host directory");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(host.join("host.db"))
+        .create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("a v4 database");
+    sqlx::query(
+        "CREATE TABLE accounts (\
+             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+             display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+             is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+             status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v4 Accounts table");
+    sqlx::query(
+        "CREATE TABLE sessions (\
+             id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+             account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+             created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v4 Sessions table");
+    let account_id = neha::id::Id::new();
+    let session_id = neha::id::Id::new();
+    let token_hash = [11_u8; 32];
+    let now = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query(
+        "INSERT INTO accounts \
+         (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+         VALUES (?, 'member@example.com', 'Member', 'hash', 0, 2, ?)",
+    )
+    .bind(account_id.to_string())
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Account");
+    sqlx::query(
+        "INSERT INTO sessions \
+         (id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES (?, ?, ?, 'browser', '', ?, ?)",
+    )
+    .bind(session_id.to_string())
+    .bind(token_hash.as_slice())
+    .bind(account_id.to_string())
+    .bind(now)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Session");
+    sqlx::query("PRAGMA user_version = 4")
+        .execute(&pool)
+        .await
+        .expect("the v4 version");
+    pool.close().await;
+
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the migrated store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let (account, session) = store
+        .authenticate(&token_hash)
+        .await
+        .expect("the migrated Session")
+        .expect("the live Session");
+    assert_eq!(account.id, account_id);
+    assert_eq!(account.status, "active");
+    assert!(!account.email_verified);
+    assert_eq!(session.id, session_id);
+}
+
+#[tokio::test]
+async fn a_v5_database_gains_memberships_and_invitations_without_losing_sessions() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let host = directory.path().join("host");
+    std::fs::create_dir_all(&host).expect("a host directory");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(host.join("host.db"))
+        .create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("a v5 database");
+    sqlx::query(
+        "CREATE TABLE accounts (\
+             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+             display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+             is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+             status TEXT NOT NULL DEFAULT 'active', \
+             email_verified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v5 Accounts table");
+    sqlx::query(
+        "CREATE TABLE sessions (\
+             id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+             account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+             created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v5 Sessions table");
+    sqlx::query(
+        "CREATE TABLE spaces (\
+             id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
+             name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
+             status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v5 Spaces table");
+    let account_id = neha::id::Id::new();
+    let session_id = neha::id::Id::new();
+    let space_id = neha::id::Id::new();
+    let token_hash = [13_u8; 32];
+    let now = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query(
+        "INSERT INTO accounts \
+         (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+         VALUES (?, 'owner@example.com', 'Owner', 'hash', 1, 3, ?)",
+    )
+    .bind(account_id.to_string())
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Account");
+    sqlx::query(
+        "INSERT INTO sessions \
+         (id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES (?, ?, ?, 'browser', '', ?, ?)",
+    )
+    .bind(session_id.to_string())
+    .bind(token_hash.as_slice())
+    .bind(account_id.to_string())
+    .bind(now)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Session");
+    sqlx::query(
+        "INSERT INTO spaces \
+         (id, address, name, owner_account_id, status, created_at) \
+         VALUES (?, 'legacy', 'Legacy', ?, 'active', ?)",
+    )
+    .bind(space_id.to_string())
+    .bind(account_id.to_string())
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Space");
+    sqlx::query("PRAGMA user_version = 5")
+        .execute(&pool)
+        .await
+        .expect("the v5 version");
+    pool.close().await;
+
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the migrated store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let (account, session) = store
+        .authenticate(&token_hash)
+        .await
+        .expect("the migrated Session")
+        .expect("the live Session");
+    assert_eq!(account.id, account_id);
+    assert_eq!(session.id, session_id);
+    assert_eq!(
+        store
+            .space_membership(space_id, account_id)
+            .await
+            .expect("the legacy Owner Membership")
+            .as_deref(),
+        Some("owner")
+    );
+    let owner_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_members \
+         WHERE space_id = ? AND account_id = ? AND role = 'owner' AND left_at IS NULL",
+    )
+    .bind(space_id.to_string())
+    .bind(account_id.to_string())
+    .fetch_one(&store.pool)
+    .await
+    .expect("the backfilled Owner Membership");
+    assert_eq!(owner_rows, 1);
+    store
+        .create_handoff(
+            &[21_u8; 32],
+            space_id,
+            account_id,
+            session_id,
+            now + 60_000_000,
+        )
+        .await
+        .expect("the legacy Owner can make a handoff");
+    assert!(
+        !store
+            .issue_space_session(space_id, account_id, session_id)
+            .await
+            .expect("the legacy Owner can receive a Space session")
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .spaces_for_account(account_id)
+            .await
+            .expect("the Owner's Spaces")
+            .len(),
+        1
+    );
+
+    let member = store
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .expect("a new Account");
+    let (token, _) = store
+        .create_space_invitation(account_id, space_id, Duration::from_secs(60))
+        .await
+        .expect("a Space invitation");
+    let (_, newly_joined) = store
+        .accept_space_invitation(&token, member.id)
+        .await
+        .expect("the invited Member");
+    assert!(newly_joined);
+    assert_eq!(
+        store
+            .space_membership(space_id, member.id)
+            .await
+            .expect("the Member Membership")
+            .as_deref(),
+        Some("member")
+    );
+    assert_eq!(
+        store
+            .spaces_for_account(account_id)
+            .await
+            .expect("the legacy Owner's Spaces")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_v6_database_gains_cold_retention_without_losing_spaces_or_sessions() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let host = directory.path().join("host");
+    std::fs::create_dir_all(&host).expect("a host directory");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(host.join("host.db"))
+        .create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("a v6 database");
+    sqlx::query(
+        "CREATE TABLE accounts (\
+             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+             display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+             is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+             status TEXT NOT NULL DEFAULT 'active', \
+             email_verified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v6 Accounts table");
+    sqlx::query(
+        "CREATE TABLE sessions (\
+             id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+             account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+             created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v6 Sessions table");
+    sqlx::query(
+        "CREATE TABLE spaces (\
+             id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
+             name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
+             status TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v6 Spaces table");
+    let account_id = neha::id::Id::new();
+    let session_id = neha::id::Id::new();
+    let space_id = neha::id::Id::new();
+    let token_hash = [17_u8; 32];
+    let now = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query(
+        "INSERT INTO accounts \
+         (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+         VALUES (?, 'owner@example.com', 'Owner', 'hash', 1, 3, ?)",
+    )
+    .bind(account_id.to_string())
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Account");
+    sqlx::query(
+        "INSERT INTO sessions \
+         (id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES (?, ?, ?, 'browser', '', ?, ?)",
+    )
+    .bind(session_id.to_string())
+    .bind(token_hash.as_slice())
+    .bind(account_id.to_string())
+    .bind(now)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Session");
+    sqlx::query(
+        "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
+         VALUES (?, 'legacy', 'Legacy', ?, 'active', ?)",
+    )
+    .bind(space_id.to_string())
+    .bind(account_id.to_string())
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("an existing Space");
+    sqlx::query("PRAGMA user_version = 6")
+        .execute(&pool)
+        .await
+        .expect("the v6 version");
+    pool.close().await;
+
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the migrated store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let (account, session) = store
+        .authenticate(&token_hash)
+        .await
+        .expect("the migrated Session")
+        .expect("the live Session");
+    assert_eq!(account.id, account_id);
+    assert_eq!(session.id, session_id);
+    let space = store
+        .space(space_id)
+        .await
+        .expect("the Space")
+        .expect("the Space");
+    assert_eq!(space.address, "legacy");
+    assert_eq!(space.status, "active");
+    assert_eq!(space.deleted_at, None);
+    assert!(
+        !store
+            .sealed_address("legacy")
+            .await
+            .expect("the address reservation")
+    );
+    assert_eq!(
+        store
+            .spaces_for_owner(account_id)
+            .await
+            .expect("the Owner's Spaces")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn one_space_invitation_admits_exactly_one_account() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let owner = store
+        .create_account("owner@example.com", "Owner", "hash", false, 1)
+        .await
+        .expect("the Owner");
+    let first = store
+        .create_account("first@example.com", "First", "hash", false, 1)
+        .await
+        .expect("the first Account");
+    let second = store
+        .create_account("second@example.com", "Second", "hash", false, 1)
+        .await
+        .expect("the second Account");
+    let space_id = neha::id::Id::new();
+    store
+        .reserve_space(space_id, "shared", "Shared", owner.id, 1, None)
+        .await
+        .expect("the Space");
+    store
+        .activate_space(space_id)
+        .await
+        .expect("the active Space");
+    let (token, _) = store
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60))
+        .await
+        .expect("the invitation");
+    let first_id = first.id;
+    let second_id = second.id;
+
+    let (first, second) = tokio::join!(
+        store.accept_space_invitation(&token, first_id),
+        store.accept_space_invitation(&token, second_id),
+    );
+    let winner = match (first, second) {
+        (Ok((invitation, true)), Err(HostError::Invitation(_))) => {
+            invitation.used_by.expect("the winning Account")
+        }
+        (Err(HostError::Invitation(_)), Ok((invitation, true))) => {
+            invitation.used_by.expect("the winning Account")
+        }
+        other => panic!("one Space invitation must win: {other:?}"),
+    };
+    let loser = if winner == first_id {
+        second_id
+    } else {
+        first_id
+    };
+    assert_eq!(
+        store
+            .space_membership(space_id, winner)
+            .await
+            .expect("the winning Membership")
+            .as_deref(),
+        Some("member")
+    );
+    assert!(
+        store
+            .space_membership(space_id, loser)
+            .await
+            .expect("the losing Membership")
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .space_membership(space_id, owner.id)
+            .await
+            .expect("the Owner Membership")
+            .as_deref(),
+        Some("owner")
+    );
+    assert!(
+        store
+            .space_invitation_info(&token)
+            .await
+            .expect("the invitation")
+            .expect("the consumed invitation")
+            .3
+    );
+}
+
+#[tokio::test]
+async fn a_v8_database_keeps_invitations_and_revocation_closes_the_member_slot() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let owner = store
+        .create_account("owner@example.com", "Owner", "hash", false, 1)
+        .await
+        .expect("the Owner");
+    let member = store
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .expect("the Member");
+    let space_id = neha::id::Id::new();
+    store
+        .reserve_space(space_id, "shared", "Shared", owner.id, 1, None)
+        .await
+        .expect("the Space");
+    store
+        .activate_space(space_id)
+        .await
+        .expect("the active Space");
+    let (token, invitation) = store
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60))
+        .await
+        .expect("the invitation");
+    store.pool.close().await;
+
+    let options =
+        sqlx::sqlite::SqliteConnectOptions::new().filename(directory.path().join("host/host.db"));
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("the v8 database");
+    sqlx::query("ALTER TABLE space_invitations DROP COLUMN revoked_at")
+        .execute(&pool)
+        .await
+        .expect("the v8 invitation table");
+    sqlx::query("PRAGMA user_version = 8")
+        .execute(&pool)
+        .await
+        .expect("the v8 version");
+    pool.close().await;
+
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the migrated store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let preserved = store
+        .space_invitation(&token)
+        .await
+        .expect("the preserved invitation")
+        .expect("the invitation row");
+    assert_eq!(preserved.id, invitation.id);
+    assert_eq!(preserved.revoked_at, None);
+    assert!(
+        store
+            .revoke_space_invitation(space_id, invitation.id)
+            .await
+            .unwrap()
+    );
+    assert!(store.live_space_invitation(&token).await.unwrap().is_none());
+    assert!(store.space_invitation_info(&token).await.unwrap().is_none());
+    assert!(matches!(
+        store.accept_space_invitation(&token, member.id).await,
+        Err(HostError::Invitation(_))
+    ));
+    assert!(
+        store
+            .space_membership(space_id, member.id)
+            .await
+            .expect("the Membership")
+            .is_none(),
+        "a revoked invitation must not consume a Member slot"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_space_registration_rolls_back_every_write_and_keeps_its_code() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let owner = store
+        .create_account("owner@example.com", "Owner", "hash", false, 1)
+        .await
+        .expect("the Owner");
+    let space_id = neha::id::Id::new();
+    store
+        .reserve_space(space_id, "shared", "Shared", owner.id, 1, None)
+        .await
+        .expect("the Space");
+    store
+        .activate_space(space_id)
+        .await
+        .expect("the active Space");
+    let (token, invitation) = store
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60))
+        .await
+        .expect("the invitation");
+    let purpose = super::space_invitation_code_purpose(invitation.id);
+    let code = store
+        .create_email_code(&purpose, "member@example.com", Duration::from_secs(60))
+        .await
+        .expect("the email code");
+    store
+        .create_session(owner.id, "browser", "", &[42_u8; 32])
+        .await
+        .expect("a Session whose hash the registration will collide with");
+
+    let failed = store
+        .register_space_account(
+            &token,
+            "member@example.com",
+            "Member",
+            "password-hash",
+            &[42_u8; 32],
+            Some(&code),
+            true,
+        )
+        .await;
+    assert!(failed.is_err(), "the duplicate Session hash must fail");
+    assert!(
+        store
+            .account_by_email("member@example.com")
+            .await
+            .expect("the Account lookup")
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .space_member_accounts(space_id)
+            .await
+            .expect("the Membership lookup"),
+        [owner.id]
+    );
+    assert!(
+        !store
+            .space_invitation_info(&token)
+            .await
+            .expect("the invitation")
+            .expect("the invitation row")
+            .3
+    );
+    let used_at: Option<i64> =
+        sqlx::query_scalar("SELECT used_at FROM email_codes WHERE purpose = ? AND email = ?")
+            .bind(&purpose)
+            .bind("member@example.com")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the rolled-back code");
+    assert_eq!(used_at, None);
+
+    let (account, session, registered_space) = store
+        .register_space_account(
+            &token,
+            "member@example.com",
+            "Member",
+            "password-hash",
+            &[43_u8; 32],
+            Some(&code),
+            true,
+        )
+        .await
+        .expect("the retry with the restored code");
+    assert_eq!(registered_space, space_id);
+    assert_eq!(account.space_quota, 0);
+    assert!(account.email_verified);
+    assert_eq!(
+        store
+            .space_membership(space_id, account.id)
+            .await
+            .expect("the Membership")
+            .as_deref(),
+        Some("member")
+    );
+    assert_eq!(
+        store
+            .space_invitation_used_by(&token)
+            .await
+            .expect("the invitation consumer"),
+        Some(account.id)
+    );
+    let kind: String = sqlx::query_scalar("SELECT kind FROM sessions WHERE id = ?")
+        .bind(session.id.to_string())
+        .fetch_one(&store.pool)
+        .await
+        .expect("the root Session");
+    assert_eq!(kind, "space-invitation");
+    let used_at: Option<i64> =
+        sqlx::query_scalar("SELECT used_at FROM email_codes WHERE purpose = ? AND email = ?")
+            .bind(&purpose)
+            .bind("member@example.com")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the consumed code");
+    assert!(used_at.is_some());
+}
+
+#[tokio::test]
+async fn a_failed_invitation_redemption_rolls_back_its_email_code() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let existing = store
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .expect("an existing Account");
+    let (token, _) = store
+        .create_account_invitation(existing.id, 2, std::time::Duration::from_secs(60))
+        .await
+        .expect("an invitation");
+    let code = store
+        .create_email_code("invite", "member@example.com", Duration::from_secs(60))
+        .await
+        .expect("an email code");
+
+    let refused = store
+        .redeem_account_invitation(
+            &token,
+            "member@example.com",
+            "Duplicate",
+            "new-hash",
+            &[3_u8; 32],
+            Some(&code),
+            true,
+        )
+        .await;
+    assert!(matches!(refused, Err(HostError::EmailTaken)), "{refused:?}");
+    let used_at: Option<i64> = sqlx::query_scalar(
+        "SELECT used_at FROM email_codes WHERE purpose = 'invite' AND email = ?",
+    )
+    .bind("member@example.com")
+    .fetch_one(&store.pool)
+    .await
+    .expect("the email code state");
+    assert_eq!(used_at, None);
+    assert!(
+        store
+            .consume_email_code("invite", "member@example.com", &code)
+            .await
+            .expect("the rolled-back code")
+    );
+}
+
+#[tokio::test]
+async fn an_invitation_race_rolls_back_the_losing_email_code() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let owner = store
+        .create_account("owner@example.com", "Owner", "hash", false, 1)
+        .await
+        .expect("the inviter");
+    let (token, _) = store
+        .create_account_invitation(owner.id, 2, std::time::Duration::from_secs(60))
+        .await
+        .expect("an invitation");
+    let first_code = store
+        .create_email_code("invite", "first@example.com", Duration::from_secs(60))
+        .await
+        .expect("the first code");
+    let second_code = store
+        .create_email_code("invite", "second@example.com", Duration::from_secs(60))
+        .await
+        .expect("the second code");
+
+    let (first, second) = tokio::join!(
+        store.redeem_account_invitation(
+            &token,
+            "first@example.com",
+            "First",
+            "first-hash",
+            &[1_u8; 32],
+            Some(&first_code),
+            true,
+        ),
+        store.redeem_account_invitation(
+            &token,
+            "second@example.com",
+            "Second",
+            "second-hash",
+            &[2_u8; 32],
+            Some(&second_code),
+            true,
+        ),
+    );
+    let winner = match (first, second) {
+        (Ok(account), Err(HostError::Invitation(_))) => account,
+        (Err(HostError::Invitation(_)), Ok(account)) => account,
+        other => panic!("one invitation redemption must win: {other:?}"),
+    };
+    assert!(winner.email_verified);
+    let first_used: Option<i64> = sqlx::query_scalar(
+        "SELECT used_at FROM email_codes WHERE purpose = 'invite' AND email = ?",
+    )
+    .bind("first@example.com")
+    .fetch_one(&store.pool)
+    .await
+    .expect("the first code state");
+    let second_used: Option<i64> = sqlx::query_scalar(
+        "SELECT used_at FROM email_codes WHERE purpose = 'invite' AND email = ?",
+    )
+    .bind("second@example.com")
+    .fetch_one(&store.pool)
+    .await
+    .expect("the second code state");
+    assert_eq!(first_used.is_some(), winner.email == "first@example.com");
+    assert_eq!(second_used.is_some(), winner.email == "second@example.com");
+    assert_eq!(store.all_accounts().await.expect("Accounts").len(), 2);
+}
+
+#[tokio::test]
+async fn password_reset_requires_verification_and_commits_attempts_and_revocation() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("member@example.com", "Member", "old-hash", false, 1)
+        .await
+        .expect("an Account");
+    let session = store
+        .create_session(account.id, "browser", "", &[4_u8; 32])
+        .await
+        .expect("a root Session");
+    let space = neha::id::Id::new();
+    store
+        .insert_space(space, "reset-space", "Reset", account.id)
+        .await
+        .expect("a Space");
+    store.activate_space(space).await.expect("the active Space");
+    let _space_token = store
+        .issue_space_session(space, account.id, session.id)
+        .await
+        .expect("a Space Session");
+    let code = store
+        .create_email_code("reset", "member@example.com", Duration::from_secs(60))
+        .await
+        .expect("a reset code");
+
+    let unverified = store
+        .reset_password(account.id, "member@example.com", &code, "new-hash")
+        .await
+        .expect("an unverified reset");
+    assert_eq!(unverified, None);
+    let used_at: Option<i64> =
+        sqlx::query_scalar("SELECT used_at FROM email_codes WHERE purpose = 'reset' AND email = ?")
+            .bind("member@example.com")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the reset code state");
+    assert_eq!(used_at, None);
+
+    let verification = store
+        .create_email_code("account", "member@example.com", Duration::from_secs(60))
+        .await
+        .expect("a verification code");
+    let verified = store
+        .verify_account_email(account.id, "member@example.com", &verification)
+        .await
+        .expect("email verification")
+        .expect("the verified Account");
+    assert!(verified.email_verified);
+
+    let wrong = store
+        .reset_password(account.id, "member@example.com", "wrong", "new-hash")
+        .await
+        .expect("a wrong reset code");
+    assert_eq!(wrong, None);
+    let attempts: i64 = sqlx::query_scalar(
+        "SELECT attempts FROM email_codes WHERE purpose = 'reset' AND email = ?",
+    )
+    .bind("member@example.com")
+    .fetch_one(&store.pool)
+    .await
+    .expect("the reset attempts");
+    assert_eq!(attempts, 1);
+    let (unchanged, hash) = store
+        .account_by_email("member@example.com")
+        .await
+        .expect("the Account")
+        .expect("the Account");
+    assert_eq!(hash, "old-hash");
+    assert!(unchanged.email_verified);
+    assert_eq!(
+        store.session_ids(account.id).await.expect("sessions"),
+        [session.id]
+    );
+
+    let revoked = store
+        .reset_password(account.id, "member@example.com", &code, "new-hash")
+        .await
+        .expect("a valid reset")
+        .expect("the revoked Sessions");
+    assert_eq!(revoked, [session.id]);
+    let (_, hash) = store
+        .account_by_email("member@example.com")
+        .await
+        .expect("the Account")
+        .expect("the Account");
+    assert_eq!(hash, "new-hash");
+    assert!(
+        store
+            .session_ids(account.id)
+            .await
+            .expect("sessions")
+            .is_empty()
+    );
+    let space_sessions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_sessions WHERE account_id = ?")
+            .bind(account.id.to_string())
+            .fetch_one(&store.pool)
+            .await
+            .expect("the Space Sessions");
+    assert_eq!(space_sessions, 0);
+}
+
+#[tokio::test]
+async fn checked_session_creation_rejects_a_changed_password_hash() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("member@example.com", "Member", "old-hash", false, 1)
+        .await
+        .expect("an Account");
+    assert!(
+        store
+            .set_password_hash(account.id, "new-hash")
+            .await
+            .expect("the password")
+    );
+    let refused = store
+        .create_session_checked(account.id, "old-hash", "browser", "", &[5_u8; 32])
+        .await;
+    assert!(
+        matches!(refused, Err(HostError::AccountDisabled)),
+        "{refused:?}"
+    );
+    let session = store
+        .create_session_checked(account.id, "new-hash", "browser", "", &[6_u8; 32])
+        .await
+        .expect("the current password hash");
+    assert_eq!(session.account_id, account.id);
+}
+
+#[tokio::test]
+async fn a_new_email_code_replaces_the_unused_one_and_cannot_be_reused() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let first = store
+        .create_email_code(
+            "invite",
+            "Member@Example.com",
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .expect("the first code");
+    let second = store
+        .create_email_code(
+            "invite",
+            "member@example.com",
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .expect("the replacement code");
+    assert!(
+        !store
+            .consume_email_code("invite", "member@example.com", &first)
+            .await
+            .expect("the replaced code")
+    );
+    assert!(
+        store
+            .consume_email_code("invite", "member@example.com", &second)
+            .await
+            .expect("the live code")
+    );
+    assert!(
+        !store
+            .consume_email_code("invite", "member@example.com", &second)
+            .await
+            .expect("the used code")
+    );
+}
+
+#[tokio::test]
+async fn five_wrong_attempts_lock_an_email_code() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let code = store
+        .create_email_code("reset", "member@example.com", Duration::from_secs(60))
+        .await
+        .expect("an email code");
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for _ in 0..5 {
+        assert!(
+            !store
+                .consume_email_code("reset", "member@example.com", wrong)
+                .await
+                .expect("a wrong code")
+        );
+    }
+    assert!(
+        !store
+            .consume_email_code("reset", "member@example.com", &code)
+            .await
+            .expect("the locked code")
+    );
+}
+
+#[tokio::test]
+async fn an_expired_email_code_cannot_be_used() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let code = store
+        .create_email_code("reset", "member@example.com", Duration::ZERO)
+        .await
+        .expect("an expired email code");
+    assert!(
+        !store
+            .consume_email_code("reset", "member@example.com", &code)
+            .await
+            .expect("the expired code")
+    );
+}
+
+#[tokio::test]
+async fn a_reservation_holds_the_last_slot() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("owner@example.com", "Owner", "hash", false, 1)
+        .await
+        .expect("an account");
+    store
+        .reserve_space(neha::id::Id::new(), "one", "One", account.id, 1, None)
+        .await
+        .expect("the first Space");
+    let second = store
+        .reserve_space(neha::id::Id::new(), "two", "Two", account.id, 1, None)
+        .await;
+    assert!(matches!(second, Err(HostError::Quota)), "{second:?}");
+}
+
+#[tokio::test]
+async fn deleting_a_space_rechecks_its_name_in_the_write_transaction() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let owner = store
+        .create_account("owner@example.com", "Owner", "hash", false, 1)
+        .await
+        .expect("an account");
+    let space_id = neha::id::Id::new();
+    store
+        .reserve_space(space_id, "rename-race", "Before", owner.id, 1, None)
+        .await
+        .expect("the Space");
+    let refused = store
+        .delete_space(
+            space_id,
+            owner.id,
+            "Before",
+            neha::time::Timestamp::now().as_microseconds(),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(HostError::SpaceNotFound)),
+        "{refused:?}"
+    );
+    store
+        .activate_space(space_id)
+        .await
+        .expect("the active Space");
+    let empty = store
+        .delete_space(
+            space_id,
+            owner.id,
+            "",
+            neha::time::Timestamp::now().as_microseconds(),
+        )
+        .await;
+    assert!(
+        matches!(empty, Err(HostError::ConfirmationMismatch)),
+        "{empty:?}"
+    );
+    store
+        .rename_space(space_id, owner.id, "After")
+        .await
+        .expect("the concurrent rename");
+
+    let refused = store
+        .delete_space(
+            space_id,
+            owner.id,
+            "Before",
+            neha::time::Timestamp::now().as_microseconds(),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(HostError::ConfirmationMismatch)),
+        "{refused:?}"
+    );
+    let space = store
+        .space(space_id)
+        .await
+        .expect("the Space")
+        .expect("the retained Space");
+    assert_eq!(space.name, "After");
+    assert_eq!(space.status, "active");
+    assert_eq!(space.deleted_at, None);
+    assert!(
+        !store
+            .sealed_address("rename-race")
+            .await
+            .expect("the address")
+    );
+
+    let deleted = store
+        .delete_space(
+            space_id,
+            owner.id,
+            "After",
+            neha::time::Timestamp::now().as_microseconds(),
+        )
+        .await
+        .expect("the current name confirms the deletion");
+    assert_eq!(deleted.status, "deleted");
+    assert!(deleted.deleted_at.is_some());
+    let repeated = store
+        .delete_space(
+            space_id,
+            owner.id,
+            "After",
+            neha::time::Timestamp::now().as_microseconds(),
+        )
+        .await;
+    assert!(
+        matches!(repeated, Err(HostError::SpaceNotFound)),
+        "{repeated:?}"
+    );
+}
+
+#[tokio::test]
+async fn restoring_a_space_requires_the_retention_window_and_keeps_its_address_sealed() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let owner = store
+        .create_account("owner@example.com", "Owner", "hash", false, 2)
+        .await
+        .expect("an account");
+    let fresh_id = neha::id::Id::new();
+    let expired_id = neha::id::Id::new();
+    for (id, address) in [(fresh_id, "fresh"), (expired_id, "expired")] {
+        store
+            .reserve_space(id, address, address, owner.id, 2, None)
+            .await
+            .expect("the Space");
+        store.activate_space(id).await.expect("the active Space");
+        store
+            .delete_space(
+                id,
+                owner.id,
+                address,
+                neha::time::Timestamp::now().as_microseconds(),
+            )
+            .await
+            .expect("the deleted Space");
+    }
+    let now = neha::time::Timestamp::now().as_microseconds();
+    let retention = i64::try_from(super::DELETED_SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
+    sqlx::query("UPDATE spaces SET deleted_at = ? WHERE id = ?")
+        .bind(now.saturating_sub(retention).saturating_sub(1))
+        .bind(expired_id.to_string())
+        .execute(&store.pool)
+        .await
+        .expect("the aged deletion");
+
+    assert!(matches!(
+        store.restore_deleted_space(expired_id).await,
+        Err(HostError::SpaceNotFound)
+    ));
+    let restored = store
+        .restore_deleted_space(fresh_id)
+        .await
+        .expect("the retained Space");
+    assert_eq!(restored.status, "active");
+    assert_eq!(restored.deleted_at, None);
+    assert!(
+        store
+            .sealed_address("fresh")
+            .await
+            .expect("the sealed address")
+    );
+    assert!(matches!(
+        store.restore_deleted_space(fresh_id).await,
+        Err(HostError::SpaceNotFound)
+    ));
+    let deleted = store.deleted_spaces().await.expect("the deleted Spaces");
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].id, expired_id);
+}
+
+#[tokio::test]
+async fn releasing_an_address_does_not_free_one_owned_by_a_space_row() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let owner = store
+        .create_account("owner@example.com", "Owner", "hash", false, 1)
+        .await
+        .expect("an account");
+    let id = neha::id::Id::new();
+    store
+        .reserve_space(id, "work", "Work", owner.id, 1, None)
+        .await
+        .expect("the Space");
+    store.activate_space(id).await.expect("the active Space");
+    store
+        .delete_space(
+            id,
+            owner.id,
+            "Work",
+            neha::time::Timestamp::now().as_microseconds(),
+        )
+        .await
+        .expect("the deleted Space");
+
+    assert!(
+        store
+            .release_sealed_address("work")
+            .await
+            .expect("the release")
+    );
+    assert!(!store.address_free("work").await.expect("the owned address"));
+    assert!(
+        !store
+            .release_sealed_address("work")
+            .await
+            .expect("the repeated release")
+    );
+    store
+        .restore_deleted_space(id)
+        .await
+        .expect("the restored Space");
+    assert!(
+        !store
+            .address_free("work")
+            .await
+            .expect("the restored address")
+    );
+}
+
+#[tokio::test]
+async fn a_deployment_capacity_refuses_one_more_space() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let first = store
+        .create_account("first@example.com", "First", "hash", false, 10)
+        .await
+        .expect("a first account");
+    let second = store
+        .create_account("second@example.com", "Second", "hash", false, 10)
+        .await
+        .expect("a second account");
+    store
+        .reserve_space(neha::id::Id::new(), "one", "One", first.id, 10, Some(1))
+        .await
+        .expect("the first Space");
+    let refused = store
+        .reserve_space(neha::id::Id::new(), "two", "Two", second.id, 10, Some(1))
+        .await;
+    assert!(matches!(refused, Err(HostError::Capacity)), "{refused:?}");
+}
