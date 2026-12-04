@@ -58,7 +58,7 @@ directory is expanded before it starts.
 The Space launches the server when it discovers the server's tools and when it
 calls one of them, and stops it after: it is not a daemon between calls. A
 credential attached to it — by an Admin with `neha mcp add <name>` for the
-Space, or in the Integrations view for a User — reaches the process as
+Space, or in the Plugins view for a User — reaches the process as
 `NEHA_MCP_TOKEN`; the package's own environment is data and never holds one. A
 command the package writes as `./path` names a file the package carries, and
 the install publishes that file executable so the launch can start it.
@@ -86,26 +86,39 @@ offers is not offered to the run.
 
 ## In the browser client
 
-The Integrations view lists the MCP servers the Space and you hold, the packages
-an Admin installed, and the Bots that use each server.
+The Plugins view lists the MCP servers the Space and you hold, the installed
+packages, and the Bots that use each server. Every signed-in User can browse
+packages and read their details.
 
-A server row says whether it is connected, who connected it, and where it comes
+A server row shows its connection state, who connected it, and where it comes
 from: an HTTP server's address, or a stdio server's command line and working
-directory. A package row says what it brought and whether the Space offers it.
+directory. Added also lists custom MCP servers and Skills.
 
-An Admin adds an HTTP server for the Space, and a User adds one for themselves
-or connects a Space server with their own credential, by naming it, its
-address, and an access token. The token goes to the Space in that one command:
-the page clears the field, never shows the token again, and says whether the
-Space can reach the server. An HTTP server that needs no credential connects
-after a successful handshake. A server that needs authentication shows as not
-connected until the User signs in or supplies an access token. A stdio server
-has no address to sign in to; a token attached to it reaches the process as
-`NEHA_MCP_TOKEN`.
+| Reason | Label | Meaning |
+| --- | --- | --- |
+| `auth_required` | Sign-in required | The server needs authentication |
+| `unreachable` | Connection failed | The server cannot be reached |
+| `failed` | Connection failed | The connection or protocol failed |
 
-Only an Admin sees the packages and enables or disables one. A Bot uses a
-server only when its owner enables it, so every server row carries a switch for
-each of the reader's Bots.
+An HTTP server that needs no credential connects after a successful handshake. A
+server that needs authentication shows Sign-in required until the User signs in
+or supplies an access token. A network or protocol failure shows Connection
+failed. The row offers Retry when the reason is `unreachable` or `failed`.
+
+An Admin adds an HTTP server for the Space. A User adds one for themselves or
+connects a Space server with their own credential from Manual add, Added, or the
+package details.
+
+The token goes to the Space in that one command: the page clears the field,
+never shows the token again, and says whether the Space can reach the server. A
+stdio server has no address to sign in to; a token attached to it reaches the
+process as `NEHA_MCP_TOKEN`.
+
+Each server row carries a switch for each Bot the reader owns. Package details
+use the same personal credential and Bot controls.
+
+Only an Admin installs, updates, removes, enables, or disables a package. A Bot
+uses a server only when its owner enables it.
 
 ## Approvals
 
