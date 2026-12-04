@@ -35,9 +35,10 @@ use super::{ByteError, RuntimeError};
 
 const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
-const FILE_DELETE_CHILD: u32 = 0x0000_0040;
+const FILE_TRAVERSE: u32 = 0x0000_0020;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+const SYNCHRONIZE: u32 = 0x0010_0000;
 const FILE_OPEN: u32 = 1;
 const FILE_CREATE: u32 = 2;
 const FILE_CREATED: usize = 2;
@@ -129,7 +130,7 @@ fn open_volume_root(path: &Path) -> std::io::Result<File> {
         }
     }
     let file = OpenOptions::new()
-        .access_mode(FILE_GENERIC_READ)
+        .access_mode(FILE_GENERIC_READ | FILE_TRAVERSE | SYNCHRONIZE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(root)?;
     verify_directory(&file)?;
@@ -649,6 +650,13 @@ fn open_relative(
     options: u32,
     attributes: u32,
 ) -> std::io::Result<(File, bool)> {
+    let access = access
+        | SYNCHRONIZE
+        | if options & FILE_DIRECTORY_FILE != 0 {
+            FILE_TRAVERSE
+        } else {
+            0
+        };
     let mut components = Path::new(name).components();
     let Some(Component::Normal(_)) = components.next() else {
         return Err(std::io::Error::new(
@@ -719,7 +727,7 @@ fn reopen_for_write(file: &File) -> std::io::Result<File> {
     let handle = unsafe {
         ReOpenFile(
             file.as_raw_handle(),
-            FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_DELETE_CHILD,
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_TRAVERSE | SYNCHRONIZE,
             SHARE_ALL,
             0,
         )
