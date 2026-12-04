@@ -2911,15 +2911,15 @@ const SPACE_COLUMNS: &str = "id, address, name, owner_account_id, status, create
 const SPACE_INVITATION_COLUMNS: &str =
     "id, space_id, created_by, created_at, expires_at, used_at, used_by";
 
-fn accounts_query(rest: &str) -> sqlx::AssertSqlSafe<String> {
+fn accounts_query(rest: &'static str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!("SELECT {ACCOUNT_COLUMNS} FROM accounts {rest}"))
 }
 
-fn spaces_query(rest: &str) -> sqlx::AssertSqlSafe<String> {
+fn spaces_query(rest: &'static str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!("SELECT {SPACE_COLUMNS} FROM spaces {rest}"))
 }
 
-fn space_invitations_query(rest: &str) -> sqlx::AssertSqlSafe<String> {
+fn space_invitations_query(rest: &'static str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!(
         "SELECT {SPACE_INVITATION_COLUMNS} FROM space_invitations {rest}"
     ))
