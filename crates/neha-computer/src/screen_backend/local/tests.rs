@@ -194,3 +194,47 @@ async fn only_the_current_bots_verified_window_instance_receives_input() {
     assert_eq!(refused.unwrap_err(), SELF);
     assert_eq!(fs::read_to_string(delivered).unwrap(), actions);
 }
+
+#[tokio::test]
+async fn a_successful_driver_terminates_its_background_helper() {
+    const SUBREAPER: &str = "NEHA_TEST_DRIVER_SUBREAPER";
+    if std::env::var_os(SUBREAPER).is_none() {
+        // Only this isolated test process adopts the orphaned fake helper.
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "screen_backend::local::tests::a_successful_driver_terminates_its_background_helper"])
+            .env(SUBREAPER, "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    // SAFETY: prctl enables child subreaping for this dedicated process.
+    assert_eq!(
+        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) },
+        0
+    );
+    let root = tempfile::tempdir().unwrap();
+    let pidfile = root.path().join("pid");
+    let binary = root.path().join("agent-desktop");
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+sleep 5 </dev/null >/dev/null 2>&1 &
+echo $! > "$AGENT_DESKTOP_HOME/pid"
+printf '%s' '{"version":"2.7","command":"status","ok":true,"data":{}}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    cli::call(&binary, root.path(), &["status"], None)
+        .await
+        .unwrap();
+    let helper = fs::read_to_string(pidfile)
+        .unwrap()
+        .trim()
+        .parse::<i32>()
+        .unwrap();
+    let mut status = 0;
+    // SAFETY: waitpid writes into status and only waits on this test's helper.
+    assert_eq!(unsafe { libc::waitpid(helper, &mut status, 0) }, helper);
+    assert!(libc::WIFSIGNALED(status));
+    assert_eq!(libc::WTERMSIG(status), libc::SIGKILL);
+}

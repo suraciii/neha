@@ -1071,7 +1071,9 @@ printf '%s %s\n' "$command" "$$" >> "$here/calls"
 case $command in
     status)
         if [ -f "$here/slow" ]; then exec sleep 8; fi
-        data='{"version":"1.4.0","platform":"linux","permissions":{"atspi":{"state":"granted"},"portal_screencast":{"state":"granted"}},"supported_surfaces":["window"]}' ;;
+        ( trap '' HUP; exec sleep 8 ) </dev/null >/dev/null 2>&1 &
+        printf '%s %s\n' group-child "$!" >> "$here/calls"
+        data='{"version":"1.4.0","platform":"linux","permissions":{"accessibility":{"state":"granted"},"atspi":{"state":"granted"},"portal_screencast":{"state":"granted"}},"supported_surfaces":["window"]}' ;;
     permissions)
         if [ -f "$here/slow" ]; then exec sleep 8; fi
         data='{"atspi":{"state":"granted"},"portal_screencast":{"state":"granted"}}' ;;
@@ -1194,7 +1196,7 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
     struct Fixture {
         daemon: ComputerDaemon,
         socket: WebSocketStream<TcpStream>,
-        listener: Option<TcpListener>,
+        _listener: TcpListener,
         driver: SlowDriver,
         _directory: tempfile::TempDir,
     }
@@ -1246,16 +1248,17 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
             assert_eq!(connected, computer);
             assert!(
                 supports_app_control,
-                "the fake driver must enable app control"
+                "the fake driver must enable app control: {permissions:?}"
             );
             assert_eq!(permissions.len(), 2, "{permissions:?}");
-            assert!(
-                permissions
-                    .iter()
-                    .all(|permission| permission.state == "granted"),
-                "{permissions:?}"
-            );
+            assert_eq!(permissions[0].kind, "atspi");
+            assert_eq!(permissions[0].state, "granted");
+            assert_eq!(permissions[1].kind, "portal_screencast");
+            assert_eq!(permissions[1].state, "unknown");
             assert_eq!(driver.status_calls(), 1, "Hello reads status once");
+            // A successful driver may leave a helper in its process group. The
+            // normal return path must clean that group up as well.
+            driver.wait_for_reaping().await;
             socket
                 .send(Message::Text(
                     serde_json::to_string(&HostFrame::Welcome).unwrap().into(),
@@ -1266,7 +1269,7 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
             Self {
                 daemon,
                 socket,
-                listener: Some(listener),
+                _listener: listener,
                 driver,
                 _directory: directory,
             }

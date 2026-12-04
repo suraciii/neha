@@ -53,21 +53,24 @@ pub(super) async fn verify_installation(binary: &Path) -> Result<(), String> {
 
 /// Keeps a wait handle until the direct driver is reaped, including when
 /// the channel drops a pending status or action future.
-struct Driver(Option<tokio::process::Child>);
+struct Driver {
+    child: Option<tokio::process::Child>,
+    #[cfg(unix)]
+    pgid: i32,
+}
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        let Some(mut child) = self.0.take() else {
+        #[cfg(unix)]
+        // SAFETY: process_group(0) made the spawned driver its group leader.
+        // A helper can keep that group alive after wait has reaped the leader.
+        unsafe {
+            libc::kill(-self.pgid, libc::SIGKILL);
+        }
+        let Some(mut child) = self.child.take() else {
             return;
         };
-        if let Some(pid) = child.id() {
-            #[cfg(unix)]
-            // SAFETY: the unreaped driver leads its own process group.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-            #[cfg(windows)]
-            let _ = pid;
+        if child.id().is_some() {
             let _ = child.start_kill();
             tokio::spawn(async move {
                 let _ = child.wait().await;
@@ -125,8 +128,15 @@ pub(super) async fn call(
     let child = command
         .spawn()
         .map_err(|e| format!("unsupported: cannot start agent-desktop {VERSION}: {e}"))?;
-    let mut driver = Driver(Some(child));
-    let child = driver.0.as_mut().expect("spawned driver");
+    let mut driver = Driver {
+        #[cfg(unix)]
+        pgid: child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .ok_or("invalid driver pid")?,
+        child: Some(child),
+    };
+    let child = driver.child.as_mut().expect("spawned driver");
     #[cfg(windows)]
     {
         let pid = child.id().ok_or("desktop driver exited before launch")?;
