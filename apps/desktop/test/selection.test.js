@@ -199,6 +199,24 @@ test("adds the Account's Spaces under a root, then keeps a local removal hidden"
   );
 });
 
+test("a catalog entry cannot name another host, and the Local choice survives", () => {
+  let model = withLocal(emptyModel(), { localComputer: false });
+  const before = model;
+  model = mergeCatalog(model, "https://example.com", [
+    { address: "acme", name: "Acme" },
+    { address: "../evil.example", name: "Evil" },
+    { address: "studio:8443", name: "Port" },
+    { address: "ok.example", name: "Other root" },
+  ]);
+  assert.equal(model, before);
+  model = mergeCatalog(model, "https://example.com", [{ address: "acme", name: "Acme" }]);
+  assert.deepEqual(
+    model.remotes.map((entry) => entry.url),
+    ["https://acme.example.com/"],
+  );
+  assert.equal(model.last, LOCAL_KEY);
+});
+
 test("forgets one Space and clears a last choice that named it", () => {
   const model = withRemote(emptyModel(), "https://acme.example/");
   assert.equal(model.last, "https://acme.example");

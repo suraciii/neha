@@ -54,7 +54,7 @@ function probeUrl(origin) {
 
 /** A saved list with nothing in it. */
 function emptyModel() {
-  return { local: null, remotes: [], dismissed: [], last: null };
+  return { local: null, remotes: [], dismissed: [], roots: [], last: null };
 }
 
 /**
@@ -189,11 +189,24 @@ function readModel(body) {
 function readV3(body) {
   const model = readV2(body);
   if (!model) return null;
+  const dismissed = new Set(model.dismissed);
   if (Array.isArray(body.dismissed)) {
     for (const value of body.dismissed) {
       if (typeof value !== "string") continue;
       const key = originKey(value);
-      if (key !== null && !model.dismissed.includes(key)) model.dismissed.push(key);
+      if (key !== null) dismissed.add(key);
+    }
+  }
+  model.dismissed = [...dismissed];
+  for (const entry of model.remotes) {
+    const root = rootOriginFor(entry.url);
+    if (root !== null && !model.roots.includes(root)) model.roots.push(root);
+  }
+  if (Array.isArray(body.roots)) {
+    for (const value of body.roots) {
+      if (typeof value !== "string") continue;
+      const key = originKey(value);
+      if (key !== null && !model.roots.includes(key)) model.roots.push(key);
     }
   }
   return model;
@@ -258,6 +271,7 @@ function serialize(model) {
     entry.label ? { url: entry.url, label: entry.label } : { url: entry.url },
   );
   if (model.dismissed?.length) body.dismissed = model.dismissed;
+  if (model.roots?.length) body.roots = model.roots;
   if (model.last) body.last = model.last;
   return body;
 }
@@ -310,17 +324,20 @@ function mergeCatalog(model, root, spaces) {
   }
   const wanted = new Map();
   for (const space of spaces) {
-    if (typeof space?.address !== "string" || space.address.trim() === "") continue;
+    if (typeof space?.address !== "string" || space.address.trim() === "") return model;
+    const address = space.address.trim().toLowerCase();
+    // One DNS label, as the root's own address rules require. A catalog entry
+    // must not be able to name another host, port, or path.
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(address)) return model;
     let url;
     try {
       const base = new URL(root);
-      const host = `${space.address.trim().toLowerCase()}.${base.host}`;
-      url = `${base.protocol}//${host}/`;
+      url = `${base.protocol}//${address}.${base.host}/`;
     } catch {
-      continue;
+      return model;
     }
     const key = originKey(url);
-    if (key === null) continue;
+    if (key === null || rootOriginFor(url) !== root) return model;
     wanted.set(key, typeof space.name === "string" ? space.name.trim() : "");
   }
   const dismissed = model.dismissed ?? [];
@@ -338,10 +355,14 @@ function mergeCatalog(model, root, spaces) {
     if (seen.has(key) || dismissed.includes(key)) continue;
     remotes.push({ url: `${key}/`, ...(label ? { label } : {}) });
   }
-  const last = model.last !== null && remotes.some((entry) => originKey(entry.url) === model.last)
-    ? model.last
-    : null;
-  return { ...model, remotes, last };
+  const last =
+    model.last === LOCAL_KEY && model.local
+      ? LOCAL_KEY
+      : model.last !== null && remotes.some((entry) => originKey(entry.url) === model.last)
+        ? model.last
+        : null;
+  const roots = model.roots?.includes(root) ? model.roots : [...(model.roots ?? []), root];
+  return { ...model, remotes, roots, last };
 }
 
 /** Records the one Local Space, or clears it when `local` is null. */

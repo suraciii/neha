@@ -695,27 +695,85 @@ function evictBeyondCap() {
  * knows, and folds them into this computer's list. A root without a session or
  * a reachable answer is left alone; the local list is still usable.
  */
-async function syncCatalog() {
-  const roots = new Set();
+let catalogSync = null;
+
+/** One catalog pass at a time; a picker refresh joins the pass already running. */
+function syncCatalog() {
+  if (catalogSync !== null) return catalogSync;
+  catalogSync = syncCatalogNow().finally(() => {
+    catalogSync = null;
+  });
+  return catalogSync;
+}
+
+async function syncCatalogNow() {
+  const roots = new Set(model.roots ?? []);
   for (const entry of model.remotes) {
     const root = selection.rootOriginFor(entry.url);
     if (root !== null) roots.add(root);
   }
-  let next = model;
   for (const root of roots) {
     try {
       const response = await session.defaultSession.fetch(`${root}/api/host/spaces`, {
+        redirect: "error",
         signal: AbortSignal.timeout(4_000),
       });
       if (!response.ok) continue;
+      const declared = Number(response.headers.get("content-length") ?? "0");
+      if (Number.isFinite(declared) && declared > 1_000_000) continue;
       const body = await response.json();
-      if (!Array.isArray(body?.spaces)) continue;
-      next = selection.mergeCatalog(next, root, body.spaces);
+      if (!Array.isArray(body?.spaces) || body.spaces.length > 100) continue;
+      const before = new Set(model.remotes.map((entry) => selection.originKey(entry.url)));
+      const next = selection.mergeCatalog(model, root, body.spaces);
+      if (next === model) continue;
+      writeModel(next);
+      const kept = new Set(next.remotes.map((entry) => selection.originKey(entry.url)));
+      for (const key of before) {
+        if (key === null || kept.has(key)) continue;
+        await dropCatalogSpace(key);
+      }
     } catch (error) {
       log(`could not read the Spaces at ${root}:`, error.message);
     }
   }
-  if (next !== model) writeModel(next);
+}
+
+/** Forgets a Space the catalog no longer lists, including its page and cookies. */
+async function dropCatalogSpace(key) {
+  const entry = spaces.get(key);
+  if (entry) {
+    const wasActive = activeKey === entry.key;
+    spaces.delete(entry.key);
+    entry.view.webContents.close();
+    if (wasActive) activeKey = null;
+  }
+  await clearSpaceCookies(entry?.origin ?? key);
+  if (activeKey === null && !pickerOpen) {
+    try {
+      const next = selection.nextAfterRemoval(model);
+      if (next) await showSpace(next);
+      else await showLauncher();
+    } catch (error) {
+      log("the next Space did not open:", error.message);
+      await showLauncher();
+    }
+    applyWindowTitle();
+    installMenu();
+    pushAttention();
+  }
+}
+
+/** Clears the cookies one Space holds, keeping the deployment root session. */
+async function clearSpaceCookies(origin) {
+  try {
+    const cookies = await session.defaultSession.cookies.get({ url: origin });
+    for (const cookie of cookies) {
+      if (!selection.isSpaceCookie(cookie.name)) continue;
+      await session.defaultSession.cookies.remove(origin, cookie.name);
+    }
+  } catch (error) {
+    log("could not clear the Space's cookies:", error.message);
+  }
 }
 
 async function spaceEntries() {
@@ -1013,17 +1071,7 @@ async function removeSpace(key) {
   // address the User typed: a loopback address redirects to the Space's own
   // host, and that host holds the cookie.
   const origin = entry?.origin ?? key;
-  try {
-    const cookies = await session.defaultSession.cookies.get({ url: origin });
-    for (const cookie of cookies) {
-      // The deployment's root sign-in cookie may also be visible here when the
-      // root itself was saved. It belongs to every Space, so Remove keeps it.
-      if (!selection.isSpaceCookie(cookie.name)) continue;
-      await session.defaultSession.cookies.remove(origin, cookie.name);
-    }
-  } catch (error) {
-    log("could not clear the Space's cookies:", error.message);
-  }
+  await clearSpaceCookies(origin);
   if (entry) {
     const wasActive = activeKey === entry.key;
     spaces.delete(entry.key);
