@@ -40,6 +40,7 @@ interface Frame {
   event?: RecordEvent;
   events?: RecordEvent[];
   cursor?: string;
+  computer?: string;
 }
 
 /** What the caller wants to know about the record. */
@@ -299,6 +300,9 @@ export class Commands {
   onConnectionChange: ((connected: boolean) => void) | null = null;
   // The release of the client build the Space serves, from every hello.
   onHello: ((release: string | null) => void) | null = null;
+  // A connected Computer's live capabilities or permissions changed. This is
+  // ephemeral and carries no record cursor.
+  onComputerChanged: ((computer: string) => void) | null = null;
   // The Space refused this build's protocol; the page is done until it reloads.
   onOutdated: ((release: string | null) => void) | null = null;
 
@@ -478,6 +482,7 @@ export class Commands {
             "primary_bot",
             "presence",
             "standing_work",
+            "computer_changes",
           ],
         };
         const release = pageRelease();
@@ -525,6 +530,12 @@ export class Commands {
         if (frame.type === "hello") return;
         if (frame.type === "accepted" || frame.type === "committed") return;
         if (frame.type === "heartbeat") return;
+        if (frame.type === "computer_changed") {
+          if (typeof frame.computer === "string" && frame.computer !== "") {
+            this.onComputerChanged?.(frame.computer);
+          }
+          return;
+        }
         if (frame.type === "snapshot") {
           const following = this.following;
           if (!following) return;

@@ -4,7 +4,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 
-import { space } from "@/test/fakeSpace";
+import { emitComputerChanged, space } from "@/test/fakeSpace";
 import { element, openChat, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -51,5 +51,23 @@ describe("the screen panel", () => {
     space.bot.computer = "p1";
     const view = await openChat();
     expect(view.container.querySelector(".chat__screen")).toBeNull();
+  });
+
+  it("updates the Screen entry and closes it when a Hosted capability changes", async () => {
+    space.bot.computer = "p5";
+    space.hostedComputer.screen = false;
+    const view = await openChat();
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+
+    space.hostedComputer.screen = true;
+    emitComputerChanged(space.hostedComputer.id);
+    await waitFor(() => expect(view.container.querySelector(".chat__screen")).toBeTruthy());
+    fireEvent.click(element(view, ".chat__screen"));
+    await waitFor(() => expect(view.container.querySelector(".screen")).toBeTruthy());
+
+    space.hostedComputer.screen = false;
+    emitComputerChanged(space.hostedComputer.id);
+    await waitFor(() => expect(view.container.querySelector(".chat__screen")).toBeNull());
+    expect(view.container.querySelector(".screen")).toBeNull();
   });
 });

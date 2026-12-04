@@ -281,6 +281,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     presence.connectionChanged(connected);
     if (connected && mutesLoaded) void notifications.loadMutes();
   };
+  commands.onComputerChanged = (computer) => {
+    void refreshComputer(computer);
+  };
   // Opening a Conversation is a lease change of its own: report it now rather
   // than waiting for the next renewal tick.
   createEffect(
@@ -361,7 +364,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // moved to another Computer, closes the panel rather than showing a desktop
   // the Bot no longer works on.
   createEffect(
-    () => `${activeId() ?? ""}/${chatState.activeComputer?.id ?? ""}`,
+    () =>
+      `${activeId() ?? ""}/${chatState.activeComputer?.id ?? ""}/${chatState.activeComputer?.kind ?? ""}/${chatState.activeComputer?.screen === true}`,
     () => {
       setScreenOpen(false);
       setTakeoverClaim(false);
@@ -4058,14 +4062,66 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
+  let computersRefreshGeneration = 0;
+  let computerViewGeneration = 0;
+
   // Reads the Computers this Space can use, which the Settings surface lists and
-  // a Bot page moves between.
+  // a Bot page moves between. The open Chat and Bot page keep their own view,
+  // so replace those snapshots when the refreshed list contains them.
   async function refreshComputers() {
+    const generation = ++computersRefreshGeneration;
     try {
-      await deps.readComputers();
+      const computers = await deps.readComputers();
+      if (generation !== computersRefreshGeneration || computers === null) return;
+      const activeComputerId =
+        chatState.activeComputer?.id ?? chatState.activeBot?.computer ?? null;
+      const pageComputerId = chatState.pageComputer?.id ?? chatState.pageBot?.computer ?? null;
+      updateChat({
+        activeComputer:
+          activeComputerId === null
+            ? null
+            : (computers.find((known) => known.id === activeComputerId) ??
+              chatState.activeComputer),
+        pageComputer:
+          pageComputerId === null
+            ? null
+            : (computers.find((known) => known.id === pageComputerId) ?? chatState.pageComputer),
+      });
     } catch {
       // A failed read keeps the Computers the page already shows.
     }
+  }
+
+  // A BotShow answer is the authorized path for a Computer another User owns,
+  // which the personal Computers list never carries.
+  async function refreshBotComputer(id: string) {
+    const generation = ++computerViewGeneration;
+    try {
+      const shown = await commands.command<BotResult>("bot_show", { bot: id });
+      if (generation !== computerViewGeneration || chatState.activeBot?.id !== id) return;
+      updateChat({ activeBot: shown.bot, activeComputer: shown.computer });
+    } catch {
+      // A failed refresh leaves the last authorized view in place.
+    }
+  }
+
+  // Ephemeral capability and permission notices carry no record event. Refresh
+  // the Settings list and only the open views that name this Computer.
+  async function refreshComputer(computer: string) {
+    const active =
+      chatState.activeComputer?.id === computer || chatState.activeBot?.computer === computer;
+    const page =
+      chatState.pageComputer?.id === computer || chatState.pageBot?.computer === computer;
+    if (!active && !page && !chatState.computers.some((known) => known.id === computer)) return;
+    const refreshes = [refreshComputers()];
+    if (active && chatState.activeBot && chatState.activeComputer?.owner !== account()?.id) {
+      refreshes.push(refreshBotComputer(chatState.activeBot.id));
+    }
+    const opened = pageBotId();
+    if (page && opened !== null && chatState.pageComputer?.owner !== account()?.id) {
+      refreshes.push(botPage.reloadPageBot(opened));
+    }
+    await Promise.all(refreshes);
   }
 
   // Clears a Hosted Computer's Workspace from the Computers list, which is
@@ -4211,6 +4267,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runReads.clear();
     runChangeListeners.clear();
     commands.onConnectionChange = null;
+    commands.onComputerChanged = null;
+    computersRefreshGeneration += 1;
+    computerViewGeneration += 1;
     if (refreshTimer !== null) {
       window.clearTimeout(refreshTimer);
       refreshTimer = null;

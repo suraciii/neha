@@ -277,7 +277,7 @@ const computer = {
   // A Local Computer declares no screen; the fake Space's Hosted Computer
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
-  permissions: [],
+  permissions: [] as Computer["permissions"],
   asleep: false,
   starting: false,
   supports_grants: true,
@@ -299,7 +299,7 @@ const otherComputer = {
   sharing: "shared" as Computer["sharing"],
   space: false,
   screen: false,
-  permissions: [],
+  permissions: [] as Computer["permissions"],
   asleep: false,
   starting: false,
   supports_grants: true,
@@ -321,7 +321,7 @@ const hostedComputer = {
   space: true,
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
-  permissions: [],
+  permissions: [] as Computer["permissions"],
   asleep: false,
   starting: false,
   supports_grants: false,
@@ -1676,6 +1676,7 @@ export const space = {
     space.invitationRevokes = [];
     space.refuse = {};
     space.seq = 100;
+    FakeCommands.current = null;
     ruleGate = null;
     openBotShow?.();
     openBotShow = null;
@@ -2063,6 +2064,12 @@ export class FakeCommands {
   onConnectionChange: ((connected: boolean) => void) | null = null;
   onHello: ((release: string | null) => void) | null = null;
   onOutdated: ((release: string | null) => void) | null = null;
+  onComputerChanged: ((computer: string) => void) | null = null;
+  static current: FakeCommands | null = null;
+
+  constructor() {
+    FakeCommands.current = this;
+  }
 
   supportsStandingWork(): boolean {
     return space.standingWorkSupported;
@@ -4374,4 +4381,9 @@ export class FakeCommands {
       }
     }
   }
+}
+
+// The ephemeral notice the real Space sends outside the record stream.
+export function emitComputerChanged(computer: string): void {
+  FakeCommands.current?.onComputerChanged?.(computer);
 }

@@ -7,13 +7,14 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { space } from "@/test/fakeSpace";
+import { emitComputerChanged, space } from "@/test/fakeSpace";
 import {
   desktop,
   drain,
   element,
   openBotPanel,
   openChat,
+  openSettingsSection,
   record,
   setViewWidth,
   useView,
@@ -127,6 +128,48 @@ describe("the Chat's Computer panel", () => {
     const local = await openChat();
     expect(fact(local, "Kind")).toBe("Local Computer");
     expect(fact(local, "Workspace")).toBeNull();
+  });
+
+  it("refreshes mounted Chat and Settings views after an ephemeral Computer change", async () => {
+    desktop();
+    const view = await openChat();
+    expect(element(view, ".computer__screen-text").textContent).toContain(
+      "The local screen is unavailable",
+    );
+    expect(view.container.querySelector(".computer__permissions")).toBeNull();
+
+    await openSettingsSection(view, "Personal Computers", "computers");
+    const personalRow = () =>
+      [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")].find((row) =>
+        row.textContent?.includes("Workstation"),
+      );
+    expect(personalRow()).toBeTruthy();
+    expect(personalRow()?.textContent).not.toContain("Permissions");
+
+    space.computer.screen = true;
+    space.computer.permissions = [{ kind: "accessibility", state: "granted" }];
+    emitComputerChanged(space.computer.id);
+
+    await waitFor(() =>
+      expect(element(view, ".computer__screen-text").textContent).toContain(
+        "This Computer reports a local screen",
+      ),
+    );
+    await waitFor(() =>
+      expect(element(view, ".computer__permissions").textContent).toContain("Accessibility"),
+    );
+    await waitFor(() =>
+      expect(personalRow()?.textContent).toContain("Permissions · Accessibility Granted"),
+    );
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+
+    space.computer.online = false;
+    space.computer.screen = false;
+    space.computer.permissions = [];
+    emitComputerChanged(space.computer.id);
+    await waitFor(() => expect(fact(view, "Status")).toBe("Offline"));
+    expect(view.container.querySelector(".computer__permissions")).toBeNull();
+    expect(personalRow()?.textContent).not.toContain("Permissions");
   });
 
   it("says a Hosted Computer without a screen runs commands and files only", async () => {
