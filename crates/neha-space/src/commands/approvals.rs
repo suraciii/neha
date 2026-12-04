@@ -10,7 +10,7 @@ use neha::id::Id;
 use neha::record::{ApprovalReason, Author, EventDraft, EventKind, GroupRole, RuleEffect};
 use serde_json::{Value, json};
 
-use crate::approvals::{derived_rule, persistable_grant, rule_covers, screen_answer_rules};
+use crate::approvals::{derived_rule, persistable_grant_for, rule_covers_for, screen_answer_rules};
 use crate::computer_link::AccessCapabilities;
 use crate::conversation::drafts::MessageDraft;
 use crate::identity::Account;
@@ -18,7 +18,7 @@ use crate::server::{ApiError, control_change_draft, notify_control_change};
 use crate::state::{RunStatus, State};
 
 use super::{
-    CommandContext, Outcome, append, can_use_bot_or_not_found, grants_with, json_error,
+    CommandContext, Outcome, append, can_use_bot_or_not_found, grants_with_for, json_error,
     known_usage, offered_tools, recorded_outcome, replay_owned, store_error,
 };
 #[cfg(any(test, feature = "test-support"))]

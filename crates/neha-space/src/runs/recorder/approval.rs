@@ -4,13 +4,14 @@
 //! MCP first-call consent, Space management, and recovery identity checks keep
 //! their own entry points.
 
+use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::{ApprovalReason, ApprovalScope, RuleEffect};
 use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
 
 use crate::approvals::{
-    ScriptCall, ambiguous_rule_at, decisive_rule, grant_folder, lasting_scope_at,
-    persistable_grant, rule_matches_at, rule_specificity, script_call,
+    ScriptCall, ambiguous_rule_at, decisive_rule, grant_folder_for, lasting_scope_at,
+    persistable_grant_for, rule_matches_at_for, rule_specificity, script_call,
 };
 use crate::state::{RuleView, State};
 
@@ -20,6 +21,7 @@ use super::{LoopError, RunLog};
 pub(super) struct ApprovalCard {
     pub(super) bot: Id,
     pub(super) computer: Id,
+    pub(super) path_style: PathStyle,
     pub(super) chat: Id,
     pub(super) reason: ApprovalReason,
     pub(super) ambiguous: bool,
@@ -58,10 +60,13 @@ pub(super) fn plan_approval(
     // The run keeps the Computer it began on, so the first use counts on that
     // machine even after a move.
     let computer = run.computer.unwrap_or(bot.computer);
-    let local = state
+    let computer_view = state
         .computers
         .get(&computer)
-        .is_some_and(|view| view.kind == "local");
+        .cloned()
+        .ok_or_else(|| LoopError::Record("the run has no Computer".to_owned()))?;
+    let style = log.links.path_style(computer);
+    let local = computer_view.kind == "local";
     let first_use = local && !state.first_use_allowed(bot.id, log.acting, computer);
     // A skill's script asks before its first run for the Bot and the acting
     // User, whatever Computer runs it. A call that names no script the Bot has
@@ -82,7 +87,7 @@ pub(super) fn plan_approval(
         .collect();
     let matching: Vec<RuleView> = tool_rules
         .iter()
-        .filter(|rule| rule_matches_at(rule, call, log.cwd.as_deref(), script.as_ref()))
+        .filter(|rule| rule_matches_at_for(rule, call, log.cwd.as_deref(), script.as_ref(), style))
         .cloned()
         .collect();
     // A screen action is a Hosted Computer's own desktop: the tools are offered
@@ -122,7 +127,7 @@ pub(super) fn plan_approval(
             mcp: None,
         }));
     }
-    let grant = grant_folder(&log.access, log.cwd.as_deref(), call);
+    let grant = grant_folder_for(&log.access, log.cwd.as_deref(), call, style);
     // An Ask rule for this skill's script asks for itself, so the answer can name
     // it and cover it; the first run asks by itself otherwise.
     let ask_rule_names_it = matching
@@ -141,7 +146,7 @@ pub(super) fn plan_approval(
         (ApprovalReason::FirstUseLocal, None, false)
     } else if script_first && !ask_rule_names_it {
         (ApprovalReason::FirstScriptRun, None, false)
-    } else if ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref()) {
+    } else if ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style) {
         // A form a prefix rule cannot judge is never allowed by a rule: with any
         // rule for its tool it goes to the User instead. No rule actually
         // matched, so none is named or removed later.
@@ -165,7 +170,7 @@ pub(super) fn plan_approval(
         }
     };
     let lasting_scope = match reason {
-        ApprovalReason::Rule => lasting_scope_at(call, log.cwd.as_deref()),
+        ApprovalReason::Rule => lasting_scope_at(call, log.cwd.as_deref(), style),
         ApprovalReason::Grant => {
             if first_use {
                 // The first use of a Local Computer always asks; the owner can
@@ -175,7 +180,7 @@ pub(super) fn plan_approval(
             } else {
                 grant
                     .as_ref()
-                    .filter(|(folder, _)| persistable_grant(folder))
+                    .filter(|(folder, _)| persistable_grant_for(folder, style))
                     .map(|(folder, _)| ApprovalScope::Grant {
                         folder: folder.clone(),
                     })
@@ -183,7 +188,7 @@ pub(super) fn plan_approval(
         }
         ApprovalReason::FirstUseLocal => None,
         ApprovalReason::FirstScreenUse => Some(ApprovalScope::Screen {}),
-        ApprovalReason::FirstScriptRun => lasting_scope_at(call, log.cwd.as_deref()),
+        ApprovalReason::FirstScriptRun => lasting_scope_at(call, log.cwd.as_deref(), style),
         ApprovalReason::FirstMcpCall => None,
         ApprovalReason::SpaceManagement => None,
     };
@@ -191,6 +196,7 @@ pub(super) fn plan_approval(
     Ok(ApprovalPlan::Wait(ApprovalCard {
         bot: bot.id,
         computer,
+        path_style: style,
         chat: run.chat,
         reason,
         ambiguous,

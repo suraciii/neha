@@ -268,6 +268,8 @@ async fn a_computer_that_cannot_serve_access_refuses_it() {
     let unsupported = AccessCapabilities {
         grants: false,
         full_access: false,
+        supports_cwd: false,
+        path_style: Default::default(),
         sandboxed: true,
     };
     let mut device = connect_computer_with(&running, &machine, computer, unsupported).await;
@@ -690,6 +692,117 @@ async fn a_move_refuses_access_the_target_cannot_serve() {
 
     first_device.close(None).await.unwrap();
     second_device.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_refuses_grants_from_another_path_style() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (posix, posix_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(88)).await;
+    let (windows, windows_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(89)).await;
+    let mut posix_device = connect_computer(&running, &posix_machine, posix).await;
+    let windows_access = AccessCapabilities {
+        grants: true,
+        full_access: true,
+        supports_cwd: true,
+        path_style: neha::folder::PathStyle::Windows,
+        sandboxed: true,
+    };
+    let mut windows_device =
+        connect_computer_with(&running, &windows_machine, windows, windows_access).await;
+    wait_online(&mut socket, posix).await;
+    wait_online(&mut socket, windows).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(posix))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, None, Some("/data/a"), None),
+    )
+    .await;
+
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot,
+            computer: windows,
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+            if message.contains("path style") && message.contains("revoke")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before
+    );
+
+    command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, Some(Vec::new()), None, None),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot,
+            computer: windows,
+        },
+    )
+    .await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, None, Some("c:/Work//Repo"), None),
+    )
+    .await;
+    assert_eq!(added["grants"], json!([r"C:\Work\Repo"]));
+    let duplicate = try_command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, None, Some(r"c:\work\repo"), None),
+    )
+    .await;
+    assert!(
+        matches!(duplicate, Err((ErrorCode::InvalidArgument, _))),
+        "{duplicate:?}"
+    );
+    let refused_back = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot,
+            computer: posix,
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused_back, Err((ErrorCode::InvalidArgument, ref message))
+            if message.contains("path style")),
+        "{refused_back:?}"
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let view = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(windows))
+        .unwrap();
+    assert_eq!(view["path_style"], json!("windows"));
+    assert_eq!(view["supports_cwd"], json!(true));
+
+    posix_device.close(None).await.unwrap();
+    windows_device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

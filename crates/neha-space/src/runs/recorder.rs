@@ -31,8 +31,7 @@ use neha_loop::{
 use serde_json::{Value, json};
 
 use crate::approvals::{
-    action_path, cautions, decisive_rule, resolve_action_path, rule_matches_at, rule_specificity,
-    sanitize_text, script_fields,
+    cautions, decisive_rule, rule_matches_at_for, rule_specificity, sanitize_text, script_fields,
 };
 use crate::blobs::Blobs;
 use crate::commands::CommandPlane;
@@ -928,7 +927,7 @@ impl Recorder for RunRecorder<'_> {
                     "call": call.call,
                     "tool": call.tool,
                     "arguments": call.arguments,
-                    "summary": approval_summary(call, self.log.cwd.as_deref()),
+                    "summary": approval_summary(call, self.log.cwd.as_deref(), card.path_style),
                     "reason": card.reason,
                     "ambiguous": card.ambiguous,
                     "skill": skill_id,
@@ -1577,7 +1576,15 @@ impl RunRecorder<'_> {
                     .rules_of(bot.id)
                     .into_iter()
                     .filter(|rule| rule.user == self.log.acting && rule.tool == call.tool)
-                    .filter(|rule| rule_matches_at(rule, call, self.log.cwd.as_deref(), None))
+                    .filter(|rule| {
+                        rule_matches_at_for(
+                            rule,
+                            call,
+                            self.log.cwd.as_deref(),
+                            None,
+                            neha::folder::PathStyle::Posix,
+                        )
+                    })
                     .cloned()
                     .collect()
             } else {
@@ -2005,7 +2012,11 @@ pub(super) const MAX_SUMMARY_BYTES: usize = 4096;
 /// Control characters are escaped and the full command is never silently cut:
 /// a very long summary says how many bytes it left out. The complete
 /// arguments are in the event and in `RunShow`.
-pub(super) fn approval_summary(call: &LoopCall, cwd: Option<&str>) -> String {
+pub(super) fn approval_summary(
+    call: &LoopCall,
+    cwd: Option<&str>,
+    style: neha::folder::PathStyle,
+) -> String {
     let detail = match call.tool.as_str() {
         neha_loop::tools::RUN_SKILL_SCRIPT => {
             let (skill, script) = script_fields(call);
@@ -2027,8 +2038,8 @@ pub(super) fn approval_summary(call: &LoopCall, cwd: Option<&str>) -> String {
                 .and_then(Value::as_str)
                 .map(|path| {
                     // Show the path the daemon will actually read or write.
-                    resolve_action_path(path, cwd)
-                        .or_else(|| action_path(path))
+                    crate::approvals::resolve_action_path_for(path, cwd, style)
+                        .or_else(|| crate::approvals::action_path_for(path, style))
                         .unwrap_or_else(|| path.trim().to_owned())
                 })
         }

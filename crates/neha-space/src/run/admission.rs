@@ -87,8 +87,11 @@ pub(crate) fn context_draft(bot: Id, run: Id, cwd: &str, writable: bool, acting:
 /// The directory must be absolute and inside no `..` climb, so the directory
 /// a card shows and a Computer grants is the directory the owner named.
 /// Repeated separators and `.` components fold away.
-pub(crate) fn working_directory(cwd: &str) -> Result<String, ApiError> {
-    neha::folder::normalize_folder(cwd).map_err(|error| match error {
+pub(crate) fn working_directory(
+    cwd: &str,
+    style: neha::folder::PathStyle,
+) -> Result<String, ApiError> {
+    neha::folder::normalize_folder_for(cwd, style).map_err(|error| match error {
         neha::folder::FolderError::Empty => {
             ApiError::invalid_argument("a working directory cannot be empty")
         }
@@ -100,6 +103,12 @@ pub(crate) fn working_directory(cwd: &str) -> Result<String, ApiError> {
         }
         neha::folder::FolderError::Nul => {
             ApiError::invalid_argument("a working directory cannot contain NUL")
+        }
+        neha::folder::FolderError::Unsupported => ApiError::invalid_argument(
+            "a working directory must use a drive-letter absolute path, not a UNC or device path",
+        ),
+        neha::folder::FolderError::InvalidComponent => {
+            ApiError::invalid_argument("a working directory component cannot end in a space or dot")
         }
     })
 }
@@ -189,9 +198,17 @@ mod tests {
 
     #[test]
     fn a_working_directory_folds_separators_and_refuses_a_climb() {
-        assert_eq!(working_directory("//tmp//a/./b").unwrap(), "/tmp/a/b");
-        assert!(working_directory("relative").is_err());
-        assert!(working_directory("/tmp/../etc").is_err());
-        assert!(working_directory("").is_err());
+        assert_eq!(
+            working_directory("//tmp//a/./b", neha::folder::PathStyle::Posix).unwrap(),
+            "/tmp/a/b"
+        );
+        assert!(working_directory("relative", neha::folder::PathStyle::Posix).is_err());
+        assert!(working_directory("/tmp/../etc", neha::folder::PathStyle::Posix).is_err());
+        assert!(working_directory("", neha::folder::PathStyle::Posix).is_err());
+        assert_eq!(
+            working_directory("c:/work//repo", neha::folder::PathStyle::Windows).unwrap(),
+            r"C:\work\repo"
+        );
+        assert!(working_directory(r"\\server\share", neha::folder::PathStyle::Windows).is_err());
     }
 }

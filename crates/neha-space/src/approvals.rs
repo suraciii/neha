@@ -5,7 +5,7 @@
 //! the screen family. Command handlers record the resulting events without
 //! keeping a second copy of those rules.
 
-use std::path::Path;
+use neha::folder::{PathStyle, has_safe_components, lexical_for, parent_for, path_is_within};
 
 use neha::id::Id;
 use neha::record::{ApprovalScope, Caution, RuleEffect};
@@ -52,7 +52,7 @@ pub(crate) fn screen_answer_rules(
 /// The rule's tool must match, and its prefix must cover the ask's prefix of
 /// the same kind. A tool-only ask rule is covered only by a tool-only allow
 /// rule, and an allow rule with a prefix never covers it.
-pub(crate) fn rule_covers(derived: &DerivedRule, ask: &RuleView) -> bool {
+pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: PathStyle) -> bool {
     if ask.tool != derived.tool {
         return false;
     }
@@ -86,9 +86,14 @@ pub(crate) fn rule_covers(derived: &DerivedRule, ask: &RuleView) -> bool {
         (None, Some(prefix)) => ask
             .path_prefix
             .as_deref()
-            .is_some_and(|ask| path_covers(prefix, ask)),
+            .is_some_and(|ask| path_covers_for(prefix, ask, style)),
         (None, None) => ask.command_prefix.is_none() && ask.path_prefix.is_none(),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn rule_covers(derived: &DerivedRule, ask: &RuleView) -> bool {
+    rule_covers_for(derived, ask, PathStyle::Posix)
 }
 
 /// The lasting rule an "Always allow" makes from the action it answered.
@@ -106,6 +111,7 @@ pub(crate) struct DerivedRule {
 pub(crate) fn derived_rule(
     view: &ApprovalView,
     cwd: Option<&str>,
+    style: PathStyle,
 ) -> Result<DerivedRule, ApiError> {
     let tool = view.tool.clone();
     // A card made for a server's tool names that server and the tool's
@@ -172,7 +178,7 @@ pub(crate) fn derived_rule(
             }
             // The card and the rule share one computation, so the scope shown
             // is exactly the scope recorded.
-            let scope = lasting_rule_path_at(&view.arguments, cwd).ok_or_else(|| {
+            let scope = lasting_rule_path_at_for(&view.arguments, cwd, style).ok_or_else(|| {
                 // A frightening path may be answered once, but it cannot
                 // become a lasting scope: its parent is not meaningful.
                 ApiError::invalid_argument("the action path cannot make a lasting rule")
@@ -234,7 +240,12 @@ pub(crate) fn decisive_rule(rules: &[RuleView]) -> Option<Decision> {
 /// second command cannot be judged by a prefix: an ask rule must not be
 /// bypassed with `echo hi; rm x`. A file path with a `..` component or one
 /// whose absolute/relative form differs from a rule's prefix is the same.
-pub(crate) fn ambiguous_rule_at(call: &LoopCall, rules: &[RuleView], cwd: Option<&str>) -> bool {
+pub(crate) fn ambiguous_rule_at(
+    call: &LoopCall,
+    rules: &[RuleView],
+    cwd: Option<&str>,
+    style: PathStyle,
+) -> bool {
     if rules.is_empty() {
         return false;
     }
@@ -250,7 +261,7 @@ pub(crate) fn ambiguous_rule_at(call: &LoopCall, rules: &[RuleView], cwd: Option
             .arguments
             .get("path")
             .and_then(Value::as_str)
-            .is_some_and(|path| ambiguous_path_at(path, rules, cwd)),
+            .is_some_and(|path| ambiguous_path_at_for(path, rules, cwd, style)),
         _ => false,
     }
 }
@@ -268,34 +279,53 @@ fn ambiguous_shell(command: &str) -> bool {
 /// Returns whether a path is ambiguous for the rules that exist.
 #[cfg(test)]
 pub(crate) fn ambiguous_path(path: &str, rules: &[RuleView]) -> bool {
-    ambiguous_path_at(path, rules, None)
+    ambiguous_path_at_for(path, rules, None, PathStyle::Posix)
 }
 
-pub(crate) fn ambiguous_path_at(path: &str, rules: &[RuleView], cwd: Option<&str>) -> bool {
-    let Some(path) = resolve_action_path(path, cwd) else {
+pub(crate) fn ambiguous_path_at_for(
+    path: &str,
+    rules: &[RuleView],
+    cwd: Option<&str>,
+    style: PathStyle,
+) -> bool {
+    let Some(path) = resolve_action_path_for(path, cwd, style) else {
         return true;
     };
-    if path.split('/').any(|component| {
-        component == ".." || (!component.is_empty() && component.trim().is_empty())
-    }) {
+    if has_ambiguous_component(&path, style) {
         return true;
     }
-    let absolute = path.starts_with('/');
+    let absolute = style.is_absolute(&path);
 
     rules.iter().any(|rule| {
         rule.path_prefix
             .as_deref()
-            .is_some_and(|prefix| neha::folder::lexical(prefix).starts_with('/') != absolute)
+            .is_some_and(|prefix| style.is_absolute(&lexical_for(prefix, style)) != absolute)
     })
+}
+
+fn has_ambiguous_component(path: &str, style: PathStyle) -> bool {
+    !has_safe_components(path, style)
+        || path
+            .split(style.separator())
+            .any(|component| !component.is_empty() && component.trim().is_empty())
+}
+
+#[cfg(test)]
+pub(crate) fn ambiguous_path_at(path: &str, rules: &[RuleView], cwd: Option<&str>) -> bool {
+    ambiguous_path_at_for(path, rules, cwd, PathStyle::Posix)
 }
 
 /// What an "Always allow" would cover, as the tests read it.
 #[cfg(test)]
 pub(crate) fn lasting_scope(call: &LoopCall) -> Option<ApprovalScope> {
-    lasting_scope_at(call, None)
+    lasting_scope_at(call, None, PathStyle::Posix)
 }
 
-pub(crate) fn lasting_scope_at(call: &LoopCall, cwd: Option<&str>) -> Option<ApprovalScope> {
+pub(crate) fn lasting_scope_at(
+    call: &LoopCall,
+    cwd: Option<&str>,
+    style: PathStyle,
+) -> Option<ApprovalScope> {
     match call.tool.as_str() {
         neha_loop::tools::RUN_SKILL_SCRIPT => {
             let (skill, script) = script_fields(call);
@@ -319,7 +349,7 @@ pub(crate) fn lasting_scope_at(call: &LoopCall, cwd: Option<&str>) -> Option<App
         neha_loop::tools::READ_FILE
         | neha_loop::tools::WRITE_FILE
         | neha_loop::tools::LIST_FILES => {
-            let scope = lasting_rule_path_at(&call.arguments, cwd)?;
+            let scope = lasting_rule_path_at_for(&call.arguments, cwd, style)?;
             if scope == "." {
                 Some(ApprovalScope::Root {})
             } else {
@@ -434,14 +464,15 @@ pub(crate) fn script_call(
 /// Returns whether a lasting rule covers one action.
 #[cfg(test)]
 pub(crate) fn rule_matches(rule: &RuleView, call: &LoopCall) -> bool {
-    rule_matches_at(rule, call, None, None)
+    rule_matches_at_for(rule, call, None, None, PathStyle::Posix)
 }
 
-pub(crate) fn rule_matches_at(
+pub(crate) fn rule_matches_at_for(
     rule: &RuleView,
     call: &LoopCall,
     cwd: Option<&str>,
     script: Option<&ScriptCall>,
+    style: PathStyle,
 ) -> bool {
     if rule.tool != call.tool || rule.server.is_some() {
         return false;
@@ -468,28 +499,58 @@ pub(crate) fn rule_matches_at(
             return false;
         };
 
-        return path_matches_at(path, prefix, cwd);
+        return path_matches_at_for(path, prefix, cwd, style);
     }
 
     true
 }
 
+#[cfg(test)]
+pub(crate) fn rule_matches_at(
+    rule: &RuleView,
+    call: &LoopCall,
+    cwd: Option<&str>,
+    script: Option<&ScriptCall>,
+) -> bool {
+    rule_matches_at_for(rule, call, cwd, script, PathStyle::Posix)
+}
+
 /// The one normalized form of a raw action path.
 ///
-/// A raw path is trimmed once, as the daemon trims it, and then lexical: the
-/// card, rule matching, rule derivation, ambiguity judgement, and lasting
+/// A POSIX raw path is trimmed once, as the daemon trims it, and then lexical:
+/// the card, rule matching, rule derivation, ambiguity judgement, and lasting
 /// validation all use this same value. Trimming the whole path keeps a
 /// directory name that ends in a space (`"logs /x"` derives `logs `) while a
-/// path that merely starts with blank space is the same as without it. A path
-/// that is only whitespace names a directory made of spaces and is not the
-/// Workspace root: it has no comparable lexical form (`None`).
+/// path that merely starts with blank space is the same as without it. A
+/// Windows path is not trimmed, because trailing whitespace is an invalid
+/// component. A path that is only whitespace has no comparable lexical form
+/// (`None`).
+#[cfg(test)]
 pub(crate) fn action_path(path: &str) -> Option<String> {
-    let trimmed = path.trim();
+    action_path_for(path, PathStyle::Posix)
+}
+
+pub(crate) fn action_path_for(path: &str, style: PathStyle) -> Option<String> {
+    let trimmed = if style == PathStyle::Posix {
+        path.trim()
+    } else {
+        path
+    };
     if trimmed.is_empty() {
         return path.is_empty().then(|| ".".to_owned());
     }
+    if trimmed.contains('\0') {
+        return None;
+    }
+    if style == PathStyle::Windows
+        && (trimmed.starts_with('\\')
+            || trimmed.starts_with('/')
+            || (trimmed.as_bytes().get(1) == Some(&b':') && !style.is_absolute(trimmed)))
+    {
+        return None;
+    }
 
-    Some(neha::folder::lexical(trimmed))
+    Some(lexical_for(trimmed, style))
 }
 
 /// Returns a recorded working directory in the form rules and cards read it.
@@ -500,8 +561,8 @@ pub(crate) fn action_path(path: &str) -> Option<String> {
 /// trimming would resolve relative paths — and name the folder on a card —
 /// against another directory than the run works in. A record this version
 /// cannot read as a folder has no comparable form (`None`).
-fn recorded_cwd(cwd: &str) -> Option<String> {
-    neha::folder::normalize_recorded(cwd).ok()
+fn recorded_cwd_for(cwd: &str, style: PathStyle) -> Option<String> {
+    neha::folder::normalize_recorded_for(cwd, style).ok()
 }
 
 /// The target a raw action path names for this run.
@@ -510,21 +571,35 @@ fn recorded_cwd(cwd: &str) -> Option<String> {
 /// Bot's Workspace, as it always was. When the run named one, a relative path
 /// is resolved against that recorded directory before rules, the card, or a
 /// lasting scope look at it; the Space then judges the same target the daemon
-/// uses. Only the action argument is a raw path and trimmed here; the recorded
-/// directory is read as it was recorded.
+/// uses. Only the action argument is a raw path; the recorded directory is read
+/// as it was recorded. POSIX trims the action argument once, while Windows
+/// keeps it exact.
+#[cfg(test)]
 pub(crate) fn resolve_action_path(path: &str, cwd: Option<&str>) -> Option<String> {
-    let path = action_path(path)?;
-    if path.starts_with('/') {
+    resolve_action_path_for(path, cwd, PathStyle::Posix)
+}
+
+pub(crate) fn resolve_action_path_for(
+    path: &str,
+    cwd: Option<&str>,
+    style: PathStyle,
+) -> Option<String> {
+    let path = action_path_for(path, style)?;
+    if style.is_absolute(&path) {
         return Some(path);
     }
     let Some(cwd) = cwd else {
         return Some(path);
     };
-    let base = recorded_cwd(cwd)?;
-    Some(neha::folder::lexical(&format!(
-        "{}/{path}",
-        base.trim_end_matches('/')
-    )))
+    let base = recorded_cwd_for(cwd, style)?;
+    Some(lexical_for(
+        &format!(
+            "{}{}{path}",
+            base.trim_end_matches(style.separator()),
+            style.separator()
+        ),
+        style,
+    ))
 }
 
 /// The directory a lasting path rule for this action would cover.
@@ -536,34 +611,32 @@ pub(crate) fn resolve_action_path(path: &str, cwd: Option<&str>) -> Option<Strin
 /// `..` or all-space components.
 #[cfg(test)]
 pub(crate) fn lasting_rule_path(arguments: &serde_json::Value) -> Option<String> {
-    lasting_rule_path_at(arguments, None)
+    lasting_rule_path_at_for(arguments, None, PathStyle::Posix)
 }
 
+#[cfg(test)]
 pub(crate) fn lasting_rule_path_at(
     arguments: &serde_json::Value,
     cwd: Option<&str>,
+) -> Option<String> {
+    lasting_rule_path_at_for(arguments, cwd, PathStyle::Posix)
+}
+
+pub(crate) fn lasting_rule_path_at_for(
+    arguments: &serde_json::Value,
+    cwd: Option<&str>,
+    style: PathStyle,
 ) -> Option<String> {
     let path = arguments
         .get("path")
         .and_then(Value::as_str)
         .filter(|path| !path.is_empty())?;
-    let derived = resolve_action_path(path, cwd)?;
-    if derived.split('/').any(|component| {
-        component == ".." || (!component.is_empty() && component.trim().is_empty())
-    }) {
+    let derived = resolve_action_path_for(path, cwd, style)?;
+    if has_ambiguous_component(&derived, style) {
         return None;
     }
 
-    Some(parent_of(&derived))
-}
-
-/// Returns the parent directory of an already-normalized path.
-fn parent_of(path: &str) -> String {
-    match path.rsplit_once('/') {
-        None => ".".to_owned(),
-        Some(("", _)) => "/".to_owned(),
-        Some((parent, _)) => parent.to_owned(),
-    }
+    Some(parent_for(&derived, style))
 }
 
 /// Compares a raw action path to a stored rule prefix.
@@ -574,26 +647,24 @@ fn parent_of(path: &str) -> String {
 /// again, so `logs ` cannot become `logs`.
 #[cfg(test)]
 pub(crate) fn path_matches(path: &str, prefix: &str) -> bool {
-    path_matches_at(path, prefix, None)
+    path_matches_at_for(path, prefix, None, PathStyle::Posix)
 }
 
-pub(crate) fn path_matches_at(path: &str, prefix: &str, cwd: Option<&str>) -> bool {
-    let Some(path) = resolve_action_path(path, cwd) else {
+pub(crate) fn path_matches_at_for(
+    path: &str,
+    prefix: &str,
+    cwd: Option<&str>,
+    style: PathStyle,
+) -> bool {
+    let Some(path) = resolve_action_path_for(path, cwd, style) else {
         return false;
     };
-    let prefix = neha::folder::lexical(prefix);
-    if prefix == "/" {
-        return path.starts_with('/');
-    }
-    if prefix == "." {
-        return !path.starts_with('/');
-    }
-    if path == prefix {
-        return true;
-    }
+    path_is_within(&path, prefix, style)
+}
 
-    path.strip_prefix(&prefix)
-        .is_some_and(|rest| rest.starts_with('/'))
+#[cfg(test)]
+pub(crate) fn path_matches_at(path: &str, prefix: &str, cwd: Option<&str>) -> bool {
+    path_matches_at_for(path, prefix, cwd, PathStyle::Posix)
 }
 
 /// Returns whether a path prefix covers another path prefix.
@@ -601,31 +672,20 @@ pub(crate) fn path_matches_at(path: &str, prefix: &str, cwd: Option<&str>) -> bo
 /// A prefix covers every path under it: `/a` covers `/a/b` and itself, while
 /// `.` covers every relative prefix and no absolute one. A `.` ask is the
 /// relative root itself and is covered only by `.`.
-pub(crate) fn path_covers(derived: &str, ask: &str) -> bool {
-    let derived = neha::folder::lexical(derived);
-    let ask = neha::folder::lexical(ask);
-    if derived == "." {
-        return !ask.starts_with('/');
-    }
-    if derived == "/" {
-        return ask.starts_with('/');
-    }
-    if ask == "." || ask.starts_with('/') != derived.starts_with('/') {
-        return false;
-    }
-    if ask == derived {
-        return true;
-    }
+pub(crate) fn path_covers_for(derived: &str, ask: &str, style: PathStyle) -> bool {
+    path_is_within(ask, derived, style)
+}
 
-    ask.strip_prefix(&derived)
-        .is_some_and(|rest| rest.starts_with('/'))
+#[cfg(test)]
+pub(crate) fn path_covers(derived: &str, ask: &str) -> bool {
+    path_covers_for(derived, ask, PathStyle::Posix)
 }
 
 /// Returns the parent directory of a path, as a rule stores it.
 #[cfg(test)]
 pub(crate) fn path_parent(path: &str) -> String {
     match action_path(path) {
-        Some(path) => parent_of(&path),
+        Some(path) => parent_for(&path, PathStyle::Posix),
         // A path that is only spaces has no parent in the Workspace root.
         None => neha::folder::lexical(path),
     }
@@ -637,8 +697,13 @@ pub(crate) fn path_parent(path: &str) -> String {
 /// relative form, or a NUL cannot be recorded. A card for such a folder allows
 /// the one action and offers no Always allow, matching the fail-closed rule a
 /// lasting rule derivation uses.
+pub(crate) fn persistable_grant_for(folder: &str, style: PathStyle) -> bool {
+    neha::folder::normalize_recorded_for(folder, style).is_ok_and(|normalized| normalized == folder)
+}
+
+#[cfg(test)]
 pub(crate) fn persistable_grant(folder: &str) -> bool {
-    neha::folder::normalize_recorded(folder).is_ok_and(|normalized| normalized == folder)
+    persistable_grant_for(folder, PathStyle::Posix)
 }
 
 /// Returns the folder a write action needs granted, when the owner has not
@@ -655,10 +720,11 @@ pub(crate) fn persistable_grant(folder: &str) -> bool {
 /// directory is already a write root when the run named one, and without one
 /// it works in a Workspace whose absolute path the Space does not know, so the
 /// daemon's fence decides what a shell may write.
-pub(crate) fn grant_folder(
+pub(crate) fn grant_folder_for(
     access: &crate::state::AccessView,
     cwd: Option<&str>,
     call: &LoopCall,
+    style: PathStyle,
 ) -> Option<(String, String)> {
     if access.full_access {
         return None;
@@ -667,7 +733,7 @@ pub(crate) fn grant_folder(
     // record says the User named it for this run. A directory the Space cannot
     // name stays `None`, which leaves the write to the daemon's fence.
     let root = if access.cwd_writable {
-        cwd.and_then(recorded_cwd)
+        cwd.and_then(|cwd| recorded_cwd_for(cwd, style))
     } else {
         None
     };
@@ -675,38 +741,60 @@ pub(crate) fn grant_folder(
         // Only `write_file` writes the machine and asks for a folder.
         neha_loop::tools::WRITE_FILE => {
             let path = call.arguments.get("path").and_then(Value::as_str)?;
-            let target = if Path::new(path).is_absolute() {
-                action_path(path)?
+            let target = if style.is_absolute(path) {
+                action_path_for(path, style)?
             } else {
                 let root = root.as_ref()?;
-                action_path(&format!("{}/{path}", root.trim_end_matches('/')))?
+                action_path_for(
+                    &format!(
+                        "{}{}{path}",
+                        root.trim_end_matches(style.separator()),
+                        style.separator()
+                    ),
+                    style,
+                )?
             };
-            if under_grants(&target, &access.grants)
-                || root.as_ref().is_some_and(|root| under_root(&target, root))
+            if under_grants(&target, &access.grants, style)
+                || root
+                    .as_ref()
+                    .is_some_and(|root| under_root_for(&target, root, style))
             {
                 return None;
             }
-            (parent_of(&target), "writes")
+            (parent_for(&target, style), "writes")
         }
         _ => return None,
     };
     Some((folder, scope.to_owned()))
 }
 
+#[cfg(test)]
+pub(crate) fn grant_folder(
+    access: &crate::state::AccessView,
+    cwd: Option<&str>,
+    call: &LoopCall,
+) -> Option<(String, String)> {
+    grant_folder_for(access, cwd, call, PathStyle::Posix)
+}
+
 /// Returns whether a normalized path lies inside one root folder.
 ///
 /// The root itself is a writable place, and a path under it is too. The root
 /// of the filesystem covers every absolute path.
+pub(crate) fn under_root_for(path: &str, root: &str, style: PathStyle) -> bool {
+    path_is_within(path, root, style)
+}
+
+#[cfg(test)]
 pub(crate) fn under_root(path: &str, root: &str) -> bool {
-    let root = neha::folder::lexical(root);
-    path == root
-        || (root == "/" && path.starts_with('/'))
-        || path.starts_with(&(root.trim_end_matches('/').to_owned() + "/"))
+    under_root_for(path, root, PathStyle::Posix)
 }
 
 /// Returns whether a normalized path lies in one of the granted folders.
-fn under_grants(path: &str, grants: &[String]) -> bool {
-    grants.iter().any(|grant| under_root(path, grant))
+fn under_grants(path: &str, grants: &[String], style: PathStyle) -> bool {
+    grants
+        .iter()
+        .any(|grant| under_root_for(path, grant, style))
 }
 
 /// Escapes control characters so a card cannot hide or rewrite itself.

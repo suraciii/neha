@@ -200,6 +200,17 @@ pub(crate) async fn approval_decide(
     } else {
         None
     };
+    let path_style = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .computers
+            .get(&view.computer)
+            .map(|computer| context.links.path_style(computer.id))
+            .unwrap_or_default()
+    };
     if lasting && view.reason == ApprovalReason::Grant && view.lasting_scope.is_none() {
         return Err(ApiError::invalid_argument(
             "this grant cannot become lasting",
@@ -211,7 +222,7 @@ pub(crate) async fn approval_decide(
         ));
     }
     if let Some(folder) = &lasting_grant
-        && !persistable_grant(folder)
+        && !persistable_grant_for(folder, path_style)
     {
         // A card written before the folder rule was checked can name a folder
         // no grant may carry; only the one action is allowed then.
@@ -335,7 +346,7 @@ pub(crate) async fn approval_decide(
                 .map_err(|_| ApiError::internal("state lock"))?;
             state.runs.get(&view.run).and_then(|run| run.cwd.clone())
         };
-        let derived = derived_rule(&view, cwd.as_deref())?;
+        let derived = derived_rule(&view, cwd.as_deref(), path_style)?;
         result["rule"] = json!(rule);
         // The ask rule the User just answered is obsolete only when the
         // derived allow rule covers everything the ask rule covered; a
@@ -352,7 +363,7 @@ pub(crate) async fn approval_decide(
             view.rule
                 .and_then(|rule| state.rules.iter().find(|view| view.rule == rule))
                 .filter(|ask| ask.effect == RuleEffect::Ask)
-                .filter(|ask| rule_covers(&derived, ask))
+                .filter(|ask| rule_covers_for(&derived, ask, path_style))
                 .map(|ask| ask.rule)
         } else {
             None
@@ -398,7 +409,7 @@ pub(crate) async fn approval_decide(
                 .bots
                 .get(&view.bot)
                 .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
-            grants_with(&bot.grants, folder)?
+            grants_with_for(&bot.grants, folder, path_style)?
         };
         result["grant"] = json!(folder);
         drafts.push(EventDraft::new(

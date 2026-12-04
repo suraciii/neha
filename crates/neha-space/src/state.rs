@@ -492,6 +492,12 @@ pub struct ComputerView {
     /// Whether its owner may turn a Bot's full access on.
     #[serde(default = "true_capability")]
     pub supports_full_access: bool,
+    /// Whether its owner may name a run's working directory.
+    #[serde(default = "true_capability")]
+    pub supports_cwd: bool,
+    /// The path language this Computer's folders and actions use.
+    #[serde(default)]
+    pub path_style: neha::folder::PathStyle,
     /// Whether its machine sandboxes runs; absent until it greets the Space.
     ///
     /// `Some(false)` marks a runtime with no OS fence (an opted-in Windows

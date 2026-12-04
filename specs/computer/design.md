@@ -135,7 +135,18 @@ A record that widened a Bot to full access before the owner's answer was version
 
 On a Local Computer, a run MAY name another existing directory as its working directory. That directory is a write root for that run alone, and it grants nothing to a later run.
 
-A grant and a run's working directory keep every component name exactly: `logs` and `logs ` are different folders.
+On a POSIX Computer, a grant and a run's working directory keep every component name exactly: `logs` and `logs ` are different folders.
+
+The target Computer declares its path style. The Space and the CLI normalize and compare paths in that style, not in the Space host's style.
+
+| Path style | Accepted folder form | Comparison |
+| --- | --- | --- |
+| `posix` | Absolute `/...` paths | Case-sensitive, `/` component boundaries |
+| `windows` | Drive-letter absolute paths such as `C:\Users\ada` or `C:\` | ASCII case-insensitive, `\` component boundaries |
+
+Windows normalization folds `/` to `\`, folds repeated separators and `.` components, and uppercases the drive letter. It refuses UNC paths, device paths, drive-relative paths such as `C:foo`, `..`, NUL, and components ending in a space or dot.
+
+A Bot move MUST refuse recorded grants that the target Computer's path style cannot read. The refusal names the path-style mismatch and asks the owner to revoke the grants before the move.
 
 On a Local Computer with granted folders, a Bot's directory inside the Workspace is checked before it is served: a hard link, a symlink, and a special file are not accepted. A Bot with full access is served without that check.
 
@@ -190,6 +201,8 @@ A File crosses between a Workspace and the Space only as a copy: a Bot takes byt
 ## Online and offline
 
 A Computer is online while its channel is up. The Space shows it as offline after its channel has been down for longer than a set time.
+
+Channel version 10 carries `path_style` and `supports_cwd` with the access capabilities. A greeting that omits either field uses POSIX paths and derives working-directory support from its grant capability. A Computer view projects the last declared values after the channel disconnects.
 
 A process-local Hosted Computer has no channel of its own and is online while the Space runs. A worker-backed Hosted Computer has a channel and is offline while its worker is stopped or disconnected.
 

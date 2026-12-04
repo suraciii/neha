@@ -34,6 +34,8 @@ function makeComputer(overrides: Partial<Computer> = {}): Computer {
     starting: false,
     supports_grants: true,
     supports_full_access: true,
+    supports_cwd: true,
+    path_style: "posix",
     sandboxed: true,
     ...overrides,
   };

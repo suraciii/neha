@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, ActionStatus, ToolOutput};
+use neha::folder::PathStyle;
 
 /// The protocol version both ends speak.
 ///
@@ -23,9 +24,10 @@ use crate::action::{Action, ActionStatus, ToolOutput};
 /// keeps its desktop up and its Bot's screen actions paused. Version 9 adds the
 /// screen's control generation: the Space states it with every control notice,
 /// and a screen-input action carries the decision it was chosen from so the
-/// Computer refuses one the screen moved past. The Space and the Computer ship
-/// together, so a mismatch is an upgrade.
-pub const CHANNEL_VERSION: u32 = 9;
+/// Computer refuses one the screen moved past. Version 10 declares the target
+/// Computer's path style and whether it serves a named working directory. The
+/// Space and the Computer ship together, so a mismatch is an upgrade.
+pub const CHANNEL_VERSION: u32 = 10;
 
 /// The largest frame either end accepts, 64 MiB.
 pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -301,6 +303,17 @@ pub enum DeviceFrame {
         /// the Space then derives it from `sandbox`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supports_full_access: Option<bool>,
+        /// Whether the machine supports a run's named working directory.
+        ///
+        /// Absent in an older greeting; the Space then derives it from
+        /// `supports_grants`, which covered both capabilities before v10.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supports_cwd: Option<bool>,
+        /// The path language folder and action paths use on this machine.
+        ///
+        /// Absent in a v9 greeting; the Space then uses POSIX.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path_style: Option<PathStyle>,
         /// The Space origin this daemon reaches, so the Space can give a Bot's
         /// shell commands that origin when the Computer is not on its machine.
         ///
@@ -458,8 +471,8 @@ mod tests {
     }
 
     #[test]
-    fn both_ends_are_pinned_to_version_nine_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 9);
+    fn both_ends_are_pinned_to_version_ten_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 10);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -883,6 +896,8 @@ mod tests {
                     sandbox: true,
                     supports_grants: Some(true),
                     supports_full_access: Some(false),
+                    supports_cwd: None,
+                    path_style: None,
                     origin: None,
                 },
                 json!({
@@ -1092,6 +1107,8 @@ mod tests {
             DeviceFrame::Hello {
                 supports_grants: None,
                 supports_full_access: None,
+                supports_cwd: None,
+                path_style: None,
                 ..
             }
         ));

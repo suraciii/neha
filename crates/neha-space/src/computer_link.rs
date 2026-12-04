@@ -138,6 +138,10 @@ pub struct AccessCapabilities {
     pub grants: bool,
     /// Whether the owner may turn a Bot's full access on.
     pub full_access: bool,
+    /// Whether the owner may name a run's working directory.
+    pub supports_cwd: bool,
+    /// The path language used by this Computer's folders and actions.
+    pub path_style: neha::folder::PathStyle,
     /// Whether the machine sandboxes runs; a client shows a view of unknown
     /// access until the machine greets, so this is only read when known.
     pub sandboxed: bool,
@@ -148,6 +152,8 @@ impl AccessCapabilities {
     pub const SUPPORTED: Self = Self {
         grants: true,
         full_access: true,
+        supports_cwd: true,
+        path_style: neha::folder::PathStyle::Posix,
         sandboxed: true,
     };
 
@@ -159,6 +165,8 @@ impl AccessCapabilities {
     pub const UNSUPPORTED: Self = Self {
         grants: false,
         full_access: false,
+        supports_cwd: false,
+        path_style: neha::folder::PathStyle::Posix,
         // Unknown access is shown as `None`, not as this placeholder.
         sandboxed: true,
     };
@@ -681,6 +689,14 @@ impl ComputerLinks {
             .copied()
     }
 
+    /// Returns the path language the Computer last declared.
+    #[must_use]
+    pub fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
+        self.access_capabilities(computer)
+            .map(|access| access.path_style)
+            .unwrap_or_default()
+    }
+
     /// Returns the origin the Computer's daemon reaches the Space through.
     #[must_use]
     pub fn origin(&self, computer: Id) -> Option<String> {
@@ -1095,6 +1111,8 @@ mod tests {
             super::AccessCapabilities {
                 grants: false,
                 full_access: false,
+                supports_cwd: false,
+                path_style: Default::default(),
                 sandboxed: true,
             },
         );
@@ -1119,6 +1137,8 @@ mod tests {
             Some(super::AccessCapabilities {
                 grants: false,
                 full_access: false,
+                supports_cwd: false,
+                path_style: Default::default(),
                 sandboxed: true,
             }),
             "the reconnect replaced what the Computer declared"

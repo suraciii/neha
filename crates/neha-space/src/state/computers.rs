@@ -58,6 +58,8 @@ pub(super) fn apply_created(state: &mut State, data: ComputerCreated) -> Result<
             // Hosted Computer serves neither grants nor full access.
             supports_grants: local,
             supports_full_access: local,
+            supports_cwd: local,
+            path_style: Default::default(),
             sandboxed,
         },
     );

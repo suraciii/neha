@@ -2757,6 +2757,8 @@ async fn send_hello_with_origin(
         sandbox,
         supports_grants: Some(access.grants),
         supports_full_access: Some(access.full_access),
+        supports_cwd: Some(access.supports_cwd),
+        path_style: Some(access.path_style),
         origin,
     };
     socket
@@ -3865,6 +3867,8 @@ async fn connect_worker(running: &Running, tokens: &WorkerTokens, computer: Id) 
             sandbox: true,
             supports_grants: Some(false),
             supports_full_access: Some(false),
+            supports_cwd: Some(false),
+            path_style: Some(Default::default()),
             origin: None,
         },
     )

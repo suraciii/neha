@@ -126,21 +126,6 @@ pub(crate) async fn message_send(
             .map_err(|_| ApiError::internal("state lock"))?;
         require_reply(&state, arguments.chat, reply)?;
     }
-    let cwd = match arguments
-        .cwd
-        .as_ref()
-        .map(|cwd| cwd.trim())
-        .filter(|cwd| !cwd.is_empty())
-    {
-        Some(cwd) => Some(admission::working_directory(cwd)?),
-        None => None,
-    };
-    if cwd.is_some() && arguments.cwd_writable != Some(true) {
-        return Err(ApiError::invalid_argument(
-            "a run with a working directory needs cwd_writable true; upgrade the client",
-        ));
-    }
-
     let initial_bots = if is_group {
         let state = context
             .state
@@ -151,6 +136,29 @@ pub(crate) async fn message_send(
         let bot = message_bot(context.state, arguments.chat, account.id, arguments.file)?;
         vec![bot.id]
     };
+    let cwd_style = if is_group {
+        neha::folder::PathStyle::Posix
+    } else {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .bots
+            .get(&initial_bots[0])
+            .and_then(|bot| state.computers.get(&bot.computer))
+            .map(|computer| context.links.path_style(computer.id))
+            .unwrap_or_default()
+    };
+    let cwd = match arguments.cwd.as_ref() {
+        Some(cwd) => Some(admission::working_directory(cwd, cwd_style)?),
+        None => None,
+    };
+    if cwd.is_some() && arguments.cwd_writable != Some(true) {
+        return Err(ApiError::invalid_argument(
+            "a run with a working directory needs cwd_writable true; upgrade the client",
+        ));
+    }
     let intended_thread = if is_group {
         context.state.lock().ok().and_then(|state| {
             arguments.reply_to.and_then(|reply| {

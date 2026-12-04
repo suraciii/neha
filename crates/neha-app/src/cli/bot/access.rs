@@ -27,14 +27,41 @@ pub(super) fn parse_full_access(value: &str) -> Result<bool> {
 /// away, so two spellings of one folder are one grant.
 pub(super) fn normalized_grant(path: &std::path::Path) -> Result<String> {
     let spelled = path.to_string_lossy();
-    let trimmed = spelled.trim();
+    normalized_grant_with_style(path, path_style(&spelled))
+}
+
+fn normalized_grant_with_style(
+    path: &std::path::Path,
+    style: neha::folder::PathStyle,
+) -> Result<String> {
+    let spelled = path.to_string_lossy();
+    let trimmed = if style == neha::folder::PathStyle::Posix {
+        spelled.trim()
+    } else {
+        spelled.as_ref()
+    };
     let refusal = |message: &str| anyhow!("{message}: {trimmed}");
-    neha::folder::normalize_folder(trimmed).map_err(|error| match error {
+    neha::folder::normalize_folder_for(trimmed, style).map_err(|error| match error {
         neha::folder::FolderError::Empty => anyhow!("a grant cannot be empty"),
         neha::folder::FolderError::Relative => refusal("a grant must be an absolute path"),
         neha::folder::FolderError::ParentDir => refusal("a grant must not use `..`"),
         neha::folder::FolderError::Nul => refusal("a grant must not contain a NUL"),
+        neha::folder::FolderError::Unsupported => {
+            refusal("a grant must use a drive-letter absolute path, not a UNC or device path")
+        }
+        neha::folder::FolderError::InvalidComponent => {
+            refusal("a grant component must not end in a space or dot")
+        }
     })
+}
+
+fn path_style(path: &str) -> neha::folder::PathStyle {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        neha::folder::PathStyle::Windows
+    } else {
+        neha::folder::PathStyle::Posix
+    }
 }
 
 /// Checks one grant path and returns it in the form the Space records.
@@ -57,15 +84,22 @@ pub(in crate::cli) fn checked_grant(path: &std::path::Path) -> Result<String> {
 /// the raw path get normalized at the edge.
 pub(in crate::cli) fn revocable_grant(path: &std::path::Path, shown: &[String]) -> Result<String> {
     let spelled = path.to_string_lossy();
+    let style = shown
+        .iter()
+        .find(|grant| path_style(grant) == neha::folder::PathStyle::Windows)
+        .map_or_else(
+            || path_style(&spelled),
+            |_| neha::folder::PathStyle::Windows,
+        );
     // The exact spelling, keeping every component. A path that is not a
     // folder form at all falls through to the edge normalization below.
-    if let Ok(exact) = neha::folder::normalize_recorded(&spelled)
-        && let Some(recorded) = recorded_grant(shown, &exact)
+    if let Ok(exact) = neha::folder::normalize_recorded_for(&spelled, style)
+        && let Some(recorded) = recorded_grant(shown, &exact, style)
     {
         return Ok(recorded);
     }
-    let normalized = normalized_grant(path)?;
-    if let Some(recorded) = recorded_grant(shown, &normalized) {
+    let normalized = normalized_grant_with_style(path, style)?;
+    if let Some(recorded) = recorded_grant(shown, &normalized, style) {
         return Ok(recorded);
     }
 
@@ -73,20 +107,18 @@ pub(in crate::cli) fn revocable_grant(path: &std::path::Path, shown: &[String]) 
 }
 
 /// Returns the recorded grant that names one folder, if the Bot has it.
-fn recorded_grant(shown: &[String], folder: &str) -> Option<String> {
-    let folder = recorded_form(folder);
+fn recorded_grant(
+    shown: &[String],
+    folder: &str,
+    style: neha::folder::PathStyle,
+) -> Option<String> {
     shown
         .iter()
-        .find(|grant| recorded_form(grant) == folder)
+        .find(|grant| {
+            neha::folder::normalize_recorded_for(grant, style)
+                .is_ok_and(|recorded| neha::folder::paths_equal(&recorded, folder, style))
+        })
         .cloned()
-}
-
-/// Returns one grant path in the form a comparison reads it.
-///
-/// A stored path keeps every component exactly; a path a User typed is trimmed
-/// at the CLI boundary before it gets here.
-fn recorded_form(grant: &str) -> String {
-    neha::folder::normalize_recorded(grant).unwrap_or_else(|_| grant.trim().to_owned())
 }
 
 /// Sends one access change and returns the updated Bot.
@@ -135,7 +167,7 @@ mod tests {
 
     use super::super::super::{Cli, Top};
     use super::super::BotCommand;
-    use super::{normalized_grant, write_access};
+    use super::{normalized_grant, revocable_grant, write_access};
 
     fn parse(args: &[&str]) -> Top {
         Cli::try_parse_from(std::iter::once("neha").chain(args.iter().copied()))
@@ -232,6 +264,28 @@ mod tests {
                     || error.contains("`..`")
                     || error.contains("NUL"),
                 "{bad:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_windows_grant_is_normalized_for_the_remote_machine() {
+        assert_eq!(
+            normalized_grant(std::path::Path::new("c:/Work//Repo/")).unwrap(),
+            r"C:\Work\Repo"
+        );
+        assert_eq!(
+            revocable_grant(
+                std::path::Path::new(r"c:\work\repo"),
+                &[r"C:\Work\Repo".to_owned()],
+            )
+            .unwrap(),
+            r"C:\Work\Repo"
+        );
+        for bad in [r"\\server\share", r"\\.\C:\foo", r"C:foo", r"C:\foo "] {
+            assert!(
+                normalized_grant(std::path::Path::new(bad)).is_err(),
+                "{bad:?}"
             );
         }
     }

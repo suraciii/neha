@@ -56,6 +56,8 @@ const computer: Computer = {
   starting: false,
   supports_grants: true,
   supports_full_access: false,
+  supports_cwd: false,
+  path_style: "posix",
 };
 
 // The Chat's Page Cards read through the command transport. This view's tests

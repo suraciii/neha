@@ -29,7 +29,7 @@ use super::computers::{
 use super::{
     CommandContext, Outcome, append, append_confirming, check_model_capability,
     check_thinking_capability, checked_grant, existing, existing_outcome, json_error,
-    normalized_grants, read, recorded_outcome, replay_owned, stop_end_events, store_error,
+    normalized_grants_for, read, recorded_outcome, replay_owned, stop_end_events, store_error,
 };
 
 /// Returns a recorded Bot create's outcome, but only to the account that
@@ -632,6 +632,15 @@ pub(super) async fn bot_move(
             .links
             .access_capabilities(computer)
             .unwrap_or(AccessCapabilities::UNSUPPORTED);
+        if bot_view
+            .grants
+            .iter()
+            .any(|grant| neha::folder::normalize_recorded_for(grant, access.path_style).is_err())
+        {
+            return Err(ApiError::invalid_argument(
+                "the Bot's grants do not match this Computer's path style; revoke them before moving it there",
+            ));
+        }
         if !bot_view.grants.is_empty() && !access.grants {
             return Err(ApiError::invalid_argument(
                 "this Local Computer does not support granted folders; revoke the Bot's grants before moving it there",
@@ -1069,6 +1078,17 @@ pub(super) async fn bot_update(
             "a Bot update replaces, adds, or removes grants, not more than one",
         ));
     }
+    let path_style = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_bot(update.bot, account.id)
+            .and_then(|bot| state.computers.get(&bot.computer))
+            .map(|computer| context.links.path_style(computer.id))
+            .unwrap_or_default()
+    };
     // A Hosted Computer works only in its Workspace: its owner neither grants
     // it folders nor turns full access on for it. Refuse the update before
     // anything is recorded, so a client written for a Local Computer cannot
@@ -1098,20 +1118,20 @@ pub(super) async fn bot_update(
         .map(|grants| {
             grants
                 .iter()
-                .map(|grant| checked_grant(grant))
+                .map(|grant| checked_grant(grant, path_style))
                 .collect::<Result<Vec<String>, ApiError>>()
-                .map(|mut grants| {
-                    grants.sort();
-                    grants.dedup();
-                    grants
-                })
+                .map(|grants| normalized_grants_for(&grants, path_style))
         })
         .transpose()?;
-    let add = update.grant_add.as_deref().map(checked_grant).transpose()?;
+    let add = update
+        .grant_add
+        .as_deref()
+        .map(|grant| checked_grant(grant, path_style))
+        .transpose()?;
     let remove = update
         .grant_remove
         .as_deref()
-        .map(checked_grant)
+        .map(|grant| checked_grant(grant, path_style))
         .transpose()?;
 
     // The grant a command adds or removes is applied to the Bot's current
@@ -1171,8 +1191,12 @@ pub(super) async fn bot_update(
                     ));
                 }
                 let widening = replacement.as_ref().is_some_and(|wanted| {
-                    let current = normalized_grants(&bot.grants);
-                    wanted.iter().any(|grant| !current.contains(grant))
+                    let current = normalized_grants_for(&bot.grants, path_style);
+                    wanted.iter().any(|grant| {
+                        !current
+                            .iter()
+                            .any(|old| neha::folder::paths_equal(old, grant, path_style))
+                    })
                 }) || add.is_some();
                 if widening && !access.grants {
                     return Err(ApiError::invalid_argument(
@@ -1184,8 +1208,11 @@ pub(super) async fn bot_update(
         let grants = if let Some(grants) = replacement {
             Some(grants)
         } else if let Some(add) = add {
-            let mut grants = normalized_grants(&bot.grants);
-            if grants.contains(&add) {
+            let mut grants = normalized_grants_for(&bot.grants, path_style);
+            if grants
+                .iter()
+                .any(|grant| neha::folder::paths_equal(grant, &add, path_style))
+            {
                 return Err(ApiError::invalid_argument(format!(
                     "the Bot already has a grant for {add}"
                 )));
@@ -1194,10 +1221,10 @@ pub(super) async fn bot_update(
             grants.sort();
             Some(grants)
         } else if let Some(remove) = remove {
-            let mut grants = normalized_grants(&bot.grants);
+            let mut grants = normalized_grants_for(&bot.grants, path_style);
             let position = grants
                 .iter()
-                .position(|grant| grant == &remove)
+                .position(|grant| neha::folder::paths_equal(grant, &remove, path_style))
                 .ok_or_else(|| {
                     ApiError::invalid_argument(format!("the Bot has no grant for {remove}"))
                 })?;

@@ -146,6 +146,116 @@ fn a_lasting_grant_that_cannot_be_validated_is_refused() {
 }
 
 #[test]
+fn windows_grants_are_canonical_and_compared_without_case() {
+    let windows = neha::folder::PathStyle::Windows;
+    assert_eq!(
+        normalized_grants_for(
+            &[
+                "c:/Work/Repo".to_owned(),
+                "C:\\work\\repo".to_owned(),
+                "D:\\Other".to_owned(),
+            ],
+            windows,
+        ),
+        vec!["C:\\Work\\Repo".to_owned(), "D:\\Other".to_owned()]
+    );
+    assert_eq!(
+        grants_with_for(&["C:\\Work\\Repo".to_owned()], "c:/work/repo", windows).unwrap(),
+        vec!["C:\\Work\\Repo".to_owned()]
+    );
+    for refused in [r"\\server\share", r"\\.\C:\foo", r"C:foo", r"C:\foo "] {
+        assert!(checked_grant(refused, windows).is_err(), "{refused:?}");
+    }
+}
+
+#[test]
+fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
+    use crate::approvals::{
+        grant_folder_for, lasting_rule_path_at_for, path_covers_for, path_matches_at_for,
+        persistable_grant_for, resolve_action_path_for,
+    };
+    let windows = neha::folder::PathStyle::Windows;
+    assert_eq!(
+        resolve_action_path_for("notes.txt", Some(r"C:\Work\Repo"), windows).as_deref(),
+        Some(r"C:\Work\Repo\notes.txt")
+    );
+    assert_eq!(
+        resolve_action_path_for(r"c:/Work/Repo/notes.txt", None, windows).as_deref(),
+        Some(r"C:\Work\Repo\notes.txt")
+    );
+    for rooted in [
+        "/rooted",
+        "//server/share/file",
+        r"\rooted",
+        r"\\server\share\file",
+    ] {
+        assert!(
+            resolve_action_path_for(rooted, Some(r"C:\Repo"), windows).is_none(),
+            "{rooted:?}"
+        );
+    }
+    assert!(path_matches_at_for(
+        r"c:\work\repo\notes.txt",
+        r"C:\Work\Repo",
+        None,
+        windows,
+    ));
+    assert!(!path_matches_at_for(
+        r"C:\Work\Repository\notes.txt",
+        r"C:\Work\Repo",
+        None,
+        windows,
+    ));
+    assert!(path_matches_at_for(r"C:\anything", r"C:\", None, windows));
+    assert!(!path_matches_at_for(r"D:\anything", r"C:\", None, windows));
+    assert!(path_covers_for(r"C:\Work", r"c:\work\repo", windows));
+    assert_eq!(
+        lasting_rule_path_at_for(&json!({"path": r"C:\file.txt"}), None, windows).as_deref(),
+        Some(r"C:\")
+    );
+    for refused in [
+        r"C:\foo ",
+        r"C:\foo.",
+        r"C:\foo\..\bar",
+        r"\\server\share\file",
+    ] {
+        assert!(
+            lasting_rule_path_at_for(&json!({"path": refused}), None, windows).is_none(),
+            "{refused:?}"
+        );
+    }
+    assert!(persistable_grant_for(r"C:\Work\Repo", windows));
+    assert!(!persistable_grant_for(r"c:\Work\Repo", windows));
+    assert!(!persistable_grant_for(r"C:\foo ", windows));
+
+    let access = AccessView {
+        full_access: false,
+        grants: vec![r"C:\Work".to_owned()],
+        cwd_writable: true,
+    };
+    let write = |path: &str| call(neha_loop::tools::WRITE_FILE, json!({"path": path}));
+    assert!(
+        grant_folder_for(
+            &access,
+            Some(r"C:\Repo"),
+            &write(r"c:\work\notes.txt"),
+            windows
+        )
+        .is_none()
+    );
+    assert!(grant_folder_for(&access, Some(r"C:\Repo"), &write("notes.txt"), windows).is_none());
+    assert_eq!(
+        grant_folder_for(&access, None, &write(r"C:\Workshop\notes.txt"), windows),
+        Some((r"C:\Workshop".to_owned(), "writes".to_owned()))
+    );
+    assert_eq!(
+        grant_folder_for(&access, None, &write(r"C:\file.txt"), windows),
+        Some((r"C:\".to_owned(), "writes".to_owned()))
+    );
+    assert!(grant_folder_for(&access, None, &write(r"\\server\share\file"), windows).is_none());
+}
+
+#[test]
 fn a_rule_written_before_script_rules_names_matches_no_script() {
     // A parent-format record could hold a rule for the whole tool. It
     // still projects, but it grants no script authority: the identity is
@@ -1814,6 +1924,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         starting: false,
         supports_grants: false,
         supports_full_access: false,
+        supports_cwd: false,
+        path_style: Default::default(),
         sandboxed: None,
     };
 
