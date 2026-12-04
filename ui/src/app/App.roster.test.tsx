@@ -129,12 +129,23 @@ function groupFixture(): Group {
 }
 
 describe("App roster", () => {
-  it("names the avatar and the New Bot icon in the roster header", async () => {
+  it("names the avatar and opens the New menu from the plus", async () => {
     const view = await openChat();
     expect(element(view, ".roster button").getAttribute("aria-label")).toBe("Account menu for Ada");
-    const newBot = element<HTMLButtonElement>(view, ".roster__head .roster__new");
-    expect(newBot.getAttribute("aria-label")).toBe("New Bot");
+    const plus = element<HTMLButtonElement>(view, ".roster__head .roster__new");
+    expect(plus.getAttribute("aria-label")).toBe("New");
+    expect(plus.getAttribute("aria-haspopup")).toBe("menu");
+    flush(() => fireEvent.click(plus));
+    const items = [...view.container.querySelectorAll('[role="menuitem"]')].map((item) =>
+      item.textContent?.trim(),
+    );
+    expect(items).toEqual(["New Bot", "New Group"]);
+    const newBot = element<HTMLButtonElement>(view, '[role="menuitem"]');
     expect(newBot.getAttribute("aria-keyshortcuts")).toBe("Meta+Alt+N Control+Alt+N");
+    // Escape closes the menu and gives the focus back to the plus.
+    flush(() => fireEvent.keyDown(newBot, { key: "Escape" }));
+    await waitFor(() => expect(plus.getAttribute("aria-expanded")).toBe("false"));
+    await waitFor(() => expect(document.activeElement).toBe(plus));
   });
 
   it("keeps language and device push controls out of the roster", async () => {
@@ -293,7 +304,14 @@ describe("App roster", () => {
     expect(rowNames(view)).toEqual(["Scout", "Launch"]);
     expect(view.container.querySelector("[role='tablist']")).toBeNull();
     expect(view.container.querySelector("[role='tab']")).toBeNull();
-    expect(element(view, ".roster__new-group").getAttribute("aria-label")).toBe("New Group");
+    // New Group is an item of the plus's New menu, not a row of its own.
+    expect(view.container.querySelector(".roster__new-group")).toBeNull();
+    flush(() => fireEvent.click(element(view, ".roster__new")));
+    expect(
+      [...view.container.querySelectorAll('[role="menuitem"]')].map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["New Bot", "New Group"]);
   });
 
   it("scrolls the active Group row into view when a deep link opens it", async () => {

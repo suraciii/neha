@@ -153,6 +153,7 @@ const en = {
 
   "roster.list": "Bots",
   "roster.accountFor": "Account menu for {name}",
+  "roster.new": "New",
   "roster.nav": "Primary navigation",
   "roster.startChat": "Start a Chat with {name}",
   "roster.start": "Start a Chat",
@@ -878,6 +879,7 @@ const en = {
   "settings.appearance.dark": "Dark",
   "bots.new": "New Bot",
   "bots.new.title": "Create new Bot",
+  "bots.new.close": "Close New Bot",
   "bots.new.colour": "Die colour",
   "bots.new.roll": "Roll again",
   "bots.new.rolled": "Rolled {value}",
@@ -2011,6 +2013,7 @@ const zh: Record<MessageKey, string> = {
 
   "roster.list": "Bot",
   "roster.accountFor": "{name} 的账户",
+  "roster.new": "新建",
   "roster.nav": "主导航",
   "roster.startChat": "和 {name} 打个招呼",
   "roster.start": "开始聊天",
@@ -2725,6 +2728,7 @@ const zh: Record<MessageKey, string> = {
   "settings.appearance.dark": "深色",
   "bots.new": "新建 Bot",
   "bots.new.title": "新建 Bot",
+  "bots.new.close": "关闭新建 Bot",
   "bots.new.colour": "骰子颜色",
   "bots.new.roll": "重掷",
   "bots.new.rolled": "掷出 {value}",

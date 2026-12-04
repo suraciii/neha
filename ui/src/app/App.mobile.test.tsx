@@ -85,15 +85,28 @@ describe("the mobile client", () => {
     ).toEqual(["Boards", "All Tasks", "Plugins"]);
   });
 
-  it("opens the New Bot keyboard shortcut on the roster from a narrow Chat", async () => {
+  it("opens the New Bot keyboard shortcut as a sheet from a narrow Chat", async () => {
     history.replaceState({ chat: space.chat.id, view: "chats" }, "");
     mobile();
     const view = renderApp();
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
     fireEvent.keyDown(element(view, ".chat__name"), { key: "n", ctrlKey: true, altKey: true });
-    await waitFor(() => expect(document.activeElement).toBe(element(view, '[name="bot_name"]')));
+    // On a phone the form rises from the bottom as a modal sheet, and the
+    // name field takes the focus inside it.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector('[name="bot_name"]')),
+    );
+    const sheet = document.querySelector<HTMLElement>(".roster-create");
+    expect(sheet?.getAttribute("role")).toBe("dialog");
+    expect(sheet?.getAttribute("aria-modal")).toBe("true");
     expect(view.container.querySelector(".app--detail")).toBeNull();
     expect(history.state?.chat).toBeNull();
+    // Escape closes the sheet and returns the focus to the roster's plus.
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
+    );
   });
 
   it("restores an open Chat from its history entry after a reload", async () => {

@@ -219,11 +219,11 @@ them. The installed browser client still does.
 
 The client has one roster and one main area.
 
-The avatar at the top left of the roster opens the account menu, and the plus at the top right opens **New Bot**. In the desktop app the Space chip shares this row.
+The avatar at the top left of the roster opens the account menu, and the plus at the top right opens the **New** menu. In the desktop app the Space chip shares this row.
 
 The search field sits directly below the header. The list scrolls between the field and the roster's foot and shows the Bots the User owns or can use in record order.
 
-A Space with no Provider, or with no default Model, offers no `+ New Bot` action.
+The New menu offers **New Bot** and **New Group**. A Space with no Provider, or with no default Model, offers no New Bot item, so the menu lists New Group alone. Escape closes the menu and returns the focus to the plus.
 
 | Row | What it opens |
 | --- | --- |
@@ -247,7 +247,7 @@ When the User has no Bots, the roster shows its empty state. When the roster lis
 
 The roster lists private Groups the User can read and every public Group below their Chats. A Group row shows its name, member pictures, latest Message, and the User's state for that Group.
 
-**New Group** opens a sheet that asks for a name, User and Bot members, and whether the Group is public. The member picker offers Users of the Space and Bots the caller can add. The Group opens after it is created.
+The New menu's **New Group** opens a sheet that asks for a name, User and Bot members, and whether the Group is public. The member picker offers Users of the Space and Bots the caller can add. The Group opens after it is created.
 
 A Group header names the Group and shows its view switch, member pictures, and state. Selecting the members control opens a sheet with User and Bot Grants, the `Everyone` role, and each Bot's subscription. The Group Owner and Users with `Manage` change Grants; a Bot's owner can remove its Bot.
 
@@ -399,7 +399,7 @@ The client's shortcuts are one set, and each shortcut runs the capability it nam
 
 The shortcuts in the table reach the page in the browsers the client supports; delivery is verified in Chrome, and the Firefox and Safari reservations are documented.
 
-Browsers reserve Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot takes Cmd/Ctrl+Alt+N; the roster's New Bot entry is the same action. On a Windows layout that puts AltGr on Ctrl+Alt, AltGr+N sends the same chord.
+Browsers reserve Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot takes Cmd/Ctrl+Alt+N; the New menu's New Bot item is the same action. On a Windows layout that puts AltGr on Ctrl+Alt, AltGr+N sends the same chord.
 
 A shortcut other than Cmd/Ctrl+K and Escape does not run while the focus is in a text field. Escape closes the top surface: Search, the Settings dialog, the Bot details panel, or the account menu.
 
@@ -544,7 +544,9 @@ The roster offers **New Bot**: the User names the Bot, picks its colour on the c
 
 The Space keeps the rolled picture with the Bot, so a later name change does not change it. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
-The form opens in the roster below Search, with focus on the name beside the large front d20 preview. It holds Roll again, eleven die colours, and the Computer choice; Cancel returns focus to **New Bot**.
+On a wide viewport the form opens in the roster below Search, with focus on the name beside the large front d20 preview. It holds Roll again, eleven die colours, and the Computer choice; closing it returns focus to the plus.
+
+On a viewport 900 CSS pixels or narrower the form rises from the bottom as a sheet. Its fields scroll on their own while Cancel and Create stay in reach, and closing it returns focus to the plus.
 
 A new form opens on a fresh roll, and the roll is kept when the name or colour changes.
 
