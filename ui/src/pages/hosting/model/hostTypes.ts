@@ -75,3 +75,13 @@ export interface CreatedSpaceInvitation {
   url: string;
   invitation: SpaceInvitation;
 }
+
+export interface SpaceInvitationSummary {
+  id: string;
+  created_by: string;
+  created_at: number;
+  expires_at: number;
+  used_at: number | null;
+  revoked_at: number | null;
+  status: "pending" | "used" | "expired" | "revoked";
+}

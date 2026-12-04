@@ -1,0 +1,138 @@
+//! Operator invitation controls shared by the home and the administrator view.
+
+import { For, Show } from "solid-js";
+import { t } from "@/shared/i18n";
+import { invitationTime } from "../model/hostFormat";
+import type { Invitation } from "../model/hostTypes";
+
+const invitationStatusKeys = {
+  pending: "host.operator.status.pending",
+  used: "host.operator.status.used",
+  expired: "host.operator.status.expired",
+} as const;
+
+export interface OperatorInvitationControlsProps {
+  showListHeading: boolean;
+  busy: boolean;
+  invitationQuota: string;
+  setInvitationQuota: (value: string) => void;
+  generateInvitation: (event: SubmitEvent) => void;
+  generatedLink: string | null;
+  copied: boolean;
+  copyInvitation: () => Promise<void>;
+  invitations: Invitation[];
+  armedRevoke: string | null;
+  revokeInvitation: (invitation: Invitation) => void;
+  invitationStatus: (invitation: Invitation) => "pending" | "used" | "expired";
+  setInviteUrl: (element: HTMLInputElement) => void;
+}
+
+export default function OperatorInvitationControls(props: OperatorInvitationControlsProps) {
+  return (
+    <>
+      <form
+        class="host__invite-form"
+        onSubmit={props.generateInvitation}
+        aria-busy={props.busy ? "true" : "false"}
+      >
+        <label class="field host__quota">
+          <span class="field__label">{t("host.operator.quota")}</span>
+          <input
+            class="input"
+            type="number"
+            min="1"
+            max="100"
+            step="1"
+            inputmode="numeric"
+            value={props.invitationQuota}
+            onInput={(event) => props.setInvitationQuota(event.currentTarget.value)}
+            required
+          />
+          <span class="field__hint">{t("host.operator.quota_hint")}</span>
+        </label>
+        <button class="btn btn--primary" type="submit" disabled={props.busy}>
+          {props.busy ? t("host.operator.generating") : t("host.operator.generate")}
+        </button>
+      </form>
+
+      <Show when={props.generatedLink}>
+        {(link) => (
+          <div class="host__generated">
+            <label class="field">
+              <span class="field__label">{t("host.operator.link")}</span>
+              <input
+                ref={(element) => {
+                  props.setInviteUrl(element);
+                }}
+                class="input host__invite-url mono"
+                readonly
+                value={link()}
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </label>
+            <p class="host__muted">{t("host.operator.once")}</p>
+            <div class="host__generated-actions">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                onClick={() => void props.copyInvitation()}
+                disabled={props.busy}
+              >
+                {props.copied ? t("host.operator.copied") : t("host.operator.copy")}
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
+
+      <Show when={props.showListHeading}>
+        <div class="host__invitations-head">
+          <h3>{t("host.operator.list")}</h3>
+        </div>
+      </Show>
+      <Show
+        when={props.invitations.length > 0}
+        fallback={<p class="host__muted">{t("host.operator.empty")}</p>}
+      >
+        <ul class="host__invitations">
+          <For each={props.invitations}>
+            {(invitation) => {
+              const status = props.invitationStatus(invitation);
+              return (
+                <li class="host__invitation">
+                  <div class="host__invitation-main">
+                    <code class="host__invitation-id">{invitation.id}</code>
+                    <div class="host__invitation-meta">
+                      <span class={`host__status host__status--${status}`}>
+                        {t(invitationStatusKeys[status])}
+                      </span>
+                      <span>{t("host.operator.quota_value", { count: invitation.quota })}</span>
+                      <span>
+                        {t("host.operator.expires", {
+                          time: invitationTime(invitation.expires_at),
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                  <Show when={status === "pending"}>
+                    <button
+                      class={`btn ${props.armedRevoke === invitation.id ? "btn--danger" : "btn--quiet"}`}
+                      type="button"
+                      onClick={() => props.revokeInvitation(invitation)}
+                      disabled={props.busy}
+                      aria-label={t("host.operator.revoke_aria", { id: invitation.id })}
+                    >
+                      {props.armedRevoke === invitation.id
+                        ? t("host.operator.revoke_armed")
+                        : t("host.operator.revoke")}
+                    </button>
+                  </Show>
+                </li>
+              );
+            }}
+          </For>
+        </ul>
+      </Show>
+    </>
+  );
+}
