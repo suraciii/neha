@@ -82,9 +82,13 @@ When both kinds are present, the list separates **On this computer** from
 **Hosted Spaces**; a list with only one kind shows no heading.
 
 Opening the list asks each deployment root the Account is signed in to for the
-active Spaces it can open, and adds the missing ones under **Hosted Spaces**. A
-Space the catalog added and no longer lists stops being listed; one the User
-added by address stays.
+active Spaces it can open, and adds the missing ones under **Hosted Spaces**.
+Every saved hosted Space supplies its deployment root even when the User never
+visited that root.
+
+**Sync deployments** asks the same roots again and reports
+whether new Spaces arrived. A Space the catalog added and no longer lists stops
+being listed; one the User added by address stays.
 
 A Space the User removed here stays hidden from that sync until the User adds it
 again with **Add a Space**.

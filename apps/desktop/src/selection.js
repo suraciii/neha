@@ -648,11 +648,28 @@ function settledRemoteUrl(model, url) {
   return samePage || joined ? next.href : null;
 }
 
+/**
+ * The deployment roots worth reading for one saved list.
+ *
+ * A root the browser reached is kept, and every saved hosted Space implies
+ * its parent deployment. A Space added directly therefore syncs even when the
+ * user never passed through that deployment's sign-in page.
+ */
+function catalogRoots(model) {
+  const roots = new Set(model.roots ?? []);
+  for (const entry of model.remotes ?? []) {
+    const root = hostedRootFor(entry.url);
+    if (root !== null) roots.add(root);
+  }
+  return [...roots];
+}
+
 module.exports = {
   LOCAL_KEY,
   addressOf,
   canonicalRootLogin,
   canonicalLocalRedirect,
+  catalogRoots,
   emptyModel,
   evictionVictim,
   hostedRootFor,

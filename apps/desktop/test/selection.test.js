@@ -5,6 +5,7 @@ const {
   LOCAL_KEY,
   addressOf,
   canonicalRootLogin,
+  catalogRoots,
   emptyModel,
   evictionVictim,
   hasOtherViewOnHost,
@@ -320,6 +321,16 @@ test("one root's catalog leaves another root's Spaces alone", () => {
     ["https://studio.two.example.net/"],
   );
   assert.deepEqual(model.roots, ["https://one.example.com", "https://two.example.net"]);
+});
+
+test("a saved Space contributes its deployment root to the catalog sync", () => {
+  const model = withRemote(emptyModel(), "https://acme.deploy.example/");
+  assert.deepEqual(catalogRoots(model), ["https://deploy.example"]);
+
+  const known = mergeCatalog(emptyModel(), "https://deploy.example", [
+    { address: "acme", name: "Acme" },
+  ]);
+  assert.deepEqual(catalogRoots(known), ["https://deploy.example"]);
 });
 
 test("paused catalog entries are not added", () => {

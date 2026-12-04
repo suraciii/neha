@@ -41,6 +41,7 @@ function bridges(spaces: SpaceEntry[] = []) {
     add: vi.fn().mockResolvedValue({ ok: true }),
     remove: vi.fn().mockResolvedValue({ ok: true }),
     rename: vi.fn().mockResolvedValue({ ok: true }),
+    sync: vi.fn().mockResolvedValue({ ok: true, changed: false }),
     close: vi.fn(),
     onChanged: vi.fn(() => () => {}),
   };
