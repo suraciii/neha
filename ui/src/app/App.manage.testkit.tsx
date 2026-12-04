@@ -29,11 +29,6 @@ import {
   useView,
 } from "@/test/view";
 
-vi.mock("@/shared/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api")>()),
-  Commands: (await import("@/test/fakeSpace")).FakeCommands,
-}));
-
 export type View = ReturnType<typeof renderApp>;
 
 // The mapping a Space records for a Model that thinks: every accepted level
