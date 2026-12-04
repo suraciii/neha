@@ -398,6 +398,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // vendors) runs once, even when the first read failed and a queued reread
   // succeeded later.
   let workspaceReadyHandler: (() => Promise<void>) | null = null;
+  // A link that named a Chat or Message is the screen the new page opens; the
+  // phone's saved screen must not replace it after the first successful read.
+  let skipRestore = false;
 
   // The Run this page follows: the newest one it submitted, or the one its Chat
   // was already running when it opened. It only moves forward, queued → running,
@@ -2778,11 +2781,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const firstSuccess = !workspaceRead;
       workspaceRead = true;
       updateShell({ workspace: "ready" });
-      if (!selectTarget) {
-        void loadPreviews([...chats, ...groups]);
-        if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
-        return;
-      }
       const query = new URLSearchParams(location.search);
       const requested = query.get("chat");
       const requestedApproval = query.get("approval");
@@ -2790,16 +2788,25 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const requestedThread = query.get("thread");
       const requestedCredential = query.get("credential");
       const requestedQuestion = query.get("question");
-      if (
+      const hasRequest = Boolean(
         requested ||
-        requestedApproval ||
-        requestedMessage ||
-        requestedThread ||
-        requestedCredential ||
-        requestedQuestion
-      ) {
+          requestedApproval ||
+          requestedMessage ||
+          requestedThread ||
+          requestedCredential ||
+          requestedQuestion,
+      );
+      // A link that a failed first read never consumed is still the page's
+      // screen: the first successful read, even one an event triggered, opens it.
+      if (!selectTarget && !(firstSuccess && hasRequest)) {
+        void loadPreviews([...chats, ...groups]);
+        if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
+        return;
+      }
+      if (hasRequest) {
         history.replaceState(history.state, "", `${location.pathname}${location.hash}`);
       }
+      if (firstSuccess && hasRequest) skipRestore = true;
       const active = activeConversation()
         ? [...chats, ...groups].find((chat) => chat.id === activeId())
         : undefined;
@@ -2840,7 +2847,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         );
         // This read consumed the first-open intent; a queued event reread must
         // not reopen the Chat and clear the focus the deep link just set.
-        if (selectTarget) workspaceAgainSelect = false;
+        if (selectTarget || (firstSuccess && hasRequest)) workspaceAgainSelect = false;
       }
       // Previews fill in behind the initial surface. A slow history read for
       // one Conversation must not hold the roster, a deep link, or the first
@@ -4101,6 +4108,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     workspaceLoad += 1;
     workspaceRead = false;
     workspaceReadyHandler = null;
+    skipRestore = false;
     workspaceLoading = false;
     workspaceAgain = false;
     workspaceAgainSelect = false;
@@ -4185,6 +4193,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     loadVendors,
     setWorkspaceReadyHandler(handler: () => Promise<void>) {
       workspaceReadyHandler = handler;
+    },
+    shouldRestoreScreen(): boolean {
+      return !skipRestore;
     },
     leavingChat: paneHandoff.leavingChat,
     loadWorkspace,

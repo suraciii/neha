@@ -22,6 +22,8 @@ function page(onBot: (name: string, picture: Picture) => void) {
       bots={[]}
       busy={false}
       error={null}
+      readFailed={false}
+      onRetryWorkspace={() => {}}
       onConnectVendor={async () => true}
       onProvider={async () => true}
       onBot={onBot}

@@ -590,11 +590,16 @@ export default function ChatView(props: ChatViewProps) {
           onGroupAction={openGroupAction}
         />
 
-        <Show when={props.error || groupNotifications.errorText() || tasksError()}>
+        <Show
+          when={props.error || props.readFailed || groupNotifications.errorText() || tasksError()}
+        >
           <div class="banner banner--error banner--inchat" role="alert">
             <Icon name="alert" size="sm" />
-            {props.error ?? groupNotifications.errorText() ?? tasksError()}
-            <Show when={props.readFailed && props.error && props.onRetryWorkspace}>
+            {props.error ??
+              (props.readFailed ? t("roster.readFailed") : null) ??
+              groupNotifications.errorText() ??
+              tasksError()}
+            <Show when={props.readFailed && props.onRetryWorkspace}>
               <button class="banner__retry" type="button" onClick={props.onRetryWorkspace}>
                 {t("boot.retry")}
               </button>

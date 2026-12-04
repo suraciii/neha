@@ -35,6 +35,7 @@ export interface SessionDeps {
     loadWorkspace(): Promise<void>;
     loadVendors(): Promise<void>;
     setWorkspaceReadyHandler(handler: () => Promise<void>): void;
+    shouldRestoreScreen(): boolean;
     beginInitialOpen(callback: () => void): void;
     finishInitialOpen(): void;
   };
@@ -106,7 +107,7 @@ export function createSession(deps: SessionDeps) {
     if (workspaceEntryDone || shellState.workspace !== "ready") return;
     workspaceEntryDone = true;
     if (shellState.providers.length === 0) void deps.chatRuntime.loadVendors();
-    if (deps.isMobile()) await deps.restoreScreen();
+    if (deps.isMobile() && deps.chatRuntime.shouldRestoreScreen()) await deps.restoreScreen();
   }
 
   /** Reads the workspace again after a failed read. */

@@ -740,6 +740,8 @@ export default function App() {
                             bots={chatState.bots}
                             busy={shellState.busy}
                             error={errorText()}
+                            readFailed={shellState.readFailed}
+                            onRetryWorkspace={() => void retryWorkspace()}
                             onConnectVendor={(input) => connectVendor(input)}
                             onProvider={(input) => connectProvider(input)}
                             onBot={(name, picture) => void createBot(name, undefined, picture)}

@@ -309,4 +309,86 @@ describe("App startup", () => {
       history.replaceState({}, "", "/");
     }
   });
+
+  it("offers the workspace retry on the setup surface after a failed refresh", async () => {
+    space.providers = [];
+    space.models = [];
+    space.chats = [];
+    space.groups = [];
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(element(view, 'input[name="base_url"]')).toBeTruthy());
+      await waitFor(() => expect(space.handlers).not.toBeNull());
+      space.refuse.bot_list = new Error("the list read failed");
+      space.handlers?.onEvent?.({
+        seq: "1",
+        kind: "neha.provider.added",
+        version: 1,
+        at: "2026-01-01T00:00:01.000Z",
+        author: { kind: "user", id: "u1" },
+        data: { provider: "p1" },
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector(".setup .banner__retry")).toBeTruthy(),
+      );
+      space.refuse = {};
+      flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".setup .banner__retry")));
+      await waitFor(() => expect(view.container.querySelector(".setup .banner__retry")).toBeNull());
+      expect(view.container.querySelector(".setup")).toBeTruthy();
+    } finally {
+      space.refuse = {};
+    }
+  });
+
+  it("opens the Chat and Message a notification names when a queued read is the first success", async () => {
+    space.messages = [
+      {
+        id: "m1",
+        chat: space.chat.id,
+        author: { kind: "bot", id: space.bot.id },
+        acting: space.account.id,
+        text: "Done.",
+        at: "2026-01-01T00:00:00.000Z",
+        seq: "1",
+        run: null,
+        file: null,
+      },
+    ];
+    history.replaceState(null, "", `/?chat=${space.chat.id}&message=m1`);
+    mobile();
+    const release = space.holdCommand("provider_list");
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(space.holds.provider_list).toHaveLength(0));
+      await waitFor(() => expect(space.handlers).not.toBeNull());
+      // A notification arrives while the first read is still pending. The event
+      // queues a reread; the first read then fails, so the queued read is the
+      // page's first successful snapshot.
+      space.handlers?.onEvent?.({
+        seq: "1",
+        kind: "neha.provider.added",
+        version: 1,
+        at: "2026-01-01T00:00:01.000Z",
+        author: { kind: "user", id: "u1" },
+        data: { provider: "p1" },
+      });
+      let refusals = 1;
+      space.refuse = new Proxy(
+        {},
+        {
+          get: (_target, key) =>
+            key === "provider_list" && refusals-- > 0
+              ? new Error("the first list read failed")
+              : undefined,
+        },
+      ) as Record<string, Error>;
+      release();
+      await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+      await waitFor(() => expect(view.container.querySelector('[data-message="m1"]')).toBeTruthy());
+      expect(location.search).toBe("");
+    } finally {
+      space.refuse = {};
+      history.replaceState({}, "", "/");
+    }
+  });
 });
