@@ -1307,6 +1307,22 @@ async fn an_unknown_authority_event_stops_the_reader() {
 }
 
 #[tokio::test]
+async fn an_old_skill_addition_without_companions_replays() {
+    let (_dir, _home, store) = open().await;
+    let mut old = draft(EventKind::SkillAdded);
+    old.data.as_object_mut().unwrap().remove("references");
+    old.data.as_object_mut().unwrap().remove("assets");
+    store.append(request(vec![old])).await.unwrap();
+
+    let mut collector = Collector(Vec::new());
+    store.replay(&mut collector).await.unwrap();
+    assert_eq!(collector.0.len(), 1);
+    assert_eq!(collector.0[0].kind, EventKind::SkillAdded);
+    assert!(collector.0[0].data.get("references").is_none());
+    assert!(collector.0[0].data.get("assets").is_none());
+}
+
+#[tokio::test]
 async fn an_unknown_presentation_event_is_skipped() {
     let (_dir, home, store) = open().await;
     insert_raw(&home, 50, "neha.future.progress", "presentation").await;

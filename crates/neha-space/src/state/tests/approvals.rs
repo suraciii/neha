@@ -3,6 +3,48 @@
 use super::*;
 
 #[test]
+fn removing_a_rule_twice_replays_as_a_noop() {
+    let (mut state, owner, bot, _chat) = bot_state(1);
+    let rule = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RuleAdded,
+            Author::User(owner),
+            owner,
+            serde_json::json!({
+                "rule": rule,
+                "bot": bot,
+                "user": owner,
+                "effect": "allow",
+                "tool": "search",
+            }),
+            4,
+        ))
+        .unwrap();
+    let removed = serde_json::json!({"rule": rule, "bot": bot, "user": owner});
+    state
+        .apply(&acted_event(
+            EventKind::RuleRemoved,
+            Author::User(owner),
+            owner,
+            removed.clone(),
+            5,
+        ))
+        .unwrap();
+    assert!(state.rules.is_empty());
+    state
+        .apply(&acted_event(
+            EventKind::RuleRemoved,
+            Author::User(owner),
+            owner,
+            removed,
+            6,
+        ))
+        .unwrap();
+    assert!(state.rules.is_empty());
+}
+
+#[test]
 fn an_older_rule_shape_projects_and_grants_no_script_authority() {
     let owner = Id::new();
     let computer = Id::new();

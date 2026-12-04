@@ -2260,10 +2260,10 @@ pub struct SkillAdded {
     #[serde(default)]
     pub scripts: Vec<SkillScript>,
     /// The reference documents it carries.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<SkillFile>,
     /// The assets it carries.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<SkillFile>,
     /// The package that brought it, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2365,10 +2365,10 @@ pub struct SkillUpdated {
     #[serde(default)]
     pub scripts: Vec<SkillScript>,
     /// The reference documents it carries.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<SkillFile>,
     /// The assets it carries.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<SkillFile>,
     /// The package that brought it, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]

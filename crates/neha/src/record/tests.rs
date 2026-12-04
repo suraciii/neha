@@ -268,6 +268,50 @@ fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
 }
 
 #[test]
+fn empty_skill_companions_keep_the_old_payload_shape() {
+    let skill = Id::new();
+    let added = SkillAdded {
+        skill,
+        library: SkillLibrary::Space,
+        bot: None,
+        name: "weekly-report".to_owned(),
+        description: "Write the weekly report.".to_owned(),
+        body: "Collect and summarize.".to_owned(),
+        scripts: Vec::new(),
+        references: Vec::new(),
+        assets: Vec::new(),
+        plugin: None,
+    };
+    let value = serde_json::to_value(&added).unwrap();
+    assert!(value.get("references").is_none());
+    assert!(value.get("assets").is_none());
+    assert_eq!(
+        EventKind::SkillAdded.decode(&value).unwrap(),
+        EventData::SkillAdded(added)
+    );
+
+    let updated = SkillUpdated {
+        skill,
+        library: SkillLibrary::Space,
+        bot: None,
+        name: "weekly-report".to_owned(),
+        description: "Write the weekly report.".to_owned(),
+        body: "Collect and summarize.".to_owned(),
+        scripts: Vec::new(),
+        references: Vec::new(),
+        assets: Vec::new(),
+        plugin: None,
+    };
+    let value = serde_json::to_value(&updated).unwrap();
+    assert!(value.get("references").is_none());
+    assert!(value.get("assets").is_none());
+    assert_eq!(
+        EventKind::SkillUpdated.decode(&value).unwrap(),
+        EventData::SkillUpdated(updated)
+    );
+}
+
+#[test]
 fn a_skill_update_round_trips_its_complete_contents() {
     let added = SkillAdded {
         skill: Id::new(),

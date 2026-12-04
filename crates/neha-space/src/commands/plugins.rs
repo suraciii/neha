@@ -994,7 +994,7 @@ fn skill_event_data(
     plugin: Id,
     stored: &StoredSkillFiles,
 ) -> Value {
-    json!({
+    let mut data = json!({
         "skill": id,
         "library": SkillLibrary::Space,
         "bot": null,
@@ -1002,10 +1002,52 @@ fn skill_event_data(
         "description": skill.description,
         "body": skill.body,
         "scripts": stored.scripts,
-        "references": stored.references,
-        "assets": stored.assets,
         "plugin": plugin,
-    })
+    });
+    if !stored.references.is_empty() {
+        data["references"] = json!(stored.references);
+    }
+    if !stored.assets.is_empty() {
+        data["assets"] = json!(stored.assets);
+    }
+    data
+}
+
+/// Test-only pauses between a package's rule snapshot and its append.
+#[cfg(feature = "test-support")]
+pub(crate) mod rule_cleanup_pause {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use neha::id::Id;
+    use tokio::sync::Notify;
+
+    type Pause = (Arc<Notify>, Arc<Notify>);
+    static PAUSES: Mutex<Option<HashMap<Id, Pause>>> = Mutex::new(None);
+
+    /// Installs a pause before one package command appends its rule cleanup.
+    #[allow(dead_code)]
+    pub(crate) fn pause_for_test(command: Id) -> Pause {
+        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        PAUSES
+            .lock()
+            .expect("plugin rule cleanup pause lock")
+            .get_or_insert_with(HashMap::new)
+            .insert(command, pause.clone());
+        pause
+    }
+
+    /// Waits while the command holds its library and approvals locks.
+    pub(super) async fn before_append(command: Id) {
+        let pause = PAUSES
+            .lock()
+            .ok()
+            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
+    }
 }
 
 /// Installs a package from a source the Admin allowed.
@@ -1188,6 +1230,12 @@ pub(super) async fn install_read(
     // decides to register.
     let executables = package_executable_paths(&package.servers);
 
+    // Role changes take their own lock; holding it from the check through the
+    // append makes the role that admitted the command the role that writes it.
+    // The global order is `roles` -> `library` -> `approvals`, matching member
+    // disposal and Bot deletion; no holder of `approvals` takes the other two.
+    let _roles = context.roles.lock().await;
+    require_still_administers(context, account, "only the Admin installs a package")?;
     // The install adds to the Space's library, so it takes the same lock a
     // skill add or remove takes: its checks and its append are one decision. A
     // retry of this same command may have finished while this one read, so ask
@@ -1196,17 +1244,8 @@ pub(super) async fn install_read(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         discard_staging(&staging);
         let failures = finish_recorded_cleanup(context, command_id).await;
-        // Finishing the recorded cleanup waits on the record and the storage,
-        // and the answer is the Admins' data. Ask against the lock role changes
-        // take after that wait and immediately before the answer leaves.
-        let _roles = context.roles.lock().await;
-        require_still_administers(context, account, "only the Admin installs a package")?;
         return Ok(warned_replay(outcome, &failures));
     }
-    // Role changes take their own lock; holding it from the check through the
-    // append makes the role that admitted the command the role that writes it.
-    let _roles = context.roles.lock().await;
-    require_still_administers(context, account, "only the Admin installs a package")?;
     // Rule additions, removals, and approval answers serialize on `approvals`.
     // Keep that lock through the rule snapshot and append so a package update
     // cannot delete a rule twice or miss one added while it was deciding.
@@ -1358,6 +1397,13 @@ pub(super) async fn install_read(
         .filter(|old| !matched_servers.contains(&old.server))
         .map(|old| old.server)
         .collect();
+    let removed_server_rule_ids: Vec<Id> = replaced.as_ref().map_or_else(Vec::new, |old| {
+        old.servers
+            .iter()
+            .copied()
+            .filter(|server| !matched_servers.contains(server))
+            .collect()
+    });
     let mut server_removals = Vec::with_capacity(removed_server_ids.len());
     for server in &removed_server_ids {
         server_removals.push(EventDraft::new(
@@ -1403,6 +1449,13 @@ pub(super) async fn install_read(
         .filter(|old| !matched_skills.contains(&old.id))
         .map(|old| old.id)
         .collect();
+    let removed_skill_rule_ids: Vec<Id> = replaced.as_ref().map_or_else(Vec::new, |old| {
+        old.skills
+            .iter()
+            .copied()
+            .filter(|skill| !matched_skills.contains(skill))
+            .collect()
+    });
     let mut skill_removals = Vec::with_capacity(removed_skill_ids.len());
     for skill in &removed_skill_ids {
         skill_removals.push(EventDraft::new(
@@ -1428,10 +1481,10 @@ pub(super) async fn install_read(
             .iter()
             .filter(|rule| {
                 rule.server
-                    .is_some_and(|server| removed_server_ids.contains(&server))
+                    .is_some_and(|server| removed_server_rule_ids.contains(&server))
                     || rule
                         .skill
-                        .is_some_and(|skill| removed_skill_ids.contains(&skill))
+                        .is_some_and(|skill| removed_skill_rule_ids.contains(&skill))
             })
             .map(|rule| {
                 EventDraft::new(
@@ -1443,6 +1496,8 @@ pub(super) async fn install_read(
             })
             .collect::<Vec<_>>()
     };
+    #[cfg(feature = "test-support")]
+    rule_cleanup_pause::before_append(command_id).await;
 
     let result = json!({
         "plugin": plugin,
@@ -1794,6 +1849,8 @@ pub(super) async fn plugin_remove(
             })
             .collect::<Vec<_>>()
     };
+    #[cfg(feature = "test-support")]
+    rule_cleanup_pause::before_append(command_id).await;
     let mut drafts = Vec::with_capacity(1 + rule_drafts.len());
     drafts.extend(rule_drafts);
     drafts.push(EventDraft::new(
@@ -1958,15 +2015,30 @@ pub(super) fn publish_package(staging: &Path, final_dir: &Path) -> std::io::Resu
     }
 }
 
-/// One package a recorded command took from the Space.
-#[derive(Clone)]
+/// One package's complete recorded cleanup history.
+#[derive(Clone, Default)]
 struct RemovedPackage {
-    /// The MCP servers it brought, whose Vault credentials leave with it.
+    /// Every MCP server any recorded version brought.
     servers: Vec<Id>,
-    /// Its name from `plugin.json`.
+    /// Its latest name from `plugin.json`.
     name: String,
-    /// The digest of its bytes.
-    digest: String,
+    /// Every digest any recorded version used.
+    digests: Vec<String>,
+}
+
+impl RemovedPackage {
+    /// Adds one recorded version to this package's cleanup history.
+    fn remember(&mut self, name: &str, digest: &str, servers: &[Id]) {
+        self.name = name.to_owned();
+        if !self.digests.iter().any(|known| known == digest) {
+            self.digests.push(digest.to_owned());
+        }
+        for server in servers {
+            if !self.servers.contains(server) {
+                self.servers.push(*server);
+            }
+        }
+    }
 }
 
 /// The live package bytes and server credentials a cleanup must keep.
@@ -1977,21 +2049,19 @@ struct ActivePackages {
     servers: HashSet<Id>,
 }
 
-/// Reads what a recorded command removed, and what a replay must still clean.
+/// Reads the full cleanup history of every package a command touched.
 ///
-/// A command's own events name it: `neha.plugin.removed` takes a package away,
-/// and `neha.plugin.updated` replaces its digest and removes only the servers
-/// the new version no longer carries. The preceding installation or update is
-/// where the old servers and directory are read from.
+/// A retry may use a fresh command id, so the current command's diff is not
+/// enough: every digest and server the stable package id ever named is read,
+/// and the caller removes whichever are no longer active.
 async fn recorded_removals(
     context: &CommandContext<'_>,
     command_id: Id,
 ) -> Result<Vec<RemovedPackage>, ApiError> {
     /// The page one record scan reads.
     const PAGE: usize = 256;
-    let mut cleanup = Vec::new();
-    let mut removed_ids = Vec::new();
-    let mut installed: HashMap<Id, RemovedPackage> = HashMap::new();
+    let mut touched = HashSet::new();
+    let mut histories: HashMap<Id, RemovedPackage> = HashMap::new();
     let mut cursor = Seq::ZERO;
     loop {
         let page = context
@@ -2007,13 +2077,13 @@ async fn recorded_removals(
                     else {
                         continue;
                     };
-                    installed.insert(
-                        data.plugin,
-                        RemovedPackage {
-                            servers: data.servers,
-                            name: data.name,
-                            digest: data.digest,
-                        },
+                    if event.command == Some(command_id) {
+                        touched.insert(data.plugin);
+                    }
+                    histories.entry(data.plugin).or_default().remember(
+                        &data.name,
+                        &data.digest,
+                        &data.servers,
                     );
                 }
                 EventKind::PluginUpdated => {
@@ -2022,36 +2092,24 @@ async fn recorded_removals(
                     else {
                         continue;
                     };
-                    if event.command == Some(command_id)
-                        && let Some(old) = installed.get(&data.plugin)
-                    {
-                        cleanup.push(RemovedPackage {
-                            servers: old
-                                .servers
-                                .iter()
-                                .copied()
-                                .filter(|server| !data.servers.contains(server))
-                                .collect(),
-                            name: old.name.clone(),
-                            digest: old.digest.clone(),
-                        });
+                    if event.command == Some(command_id) {
+                        touched.insert(data.plugin);
                     }
-                    installed.insert(
-                        data.plugin,
-                        RemovedPackage {
-                            servers: data.servers,
-                            name: data.name,
-                            digest: data.digest,
-                        },
+                    histories.entry(data.plugin).or_default().remember(
+                        &data.name,
+                        &data.digest,
+                        &data.servers,
                     );
                 }
-                EventKind::PluginRemoved if event.command == Some(command_id) => {
+                EventKind::PluginRemoved => {
                     let Ok(data) =
                         serde_json::from_value::<neha::record::PluginRemoved>(event.data.clone())
                     else {
                         continue;
                     };
-                    removed_ids.push(data.plugin);
+                    if event.command == Some(command_id) {
+                        touched.insert(data.plugin);
+                    }
                 }
                 _ => {}
             }
@@ -2061,28 +2119,25 @@ async fn recorded_removals(
         }
         cursor = page.next;
     }
-    cleanup.extend(
-        removed_ids
-            .into_iter()
-            .filter_map(|plugin| installed.get(&plugin).cloned()),
-    );
-    Ok(cleanup)
+    Ok(touched
+        .into_iter()
+        .filter_map(|plugin| histories.remove(&plugin))
+        .collect())
 }
 
-/// Reads the most recent removal of one package the record holds.
+/// Reads one removed package's complete cleanup history.
 ///
 /// The CLI retries a cleanup that did not finish with a fresh command id, so it
 /// cannot name the command that removed the package; the package is what it can
-/// name. The record's `neha.plugin.removed` for that id is the removal to
-/// finish, and the latest `neha.plugin.installed` or `neha.plugin.updated`
-/// event the removed id names is where its servers, name, and digest are read.
+/// name. Every install or update under that stable id contributes the digests
+/// and servers a retry must clean.
 async fn removed_package(
     context: &CommandContext<'_>,
     plugin: Id,
 ) -> Result<Option<RemovedPackage>, ApiError> {
     /// The page one record scan reads.
     const PAGE: usize = 256;
-    let mut installed: Option<RemovedPackage> = None;
+    let mut history: Option<RemovedPackage> = None;
     let mut removed = false;
     let mut cursor = Seq::ZERO;
     loop {
@@ -2100,11 +2155,9 @@ async fn removed_package(
                         continue;
                     };
                     if data.plugin == plugin {
-                        installed = Some(RemovedPackage {
-                            servers: data.servers,
-                            name: data.name,
-                            digest: data.digest,
-                        });
+                        history
+                            .get_or_insert_with(RemovedPackage::default)
+                            .remember(&data.name, &data.digest, &data.servers);
                     }
                 }
                 EventKind::PluginUpdated => {
@@ -2114,11 +2167,9 @@ async fn removed_package(
                         continue;
                     };
                     if data.plugin == plugin {
-                        installed = Some(RemovedPackage {
-                            servers: data.servers,
-                            name: data.name,
-                            digest: data.digest,
-                        });
+                        history
+                            .get_or_insert_with(RemovedPackage::default)
+                            .remember(&data.name, &data.digest, &data.servers);
                     }
                 }
                 EventKind::PluginRemoved => {
@@ -2139,7 +2190,7 @@ async fn removed_package(
         }
         cursor = page.next;
     }
-    Ok(if removed { installed } else { None })
+    Ok(if removed { history } else { None })
 }
 
 /// Removes what recorded removals took out of the record but not out of the
@@ -2195,15 +2246,15 @@ async fn cleanup_removed_packages(
     }
     let plugins = context.home.plugins_dir();
     for package in packages {
-        // A currently-installed package of the same name and digest is the
-        // active one: its bytes are not this removal's to delete.
-        if active_packages.contains(&(package.name.clone(), package.digest.clone())) {
-            continue;
-        }
-        if remove_package_dir(&plugins.join(format!("{}@{}", package.name, package.digest)))
-            .is_err()
-        {
-            failures.push("a package's files could not be deleted".to_owned());
+        for digest in &package.digests {
+            // A currently-installed package of the same name and digest is the
+            // active one: its bytes are not this cleanup's to delete.
+            if active_packages.contains(&(package.name.clone(), digest.clone())) {
+                continue;
+            }
+            if remove_package_dir(&plugins.join(format!("{}@{}", package.name, digest))).is_err() {
+                failures.push("a package's files could not be deleted".to_owned());
+            }
         }
     }
     failures

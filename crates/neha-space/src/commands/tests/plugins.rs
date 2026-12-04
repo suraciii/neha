@@ -354,6 +354,88 @@ async fn bind_upgrade_components(
     bots
 }
 
+/// Installs one HTTP server package and returns its stable ids and source path.
+#[cfg(target_os = "linux")]
+async fn install_one_server_package(
+    space: &mut TestSpace,
+    admin: Id,
+) -> (Id, Id, std::path::PathBuf) {
+    let admin = Account {
+        id: admin,
+        ..account(true)
+    };
+    let package = write_upgrade_package_source(
+        space,
+        "1.0.0",
+        json!({
+            "docs": {"type": "streamable-http", "url": "https://example.com/mcp"},
+        }),
+        &[],
+    );
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let context = space.context();
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let server = serde_json::from_value(installed.result["servers"][0]["server"].clone()).unwrap();
+    (plugin, server, package)
+}
+
+/// Creates a Bot that may call one server without adding a rule for it.
+#[cfg(target_os = "linux")]
+async fn bind_server_without_rule(space: &TestSpace, admin: Id, server: Id) -> Id {
+    let computer = Id::new();
+    let bot = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bind-server",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(admin),
+                    json!({
+                        "computer": computer,
+                        "owner": admin,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(admin),
+                    json!({
+                        "bot": bot,
+                        "owner": admin,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(admin),
+                    json!({"bot": bot, "server": server}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    bot
+}
+
 /// A directory package that declares the client extension and the display
 /// facts a package page states.
 fn write_package_page_source(space: &TestSpace, engines: &str) -> std::path::PathBuf {
@@ -960,6 +1042,24 @@ async fn the_admin_installs_a_package_from_a_directory() {
         page.events[0].data["skills"],
         json!([skill.id]),
         "the package names the skill it brought"
+    );
+    assert!(
+        page.events
+            .iter()
+            .find(|event| event.kind == EventKind::SkillAdded)
+            .unwrap()
+            .data
+            .get("references")
+            .is_none()
+    );
+    assert!(
+        page.events
+            .iter()
+            .find(|event| event.kind == EventKind::SkillAdded)
+            .unwrap()
+            .data
+            .get("assets")
+            .is_none()
     );
     assert_eq!(
         page.events[0].data["source_identity"],
@@ -1669,6 +1769,136 @@ async fn installing_a_package_again_replaces_it() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn package_removal_serializes_with_rule_removal() {
+    let mut space = TestSpace::open().await;
+    let admin = account(true);
+    let (plugin, server, _) = install_one_server_package(&mut space, admin.id).await;
+    let bot = bind_server_without_rule(&space, admin.id, server).await;
+    let rule = Id::new();
+    space
+        .record(
+            Id::new(),
+            "rule",
+            vec![
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(admin.id),
+                    json!({
+                        "rule": rule,
+                        "bot": bot,
+                        "user": admin.id,
+                        "effect": "allow",
+                        "tool": "shell",
+                        "server": server,
+                    }),
+                )
+                .acting(admin.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let context = space.context();
+    let command = Id::new();
+    let (reached, release) = super::super::plugins::rule_cleanup_pause::pause_for_test(command);
+    let mut remove = Box::pin(super::super::plugin_remove(
+        &context,
+        &admin,
+        command,
+        "remove".to_owned(),
+        plugin,
+    ));
+    tokio::select! {
+        _ = reached.notified() => {}
+        _ = &mut remove => panic!("the package removal did not pause"),
+    }
+    assert!(
+        space.approvals.try_lock().is_err(),
+        "the package removal holds the rule-change lock while paused"
+    );
+    let mut rule_remove = Box::pin(super::super::rule_remove(
+        &context,
+        &admin,
+        Id::new(),
+        "rule-remove".to_owned(),
+        rule,
+    ));
+    assert!(futures_util::poll!(&mut rule_remove).is_pending());
+    release.notify_one();
+    let (removed, rule_result) = tokio::join!(remove, rule_remove);
+    removed.unwrap();
+    assert_eq!(refused(rule_result).code(), ErrorCode::NotFound);
+
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    assert_eq!(
+        page.events
+            .iter()
+            .filter(|event| {
+                event.kind == EventKind::RuleRemoved && event.data["rule"] == json!(rule)
+            })
+            .count(),
+        1
+    );
+    let mut replayed = State::default();
+    space.store.replay(&mut replayed).await.unwrap();
+    assert!(replayed.rules.is_empty());
+    assert!(replayed.plugins.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn package_removal_serializes_with_rule_addition() {
+    let mut space = TestSpace::open().await;
+    let admin = account(true);
+    let (plugin, server, _) = install_one_server_package(&mut space, admin.id).await;
+    let bot = bind_server_without_rule(&space, admin.id, server).await;
+    let context = space.context();
+    let command = Id::new();
+    let (reached, release) = super::super::plugins::rule_cleanup_pause::pause_for_test(command);
+    let mut remove = Box::pin(super::super::plugin_remove(
+        &context,
+        &admin,
+        command,
+        "remove".to_owned(),
+        plugin,
+    ));
+    tokio::select! {
+        _ = reached.notified() => {}
+        _ = &mut remove => panic!("the package removal did not pause"),
+    }
+    assert!(space.approvals.try_lock().is_err());
+    let mut rule_add = Box::pin(super::super::rule_add(
+        &context,
+        &admin,
+        Id::new(),
+        "rule-add".to_owned(),
+        bot,
+        neha::record::RuleEffect::Allow,
+        "shell".to_owned(),
+        None,
+        None,
+        None,
+        None,
+        Some("weekly-tools-docs".to_owned()),
+    ));
+    assert!(futures_util::poll!(&mut rule_add).is_pending());
+    release.notify_one();
+    let (removed, rule_result) = tokio::join!(remove, rule_add);
+    removed.unwrap();
+    refused(rule_result);
+
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    assert!(
+        page.events
+            .iter()
+            .all(|event| event.kind != EventKind::RuleAdded)
+    );
+    let mut replayed = State::default();
+    space.store.replay(&mut replayed).await.unwrap();
+    assert!(replayed.rules.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "2.0.0");
@@ -2368,6 +2598,173 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
     assert!(page.events.iter().any(|event| {
         event.kind == EventKind::PluginUpdated && event.data["source_identity"] == json!(identity)
     }));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
+    let mut space = TestSpace::open().await;
+    let admin = account(true);
+    let (plugin, old_server, package) = install_one_server_package(&mut space, admin.id).await;
+    let old_digest = space.state.lock().unwrap().plugins[0].digest.clone();
+    let old_dir = space
+        .home
+        .plugins_dir()
+        .join(format!("weekly.tools@{old_digest}"));
+    space
+        .secrets
+        .store_mcp_credential(old_server, None, "old-token")
+        .unwrap();
+    write_upgrade_package_source(&space, "2.0.0", json!({}), &[]);
+    let context = space.context();
+    let source = package.display().to_string();
+    let upgraded = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "upgrade".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(upgraded.result["plugin"], json!(plugin));
+    assert!(!old_dir.exists());
+    assert_eq!(
+        space.secrets.mcp_credential(old_server, None).unwrap(),
+        None
+    );
+    let current_digest = upgraded.result["digest"].as_str().unwrap().to_owned();
+    let current_dir = space
+        .home
+        .plugins_dir()
+        .join(format!("weekly.tools@{current_digest}"));
+
+    // Simulate a cleanup that stopped after the upgrade commit. A fresh
+    // command id installing the same bytes must still find the old digest and
+    // server in the stable plugin id's history.
+    std::fs::create_dir_all(&old_dir).unwrap();
+    std::fs::write(old_dir.join("plugin.json"), "{}").unwrap();
+    space
+        .secrets
+        .store_mcp_credential(old_server, None, "old-token")
+        .unwrap();
+    let retry = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "retry-new-command".to_owned(),
+        source,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry.result["plugin"], json!(plugin));
+    assert!(
+        !old_dir.exists(),
+        "the new command id cleans the old digest"
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(old_server, None).unwrap(),
+        None
+    );
+    assert!(current_dir.is_dir(), "the active digest stays");
+
+    // Uninstall reads the same complete history, not only the latest update.
+    std::fs::create_dir_all(&old_dir).unwrap();
+    space
+        .secrets
+        .store_mcp_credential(old_server, None, "old-token")
+        .unwrap();
+    super::super::plugin_remove(&context, &admin, Id::new(), "remove".to_owned(), plugin)
+        .await
+        .unwrap();
+    assert!(!old_dir.exists());
+    assert!(!current_dir.exists());
+    assert_eq!(
+        space.secrets.mcp_credential(old_server, None).unwrap(),
+        None
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn upgrading_after_a_standalone_skill_removal_cleans_its_old_rule() {
+    let mut space = TestSpace::open().await;
+    let package = write_upgrade_package_source(
+        &space,
+        "1.0.0",
+        json!({}),
+        &[("summarize", "Old summary.", "Old body.")],
+    );
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let admin = account(true);
+    let context = space.context();
+    let source = package.display().to_string();
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let old_skill: Id =
+        serde_json::from_value(installed.result["skills"][0]["skill"].clone()).unwrap();
+    let bots = bind_upgrade_components(&space, admin.id, &[], &[old_skill]).await;
+    super::super::skill_remove(
+        &context,
+        &admin,
+        Id::new(),
+        "remove-skill".to_owned(),
+        old_skill,
+    )
+    .await
+    .unwrap();
+    assert_eq!(space.state.lock().unwrap().rules.len(), 2);
+
+    write_upgrade_package_source(
+        &space,
+        "2.0.0",
+        json!({}),
+        &[("summarize", "New summary.", "New body.")],
+    );
+    let upgraded = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "upgrade".to_owned(),
+        source,
+        None,
+    )
+    .await
+    .unwrap();
+    let new_skill: Id =
+        serde_json::from_value(upgraded.result["skills"][0]["skill"].clone()).unwrap();
+    assert_ne!(new_skill, old_skill);
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.skill(old_skill).is_none());
+        assert!(state.skill(new_skill).is_some());
+        assert!(
+            state.rules.is_empty(),
+            "the missing skill's rules are removed"
+        );
+        for bot in &bots {
+            assert!(state.bots[bot].skills.is_empty());
+        }
+    }
+    super::super::plugin_remove(&context, &admin, Id::new(), "remove".to_owned(), plugin)
+        .await
+        .unwrap();
+    assert!(space.state.lock().unwrap().skills.is_empty());
 }
 
 #[cfg(target_os = "linux")]

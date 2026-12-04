@@ -11,7 +11,7 @@ use std::path::Path;
 use neha::record::{MAX_SKILL_BODY_BYTES, valid_script_name, valid_skill_file_path};
 use semver::{Version, VersionReq};
 
-use super::PluginError;
+use super::{MAX_PACKAGE_FILE_BYTES, PluginError};
 
 mod mcp;
 pub use mcp::{MCP_SCHEMA, PackageServer, PackageTransport};
@@ -704,9 +704,9 @@ fn read_skill_files(
                 "a skill carries at most {MAX_SKILL_FILES} {kind} files"
             ));
         }
-        if bytes.len() > MAX_SKILL_BODY_BYTES {
+        if bytes.len() as u64 > MAX_PACKAGE_FILE_BYTES {
             return Err(format!(
-                "the {kind} file `{name}` is at most {MAX_SKILL_BODY_BYTES} bytes"
+                "the {kind} file `{name}` is at most {MAX_PACKAGE_FILE_BYTES} bytes"
             ));
         }
         if text && std::str::from_utf8(bytes).is_err() {
@@ -1268,7 +1268,49 @@ mod tests {
                 content: "#!/bin/sh\n".to_owned(),
             }]
         );
+        assert_eq!(skill.references[0].name, "runbook.md");
+        assert_eq!(skill.references[0].content, b"Nothing to see.");
+        assert_eq!(skill.assets[0].name, "logo.svg");
+        assert_eq!(skill.assets[0].content, b"<svg/>");
         assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+    }
+
+    #[test]
+    fn skill_companions_use_the_package_file_limit() {
+        let limit = super::super::MAX_PACKAGE_FILE_BYTES as usize;
+        for path in ["references/runbook.md", "assets/logo.svg"] {
+            let exact = "x".repeat(limit);
+            let key = format!("skills/summarize/{path}");
+            let files = package(&[
+                ("plugin.json", &plugin_json("weekly.tools")),
+                (
+                    "skills/summarize/SKILL.md",
+                    &skill_md("summarize", "Report."),
+                ),
+                (&key, &exact),
+            ]);
+            let loaded = validate(&files).expect("a companion at the package file limit reads");
+            assert_eq!(loaded.skills.len(), 1, "{path}");
+
+            let too_big = "x".repeat(limit + 1);
+            let files = package(&[
+                ("plugin.json", &plugin_json("weekly.tools")),
+                (
+                    "skills/summarize/SKILL.md",
+                    &skill_md("summarize", "Report."),
+                ),
+                (&key, &too_big),
+            ]);
+            let loaded = validate(&files).expect("an oversized companion is reported");
+            assert!(loaded.skills.is_empty(), "{path}");
+            assert!(
+                loaded.skipped.iter().any(|line| {
+                    line.contains(&super::super::MAX_PACKAGE_FILE_BYTES.to_string())
+                }),
+                "{:?}",
+                loaded.skipped
+            );
+        }
     }
 
     #[test]
