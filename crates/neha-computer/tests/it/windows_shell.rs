@@ -377,8 +377,11 @@ async fn cmd_del_cannot_delete_outside_the_windows_workspace() {
             command: format!("cmd.exe /d /c del \"{}\"", outside_file.display()),
         })
         .await;
-    assert_eq!(outside.status, ActionStatus::Failed, "{outside:?}");
     assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "outside");
+    assert!(
+        outside.output.text.to_lowercase().contains("denied"),
+        "{outside:?}"
+    );
 }
 
 #[tokio::test]
@@ -443,6 +446,27 @@ async fn the_windows_fence_probe_handles_spaces_and_quotes_in_paths() {
         )
         .unwrap()
     );
+}
+
+#[tokio::test]
+async fn a_windows_workspace_junction_is_refused_before_it_is_followed() {
+    let parent = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let junction = parent.path().join("bot");
+    let status = std::process::Command::new("cmd.exe")
+        .args([
+            "/d".to_owned(),
+            "/c".to_owned(),
+            format!(
+                "mklink /J \"{}\" \"{}\"",
+                junction.display(),
+                outside.path().display()
+            ),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "the test junction was not created");
+    assert!(LocalRuntime::machine_with_hidden(&junction, Vec::new()).is_err());
 }
 
 #[tokio::test]

@@ -241,6 +241,10 @@ impl LocalRuntime {
     /// there: a Bot could replace it with a file and break every run.
     fn managed_with_scratch(workspace: PathBuf, scratch: bool) -> Result<Self, RuntimeError> {
         std::fs::create_dir_all(&workspace)?;
+        #[cfg(windows)]
+        let workspace = windows_sandbox::verified_directory_path(&workspace)
+            .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))?;
+        #[cfg(not(windows))]
         let workspace = std::fs::canonicalize(&workspace)?;
         if scratch {
             std::fs::create_dir_all(workspace.join(".tmp"))?;
@@ -449,10 +453,14 @@ impl LocalRuntime {
         {
             let _ = bwrap;
             std::fs::create_dir_all(&folder)?;
-            let root = std::fs::canonicalize(&folder)?;
+            let verify = |path: &Path| {
+                windows_sandbox::verified_directory_path(path)
+                    .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))
+            };
+            let root = verify(&folder)?;
             let hidden = hidden
                 .into_iter()
-                .map(|path| std::fs::canonicalize(path).map_err(RuntimeError::Io))
+                .map(|path| verify(&path))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut runtime = Self::managed(root)?;
             runtime.hidden = hidden;

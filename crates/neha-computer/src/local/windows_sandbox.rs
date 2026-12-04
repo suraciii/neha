@@ -20,7 +20,7 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::os::windows::process::ExitStatusExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Mutex;
 
@@ -956,6 +956,16 @@ fn wide(text: &str) -> Vec<u16> {
     wide
 }
 
+fn dos_path(text: &str) -> String {
+    if let Some(unc) = text.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{unc}")
+    } else if let Some(stripped) = text.strip_prefix("\\\\?\\") {
+        stripped.to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
 fn explicit_access(
     sid: windows_sys::Win32::Security::PSID,
     mode: windows_sys::Win32::Security::Authorization::ACCESS_MODE,
@@ -1063,10 +1073,15 @@ fn read_security(opened: &OpenedPath) -> Result<SecuritySnapshot, Win32Error> {
             format!("{} returned no security descriptor", opened.path.display()),
         ));
     }
-    let file = opened
-        .file
-        .try_clone()
-        .map_err(|error| Win32Error::new("DuplicateHandle", 0, error.to_string()))?;
+    let file = match opened.file.try_clone() {
+        Ok(file) => file,
+        Err(error) => {
+            // SAFETY: `GetSecurityInfo` allocated the descriptor and no
+            // snapshot owns it on this error path.
+            unsafe { LocalFree(descriptor.cast()) };
+            return Err(Win32Error::new("DuplicateHandle", 0, error.to_string()));
+        }
+    };
     Ok(SecuritySnapshot {
         path: opened.path.clone(),
         file,
@@ -1146,7 +1161,11 @@ fn apply_write_root(
             path.display().to_string(),
         ));
     }
-    let label = match build_label_acl(low, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP) {
+    let label = match build_label_acl(
+        low,
+        SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    ) {
         Ok(label) => label,
         Err(error) => {
             // SAFETY: `merged` is the LocalAlloc ACL returned above and no
@@ -1307,16 +1326,26 @@ fn apply_hidden_label(opened: &OpenedPath) -> Result<Option<SecuritySnapshot>, W
     let path = &opened.path;
     let snapshot = read_security(opened)?;
     let medium = well_known_sid(WinMediumLabelSid)?;
+    let inheritance = if opened
+        .file
+        .metadata()
+        .map_err(|error| Win32Error::new("GetFileInformationByHandle", 0, error.to_string()))?
+        .is_dir()
+    {
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT
+    } else {
+        0
+    };
     if has_exact_entry(
         snapshot.sacl,
         SYSTEM_MANDATORY_LABEL_ACE_TYPE,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        inheritance,
         HIDDEN_LABEL_POLICY,
         medium.as_ptr(),
     ) {
         return Ok(None);
     }
-    let label = build_label_acl(&medium, HIDDEN_LABEL_POLICY)?;
+    let label = build_label_acl(&medium, HIDDEN_LABEL_POLICY, inheritance)?;
     // SAFETY: the verified object handle and label are live for the call;
     // Windows copies the ACL.
     let applied = unsafe {
@@ -1340,7 +1369,11 @@ fn apply_hidden_label(opened: &OpenedPath) -> Result<Option<SecuritySnapshot>, W
     Ok(Some(snapshot))
 }
 
-fn build_label_acl(sid: &SidBuffer, policy: u32) -> Result<Vec<usize>, Win32Error> {
+fn build_label_acl(
+    sid: &SidBuffer,
+    policy: u32,
+    inheritance: u32,
+) -> Result<Vec<usize>, Win32Error> {
     // SAFETY: the SID is a live Windows SID allocation.
     let sid_length = unsafe { GetLengthSid(sid.as_ptr()) };
     if sid_length == 0 {
@@ -1357,7 +1390,7 @@ fn build_label_acl(sid: &SidBuffer, policy: u32) -> Result<Vec<usize>, Win32Erro
         AddMandatoryAce(
             acl.as_mut_ptr().cast(),
             ACL_REVISION,
-            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            inheritance,
             policy,
             sid.as_ptr(),
         )
@@ -1495,13 +1528,9 @@ impl OpenedPath {
                 "the canonical path is too long",
             ));
         }
-        let mut canonical = String::from_utf16(&buffer[..length as usize])
+        let canonical = String::from_utf16(&buffer[..length as usize])
             .map_err(|_| Win32Error::new("GetFinalPathNameByHandleW", 0, "path is not UTF-16"))?;
-        if let Some(unc) = canonical.strip_prefix("\\\\?\\UNC\\") {
-            canonical = format!("\\\\{unc}");
-        } else if let Some(stripped) = canonical.strip_prefix("\\\\?\\") {
-            canonical = stripped.to_owned();
-        }
+        let canonical = dos_path(&canonical);
         Ok(Self {
             path: PathBuf::from(canonical),
             file,
@@ -1513,6 +1542,52 @@ impl OpenedPath {
     }
 }
 
+/// Verifies every component of an absolute directory path without following a
+/// reparse point, then returns the final path derived from its own handle.
+pub fn verified_directory_path(path: &Path) -> Result<PathBuf, Win32Error> {
+    if !path.is_absolute() {
+        return Err(Win32Error::new(
+            "verify_path",
+            0,
+            "the directory path is not absolute",
+        ));
+    }
+    let mut current = PathBuf::new();
+    let mut opened = None;
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                current.push(component);
+            }
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                return Err(Win32Error::new(
+                    "verify_path",
+                    0,
+                    "the directory path contains a parent component",
+                ));
+            }
+        }
+        let candidate = OpenedPath::open_metadata(&current)?;
+        if !candidate
+            .file
+            .metadata()
+            .map_err(|error| Win32Error::new("GetFileInformationByHandle", 0, error.to_string()))?
+            .is_dir()
+        {
+            return Err(Win32Error::new(
+                "verify_path",
+                0,
+                format!("{} is not a directory", current.display()),
+            ));
+        }
+        opened = Some(candidate);
+    }
+    opened
+        .map(|opened| opened.path)
+        .ok_or_else(|| Win32Error::new("verify_path", 0, "the directory path is empty"))
+}
+
 /// A suspended child already assigned to its kill-on-close Job.
 pub struct PreparedSandboxProcess {
     pid: u32,
@@ -1521,7 +1596,6 @@ pub struct PreparedSandboxProcess {
     thread: Option<usize>,
     stdout: Option<usize>,
     stderr: Option<usize>,
-    resumed: bool,
 }
 
 impl PreparedSandboxProcess {
@@ -1533,10 +1607,11 @@ impl PreparedSandboxProcess {
         cwd: &Path,
         job: JobObject,
     ) -> Result<Self, Win32Error> {
-        let program_wide = wide(program);
-        let mut command_line = wide(&command_line(program, arguments));
+        let program = dos_path(program);
+        let program_wide = wide(&program);
+        let mut command_line = wide(&command_line(&program, arguments));
         let environment = encode_environment(environment);
-        let cwd_wide = wide(&cwd.to_string_lossy());
+        let cwd_wide = wide(&dos_path(&cwd.to_string_lossy()));
         let (stdin_read, stdin_write) = create_pipe()?;
         let (stdout_read, stdout_write) = create_pipe().inspect_err(|_| {
             // SAFETY: the first pipe's two handles are owned by this call.
@@ -1652,7 +1727,7 @@ impl PreparedSandboxProcess {
             return Err(Win32Error::new(
                 "CreateProcessAsUserW",
                 create_error,
-                format!("{program} in {}", cwd.to_string_lossy()),
+                format!("{program} in {}", cwd.display()),
             ));
         }
         if information.hProcess.is_null() || information.hThread.is_null() {
@@ -1682,7 +1757,6 @@ impl PreparedSandboxProcess {
             thread: (!information.hThread.is_null()).then_some(information.hThread as usize),
             stdout: (!stdout_read.is_null()).then_some(stdout_read as usize),
             stderr: (!stderr_read.is_null()).then_some(stderr_read as usize),
-            resumed: false,
         })
     }
 
@@ -1729,7 +1803,6 @@ impl PreparedSandboxProcess {
                 format!("pid {}", self.pid),
             ));
         }
-        self.resumed = true;
         if let Some(thread) = self.thread.take() {
             // SAFETY: this value owns the child's original thread handle.
             unsafe { CloseHandle(thread as HANDLE) };
@@ -1739,12 +1812,13 @@ impl PreparedSandboxProcess {
 
     /// Terminates a suspended or failed child without ever running it.
     pub fn terminate(&mut self) {
-        if let Some(process) = self.process {
+        if let Some(process) = self.process.take() {
             // SAFETY: the process handle is live and the child has not been
             // reaped; termination is the fail-closed cleanup path.
             unsafe { TerminateProcess(process as HANDLE, 1) };
+            // SAFETY: this value took the process handle and closes it here.
+            unsafe { CloseHandle(process as HANDLE) };
         }
-        self.resumed = true;
     }
 
     /// Converts the resumed child into the async runtime's process and pipes.
@@ -1791,8 +1865,12 @@ impl PreparedSandboxProcess {
 
 impl Drop for PreparedSandboxProcess {
     fn drop(&mut self) {
-        if !self.resumed {
-            self.terminate();
+        if let Some(process) = self.process.take() {
+            // SAFETY: the process handle has not been transferred to a wait
+            // owner, so ending it is the fail-closed cleanup for every exit.
+            unsafe { TerminateProcess(process as HANDLE, 1) };
+            // SAFETY: this destructor took the process handle and closes it.
+            unsafe { CloseHandle(process as HANDLE) };
         }
         for handle in [
             self.process.take(),
