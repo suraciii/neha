@@ -34,6 +34,7 @@ import type {
   SpaceMember,
 } from "../model/hostTypes";
 import AdminView from "./AdminView";
+import JoinView from "./JoinView";
 import ResetView from "./ResetView";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
 import SpaceMembersDialog from "./SpaceMembersDialog";
@@ -1757,206 +1758,37 @@ export default function HostApp() {
           </Show>
 
           <Show when={joining() && !resetting()}>
-            <Show
-              when={inviteToken()}
-              fallback={
-                <section class="host__card">
-                  <h1>{t("host.join.title")}</h1>
-                  <p class="host__muted">{t("host.join.missing")}</p>
-                  <a class="btn btn--quiet" href="/">
-                    {t("host.join.back")}
-                  </a>
-                </section>
-              }
-            >
-              <section class="host__card host__join">
-                <h1>{account() ? t("host.join.title") : t("host.join.redeem_title")}</h1>
-                <p class="host__muted">
-                  {account() ? t("host.join.hint") : t("host.join.redeem_hint")}
-                </p>
-                <Show
-                  when={account()}
-                  fallback={
-                    <Show
-                      when={!inviteLogin()}
-                      fallback={
-                        <>
-                          <p class="host__muted">{t("host.join.login_hint")}</p>
-                          <form onSubmit={login} aria-busy={busy() ? "true" : "false"}>
-                            <label class="field">
-                              <span class="field__label">{t("host.email")}</span>
-                              <input
-                                class="input"
-                                type="email"
-                                value={email()}
-                                onInput={(event) => setEmail(event.currentTarget.value)}
-                                autocomplete="email"
-                                required
-                              />
-                            </label>
-                            <label class="field">
-                              <span class="field__label">{t("host.password")}</span>
-                              <input
-                                class="input"
-                                type="password"
-                                value={password()}
-                                onInput={(event) => setPassword(event.currentTarget.value)}
-                                autocomplete="current-password"
-                                required
-                              />
-                            </label>
-                            <button class="btn btn--primary" type="submit" disabled={busy()}>
-                              {busy() ? t("host.working") : t("host.login.action")}
-                            </button>
-                          </form>
-                          <div class="host__join-switch">
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
-                              onClick={() => switchInviteMode(false)}
-                              disabled={busy()}
-                            >
-                              {t("host.join.create")}
-                            </button>
-                          </div>
-                        </>
-                      }
-                    >
-                      <form onSubmit={redeemInvitation} aria-busy={busy() ? "true" : "false"}>
-                        <div class="host__email-field">
-                          <label class="field">
-                            <span class="field__label">{t("host.email")}</span>
-                            <input
-                              class="input"
-                              type="email"
-                              value={email()}
-                              onInput={(event) => updateInviteEmail(event.currentTarget.value)}
-                              autocomplete="email"
-                              disabled={busy()}
-                              required
-                            />
-                          </label>
-                          <Show when={config()?.email_verification === true}>
-                            <button
-                              class="btn btn--quiet host__send-code"
-                              type="button"
-                              onClick={sendInviteCode}
-                              disabled={busy()}
-                              aria-controls={inviteCodeSent() ? "host-invite-code" : undefined}
-                            >
-                              {sendingCode() === "invite"
-                                ? t("host.join.sending_code")
-                                : inviteCodeSent()
-                                  ? t("host.join.resend_code")
-                                  : t("host.join.send_code")}
-                            </button>
-                          </Show>
-                        </div>
-                        <Show when={config()?.email_verification === true && inviteCodeSent()}>
-                          <label class="field" for="host-invite-code">
-                            <span class="field__label">{t("host.join.code")}</span>
-                            <input
-                              id="host-invite-code"
-                              ref={(element) => {
-                                inviteCodeInput = element;
-                              }}
-                              class="input host__code"
-                              type="text"
-                              inputmode="numeric"
-                              pattern="[0-9]{6}"
-                              maxlength={6}
-                              value={inviteCode()}
-                              onInput={(event) => setInviteCode(event.currentTarget.value)}
-                              autocomplete="one-time-code"
-                              aria-describedby="host-invite-code-hint"
-                              disabled={busy()}
-                              required
-                            />
-                            <span id="host-invite-code-hint" class="field__hint">
-                              {t("host.join.code_hint")}
-                            </span>
-                          </label>
-                        </Show>
-                        <label class="field">
-                          <span class="field__label">{t("host.display_name")}</span>
-                          <input
-                            class="input"
-                            value={displayName()}
-                            onInput={(event) => setDisplayName(event.currentTarget.value)}
-                            autocomplete="name"
-                            disabled={busy()}
-                            required
-                          />
-                        </label>
-                        <label class="field">
-                          <span class="field__label">{t("host.password")}</span>
-                          <input
-                            class="input"
-                            type="password"
-                            value={password()}
-                            onInput={(event) => setPassword(event.currentTarget.value)}
-                            autocomplete="new-password"
-                            minlength={8}
-                            disabled={busy()}
-                            required
-                          />
-                        </label>
-                        <button
-                          class="btn btn--primary"
-                          type="submit"
-                          disabled={
-                            busy() || (config()?.email_verification === true && !inviteCodeSent())
-                          }
-                        >
-                          {busy() ? t("host.join.creating") : t("host.join.create")}
-                        </button>
-                      </form>
-                      <div class="host__join-switch">
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
-                          onClick={() => switchInviteMode(true)}
-                          disabled={busy()}
-                        >
-                          {t("host.join.login_switch")}
-                        </button>
-                      </div>
-                    </Show>
-                  }
-                >
-                  <form onSubmit={acceptInvitation} aria-busy={busy() ? "true" : "false"}>
-                    <p class="host__join-account">
-                      {t("host.join.current", { email: account()?.email ?? "" })}
-                    </p>
-                    <Show when={inviteQuota() !== null}>
-                      <p class="host__join-account" role="status">
-                        {t("host.join.quota_preview", {
-                          current: account()?.space_quota ?? 0,
-                          max: inviteQuotaTarget() ?? 0,
-                        })}
-                      </p>
-                    </Show>
-                    <Show when={inviteQuotaFailed()}>
-                      <p class="host__error" role="alert">
-                        {t("host.error.generic")}
-                      </p>
-                    </Show>
-                    <Show when={inviteQuotaEnough()}>
-                      <p class="host__notice" role="status">
-                        {t("host.join.already_enough")}
-                      </p>
-                    </Show>
-                    <Show when={!inviteQuotaEnough()}>
-                      <button class="btn btn--primary" type="submit" disabled={busy()}>
-                        {busy() ? t("host.join.accepting") : t("host.join.accept")}
-                      </button>
-                    </Show>
-                  </form>
-                </Show>
-              </section>
-            </Show>
+            <JoinView
+              inviteToken={inviteToken()}
+              inviteLogin={inviteLogin()}
+              login={login}
+              setEmail={setEmail}
+              account={account()}
+              config={config()}
+              busy={busy()}
+              email={email()}
+              displayName={displayName()}
+              password={password()}
+              inviteCode={inviteCode()}
+              inviteCodeSent={inviteCodeSent()}
+              inviteQuota={inviteQuota()}
+              inviteQuotaTarget={inviteQuotaTarget()}
+              inviteQuotaEnough={inviteQuotaEnough()}
+              inviteQuotaFailed={inviteQuotaFailed()}
+              sendingCode={sendingCode()}
+              setDisplayName={setDisplayName}
+              setPassword={setPassword}
+              setInviteCode={setInviteCode}
+              setCodeInput={(element: HTMLInputElement) => {
+                inviteCodeInput = element;
+              }}
+              updateInviteEmail={updateInviteEmail}
+              sendInviteCode={sendInviteCode}
+              acceptInvitation={acceptInvitation}
+              redeemInvitation={redeemInvitation}
+              switchInviteMode={switchInviteMode}
+            />
           </Show>
-
           <Show when={spaceJoining() && !resetting()}>
             <Show
               when={spaceInviteToken()}
