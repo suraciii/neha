@@ -93,11 +93,13 @@ Bots assigned to one Computer share its files and logins. On a Local Computer th
 
 On a Local Computer with granted folders, a Bot's write range is its own directory inside the Computer's Workspace and the granted folders, and it reads with the machine user's rights. The file tools check every write path. On Linux, the shell runs in an operating-system sandbox that mounts the machine read-only except those write roots.
 
-On Windows, a Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder and private temporary directory.
+On Windows, a Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder and a fresh daemon-created temporary directory outside it.
 
-Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check.
+Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check. ACL reads and writes use verified non-reparse handles, and the workspace scan refuses hard links, reparse points, special files, and trees beyond the managed limits.
 
-The daemon starts the shell with `CreateProcessAsUserW`, `CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT`, and anonymous pipes, without `CREATE_NO_WINDOW`. It assigns the child to a kill-on-close Job and publishes cancellation before resuming the primary thread. A failed token, ACL, process, assignment, or resume step ends the suspended child and fails the action; it never starts an unrestricted shell.
+The daemon starts the shell with `CreateProcessAsUserW`, `CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT`, and anonymous pipes, without `CREATE_NO_WINDOW`. An extended startup attribute list limits inheritance to the three pipe handles.
+
+It assigns the child to a kill-on-close Job and publishes cancellation before resuming the primary thread. A failed token, ACL, process, assignment, or resume step ends the suspended child and fails the action; it never starts an unrestricted shell.
 
 On a Hosted Computer in the Space process, a Bot's shell runs in a sandbox that starts from an empty root. The sandbox mounts the Space machine's system directories read-only, and the Bot's directory at `/workspace` is the one place where files persist.
 
@@ -121,7 +123,7 @@ A machine that cannot start its sandbox does not serve as a process-local Comput
 
 The Windows daemon probes its restricted token and write fence before serving; a failed write fence refuses service. `NEHA_ALLOW_UNSANDBOXED_COMPUTERS` remains a compatibility switch for older Windows binaries that truthfully report `sandbox: false`.
 
-The Windows configuration directory carries a Medium `NO_READ_UP` mandatory label and the daemon probes it with the Low-integrity shell.
+The Windows configuration directory and its existing children carry a Medium `NO_READ_UP | NO_WRITE_UP` mandatory label, without following reparse points. The daemon probes a pre-existing marked file and a readable control with the Low-integrity shell.
 
 If Windows refuses that label or the probe still reads it, the write fence remains active and the daemon reports read hiding as unavailable. It does not claim the stronger boundary.
 

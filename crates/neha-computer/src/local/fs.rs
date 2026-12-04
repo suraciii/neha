@@ -600,7 +600,7 @@ pub(super) fn hidden_is_file(root: &Path) -> bool {
 /// managed file tools. The attribute check also covers a link without a
 /// recognisable symlink tag.
 #[cfg(windows)]
-fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+pub(super) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt as _;
 
     metadata.file_attributes() & 0x400 != 0

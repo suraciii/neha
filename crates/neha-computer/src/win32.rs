@@ -67,11 +67,11 @@ pub(crate) fn last_error_code() -> u32 {
 
 /// A job object whose processes die when its handle closes.
 ///
-/// Clones share one owned handle. [`close`](Self::close) is idempotent, so the
-/// running task and the runtime's cancellation hook can both own a clone
-/// without either closing a handle the other still uses. The handle is kept as
-/// an integer inside a mutex so the value stays `Send + Sync`; a Windows kernel
-/// handle is usable from any thread.
+/// Clones share one owned handle. [`close`](Self::close) is idempotent, and only
+/// the last clone's destructor closes it, so the running task and the runtime's
+/// cancellation hook can own clones without either ending the other's job. The
+/// handle is kept as an integer inside a mutex so the value stays `Send + Sync`;
+/// a Windows kernel handle is usable from any thread.
 #[derive(Clone)]
 pub struct JobObject(Arc<Mutex<usize>>);
 
@@ -177,7 +177,9 @@ impl JobObject {
 
 impl Drop for JobObject {
     fn drop(&mut self) {
-        self.close();
+        if Arc::strong_count(&self.0) == 1 {
+            self.close();
+        }
     }
 }
 

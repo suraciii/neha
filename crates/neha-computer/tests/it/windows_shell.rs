@@ -387,6 +387,8 @@ async fn a_low_windows_shell_cannot_read_hidden_configuration() {
     let hidden = tempfile::tempdir().unwrap();
     let marker = hidden.path().join("credential.txt");
     std::fs::write(&marker, "secret-value").unwrap();
+    assert!(LocalRuntime::probe_sandbox_read_hiding(&[hidden.path().into()]).unwrap());
+    LocalRuntime::probe_sandbox_with_hidden(&[hidden.path().into()]).unwrap();
     let runtime =
         LocalRuntime::machine_with_hidden(workspace.path(), vec![hidden.path().into()]).unwrap();
     let result = runtime
@@ -401,7 +403,46 @@ async fn a_low_windows_shell_cannot_read_hidden_configuration() {
 
 #[tokio::test]
 async fn a_windows_token_failure_is_fail_closed() {
-    assert!(neha_computer::local::test_support::windows_token_failure_is_fatal());
+    neha_computer::local::test_support::force_next_windows_token_failure();
+    assert!(LocalRuntime::probe_sandbox().is_err());
+}
+
+#[tokio::test]
+async fn a_windows_workspace_hard_link_is_refused() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = outside.path().join("outside.txt");
+    let link = workspace.path().join("linked.txt");
+    std::fs::write(&outside_file, "outside").unwrap();
+    std::fs::hard_link(&outside_file, &link).unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: "exit 0".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "outside");
+}
+
+#[tokio::test]
+async fn the_windows_fence_probe_handles_spaces_and_quotes_in_paths() {
+    let root = tempfile::Builder::new()
+        .prefix("neha probe ' ")
+        .tempdir()
+        .unwrap();
+    let temporary = tempfile::Builder::new()
+        .prefix("neha temp ' ")
+        .tempdir()
+        .unwrap();
+    assert!(
+        neha_computer::local::test_support::windows_probe_sandbox_at(
+            root.path(),
+            temporary.path(),
+            &[],
+        )
+        .unwrap()
+    );
 }
 
 #[tokio::test]

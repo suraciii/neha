@@ -845,10 +845,15 @@ impl LocalRuntime {
     /// Starts one Managed Windows command under the restricted-token fence.
     #[cfg(windows)]
     async fn run_windows_sandbox_shell(&self, process: Command) -> ActionResult {
-        let temporary = self.root.join(".tmp");
-        if let Err(error) = std::fs::create_dir_all(&temporary) {
-            return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
-        }
+        let mut process = process;
+        let _temporary = match tempfile::Builder::new().prefix("neha-shell-").tempdir() {
+            Ok(temporary) => temporary,
+            Err(error) => {
+                return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
+            }
+        };
+        let temporary = _temporary.path().to_path_buf();
+        process.env("TMP", &temporary).env("TEMP", &temporary);
         let root = self.root.clone();
         let hidden = self.hidden.clone();
         let sandbox = match tokio::task::spawn_blocking(move || {
@@ -947,6 +952,15 @@ pub(super) fn probe_bwrap(bwrap: &Path, folder: &Path, hidden: &[PathBuf]) -> Re
         "bwrap cannot start a sandbox: {}",
         stderr.lines().next().unwrap_or("no error output")
     ))
+}
+
+/// Resolves an absolute PowerShell executable for the Windows fence probe.
+#[cfg(windows)]
+pub(super) fn resolve_probe_shell() -> Option<String> {
+    let environment = windows_command::ShellEnvironment::from_process();
+    windows_command::resolve_shell(&environment, &|path| Path::new(path).is_file())
+        .filter(|resolved| resolved.program != windows_command::ShellProgram::Cmd)
+        .map(|resolved| resolved.path)
 }
 
 /// Starts one empty Hosted sandbox, so a Space never promises a Hosted

@@ -156,6 +156,8 @@ A Windows Local Computer runs each shell under a restricted token at Low integri
 
 The Computer's configuration directory is hidden from that shell by a mandatory read label. Grants, full access, and a run directory are unavailable in this mode.
 
+A Windows Bot folder that contains a hard link, reparse point, or special file refuses shell actions until it is cleaned.
+
 On a Computer that several Bots share, one Bot at a time controls the keyboard and mouse.
 
 On a Linux Local Computer, the owner sets its access: granted folders, or full access. A Windows Local Computer keeps the managed write fence and has no such access model.

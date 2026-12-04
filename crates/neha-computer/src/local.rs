@@ -402,18 +402,35 @@ impl LocalRuntime {
     /// Proves the Windows restricted token can run and cannot escape its roots.
     #[cfg(windows)]
     pub fn probe_sandbox_with_hidden(hidden: &[PathBuf]) -> Result<(), RuntimeError> {
+        let report = Self::windows_probe_report(hidden)?;
+        Self::log_windows_probe(report);
+        Ok(())
+    }
+
+    /// Reports whether the public Windows probe hid every pre-existing marker.
+    #[cfg(all(windows, feature = "test-support"))]
+    pub fn probe_sandbox_read_hiding(hidden: &[PathBuf]) -> Result<bool, RuntimeError> {
+        Ok(Self::windows_probe_report(hidden)?.read_hidden)
+    }
+
+    #[cfg(windows)]
+    fn windows_probe_report(
+        hidden: &[PathBuf],
+    ) -> Result<windows_sandbox::ProbeReport, RuntimeError> {
         let root = tempfile::tempdir().map_err(RuntimeError::Io)?;
-        let temporary = root.path().join(".tmp");
-        std::fs::create_dir(&temporary).map_err(RuntimeError::Io)?;
-        let report = windows_sandbox::probe_sandbox(root.path(), &temporary, hidden)
-            .map_err(|error| RuntimeError::NoSandbox(error.to_string()))?;
+        let temporary = tempfile::tempdir().map_err(RuntimeError::Io)?;
+        windows_sandbox::probe_sandbox(root.path(), temporary.path(), hidden)
+            .map_err(|error| RuntimeError::NoSandbox(error.to_string()))
+    }
+
+    #[cfg(windows)]
+    fn log_windows_probe(report: windows_sandbox::ProbeReport) {
         if !report.read_hidden {
             tracing::warn!(target: "neha::computer", event = "computer.fence.read_hiding", "the write fence is active, but hidden configuration reads are not blocked");
         }
         for warning in report.warnings {
             tracing::warn!(target: "neha::computer", event = "computer.fence.probe_warning", message = %warning);
         }
-        Ok(())
     }
 
     /// Opens a real-machine runtime with a specific `bwrap`, for tests.
@@ -919,11 +936,24 @@ pub mod test_support {
 
     pub use super::{DEFAULT_TIMEOUT, LocalRuntime, RuntimeError};
 
-    /// Confirms an invalid restricted token is rejected rather than replaced
-    /// with the daemon's unrestricted token.
+    /// Forces the next public Windows fence probe to fail at token creation.
     #[cfg(windows)]
-    pub fn windows_token_failure_is_fatal() -> bool {
-        super::windows_sandbox::token_failure_is_fatal()
+    pub fn force_next_windows_token_failure() {
+        super::windows_sandbox::force_next_token_failure();
+    }
+
+    /// Runs the public fence probe against caller-provided temporary paths.
+    #[cfg(windows)]
+    pub fn windows_probe_sandbox_at(
+        root: &Path,
+        temporary: &Path,
+        hidden: &[PathBuf],
+    ) -> Result<bool, RuntimeError> {
+        Ok(
+            super::windows_sandbox::probe_sandbox(root, temporary, hidden)
+                .map_err(|error| RuntimeError::NoSandbox(error.to_string()))?
+                .read_hidden,
+        )
     }
 
     /// How deep the folder scan goes before it refuses a tree.

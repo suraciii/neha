@@ -151,17 +151,11 @@ function computerEnv() {
   return env;
 }
 
-function spaceEnv(useLocalComputer) {
+function spaceEnv() {
   const env = { ...process.env, NEHA_HOME: spaceHome() };
   // The bundled Space is private. A shell configured for a public proxy must
   // not change its origin or cookie host.
   delete env.NEHA_PUBLIC_URL;
-  if (process.platform === "win32" && useLocalComputer) {
-    // The explicit Windows Local Computer has no OS sandbox. The launcher
-    // records the owner's choice and this is the only place that turns the
-    // Space's opt-in on.
-    env.NEHA_ALLOW_UNSANDBOXED_COMPUTERS = "1";
-  }
   return env;
 }
 
@@ -479,7 +473,7 @@ function startSpace(useLocalComputer) {
     let browser;
     let settled = false;
     const child = spawn(binary, ["serve", "--port", "0", "--ui", ui], {
-      env: spaceEnv(useLocalComputer),
+      env: spaceEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
