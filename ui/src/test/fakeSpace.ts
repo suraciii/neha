@@ -901,6 +901,7 @@ let holdingMemories = false;
 // the Space answers it.
 let botShowGate: Promise<void> | null = null;
 let openBotShow: (() => void) | null = null;
+let botShowSnapshot = false;
 let listGate: Promise<void> | null = null;
 let openList: (() => void) | null = null;
 // One package's own page can be held open, so a test can leave the view while
@@ -1681,6 +1682,7 @@ export const space = {
     openBotShow?.();
     openBotShow = null;
     botShowGate = null;
+    botShowSnapshot = false;
     sendAckLost = null;
     sendAckGate = null;
     openSendAck = null;
@@ -1725,7 +1727,8 @@ export const space = {
   },
   // Holds one Bot's details read open, so a test can see the panel before the
   // Space has answered it.
-  holdBotShow() {
+  holdBotShow(snapshot = false) {
+    botShowSnapshot = snapshot;
     botShowGate = new Promise<void>((resolve) => {
       openBotShow = resolve;
     });
@@ -1734,6 +1737,7 @@ export const space = {
     openBotShow?.();
     openBotShow = null;
     botShowGate = null;
+    botShowSnapshot = false;
   },
   // Holds a create open, so a test can act while the Space has not answered it.
   holdCreates() {
@@ -3085,26 +3089,36 @@ export class FakeCommands {
       }
       case "bot_show": {
         const asked = args as { bot: string };
-        if (botShowGate) await botShowGate;
-        const known = botFor(asked.bot);
-        if (!canUseBot(known)) {
-          throw refuseCommand("not_found", "no such Bot");
+        const answer = () => {
+          const known = botFor(asked.bot);
+          if (!canUseBot(known)) {
+            throw refuseCommand("not_found", "no such Bot");
+          }
+          const own = space.chats.find(
+            (entry) => entry.bot === known.id && entry.owner === space.account.id,
+          );
+          const computer = computerFor(known.computer);
+          return {
+            bot: viewerBot(known),
+            computer: {
+              ...computer,
+              // A Bot the caller does not own keeps its Computer kind, but not
+              // the owner's local path.
+              ...(known.owner === space.account.id ? {} : { workspace: "" }),
+            },
+            // The caller's Chat, or null for an allowed User who has none yet.
+            chat: own ? project(own) : null,
+          } as T;
+        };
+        if (botShowGate) {
+          if (botShowSnapshot) {
+            const snapshot = answer();
+            await botShowGate;
+            return snapshot;
+          }
+          await botShowGate;
         }
-        const own = space.chats.find(
-          (entry) => entry.bot === known.id && entry.owner === space.account.id,
-        );
-        const computer = computerFor(known.computer);
-        return {
-          bot: viewerBot(known),
-          computer: {
-            ...computer,
-            // A Bot the caller does not own keeps its Computer kind, but not
-            // the owner's local path.
-            ...(known.owner === space.account.id ? {} : { workspace: "" }),
-          },
-          // The caller's Chat, or null for an allowed User who has none yet.
-          chat: own ? project(own) : null,
-        } as T;
+        return answer();
       }
       case "bot_sharing": {
         // Only the owner changes a Bot's access. The answer is the Bot as its

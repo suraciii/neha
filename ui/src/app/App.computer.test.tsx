@@ -12,10 +12,13 @@ import {
   desktop,
   drain,
   element,
+  mobile,
   openBotPanel,
   openChat,
   openSettingsSection,
   record,
+  renderApp,
+  rosterRow,
   setViewWidth,
   useView,
   type View,
@@ -172,6 +175,67 @@ describe("the Chat's Computer panel", () => {
     expect(personalRow()?.textContent).not.toContain("Permissions");
   });
 
+  it("drops a stale BotShow when a Computer changes during Chat open", async () => {
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    space.holdBotShow(true);
+    try {
+      flush(() => fireEvent.click(rosterRow(view, "Scout")));
+      await waitFor(() =>
+        expect(space.asked.filter((name) => name === "bot_show")).toHaveLength(1),
+      );
+
+      space.computer.screen = true;
+      space.computer.permissions = [{ kind: "accessibility", state: "granted" }];
+      emitComputerChanged(space.computer.id);
+      space.releaseBotShow();
+
+      await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+      flush(() => setViewWidth(1440));
+      await waitFor(() =>
+        expect(element(view, ".computer__screen-text").textContent).toContain(
+          "This Computer reports a local screen",
+        ),
+      );
+      expect(element(view, ".computer__permissions").textContent).toContain("Accessibility");
+    } finally {
+      space.releaseBotShow();
+    }
+  });
+
+  it("clears stale screen and permissions after a resumed snapshot", async () => {
+    desktop();
+    space.computer.screen = true;
+    space.computer.permissions = [{ kind: "accessibility", state: "granted" }];
+    const view = await openChat();
+    expect(element(view, ".computer__screen-text").textContent).toContain(
+      "This Computer reports a local screen",
+    );
+    expect(element(view, ".computer__permissions").textContent).toContain("Accessibility");
+
+    await openSettingsSection(view, "Personal Computers", "computers");
+    const personalRow = () =>
+      [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")].find((row) =>
+        row.textContent?.includes("Workstation"),
+      );
+    expect(personalRow()?.textContent).toContain("Permissions · Accessibility Granted");
+
+    // The browser was offline while the daemon disconnected and its permission
+    // observation changed. No ephemeral notice reached this page.
+    space.computer.screen = false;
+    space.computer.permissions = [];
+    space.resume([]);
+
+    await waitFor(() =>
+      expect(element(view, ".computer__screen-text").textContent).toContain(
+        "The local screen is unavailable",
+      ),
+    );
+    expect(view.container.querySelector(".computer__permissions")).toBeNull();
+    await waitFor(() => expect(personalRow()?.textContent).not.toContain("Permissions"));
+  });
+
   it("says a Hosted Computer without a screen runs commands and files only", async () => {
     desktop();
     space.bot.computer = "p5";
@@ -270,7 +334,7 @@ describe("the Chat's Computer panel", () => {
       arguments: { command: "printf hi" },
     });
     await waitFor(() => expect(nowText(view)).toContain("shell"));
-    expect(element(view, ".computer__tool").textContent).toBe("shell");
+    await waitFor(() => expect(element(view, ".computer__tool").textContent).toBe("shell"));
 
     // An action that ended is no longer the current work.
     record("neha.action.finished", {
