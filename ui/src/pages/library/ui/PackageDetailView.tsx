@@ -3,7 +3,7 @@ import type { Bot, McpServer, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import { botsUsingPackage, ownedBots } from "../model/selectors";
+import { ownedBots } from "../model/selectors";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
 
@@ -23,8 +23,7 @@ export interface PackageDetailViewProps {
   backLabel?: string;
   onEnabled?: (enabled: boolean) => Promise<boolean>;
   onRemove?: (plugin: string) => Promise<boolean>;
-  onUpdate?: (plugin: string) => Promise<boolean>;
-  onConnect: (server: string, token: string) => Promise<void>;
+  onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onRetry: (server: string) => Promise<void>;
   onBot: (bot: string, enabled: boolean) => Promise<boolean>;
@@ -52,11 +51,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   const hasContents = () => view().servers.length > 0 || view().skills.length > 0;
   const [confirming, setConfirming] = createSignal(false);
   const [removeArmed, setRemoveArmed] = createSignal(false);
-  const affectedBots = () => botsUsingPackage(view(), props.bots).length;
-  const removeHint = () =>
-    affectedBots() === 0
-      ? t("plugins.remove.hint.none", { name: view().name })
-      : t("plugins.remove.hint", { name: view().name, count: affectedBots() });
+  const removeHint = () => t("plugins.remove.hint", { name: view().name });
 
   function toggle() {
     const current = enabled();
@@ -111,6 +106,9 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
               {enabled() ? t("package.enabled") : t("package.disabled")}
             </span>
           </Show>
+          <Show when={!preview() && props.updateAvailable}>
+            <span class="badge">{t("plugins.updateAvailable")}</span>
+          </Show>
         </div>
         <Show when={preview() ? props.onInstall !== undefined : props.isAdmin}>
           <div class="library__actions">
@@ -122,20 +120,6 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                 onClick={askInstall}
               >
                 {props.installBusy ? t("package.installing") : t("package.install")}
-              </button>
-            </Show>
-            <Show when={!preview() && props.updateAvailable && props.onUpdate}>
-              <button
-                class="btn btn--primary"
-                type="button"
-                disabled={props.busy}
-                onClick={() => {
-                  const plugin = view().plugin;
-                  const action = props.onUpdate;
-                  if (plugin !== null && action !== undefined) run(() => action(plugin));
-                }}
-              >
-                {t("plugins.update")}
               </button>
             </Show>
             <Show when={!preview() && props.onEnabled}>

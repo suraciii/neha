@@ -1,16 +1,17 @@
-// Discover: every member reads the directory, while an Admin adds, updates,
-// and moves through the one-place install flow.
+// Discover: every member reads the directory, while an Admin adds packages and
+// moves through the one-place install flow.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
-import { indexEntry, indexPreview, space } from "@/test/fakeSpace";
+import { space } from "@/test/fakeSpace";
 import {
   button,
   drain,
   element,
   maybeButton,
   openPlugins,
+  record,
   renderApp,
   useView,
   type View,
@@ -157,26 +158,64 @@ describe("Plugins Discover", () => {
     );
   });
 
-  it("updates an installed package with the digest and source of a fresh preview", async () => {
+  it("shows update availability without offering a replacement install", async () => {
     const view = await boot();
-    const before = space.packages.find((pkg) => pkg.name === "reports");
-    expect(before?.version).toBe("1.2.0");
+    expect(row(view, "reports").textContent).toContain("Update available");
+    expect(maybeButton(view, "Update")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_index");
+  });
 
-    click(rowButton(row(view, "reports"), "Update"));
-    await waitFor(() =>
-      expect(space.packages.find((pkg) => pkg.name === "reports")?.version).toBe("1.3.0"),
-    );
+  it("refreshes directory markers after a package removal event", async () => {
+    const view = await boot();
+    expect(row(view, "reports").textContent).toContain("Update available");
 
-    const preview = space.frames.find((frame) => frame.name === "plugin_preview_index");
-    const install = space.frames.find((frame) => frame.name === "plugin_install_index");
-    expect(preview?.args).toEqual({ index: "https://index.example.com", name: "reports" });
-    expect(install?.args).toEqual({
-      index: "https://index.example.com",
-      name: "reports",
-      expected_digest: indexPreview(indexEntry({ name: "reports" })).digest,
-      expected_source: "https://index.example.com/reports",
-    });
-    await waitFor(() => expect(row(view, "reports").textContent).not.toContain("Update"));
+    space.removePackage("g1");
+    await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
+    expect(row(view, "reports").textContent).not.toContain("Update available");
+    expect(row(view, "reports").textContent).not.toContain("Installed 1.2.0");
+  });
+
+  it("refreshes directory markers after another client installs a package", async () => {
+    const view = await boot();
+    space.packages = [
+      ...space.packages,
+      {
+        plugin: "g9",
+        name: "search",
+        version: "0.4.1",
+        commit: null,
+        digest: `sha256:${"9".repeat(64)}`,
+        source: "https://index.example.com/search",
+        enabled: true,
+        servers: [],
+        skills: [],
+      },
+    ];
+    record("neha.plugin.installed", { plugin: "g9", name: "search" });
+
+    await waitFor(() => expect(row(view, "search").textContent).toContain("Installed"));
+    expect(row(view, "search").querySelector("button.btn--primary")).toBeNull();
+  });
+
+  it("discards an install success that lands after the reader left its preview", async () => {
+    const view = await boot();
+    const release = space.holdCommand("plugin_install_index");
+    try {
+      click(rowButton(row(view, "search"), "Add"));
+      await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+      click(button(view, "Install"));
+      click(button(view, "Confirm"));
+      await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
+
+      click(button(view, "Back to Discover"));
+      release();
+      await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
+      await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "search")).toBe(true));
+      expect(view.container.querySelector("[data-add-flow]")).toBeNull();
+      expect(space.asked).not.toContain("bot_mcp_enable");
+    } finally {
+      release();
+    }
   });
 
   it("reconciles an install whose answer was lost", async () => {

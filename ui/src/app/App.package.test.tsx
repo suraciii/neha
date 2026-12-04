@@ -74,6 +74,88 @@ describe("installed package details", () => {
     );
   });
 
+  it("attaches an Admin's Space token with mcp_add", async () => {
+    const view = renderApp();
+    await openDetails(view);
+    expect(element<HTMLSelectElement>(view, 'select[name="connection_scope"]').value).toBe("space");
+
+    click(button(view, "Use access token"));
+    const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
+    type(token, "space-token");
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+
+    await waitFor(() => expect(space.asked).toContain("mcp_add"));
+    expect(space.frames.find((frame) => frame.name === "mcp_add")?.args).toEqual({
+      name: "Reports",
+      url: "https://mcp.example.com/reports",
+      scope: "space",
+      credential: "space-token",
+    });
+    expect(space.asked).not.toContain("mcp_connect");
+    expect(token.value).toBe("");
+    expect(view.container.innerHTML).not.toContain("space-token");
+  });
+
+  it("uses mcp_connect when an Admin chooses a personal token", async () => {
+    const view = renderApp();
+    await openDetails(view);
+    flush(() =>
+      fireEvent.change(element<HTMLSelectElement>(view, 'select[name="connection_scope"]'), {
+        target: { value: "user" },
+      }),
+    );
+
+    click(button(view, "Use access token"));
+    type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "admin-token");
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+      server: "s2",
+      credential: "admin-token",
+    });
+  });
+
+  it("defaults a single-member Space to a personal token without a scope choice", async () => {
+    space.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
+    const view = renderApp();
+    await openDetails(view);
+    expect(view.container.querySelector('select[name="connection_scope"]')).toBeNull();
+
+    click(button(view, "Use access token"));
+    type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "solo-token");
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+      server: "s2",
+      credential: "solo-token",
+    });
+  });
+
+  it("refreshes mcp_list on Retry without sending a credential write", async () => {
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" ? { ...server, connected: false, reason: "unreachable" } : server,
+    );
+    const view = renderApp();
+    await openDetails(view);
+    const reads = space.asked.filter((name) => name === "mcp_list").length;
+
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" ? { ...server, connected: true, reason: undefined } : server,
+    );
+    click(button(view, "Try again"));
+    await waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-connection-server="s2"] [data-connection-state]')
+          ?.getAttribute("data-connection-state"),
+      ).toBe("connected"),
+    );
+    expect(space.asked.filter((name) => name === "mcp_list")).toHaveLength(reads + 1);
+    expect(space.asked).not.toContain("mcp_connect");
+  });
+
   it("names the affected Bots and credentials before an Admin removes a package", async () => {
     space.chats = [space.chat, space.otherChat];
     space.otherBot.mcps = ["s2"];
@@ -81,7 +163,7 @@ describe("installed package details", () => {
     await openDetails(view);
 
     click(button(view, "Remove"));
-    expect(view.container.textContent).toContain("2 Bots");
+    expect(view.container.textContent).toContain("Bots that use it");
     expect(view.container.textContent).toContain("credentials are cleared");
     expect(space.asked).not.toContain("plugin_remove");
 
@@ -140,14 +222,14 @@ describe("installed package details", () => {
     expect(details.textContent).toContain("https://github.com/example/reports");
   });
 
-  it("updates the open package from its directory entry", async () => {
+  it("shows update availability without an Admin update action", async () => {
     const view = renderApp();
     await openDetails(view);
 
-    click(button(view, "Update"));
-    await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.3.0"),
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "Update available",
     );
+    expect(maybeButton(view, "Update")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_index");
   });
 });

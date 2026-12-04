@@ -42,9 +42,12 @@ function CustomMcp(props: {
 }) {
   const [name, setName] = createSignal("");
   const [url, setUrl] = createSignal("");
-  const [scope, setScope] = createSignal<"space" | "user">("space");
+  const [scope, setScope] = createSignal<"space" | "user">(
+    props.isAdmin && props.members > 1 ? "space" : "user",
+  );
   const [token, setToken] = createSignal("");
-  const chosenScope = (): "space" | "user" => (props.isAdmin ? scope() : "user");
+  const chosenScope = (): "space" | "user" =>
+    props.isAdmin && props.members > 1 ? scope() : "user";
   const ready = () => name().trim() !== "" && url().trim() !== "";
 
   createEffect(

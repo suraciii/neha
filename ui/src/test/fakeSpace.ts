@@ -3470,6 +3470,28 @@ export class FakeCommands {
           credential?: string;
         };
         space.sent.push(asked);
+        const existing = space.servers.find(
+          (server) =>
+            asked.scope === "space" &&
+            server.name === asked.name &&
+            (asked.url === "" || server.url === asked.url),
+        );
+        if (existing) {
+          space.servers = space.servers.map((server) =>
+            server.server === existing.server
+              ? { ...server, connected: true, credential: "space", reason: undefined }
+              : server,
+          );
+          return {
+            server: existing.server,
+            name: existing.name,
+            url: existing.url,
+            scope: existing.scope,
+            user: account.id,
+            by: account.id,
+            connected: true,
+          } as T;
+        }
         const connected = asked.credential !== undefined;
         const added: McpServer = {
           server: nextServerId(),
@@ -3499,6 +3521,9 @@ export class FakeCommands {
       case "mcp_connect": {
         const asked = args as { server: string; credential?: string };
         space.sent.push(asked);
+        if (asked.credential === undefined || asked.credential === "") {
+          throw refuseCommand("invalid_argument", "a credential is required");
+        }
         // The caller's credential is personal: a Space server keeps its own
         // credential too, while a User's server has only this one.
         space.servers = space.servers.map((server) =>
@@ -3699,10 +3724,18 @@ export class FakeCommands {
         if (browseGate) await browseGate;
         return {
           indexes: space.browse.indexes.map((known) => ({ ...known })),
-          packages: space.browse.packages.map((known) => ({
-            ...known,
-            keywords: [...known.keywords],
-          })),
+          packages: space.browse.packages.map((known) => {
+            const installed = space.packages.find((pkg) => pkg.name === known.name);
+            return {
+              ...known,
+              installed: installed !== undefined,
+              installed_version: installed?.version ?? null,
+              update_available: installed
+                ? known.update_available && installed.version !== known.version
+                : false,
+              keywords: [...known.keywords],
+            };
+          }),
           truncated: space.browse.truncated,
         } as T;
       }
@@ -3765,7 +3798,20 @@ export class FakeCommands {
           space.lostIndexInstalls.delete(entry.name);
           throw lost;
         }
-        return packageView(installed) as T;
+        // The command returns an install summary, not the package detail. The
+        // client must read plugin_detail with this new id.
+        return {
+          plugin: installed.plugin,
+          name: installed.name,
+          version: installed.version,
+          digest: installed.digest,
+          commit: installed.commit,
+          source: installed.source,
+          servers: installed.servers,
+          skills: installed.skills,
+          skipped: [],
+          user: account.id,
+        } as T;
       }
       case "plugin_preview": {
         const asked = args as { source: string };
@@ -3797,7 +3843,18 @@ export class FakeCommands {
           preview,
           asked.source,
         );
-        return packageView(installed) as T;
+        return {
+          plugin: installed.plugin,
+          name: installed.name,
+          version: installed.version,
+          digest: installed.digest,
+          commit: installed.commit,
+          source: installed.source,
+          servers: installed.servers,
+          skills: installed.skills,
+          skipped: [],
+          user: account.id,
+        } as T;
       }
       case "plugin_install": {
         const asked = args as { source: string };

@@ -1,5 +1,5 @@
 import type { Accessor } from "solid-js";
-import { createEffect, createSignal, Show, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { Account, Bot, Commands, IndexEntryView, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
@@ -59,9 +59,22 @@ export default function LibraryPage(props: LibraryPageProps) {
     setBots: (...args) => untrack(() => actions.setPackageForBots(...args)),
   });
   const [manualOpen, setManualOpen] = createSignal(false);
-  const [scope, setScope] = createSignal<"space" | "user">("space");
+  const [scope, setScope] = createSignal<"space" | "user">("user");
   const noop = async () => {};
   const noopWrite = async () => true;
+  let disposed = false;
+  let navigationGeneration = 0;
+
+  createEffect(
+    () => [section(), props.tab(), manualOpen(), flow.active()] as const,
+    () => {
+      navigationGeneration += 1;
+    },
+  );
+  onCleanup(() => {
+    disposed = true;
+    navigationGeneration += 1;
+  });
 
   createEffect(
     () => [isAdmin(), props.members] as const,
@@ -118,24 +131,35 @@ export default function LibraryPage(props: LibraryPageProps) {
   }
 
   async function installBrowsePreview() {
+    const token = navigationGeneration;
+    const preview = library.browsePreview();
     const installed = await actions.installBrowsePreview();
-    if (installed !== null) await flow.actions.startInstalled(installed);
+    if (installed === null) return;
+    if (disposed || token !== navigationGeneration || library.browsePreview() !== preview) {
+      actions.closeBrowsePreview();
+      return;
+    }
+    actions.closeBrowsePreview();
+    await flow.actions.startInstalled(installed);
   }
 
   async function installSourcePreview() {
+    const token = navigationGeneration;
+    const preview = library.sourcePreview();
     const installed = await actions.installSourcePreview();
-    if (installed !== null) await flow.actions.startInstalled(installed);
+    if (installed === null) return;
+    if (disposed || token !== navigationGeneration || library.sourcePreview() !== preview) {
+      actions.closeSourcePreview();
+      return;
+    }
+    actions.closeSourcePreview();
+    await flow.actions.startInstalled(installed);
   }
 
   async function previewSource(source: string) {
     const opened = await actions.openSourcePreview(source);
     if (opened) setManualOpen(false);
     return opened;
-  }
-
-  async function updateDirectoryEntry(entry: IndexEntryView) {
-    const pkg = library.packages().find((known) => known.name === entry.name);
-    if (pkg !== undefined) await actions.updatePackage(pkg.plugin);
   }
 
   function viewFlowDetails(plugin: string) {
@@ -164,9 +188,8 @@ export default function LibraryPage(props: LibraryPageProps) {
             : actions.setPackageEnabled(page.plugin, enabled)
         }
         onRemove={actions.removePackage}
-        onUpdate={actions.updatePackage}
-        onConnect={async (server, token) => {
-          await actions.connectServer(server, token);
+        onConnect={async (server, token, scope) => {
+          await actions.connectServer(server, token, scope);
         }}
         onSignIn={actions.startServerSignIn}
         onRetry={async (server) => {
@@ -275,8 +298,8 @@ export default function LibraryPage(props: LibraryPageProps) {
           scope={scope()}
           onScopeChange={setScope}
           onPackageOpen={actions.openPackageDetail}
-          onServerConnect={async (server, token) => {
-            await actions.connectServer(server, token);
+          onServerConnect={async (server, token, scope) => {
+            await actions.connectServer(server, token, scope);
           }}
           onServerSignIn={actions.startServerSignIn}
           onServerRetry={async (server) => {
@@ -303,7 +326,6 @@ export default function LibraryPage(props: LibraryPageProps) {
         onRefresh={() => actions.loadBrowse(true)}
         onDetails={actions.openBrowsePreview}
         onInstall={installDirectoryEntry}
-        onUpdate={updateDirectoryEntry}
       />
     );
   }

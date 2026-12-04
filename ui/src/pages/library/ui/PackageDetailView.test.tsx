@@ -59,7 +59,6 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   const onBack = vi.fn();
   const onEnabled = vi.fn(async () => true);
   const onRemove = vi.fn(async () => true);
-  const onUpdate = vi.fn(async () => true);
   const onConnect = vi.fn(async () => {});
   const onSignIn = vi.fn(async () => {});
   const onRetry = vi.fn(async () => {});
@@ -79,7 +78,6 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     onBack,
     onEnabled,
     onRemove,
-    onUpdate,
     onConnect,
     onSignIn,
     onRetry,
@@ -87,7 +85,7 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     ...overrides,
   };
   const view = render(() => <PackageDetailView {...props} />);
-  return { view, onBack, onEnabled, onRemove, onUpdate, onConnect, onSignIn, onRetry, onBot };
+  return { view, onBack, onEnabled, onRemove, onConnect, onSignIn, onRetry, onBot };
 }
 
 afterEach(() => {
@@ -127,19 +125,19 @@ describe("PackageDetailView", () => {
     expect(view.container.querySelector(".package-detail a")).toBeNull();
   });
 
-  it("offers the state and update actions an Admin may change", () => {
-    const { view, onEnabled, onUpdate } = renderPage({ updateAvailable: true });
+  it("offers the state action and quiet update availability to an Admin", () => {
+    const { view, onEnabled } = renderPage({ updateAvailable: true });
     flush(() => fireEvent.click(button(view, "Disable")));
     expect(onEnabled).toHaveBeenCalledWith(false);
-    flush(() => fireEvent.click(button(view, "Update")));
-    expect(onUpdate).toHaveBeenCalledWith("g1");
+    expect(view.container.textContent).toContain("Update available");
+    expect(maybeButton(view, "Update")).toBeNull();
   });
 
-  it("names the affected Bot and credentials before removal", () => {
+  it("names the affected Bots and credentials before removal without a precise count", () => {
     const bot = { ...space.bot, mcps: ["s2"], skills: [], usage: botUsageOf() };
     const { view, onRemove } = renderPage({ bots: [bot] });
     flush(() => fireEvent.click(button(view, "Remove")));
-    expect(view.container.textContent).toContain("1 Bot");
+    expect(view.container.textContent).toContain("Bots that use it");
     expect(view.container.textContent).toContain("credentials are cleared");
     expect(onRemove).not.toHaveBeenCalled();
     flush(() => fireEvent.click(button(view, "Remove reports")));

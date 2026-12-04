@@ -27,7 +27,7 @@ export interface AddedViewProps {
   scope: "space" | "user";
   onScopeChange: (scope: "space" | "user") => void;
   onPackageOpen: (plugin: string) => Promise<void>;
-  onServerConnect: (server: string, token: string) => Promise<void>;
+  onServerConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onServerSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onServerRetry: (server: string) => Promise<void>;
   onServerRemove: (server: string) => Promise<boolean>;

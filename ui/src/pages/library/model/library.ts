@@ -18,7 +18,7 @@ import { type Commands, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
-import { browseBase, updateEntry as updateEntryFor } from "./selectors";
+import { browseBase } from "./selectors";
 
 const SIGN_IN_POLL_MS = 1_000;
 const SIGN_IN_WINDOW_MS = 5 * 60 * 1_000;
@@ -240,6 +240,7 @@ export function createLibrary(deps: LibraryDeps) {
             })
           : Promise.resolve(),
       ]);
+      if (browseLoaded) await loadBrowse(true);
     } catch (reason) {
       setLibraryError(messageFor(reason));
     } finally {
@@ -303,12 +304,40 @@ export function createLibrary(deps: LibraryDeps) {
     return libraryCommand(() => commands.command("mcp_add", args));
   }
 
-  function connectServer(server: string, token: string): Promise<boolean> {
+  function connectServer(server: string, token: string, scope: "space" | "user"): Promise<boolean> {
+    if (token === "") return Promise.resolve(false);
+    if (scope === "space") {
+      const known = servers().find((known) => known.server === server);
+      if (!isAdmin() || known === undefined) return Promise.resolve(false);
+      // mcp_add attaches a Space credential to an existing server. An empty URL
+      // names the existing stdio server of that name.
+      return libraryCommand(() =>
+        commands.command("mcp_add", {
+          name: known.name,
+          url: known.url ?? "",
+          scope: "space",
+          credential: token,
+        }),
+      );
+    }
     return libraryCommand(() => commands.command("mcp_connect", { server, credential: token }));
   }
 
-  function retryServer(server: string): Promise<boolean> {
-    return libraryCommand(() => commands.command("mcp_connect", { server }));
+  async function retryServer(_server: string): Promise<boolean> {
+    if (libraryBusy()) return false;
+    beginLibraryWork();
+    setLibraryError(null);
+    try {
+      // Retry is a fresh read: the Space re-handshakes while projecting MCP
+      // state. mcp_connect requires a credential and is not a retry command.
+      setServers(await commands.command<McpServer[]>("mcp_list"));
+      return true;
+    } catch (reason) {
+      setLibraryError(messageFor(reason));
+      return false;
+    } finally {
+      endLibraryWork();
+    }
   }
 
   function removeIntegration(server: string): Promise<boolean> {
@@ -514,9 +543,9 @@ export function createLibrary(deps: LibraryDeps) {
     beginLibraryWork();
     setBrowseError(null);
     let failure: unknown = null;
-    let installed: PackageView | null = null;
+    let installed: { plugin: string } | null = null;
     try {
-      installed = await commands.command<PackageView>(
+      installed = await commands.command<{ plugin: string }>(
         "plugin_install_index",
         {
           index: base,
@@ -532,15 +561,15 @@ export function createLibrary(deps: LibraryDeps) {
       endLibraryWork();
     }
     if (failure === null && installed !== null) {
-      await Promise.all([refreshLibraries(), loadBrowse(true)]);
-      return installed;
+      await refreshLibraries();
+      return readPackage(installed.plugin);
     }
     const uncertain = failure instanceof ProtocolError && failure.certain === false;
     if (!uncertain) {
       setBrowseError(installRefusal(failure));
       return null;
     }
-    await Promise.all([refreshLibraries(), loadBrowse(true)]);
+    await refreshLibraries();
     const known = packages().find(
       (candidate) =>
         candidate.name === entry.name &&
@@ -561,31 +590,7 @@ export function createLibrary(deps: LibraryDeps) {
     const preview = browsePreview();
     if (preview === null || !isAdmin()) return null;
     const installed = await installEntry(preview.entry, preview.view);
-    if (installed !== null) closeBrowsePreview();
     return installed;
-  }
-
-  async function updateEntry(entry: IndexEntryView): Promise<boolean> {
-    if (!isAdmin()) return false;
-    const preview = await previewEntry(entry);
-    if (preview === null) return false;
-    const installed = await installEntry(entry, preview);
-    if (installed === null) return false;
-    if (packageDetail()?.name === installed.name) setPackageDetail(installed);
-    return true;
-  }
-
-  async function updatePackage(plugin: string): Promise<boolean> {
-    if (!isAdmin()) return false;
-    const pkg = packages().find((known) => known.plugin === plugin);
-    if (pkg === undefined) return false;
-    if (browseView() === null) await loadBrowse(false);
-    const entry = updateEntryFor(pkg, browseView());
-    if (entry === null) {
-      setLibraryError(t("package.update.unavailable"));
-      return false;
-    }
-    return updateEntry(entry);
   }
 
   function sourcePreviewCurrent(token: number): boolean {
@@ -626,9 +631,9 @@ export function createLibrary(deps: LibraryDeps) {
     beginLibraryWork();
     setBrowseError(null);
     let failure: unknown = null;
-    let installed: PackageView | null = null;
+    let installed: { plugin: string } | null = null;
     try {
-      installed = await commands.command<PackageView>(
+      installed = await commands.command<{ plugin: string }>(
         "plugin_install_pinned",
         { source: preview.source, digest: preview.view.digest },
         INDEX_PACKAGE_TIMEOUT_MS,
@@ -640,8 +645,7 @@ export function createLibrary(deps: LibraryDeps) {
     }
     if (failure === null && installed !== null) {
       await refreshLibraries();
-      closeSourcePreview();
-      return installed;
+      return readPackage(installed.plugin);
     }
     setBrowseError(installRefusal(failure));
     return null;
@@ -827,7 +831,6 @@ export function createLibrary(deps: LibraryDeps) {
       previewEntry,
       installEntry,
       installBrowsePreview,
-      updatePackage,
       loadBrowse,
       openSourcePreview,
       closeSourcePreview,

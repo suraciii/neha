@@ -12,7 +12,7 @@ export interface PluginConnectionProps {
   scope: "space" | "user";
   onScopeChange: (scope: "space" | "user") => void;
   onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
-  onConnect: (server: string, token: string) => Promise<void>;
+  onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onRetry: (server: string) => Promise<void>;
 }
 
@@ -26,6 +26,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const [connecting, setConnecting] = createSignal<string | null>(null);
   const [token, setToken] = createSignal("");
   const canChooseScope = () => props.isAdmin && props.members > 1;
+  const connectionScope = (): "space" | "user" => (canChooseScope() ? props.scope : "user");
   const personal = (server: McpServer) =>
     server.credential === "user" || server.credential === "space-and-user";
   const connectable = (server: McpServer) =>
@@ -52,7 +53,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
     const credential = token();
     setToken("");
     try {
-      await props.onConnect(server, credential);
+      await props.onConnect(server, credential, connectionScope());
     } finally {
       setConnecting(null);
     }
@@ -138,7 +139,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                   class="btn btn--quiet"
                   type="button"
                   disabled={props.busy}
-                  onClick={() => run(() => props.onSignIn(server.server, props.scope))}
+                  onClick={() => run(() => props.onSignIn(server.server, connectionScope()))}
                 >
                   {personal(server)
                     ? t("plugins.connection.signInAgain")

@@ -16,7 +16,7 @@ export interface InstallFlowDeps {
   previewEntry: (entry: IndexEntryView) => Promise<PackageView | null>;
   installEntry: (entry: IndexEntryView, preview: PackageView) => Promise<PackageView | null>;
   readDetail: (plugin: string) => Promise<PackageView | null>;
-  connect: (server: string, token: string) => Promise<boolean>;
+  connect: (server: string, token: string, scope: "space" | "user") => Promise<boolean>;
   signIn: (server: string, scope: "space" | "user") => Promise<void>;
   retry: (server: string) => Promise<boolean>;
   setBot: (bot: string, servers: string[], skills: string[], enabled: boolean) => Promise<boolean>;
@@ -37,7 +37,7 @@ export function createInstallFlow(deps: InstallFlowDeps) {
   const [packageView, setPackageView] = createSignal<PackageView | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [failure, setFailure] = createSignal<string | null>(null);
-  const [scope, setScopeState] = createSignal<"space" | "user">("space");
+  const [scope, setScopeState] = createSignal<"space" | "user">("user");
   const [automaticBot, setAutomaticBot] = createSignal<string | null>(null);
   let generation = 0;
   let autoAttempted = false;
@@ -46,8 +46,7 @@ export function createInstallFlow(deps: InstallFlowDeps) {
   const name = () => packageView()?.name ?? entry()?.name ?? "";
   const error = () => failure() ?? deps.error();
   const canChooseScope = () => deps.isAdmin() && deps.members() > 1;
-  const connectionScope = (): "space" | "user" =>
-    deps.isAdmin() ? (canChooseScope() ? scope() : "space") : "user";
+  const connectionScope = (): "space" | "user" => (canChooseScope() ? scope() : "user");
   const servers = () => {
     const ids = new Set(packageServerIds(packageView() ?? { servers: [], skills: [] }));
     return deps.servers().filter((server) => ids.has(server.server));
@@ -95,7 +94,7 @@ export function createInstallFlow(deps: InstallFlowDeps) {
     setAutomaticBot(null);
     autoAttempted = false;
     setFailure(null);
-    setScopeState(deps.isAdmin() ? "space" : "user");
+    setScopeState(canChooseScope() ? "space" : "user");
     setStep("installing");
     setBusy(true);
     const preview = await deps.previewEntry(next);
@@ -123,7 +122,7 @@ export function createInstallFlow(deps: InstallFlowDeps) {
     setAutomaticBot(null);
     autoAttempted = false;
     setFailure(null);
-    setScopeState(deps.isAdmin() ? "space" : "user");
+    setScopeState(canChooseScope() ? "space" : "user");
     setStep("installing");
     setBusy(true);
     await beginInstalled(view, token);
@@ -195,10 +194,10 @@ export function createInstallFlow(deps: InstallFlowDeps) {
     await setBot(id, false);
   }
 
-  async function connect(server: string, token: string): Promise<void> {
+  async function connect(server: string, token: string, scope: "space" | "user"): Promise<void> {
     if (busy()) return;
     setBusy(true);
-    await deps.connect(server, token);
+    await deps.connect(server, token, scope);
     setBusy(false);
   }
 
