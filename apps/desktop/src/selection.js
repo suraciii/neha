@@ -651,9 +651,8 @@ function settledRemoteUrl(model, url) {
 /**
  * The deployment roots worth reading for one saved list.
  *
- * A root the browser reached is kept, and every saved hosted Space implies
- * its parent deployment. A Space added directly therefore syncs even when the
- * user never passed through that deployment's sign-in page.
+ * Only a root the browser reached is kept. Saved Spaces never imply one,
+ * because an inferred origin could receive a Session from another port.
  */
 function catalogRoots(model) {
   // Only an origin the browser actually recorded as a deployment root may
