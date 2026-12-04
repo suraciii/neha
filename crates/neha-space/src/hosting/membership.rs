@@ -325,10 +325,31 @@ impl Hosting {
             } else {
                 self.store.remove_space_member(space_id, target_id).await?
             }
-        } else if self_leave {
-            self.store.leave_space(space_id, target_id).await?
         } else {
-            self.store.remove_space_member(space_id, target_id).await?
+            // A Space may have frozen after the caller read `active`. Verify
+            // the durable Record now; a missing home or mismatched Owner must
+            // never revoke the last Owner's credentials.
+            if !self.space_path(space_id).is_dir() {
+                return Err(HostingError::DirectoryUnavailable);
+            }
+            self.sync_directory_offline(&space).await?;
+            let current = self
+                .store
+                .space(space_id)
+                .await?
+                .ok_or(HostingError::NotFound("no such Space"))?;
+            if current.owner_account_id == target_id {
+                return Err(if self_leave {
+                    HostingError::Host(HostError::SpaceOwnerCannotLeave)
+                } else {
+                    HostingError::Forbidden("the Space Owner cannot be removed")
+                });
+            }
+            if self_leave {
+                self.store.leave_space(space_id, target_id).await?
+            } else {
+                self.store.remove_space_member(space_id, target_id).await?
+            }
         };
         if leave.cleaned {
             return Ok(());

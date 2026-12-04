@@ -532,9 +532,14 @@ impl Hosting {
     async fn sync_directory_offline(&self, space: &HostSpace) -> Result<(), HostingError> {
         let path = self.space_path(space.id);
         if !path.exists() {
-            // A Space with no Record yet has nothing to reconcile; its host
-            // row is the only authority until the first open creates the home.
-            return Ok(());
+            // Only a Space still being created has no Record yet. An active or
+            // frozen Space that lost its home must not fall back to a stale
+            // host Owner.
+            return if space.status == "creating" {
+                Ok(())
+            } else {
+                Err(HostingError::DirectoryUnavailable)
+            };
         }
         if !path.is_dir() {
             return Err(HostingError::DirectoryUnavailable);
