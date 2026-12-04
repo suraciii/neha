@@ -24,6 +24,7 @@ interface TestAdminSpace {
   name: string;
   owner_email: string;
   status: string;
+  deleted_at?: number;
 }
 
 interface TestSpaceMember {
@@ -124,6 +125,9 @@ function mockHostApi(options: {
   spaceMemberRemoveCode?: string;
   spaceMemberRemoveFailure?: Error;
   spaceMemberRemoveGate?: Promise<void>;
+  spaceRestoreStatus?: number;
+  spaceRestoreFailure?: Error;
+  spaceRestoreGate?: Promise<void>;
   spaceInvitationUrl?: string;
   spaceInviteLookupStatus?: number;
   spaceInviteLookup?: {
@@ -370,6 +374,30 @@ function mockHostApi(options: {
       return answer(updated);
     }
     if (path === "/api/host/admin/spaces") return answer({ spaces });
+    if (
+      path.startsWith("/api/host/admin/spaces/") &&
+      path.endsWith("/restore") &&
+      method === "POST"
+    ) {
+      if (options.spaceRestoreFailure) throw options.spaceRestoreFailure;
+      await options.spaceRestoreGate;
+      const status = options.spaceRestoreStatus ?? 204;
+      const id = decodeURIComponent(
+        path.slice("/api/host/admin/spaces/".length, -"/restore".length),
+      );
+      if (status === 204) {
+        spaces = spaces.map((entry) =>
+          entry.id === id ? { ...entry, status: "active", deleted_at: undefined } : entry,
+        );
+        return new Response(null, { status: 204 });
+      }
+      if (status === 404) spaces = spaces.filter((entry) => entry.id !== id);
+      return failure(
+        status,
+        status === 404 ? "the Space is no longer retained" : "the Space could not be restored",
+        status === 404 ? "not_found" : "refused",
+      );
+    }
     if (path.startsWith("/api/host/admin/spaces/") && method === "PATCH") {
       const id = decodeURIComponent(path.slice("/api/host/admin/spaces/".length));
       const current = spaces.find((entry) => entry.id === id);
@@ -1318,7 +1346,7 @@ describe("HostApp Space deletion", () => {
     expect(first.dialog.textContent).toContain("stops the Space immediately");
     expect(first.dialog.textContent).toContain("frees one Space from your quota");
     expect(first.dialog.textContent).toContain("address stays reserved");
-    expect(first.dialog.textContent).toContain("permanently deleted after 7 days");
+    expect(first.dialog.textContent).toContain("an Operator may restore it within 7 days");
     const name = inputBySelector(first.dialog, "#host-space-delete-name");
     await waitFor(() => expect(document.activeElement).toBe(name));
 
@@ -1396,7 +1424,7 @@ describe("HostApp Space deletion", () => {
     ).toBe(false);
     expect(view.container.textContent).toContain("0 of 2 Spaces");
     expect(view.container.textContent).toContain(
-      "Work was deleted. Its data will be permanently removed after 7 days.",
+      "Work was deleted. An Operator may restore it within 7 days; after that its data is removed.",
     );
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("heading", { name: "Your Spaces" })),
@@ -2506,6 +2534,204 @@ describe("HostApp administration", () => {
       `/api/host/admin/spaces/${space.id}`,
       expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: false }) }),
     );
+  });
+
+  it("shows deleted Spaces with their deletion time and only a Restore action", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const deletedAt = new Date(2026, 11, 4, 1, 2, 3).getTime() * 1_000;
+    const deleted: TestAdminSpace = {
+      id: "space-deleted",
+      owner_account_id: member.id,
+      address: "deleted",
+      name: "Deleted Space",
+      owner_email: member.email,
+      status: "deleted",
+      deleted_at: deletedAt,
+    };
+    const active: TestAdminSpace = {
+      ...deleted,
+      id: "space-active",
+      address: "active",
+      name: "Active Space",
+      status: "active",
+      deleted_at: undefined,
+    };
+    const disabled: TestAdminSpace = {
+      ...deleted,
+      id: "space-disabled",
+      address: "disabled",
+      name: "Disabled Space",
+      status: "disabled",
+      deleted_at: undefined,
+    };
+    mockHostApi({ account: operator, quota: 1, spaces: [deleted, active, disabled] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
+    await waitFor(() => expect(view.container.textContent).toContain(deleted.name));
+
+    const deletedRow = rowByText(view.container, deleted.name);
+    expect(deletedRow.querySelector(".host__status")?.textContent?.trim()).toBe("Deleted");
+    const deletedTime = new Intl.DateTimeFormat("en-US", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      hourCycle: "h23",
+    }).format(new Date(deletedAt / 1_000));
+    expect(deletedRow.textContent).toContain(`Deleted ${deletedTime}`);
+    expect(
+      required(buttonByText(deletedRow, "Restore"), "the Restore action is missing").getAttribute(
+        "aria-label",
+      ),
+    ).toBe(`Restore Space ${deleted.name}`);
+    for (const action of ["Disable", "Resume", "Pause"]) {
+      expect(buttonByText(deletedRow, action)).toBeUndefined();
+    }
+
+    const activeRow = rowByText(view.container, active.name);
+    expect(buttonByText(activeRow, "Disable")).toBeTruthy();
+    expect(buttonByText(activeRow, "Restore")).toBeUndefined();
+    const disabledRow = rowByText(view.container, disabled.name);
+    expect(buttonByText(disabledRow, "Resume")).toBeTruthy();
+    expect(buttonByText(disabledRow, "Restore")).toBeUndefined();
+  });
+
+  it("confirms Space restoration with Origin and prevents concurrent Space actions", async () => {
+    window.history.replaceState(null, "", "/admin");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const deleted: TestAdminSpace = {
+      id: "space-deleted",
+      owner_account_id: member.id,
+      address: "deleted",
+      name: "Deleted Space",
+      owner_email: member.email,
+      status: "deleted",
+      deleted_at: new Date(2026, 11, 4, 1, 2, 3).getTime() * 1_000,
+    };
+    const active: TestAdminSpace = {
+      ...deleted,
+      id: "space-active",
+      address: "active",
+      name: "Active Space",
+      status: "active",
+      deleted_at: undefined,
+    };
+    const fetchSpy = mockHostApi({
+      account: operator,
+      quota: 1,
+      spaces: [deleted, active],
+      spaceRestoreGate: gate,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
+    await waitFor(() => expect(view.container.textContent).toContain(deleted.name));
+
+    const restore = required(
+      buttonByText(rowByText(view.container, deleted.name), "Restore"),
+      "the Restore action is missing",
+    );
+    flush(() => fireEvent.click(restore));
+    expect(restore.textContent?.trim()).toBe("Confirm restore");
+    expect(restore.getAttribute("aria-label")).toBe(`Confirm restoring Space ${deleted.name}`);
+    const hintId = required(
+      restore.getAttribute("aria-describedby"),
+      "the restoration consequence is not described",
+    );
+    expect(document.getElementById(hintId)?.textContent).toContain(
+      "Restoring invalidates old sessions, invitations, and Worker credentials. Everyone must sign in again, and every Local Computer must pair again.",
+    );
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/restore"))).toBe(false);
+
+    flush(() => fireEvent.click(restore));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        `/api/host/admin/spaces/${deleted.id}/restore`,
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({ Origin: window.location.origin }),
+        }),
+      ),
+    );
+    await waitFor(() => expect(restore.getAttribute("aria-busy")).toBe("true"));
+    expect(restore.disabled).toBe(true);
+    const activeDisable = required(
+      buttonByText(rowByText(view.container, active.name), "Working…"),
+      "the busy Space action is missing",
+    );
+    expect(activeDisable.disabled).toBe(true);
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) =>
+          String(url).includes("/api/host/admin/spaces/") && init?.method === "PATCH",
+      ),
+    ).toBe(false);
+    flush(() => fireEvent.click(restore));
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/restore"))).toHaveLength(1);
+
+    release();
+    await waitFor(() =>
+      expect(
+        rowByText(view.container, deleted.name).querySelector(".host__status")?.textContent?.trim(),
+      ).toBe("Active"),
+    );
+    const restoredRow = rowByText(view.container, deleted.name);
+    expect(buttonByText(restoredRow, "Restore")).toBeUndefined();
+    expect(buttonByText(restoredRow, "Disable")).toBeTruthy();
+    expect(restoredRow.querySelector(".host__delete-time")).toBeNull();
+    expect(view.container.textContent).toContain(`${deleted.name} was restored.`);
+  });
+
+  it("reports expired retention after a restore 404 and refreshes Admin Spaces", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const deleted: TestAdminSpace = {
+      id: "space-deleted",
+      owner_account_id: member.id,
+      address: "deleted",
+      name: "Deleted Space",
+      owner_email: member.email,
+      status: "deleted",
+      deleted_at: new Date(2026, 11, 4, 1, 2, 3).getTime() * 1_000,
+    };
+    const fetchSpy = mockHostApi({
+      account: operator,
+      quota: 1,
+      spaces: [deleted],
+      spaceRestoreStatus: 404,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
+    await waitFor(() => expect(view.container.textContent).toContain(deleted.name));
+    const restore = required(
+      buttonByText(rowByText(view.container, deleted.name), "Restore"),
+      "the Restore action is missing",
+    );
+    flush(() => fireEvent.click(restore));
+    flush(() => fireEvent.click(restore));
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "The retention period has passed or this Space has been cleared.",
+      ),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `/api/host/admin/spaces/${deleted.id}/restore`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(
+      fetchSpy.mock.calls.filter(
+        ([url, init]) =>
+          String(url) === "/api/host/admin/spaces" && (init?.method ?? "GET") === "GET",
+      ),
+    ).toHaveLength(2);
+    await waitFor(() => expect(view.container.textContent).not.toContain(deleted.name));
+    expect(buttonByText(view.container, "Restore")).toBeUndefined();
   });
 
   it("keeps invitation management on Your Spaces and links to Admin", async () => {

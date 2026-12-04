@@ -49,6 +49,7 @@ struct Host {
     invitations: Arc<Mutex<Vec<Invitation>>>,
     accounts: Arc<Mutex<Vec<Account>>>,
     admin_requests: Arc<Mutex<Vec<String>>>,
+    sealed_addresses: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Clone)]
@@ -110,6 +111,7 @@ async fn a_deployment_login_lists_and_selects_spaces() {
                 invitations: Arc::new(Mutex::new(Vec::new())),
                 accounts: Arc::new(Mutex::new(Vec::new())),
                 admin_requests: Arc::new(Mutex::new(Vec::new())),
+                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .into_future(),
@@ -254,6 +256,14 @@ fn host_router(host: Host) -> Router {
         .route(
             "/api/host/admin/spaces/{id}",
             patch(host_set_space_disabled),
+        )
+        .route(
+            "/api/host/admin/spaces/{id}/restore",
+            post(host_restore_space),
+        )
+        .route(
+            "/api/host/admin/spaces/release-address",
+            post(host_release_address),
         )
         .route(
             "/api/host/invitations",
@@ -438,6 +448,56 @@ async fn host_set_space_disabled(
     Json(admin_space_json(space)).into_response()
 }
 
+async fn host_restore_space(
+    State(host): State<Host>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/api/host/admin/spaces/{id}/restore");
+    host.record_admin_request("POST", &path).await;
+    if !host_admin_write_allowed(&host, &headers) {
+        return host_refused();
+    }
+    let mut spaces = host.spaces.lock().await;
+    let Some(space) = spaces.iter_mut().find(|space| space.id == id) else {
+        return host_not_found("no such Space");
+    };
+    if space.status != "deleted" {
+        return host_not_found("no such deleted Space");
+    }
+    if space.address == "cleanup-failed" {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "code": "conflict",
+                "message": "old credentials could not be cleared; the Space is still deleted and can be retried",
+            })),
+        )
+            .into_response();
+    }
+    space.status = "active".to_owned();
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn host_release_address(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record_admin_request("POST", "/api/host/admin/spaces/release-address")
+        .await;
+    if !host_admin_write_allowed(&host, &headers) {
+        return host_refused();
+    }
+    let address = body["address"].as_str().unwrap_or_default();
+    let mut sealed = host.sealed_addresses.lock().await;
+    let Some(index) = sealed.iter().position(|sealed| sealed == address) else {
+        return host_not_found("no such reserved Space address");
+    };
+    sealed.remove(index);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 fn admin_account_json(account: &Account) -> Value {
     json!({
         "id": account.id,
@@ -458,6 +518,7 @@ fn admin_space_json(space: &Space) -> Value {
         "owner_email": space.owner_email,
         "status": space.status,
         "created_at": space.created_at,
+        "deleted_at": (space.status == "deleted").then_some(CREATED_AT),
     })
 }
 
@@ -688,6 +749,7 @@ async fn a_failed_handoff_does_not_print_its_code() {
                 invitations: Arc::new(Mutex::new(Vec::new())),
                 accounts: Arc::new(Mutex::new(Vec::new())),
                 admin_requests: Arc::new(Mutex::new(Vec::new())),
+                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
                 // Nothing listens here, so the handoff request fails before
                 // the code can be consumed.
                 space_base: "http://127.0.0.1:9".to_owned(),
@@ -1345,6 +1407,7 @@ async fn operators_create_list_revoke_and_accept_account_invitations() {
                 invitations: Arc::clone(&invitations),
                 accounts: Arc::new(Mutex::new(Vec::new())),
                 admin_requests: Arc::new(Mutex::new(Vec::new())),
+                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .into_future(),
@@ -1469,6 +1532,7 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
                 invitations: Arc::clone(&invitations),
                 accounts: Arc::new(Mutex::new(Vec::new())),
                 admin_requests: Arc::new(Mutex::new(Vec::new())),
+                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .into_future(),
@@ -1512,6 +1576,8 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
         vec!["operator", "account", "resume", "member@example.com"],
         vec!["operator", "space", "disable", "work"],
         vec!["operator", "space", "resume", unknown_id.as_str()],
+        vec!["operator", "space", "restore", "work"],
+        vec!["operator", "address", "release", "work"],
     ] {
         let refused = cli(&member, &arguments, None);
         assert!(!refused.status.success(), "{refused:?}");
@@ -1580,8 +1646,21 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
         owner_email: "frozen@example.com".to_owned(),
         created_at: CREATED_AT,
     };
-    let spaces = Arc::new(Mutex::new(vec![work.clone(), archive.clone()]));
+    let cleanup_failed = Space {
+        id: Id::new().to_string(),
+        address: "cleanup-failed".to_owned(),
+        name: "Cleanup-Failed".to_owned(),
+        status: "deleted".to_owned(),
+        owner_email: "member@example.com".to_owned(),
+        created_at: CREATED_AT,
+    };
+    let spaces = Arc::new(Mutex::new(vec![
+        work.clone(),
+        archive.clone(),
+        cleanup_failed.clone(),
+    ]));
     let admin_requests = Arc::new(Mutex::new(Vec::new()));
+    let sealed_addresses = Arc::new(Mutex::new(vec!["old-address".to_owned()]));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a host listener");
@@ -1597,6 +1676,7 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
                 invitations: Arc::new(Mutex::new(Vec::new())),
                 accounts: Arc::clone(&accounts),
                 admin_requests: Arc::clone(&admin_requests),
+                sealed_addresses: Arc::clone(&sealed_addresses),
             }),
         )
         .into_future(),
@@ -1650,6 +1730,11 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
             "active",
         ]
     );
+    let deleted_fields: Vec<_> = listed_row(&stdout, &cleanup_failed.id)
+        .split_whitespace()
+        .collect();
+    assert_eq!(deleted_fields[4], "deleted");
+    assert!(deleted_fields.get(5).is_some_and(|value| !value.is_empty()));
     assert_eq!(
         listed_row(&stdout, &archive.id).split_whitespace().nth(4),
         Some("disabled")
@@ -1811,6 +1896,100 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
             format!("PATCH /api/host/admin/spaces/{unknown_id}"),
         ]
     );
+
+    let help = cli(
+        &credential,
+        &["operator", "space", "restore", "--help"],
+        None,
+    );
+    assert!(help.status.success(), "{help:?}");
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help.contains("7 days") && help.contains("credentials"),
+        "{help}"
+    );
+
+    take_admin_requests(&admin_requests).await;
+    let cleanup_failed = cli(
+        &credential,
+        &["operator", "space", "restore", &cleanup_failed.id],
+        None,
+    );
+    assert!(!cleanup_failed.status.success(), "{cleanup_failed:?}");
+    assert!(
+        String::from_utf8_lossy(&cleanup_failed.stderr)
+            .contains("still deleted and can be retried"),
+        "{cleanup_failed:?}"
+    );
+
+    take_admin_requests(&admin_requests).await;
+    let active = cli(
+        &credential,
+        &["operator", "space", "restore", &work.id],
+        None,
+    );
+    assert!(!active.status.success(), "{active:?}");
+    assert!(
+        String::from_utf8_lossy(&active.stderr).contains("no such deleted Space"),
+        "{active:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec![
+            "GET /api/host/admin/spaces".to_owned(),
+            format!("POST /api/host/admin/spaces/{}/restore", work.id),
+        ]
+    );
+
+    spaces
+        .lock()
+        .await
+        .iter_mut()
+        .find(|space| space.id == work.id)
+        .expect("Work")
+        .status = "deleted".to_owned();
+    take_admin_requests(&admin_requests).await;
+    let restored = cli(
+        &credential,
+        &["operator", "space", "restore", &work.address],
+        None,
+    );
+    assert!(restored.status.success(), "{restored:?}");
+    let stdout = String::from_utf8_lossy(&restored.stdout);
+    assert!(stdout.contains("Restored Space") && stdout.contains("Old credentials remain invalid"));
+    assert!(
+        !stdout.contains("host-token") && !stdout.contains("space-token"),
+        "{stdout}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec![
+            "GET /api/host/admin/spaces".to_owned(),
+            format!("POST /api/host/admin/spaces/{}/restore", work.id),
+        ]
+    );
+
+    let released = cli(
+        &credential,
+        &["operator", "address", "release", "old-address"],
+        None,
+    );
+    assert!(released.status.success(), "{released:?}");
+    assert!(String::from_utf8_lossy(&released.stdout).contains("Released address old-address"));
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec!["POST /api/host/admin/spaces/release-address".to_owned()]
+    );
+    let missing = cli(
+        &credential,
+        &["operator", "address", "release", "missing"],
+        None,
+    );
+    assert!(!missing.status.success(), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("no such reserved Space address"),
+        "{missing:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1849,6 +2028,7 @@ async fn admin_routes_require_an_operator_cookie_and_writes_require_origin() {
                 invitations: Arc::new(Mutex::new(Vec::new())),
                 accounts: Arc::clone(&accounts),
                 admin_requests: Arc::new(Mutex::new(Vec::new())),
+                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .into_future(),

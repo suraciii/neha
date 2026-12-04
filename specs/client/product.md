@@ -54,7 +54,9 @@ The person needs a new invitation to return.
 
 A removal with unfinished cleanup still succeeds with a background-cleanup notice.
 
-A Space Owner can delete a Space after typing its name. The page says that service stops at once, the quota is released, data stays seven days, and the address is sealed.
+A Space Owner can delete a Space after typing its name. The page says that service stops at once, the quota is released, data stays seven days, and an Operator MAY restore it or release its sealed address.
+
+The `/admin` Spaces view lists active, paused, and deleted Spaces with their deletion time. A deleted Space offers Restore after a confirmation that says old Sessions, invitations, handoffs, Local Computer pairings, and Worker tokens end.
 
 A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. An existing Account signs in; a new person MAY create an Account from the same page, with an email code when delivery is configured.
 

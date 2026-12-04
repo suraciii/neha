@@ -155,8 +155,11 @@ A Space Owner ending another Account's Membership in that Space. It has the same
 **Deployment backup**:
 A verified offline snapshot of the Hosting root, host database, and every Space Home. Restoring one ends all old Sessions, invitations, handoffs, one-time codes, Worker credentials, and Local Computer pairings; accounts, passwords, passkeys, and Space data remain. Workers are rebuilt.
 
+**Space restore**:
+Bringing a Space deleted within its seven-day retention back to service. The address stays sealed, old credentials end, and Members sign in again.
+
 **Deleted Space**:
-A Space its Owner removed. It stops serving at once, leaves every Space listing, releases its Owner's Space quota, and keeps its data for seven cold days. Its address stays sealed and is not reusable.
+A Space its Owner removed. It stops serving at once, leaves every Space listing, releases its Owner's Space quota, and keeps its data for seven cold days. Its address stays sealed until an Operator releases it.
 
 **Invitation**:
 A link that admits exactly one new User to a Space. The Space prints the first one at start while it has no User, and the User who completes sign-up with it becomes Space Owner; the Space Owner or an Admin makes the rest for Members. The Space shows an Invitation an Admin made once and stores only a hash of its secret.

@@ -300,9 +300,19 @@ name; the deployment then stops serving it, removes it from every Space listing,
 and releases the Owner's Space quota at once. Its address stays sealed, so a
 new Space cannot reuse it.
 
-The data stays on disk for seven days and is then removed. There is no
-restore yet, self-service or Operator-assisted, and no Operator command to
-release a sealed address.
+The data stays on disk for seven days and is then removed. Within that window
+an Operator may restore it with `neha operator space restore <address-or-id>`
+or the Restore button on `/admin`. Restoration returns the Space to its Owner,
+keeps the address sealed, and ends every old Session, invitation, handoff, and
+Worker token, and every Local Computer must pair again; everyone signs in
+again, and hosted Workers are recreated when the Space runs.
+
+A Space that was paused when it was deleted comes back active; pause it again
+if needed. After the seven days the row and directory are gone and restore
+answers 404. An Operator may release a sealed address with
+`neha operator address release <address>`. While a retained Space still holds
+the address, release does not make it reusable; after purge it does. Releasing
+an address does not restore anything.
 
 ## Leaving a Space
 
@@ -345,8 +355,9 @@ data, address, and Owner's Space quota stay. Resuming serves it again. The same
 page lists Account invitations and creates or revokes one.
 
 The commands are also available as `neha operator accounts`,
-`neha operator account disable|resume`, `neha operator spaces`, and
-`neha operator space disable|resume`.
+`neha operator account disable|resume`, `neha operator spaces`,
+`neha operator space disable|resume`, `neha operator space restore`, and
+`neha operator address release`.
 
 ## What is not here yet
 
@@ -364,10 +375,8 @@ The commands are also available as `neha operator accounts`,
   single-Space deployment keeps both.
 - A Space invitation cannot yet be revoked; an unused link stays valid for
   seven days.
-- A deleted Space's address stays sealed; an Operator cannot release it yet.
-- Self-service restore during the seven-day retention is not here yet.
-- Restoring a single deleted Space into a running deployment, rather than
-  replacing the whole deployment from a snapshot, is not here yet.
+- Self-service restore during the seven-day retention is not here yet; an
+  Operator restores it from `/admin` or the CLI.
 - Leaving and removing a Member do not yet preview affected Bot and Standing
   Work counts; notifying other creators of Standing Work on the Member's Bot is
   still to come.

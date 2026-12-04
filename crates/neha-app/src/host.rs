@@ -128,6 +128,9 @@ pub struct HostAdminSpace {
     pub owner_email: String,
     /// `active`, `disabled`, or another deployment state.
     pub status: String,
+    /// When the Space was logically deleted, in microseconds since the Unix epoch.
+    #[serde(default)]
+    pub deleted_at: Option<i64>,
 }
 
 impl HostCredential {
@@ -399,6 +402,44 @@ pub async fn set_space_disabled(
         .context("the deployment did not return the Space")
 }
 
+/// Restores a deleted Space within seven days; its old credentials stay invalid.
+pub async fn restore_deleted_space(credential: &HostCredential, id: &str) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/spaces/{id}/restore",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Releases a purged Space's address reservation for a new Space.
+pub async fn release_sealed_address(credential: &HostCredential, address: &str) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/spaces/release-address",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"address": address}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
 /// Creates an Account invitation and returns its one-time link.
 pub async fn invite(credential: &HostCredential, quota: u32) -> Result<(String, HostInvitation)> {
     let origin = origin(&credential.url)?;
@@ -538,7 +579,7 @@ pub async fn rename(credential: &HostCredential, id: &str, name: &str) -> Result
     Ok(())
 }
 
-/// Deletes one Space its Owner owns, reserving its address permanently.
+/// Deletes one Space its Owner owns, reserving its address until release.
 pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> Result<()> {
     let origin = origin(&credential.url)?;
     let response = client()

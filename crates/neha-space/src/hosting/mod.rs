@@ -78,8 +78,7 @@ const OPERATOR_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long one Space invitation lives.
 const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// How long a deleted Space stays on disk before its cold data is purged.
-const SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub use store::DELETED_SPACE_RETENTION as SPACE_RETENTION;
 /// How often a long-running deployment checks for expired deleted Spaces.
 const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long one email verification or password-reset code lives.
@@ -168,6 +167,7 @@ pub struct RunningHosting {
 type MemberCleanupLock = Arc<tokio::sync::Mutex<()>>;
 type MemberCleanupLocks =
     tokio::sync::Mutex<HashMap<(Id, Id), std::sync::Weak<tokio::sync::Mutex<()>>>>;
+type RestoreLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>;
 
 pub struct Hosting {
     config: Config,
@@ -178,6 +178,7 @@ pub struct Hosting {
     shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     member_cleanups: MemberCleanupLocks,
     member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
+    restores: RestoreLocks,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
@@ -381,6 +382,7 @@ impl Hosting {
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            restores: tokio::sync::Mutex::new(HashMap::new()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
             code_requests: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
@@ -625,6 +627,8 @@ impl Hosting {
         if confirm_name.is_empty() {
             return Err(HostingError::ConfirmationMismatch);
         }
+        let lifecycle = self.restore_lifecycle_lock(id).await;
+        let _lifecycle = lifecycle.lock().await;
 
         let deleted = self
             .store
@@ -640,16 +644,113 @@ impl Hosting {
                 "a deleted Space could not stop every worker; their cleanup will be retried"
             );
         }
-        if let Err(error) = self.store.complete_pending_space_member_cleanups(id).await {
+        Ok(deleted)
+    }
+
+    /// Restores a retained deleted Space without starting its runtime.
+    ///
+    /// Serializing restores per Space prevents a late second cleanup from
+    /// deleting credentials issued after the first restore. Old credentials
+    /// are cleared before the row becomes active, so every cleanup failure
+    /// leaves the Space deleted and safe to retry.
+    pub async fn restore_deleted_space(
+        self: &Arc<Self>,
+        operator: &HostAccount,
+        id: Id,
+    ) -> Result<HostSpace, HostingError> {
+        Self::require_operator(operator, "only an Operator can restore Spaces")?;
+        let restoring = self.restore_lifecycle_lock(id).await;
+        let _restoring = restoring.lock().await;
+
+        let now = Timestamp::now().as_microseconds();
+        let retention = i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
+        self.store
+            .space(id)
+            .await?
+            .filter(|space| {
+                space.status == "deleted"
+                    && space
+                        .deleted_at
+                        .is_some_and(|at| at > now.saturating_sub(retention))
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        let path = self.space_path(id);
+        let metadata = tokio::fs::symlink_metadata(&path)
+            .await
+            .map_err(|_| HostingError::NotFound("the deleted Space directory is unavailable"))?;
+        if !metadata.file_type().is_dir() {
+            return Err(HostingError::NotFound(
+                "the deleted Space directory is unavailable",
+            ));
+        }
+        let unavailable = || HostingError::NotFound("the deleted Space directory is unavailable");
+        let root = tokio::fs::canonicalize(&self.config.root)
+            .await
+            .map_err(|_| unavailable())?;
+        let spaces_root = tokio::fs::canonicalize(self.config.root.join("spaces"))
+            .await
+            .map_err(|_| unavailable())?;
+        let canonical = tokio::fs::canonicalize(&path)
+            .await
+            .map_err(|_| unavailable())?;
+        if spaces_root.parent() != Some(root.as_path())
+            || canonical != spaces_root.join(id.to_string())
+        {
+            return Err(unavailable());
+        }
+
+        self.stop_space_runtime(id).await;
+        let cleanup = async {
+            if self.stop_space_workers(id).await.is_err() {
+                return Err(HostingError::RestoreIncomplete);
+            }
+            let current = path.join("db/neha.sqlite3");
+            let legacy = path.join("db/neha-1.sqlite3");
+            if !current.is_file() && !legacy.is_file() {
+                return Err(HostingError::RestoreIncomplete);
+            }
+            crate::deployment::invalidate_restored_credentials(&path).await?;
+            Self::remove_worker_tokens(&path).await?;
+            Ok::<(), HostingError>(())
+        }
+        .await;
+        if let Err(error) = cleanup {
             tracing::warn!(
                 target: "neha::hosting",
-                event = "hosting.space.delete_member_cleanup_failed",
+                event = "hosting.space.restore_credentials_failed",
                 space = %id,
                 error = %error,
-                "a deleted Space could not mark its pending Member cleanups complete"
+                "the Space remains deleted; restoring can be retried"
             );
+            return Err(HostingError::RestoreIncomplete);
         }
-        Ok(deleted)
+        let restored = self
+            .store
+            .restore_deleted_space(id)
+            .await
+            .map_err(|error| {
+                if matches!(error, HostError::SpaceNotFound) {
+                    HostingError::NotFound("no such Space")
+                } else {
+                    HostingError::RestoreIncomplete
+                }
+            })?;
+        Ok(restored)
+    }
+
+    /// Releases a purged Space's address reservation for a new Space.
+    pub async fn release_sealed_address(
+        &self,
+        operator: &HostAccount,
+        address: &str,
+    ) -> Result<(), HostingError> {
+        Self::require_operator(operator, "only an Operator can release Space addresses")?;
+        let address = validate(address).map_err(HostingError::Message)?;
+        if self.store.release_sealed_address(&address).await? {
+            Ok(())
+        } else {
+            Err(HostingError::NotFound("no such reserved Space address"))
+        }
     }
 
     /// Lets a non-Owner Member leave one Space and disposes of that Space's
@@ -737,6 +838,18 @@ impl Hosting {
         locks.retain(|_, lock| lock.strong_count() > 0);
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         locks.insert((space_id, account_id), Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Serializes restores of one Space without retaining arbitrary identifiers.
+    async fn restore_lifecycle_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.restores.lock().await;
+        if let Some(lock) = locks.get(&space_id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(space_id, Arc::downgrade(&lock));
         lock
     }
 
@@ -1300,6 +1413,16 @@ impl Hosting {
             now.saturating_sub(i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX));
         let mut failed_workers = HashSet::new();
         for space in self.store.spaces_by_status("deleted").await? {
+            let lifecycle = self.restore_lifecycle_lock(space.id).await;
+            let _lifecycle = lifecycle.lock().await;
+            if self
+                .store
+                .space(space.id)
+                .await?
+                .is_none_or(|current| current.status != "deleted")
+            {
+                continue;
+            }
             if let Err(error) = self.stop_space_workers(space.id).await {
                 failed_workers.insert(space.id);
                 tracing::warn!(
@@ -1315,6 +1438,16 @@ impl Hosting {
         let mut purged = Vec::with_capacity(candidates.len());
         for (id, address) in candidates {
             if failed_workers.contains(&id) {
+                continue;
+            }
+            let lifecycle = self.restore_lifecycle_lock(id).await;
+            let _lifecycle = lifecycle.lock().await;
+            if self
+                .store
+                .space(id)
+                .await?
+                .is_none_or(|current| current.status != "deleted")
+            {
                 continue;
             }
             if let Err(error) = self.remove_space_directory(id).await {
@@ -1341,6 +1474,44 @@ impl Hosting {
             purged.push((id, address));
         }
         Ok(purged)
+    }
+
+    /// Removes Worker tokens only after their Space database credentials are
+    /// gone. Missing Worker state is already in the requested state.
+    async fn remove_worker_tokens(path: &Path) -> Result<(), HostingError> {
+        let state = path.join("state");
+        match tokio::fs::symlink_metadata(&state).await {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(HostingError::Message(
+                    "the deleted Space Worker state is unavailable".to_owned(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+        let directory = state.join("workers");
+        let metadata = match tokio::fs::symlink_metadata(&directory).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if !metadata.file_type().is_dir() {
+            return Err(HostingError::Message(
+                "the deleted Space Worker state is unavailable".to_owned(),
+            ));
+        }
+        let mut entries = tokio::fs::read_dir(&directory).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "token")
+            {
+                tokio::fs::remove_file(path).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Removes one cold Space directory without following a symlink outside the
@@ -1970,7 +2141,10 @@ impl Hosting {
     ) -> Result<Vec<(HostSpace, String)>, HostingError> {
         Self::require_operator(operator, "only an Operator can administer Spaces")?;
         let mut spaces = Vec::new();
-        for space in self.store.all_spaces().await? {
+        let mut directory = self.store.all_spaces().await?;
+        directory.extend(self.store.deleted_spaces().await?);
+        directory.sort_by_key(|space| (space.created_at, space.id.to_string()));
+        for space in directory {
             let owner = self
                 .store
                 .account(space.owner_account_id)
@@ -2744,6 +2918,9 @@ pub enum HostingError {
     /// The confirmation did not name the Space exactly.
     #[error("the Space name does not match")]
     ConfirmationMismatch,
+    /// Old credentials could not be cleared; the deleted Space can be retried.
+    #[error("the Space could not be restored; it is still deleted and can be retried")]
+    RestoreIncomplete,
     /// Too many sign-in attempts.
     #[error("too many sign-in attempts")]
     RateLimited,
