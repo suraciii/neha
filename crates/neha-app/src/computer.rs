@@ -128,23 +128,32 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
     // One signal future spans the whole reconnect loop: a stop delivered while
     // a channel is closing must not be lost in the gap between two selects.
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
-    let mut wait = std::pin::pin!(shutdown.wait());
+    let mut wait = std::pin::pin!(wait_for_stop(&mut shutdown, worker));
     let mut retry = RECONNECT_MIN;
     loop {
         let acknowledged = Arc::new(AtomicBool::new(false));
+        let (channel_stop, _) = tokio::sync::watch::channel(false);
+        let mut serving = std::pin::pin!(channel::connect_and_serve(
+            &config,
+            &hidden,
+            &denied,
+            worker,
+            Arc::clone(&runtimes),
+            &acknowledged,
+            channel_stop.clone(),
+        ));
         let served = tokio::select! {
             reason = &mut wait => {
                 stop(reason);
+                if acknowledged.load(Ordering::Relaxed) {
+                    // The reader and its screens own any injected input. Join
+                    // their ordinary disconnect cleanup before exiting.
+                    channel_stop.send_replace(true);
+                    let _ = serving.await;
+                }
                 return Ok(());
             }
-            served = channel::connect_and_serve(
-                &config,
-                &hidden,
-                &denied,
-                worker,
-                Arc::clone(&runtimes),
-                &acknowledged,
-            ) => served,
+            served = &mut serving => served,
         };
         if let Err(error) = served {
             // A Space that rejected this machine's credential will keep
@@ -180,6 +189,29 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
             () = tokio::time::sleep(delay) => {}
         }
         retry = (retry * 2).min(RECONNECT_MAX);
+    }
+}
+
+async fn wait_for_stop(
+    shutdown: &mut signals::Stop,
+    worker: bool,
+) -> std::io::Result<signals::StopReason> {
+    if worker
+        || std::env::var_os("NEHA_DESKTOP_STOP_ON_EOF").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+    {
+        return shutdown.wait().await;
+    }
+    // A dedicated blocking read can outlive an OS signal. Keeping it off
+    // Tokio's blocking pool lets the process exit even if stdin stays open.
+    let (closed, owner) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = closed.send(());
+    });
+    tokio::select! {
+        reason = shutdown.wait() => reason,
+        _ = owner => Ok(signals::StopReason::Desktop),
     }
 }
 
@@ -487,6 +519,7 @@ pub mod test_support {
             runtimes.0,
             Arc::default(),
             false,
+            tokio::sync::watch::channel(false).0,
         )
         .await
     }

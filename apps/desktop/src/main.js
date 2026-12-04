@@ -28,7 +28,7 @@ const selection = require("./selection");
 const { probe, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
-const { localComputerId, localComputerStatus, STATUS_TARGET } = require("./local-computer");
+const { localComputerId, localComputerStatus, stopComputerDaemon, STATUS_TARGET } = require("./local-computer");
 const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const logs = require("./logs");
 
@@ -604,7 +604,7 @@ async function discoverOrigin(loopback) {
 }
 
 function killTree(child) {
-  if (!child || child.killed) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32" && child.pid) {
     spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
       stdio: "ignore",
@@ -1026,7 +1026,7 @@ async function spaceEntries() {
 
 // --------------------------------------------------------------- local computer ---
 
-function stopLocalComputer() {
+function stopLocalComputer(force = false) {
   if (loginWatcher) {
     loginWatcher.abort();
     loginWatcher = undefined;
@@ -1039,8 +1039,9 @@ function stopLocalComputer() {
   }
   // Keep the live status until that child closes. A failed termination leaves
   // the daemon visible and the Stop action available for a retry.
-  if (localComputer) killTree(localComputer);
+  const stopped = stopComputerDaemon(localComputer, { force, log });
   if (mainWindow) installMenu();
+  return stopped;
 }
 
 function installDriver() {
@@ -1067,7 +1068,7 @@ function installDriver() {
         child.once("exit", () => {
           if (!signal.aborted) runLocalComputer(spaceUrl);
         });
-        killTree(child);
+        void stopComputerDaemon(child, { log });
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -1234,11 +1235,15 @@ function runLocalComputer(spaceUrl) {
     computerWorkspace(),
   ], {
     env: { ...computerEnv(), NEHA_DESKTOP_PID: String(process.pid), NEHA_DESKTOP_SPACE_URL: spaceUrl,
+      NEHA_DESKTOP_STOP_ON_EOF: "1",
       NEHA_LOG_FORMAT: "json", NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug` },
-    stdio: ["ignore", "pipe", "pipe"],
+    // Give the managed daemon its own Unix process group for forced teardown.
+    detached: process.platform !== "win32",
+    stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
   localComputer = child;
+  child.stdin.on("error", (error) => log("the Local Computer stop pipe failed:", error.message));
   child.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
   readline.createInterface({ input: child.stderr }).on("line", (line) => {
     process.stderr.write(`[computer:err] ${line}\n`);
@@ -1538,8 +1543,9 @@ function installMenu() {
       submenu: [
         { label: computerStatus, enabled: false },
         { label: "Stop Local Computer", enabled: Boolean(loginWatcher || localComputer), click: () => {
+          const force = stoppedFromMenu;
           stoppedFromMenu = true;
-          stopLocalComputer();
+          void stopLocalComputer(force);
         } },
       ],
     },
@@ -1722,8 +1728,7 @@ function fail(error) {
 async function cleanup() {
   if (cleanupDone) return;
   cleanupDone = true;
-  stopLocalComputer();
-  await driverTask;
+  await Promise.all([stopLocalComputer(), driverTask]);
   await stopSpace();
 }
 

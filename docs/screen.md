@@ -18,6 +18,8 @@ Watching leaves the Bots running. When the daemon offers verified input, choose 
 
 On the paired machine the Computer panel shows status without opening its own screen. For the Computer started by the desktop app, open the **Local Computer** application menu (press Alt to reveal the menu bar on Windows). It shows **Online**, **Being watched remotely**, or **Controlled remotely**. Choose **Stop Local Computer** to disconnect every viewer and end remote input. When the daemon ends the menu shows **Offline**. The Space stays open. Restart the app and open **This computer** to resume with your saved choice.
 
+The daemon releases held keys and buttons as it closes its viewers. If it stalls, the app forces it to exit after eight seconds. Choosing Stop again forces it to exit immediately. After a forced exit, release any stuck key or mouse button on the machine.
+
 ## Watch a Hosted desktop
 
 Open the Bot's Chat and open the panel with **Screen**. The panel shows the Bot's desktop live: the page it has open, the windows it leaves, and what it does next. Watching changes nothing for the Bot — it keeps working, and the panel takes no input while you are not in control.

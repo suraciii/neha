@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
 
 /** The paired Computer id, only when its pairing belongs to this Local Space. */
 function localComputerId(configFile, spaceUrl) {
@@ -41,4 +42,29 @@ function localComputerStatus(line) {
   }
 }
 
-module.exports = { localComputerId, localComputerStatus, STATUS_TARGET };
+/** Close the owned daemon's stdin so it releases held input and joins viewers.
+ * A repeat click or a stalled shutdown kills only this daemon's tree. */
+function stopComputerDaemon(child, { force = false, graceMs = 8000, log = console.error } = {}) {
+  const live = () => child?.pid && child.exitCode === null && child.signalCode === null;
+  if (!live()) return;
+  const pid = child.pid;
+  const terminate = () => {
+    if (!live()) return;
+    if (process.platform === "win32") {
+      const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      if (result.status !== 0) log("could not stop the Local Computer tree");
+    } else {
+      try { process.kill(-pid, "SIGKILL"); } catch (error) {
+        if (error.code !== "ESRCH") log("could not stop the Local Computer group:", error.message);
+      }
+    }
+  };
+  return new Promise(resolve => {
+    const timeout = setTimeout(terminate, graceMs);
+    child.once("close", () => { clearTimeout(timeout); resolve(); });
+    if (force) terminate();
+    else if (!child.stdin.writableEnded) child.stdin.end();
+  });
+}
+
+module.exports = { localComputerId, localComputerStatus, stopComputerDaemon, STATUS_TARGET };

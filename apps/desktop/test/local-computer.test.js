@@ -7,7 +7,7 @@ const { EventEmitter, once } = require("node:events");
 const childProcess = require("node:child_process");
 const vm = require("node:vm");
 
-const { localComputerId } = require("../src/local-computer");
+const { localComputerId, stopComputerDaemon } = require("../src/local-computer");
 
 function fixture(t, body) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-local-computer-"));
@@ -57,7 +57,7 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
   };
   const src = path.join(__dirname, "../src");
   const context = vm.createContext({
-    __dirname: src, console: { error() {} },
+    __dirname: src, console: { error() {} }, setTimeout, clearTimeout,
     process: { env: { NEHA_LOG: "off", NEHA_LOG_FORMAT: "text" }, platform: process.platform,
       stdout: { write() {} }, stderr: { write() {} } },
     require(name) {
@@ -67,9 +67,15 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
         assert.deepEqual([...args.slice(0, 2)], ["computer", "run"]);
         assert.equal(options.env.NEHA_LOG_FORMAT, "json");
         assert.match(options.env.NEHA_LOG, /neha::computer::status=debug/);
-        // Two open pipes stand in for established viewer connections. Like the
-        // bridges in the bundled daemon, they live in the child being stopped.
-        daemon = childProcess.spawn(process.execPath, ["-e", "process.stdin.pipe(process.stderr)"], {
+        assert.equal(options.env.NEHA_DESKTOP_STOP_ON_EOF, "1");
+        assert.equal(options.stdio[0], "pipe");
+        // A signal or forced exit cannot send the fixture's final release.
+        // Each viewer must observe cleanup before its connection closes.
+        const fixture = `process.stdin.pipe(process.stderr, { end: false });
+          process.stdin.once("end", () => {
+            for (const fd of [3, 4]) require("node:fs").writeSync(fd, "released");
+          });`;
+        daemon = childProcess.spawn(process.execPath, ["-e", fixture], {
           stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true,
         });
         return daemon;
@@ -96,11 +102,43 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
   await emit("computer.disconnected", {}, "Offline");
   await emit("computer.connected", {}, "Online");
   await emit("computer.control.changed", { viewers: 2, controlled: true }, "Controlled remotely");
-  const closed = Promise.all([once(daemon, "close"), ...daemon.stdio.slice(3).map(pipe => once(pipe, "close"))]);
+  const releases = daemon.stdio.slice(3).map(async pipe => {
+    let message = "";
+    for await (const chunk of pipe) message += chunk;
+    return message;
+  });
+  const closed = once(daemon, "close");
   const stop = menu.find(item => item.label === "Stop Local Computer");
   assert.ok(stop.enabled);
   stop.click();
-  await closed;
+  assert.deepEqual(await Promise.all(releases), ["released", "released"]);
+  assert.deepEqual(await closed, [0, null]);
   assert.equal(menu[0].label, "Offline");
   assert.equal(menu.find(item => item.label === "Stop Local Computer").enabled, false);
+});
+
+test("a stalled daemon is terminated on timeout or on a second Stop", { timeout: 5000 }, async t => {
+  for (const repeat of [false, true]) {
+    const daemon = childProcess.spawn(process.execPath, ["-e", `
+      process.on('SIGTERM', () => {});
+      process.stdin.resume();
+      process.stdin.on('end', () => console.log('still running'));
+      setInterval(() => {}, 60000);
+    `], { detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    t.after(() => { if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill("SIGKILL"); });
+    const ignored = once(daemon.stdout, "data");
+    const closed = once(daemon, "close");
+    const stopped = stopComputerDaemon(daemon, { graceMs: repeat ? 60_000 : 500 });
+    await ignored;
+    if (repeat) {
+      if (process.platform !== "win32") {
+        daemon.kill("SIGTERM");
+        assert.equal(daemon.killed, true, "an ignored signal still sets killed");
+      }
+      await stopComputerDaemon(daemon, { force: true });
+    }
+    await stopped;
+    const [code, signal] = await closed;
+    assert.ok(signal === "SIGKILL" || (process.platform === "win32" && code !== 0));
+  }
 });
