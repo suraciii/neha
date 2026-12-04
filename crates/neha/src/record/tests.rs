@@ -101,77 +101,37 @@ fn a_notification_mute_is_written_only_by_the_user_it_names() {
 
 #[test]
 fn wire_names_round_trip() {
-    let kinds = [
-        EventKind::UserJoined,
-        EventKind::UserRemoved,
-        EventKind::UserUpdated,
-        EventKind::UserTransferred,
-        EventKind::InvitationChanged,
-        EventKind::SpaceUpdated,
-        EventKind::SpaceQuotasUpdated,
-        EventKind::ProviderAdded,
-        EventKind::ProviderModelsUpdated,
-        EventKind::ProviderKeyReplaced,
-        EventKind::ProviderRemoved,
-        EventKind::BotCreated,
-        EventKind::BotMoved,
-        EventKind::BotUpdated,
-        EventKind::BotRenamed,
-        EventKind::BotAccessChanged,
-        EventKind::ComputerCreated,
-        EventKind::ComputerUpdated,
-        EventKind::ComputerRenamed,
-        EventKind::ComputerDeleted,
-        EventKind::ChatCreated,
-        EventKind::MessageAdded,
-        EventKind::FileAdded,
-        EventKind::RunQueued,
-        EventKind::RunStarted,
-        EventKind::RunAccess,
-        EventKind::RunFinished,
-        EventKind::RunStep,
-        EventKind::ActionStarted,
-        EventKind::ActionFinished,
-        EventKind::RunReply,
-        EventKind::ApprovalRequested,
-        EventKind::ApprovalDecided,
-        EventKind::RuleAdded,
-        EventKind::RuleRemoved,
-        EventKind::SkillAdded,
-        EventKind::SkillRemoved,
-        EventKind::BotSkillEnabled,
-        EventKind::BotSkillDisabled,
-        EventKind::McpServerAdded,
-        EventKind::McpServerUpdated,
-        EventKind::McpServerRemoved,
-        EventKind::BotMcpEnabled,
-        EventKind::BotMcpDisabled,
-        EventKind::PluginInstalled,
-        EventKind::PluginRemoved,
-        EventKind::PluginEnabled,
-        EventKind::PluginDisabled,
-        EventKind::MemoryAdded,
-        EventKind::MemoryRemoved,
-        EventKind::MemoryAnswered,
-        EventKind::ChatCompacted,
-        EventKind::VaultRequested,
-        EventKind::VaultSaved,
-        EventKind::VaultAnswered,
-        EventKind::VaultDeclined,
-        EventKind::VaultRemoved,
-        EventKind::VaultUsed,
-        EventKind::VaultUpdated,
-        EventKind::ScreenControl,
-        EventKind::RunWaiting,
-        EventKind::RunResumed,
-        EventKind::UserPrimaryBotSet,
-        EventKind::PageTransferred,
-        EventKind::PageArchived,
-    ];
-
-    for kind in kinds {
-        assert_eq!(kind.as_str().parse::<EventKind>().unwrap(), kind);
+    // The wire name is the only spelling a record carries, so every kind this
+    // version knows must parse back and serialize to that same name.
+    for kind in EventKind::ALL {
+        assert_eq!(kind.as_str().parse::<EventKind>().unwrap(), *kind);
         assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
+    }
+
+    let mut names: Vec<&str> = EventKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    let total = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), total, "two kinds share one wire name");
+}
+
+#[test]
+fn wire_names_keep_their_bytes() {
+    // Pinned samples: the parser and the serializer both come from the one
+    // table, so a rename that keeps them in step would still change the
+    // record's on-disk vocabulary. These strings are that vocabulary.
+    for (kind, name) in [
+        (EventKind::UserJoined, "neha.user.joined"),
+        (EventKind::UserRemoved, "neha.user.removed"),
+        (EventKind::MessageAdded, "neha.message.added"),
+        (EventKind::RunFinished, "neha.run.finished"),
+        (EventKind::ApprovalRequested, "neha.approval.requested"),
+        (EventKind::StandingWorkStopped, "neha.standing_work.stopped"),
+        (EventKind::NotificationMuted, "neha.notification.muted"),
+        (EventKind::UserPrimaryBotSet, "neha.user.primary_bot_set"),
+    ] {
+        assert_eq!(kind.as_str(), name);
+        assert_eq!(name.parse::<EventKind>().unwrap(), kind);
     }
 }
 
