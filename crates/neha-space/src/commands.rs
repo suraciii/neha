@@ -715,10 +715,12 @@ pub async fn execute(
             needs,
         } => {
             board::task_create(
-                context,
-                account,
-                command_id,
-                fingerprint,
+                board::BoardCommand {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
                 group,
                 text,
                 assignee,
@@ -734,10 +736,12 @@ pub async fn execute(
             needs,
         } => {
             board::task_promote(
-                context,
-                account,
-                command_id,
-                fingerprint,
+                board::BoardCommand {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
                 message,
                 assignee,
                 tags,
@@ -753,10 +757,12 @@ pub async fn execute(
             needs,
         } => {
             board::task_update(
-                context,
-                account,
-                command_id,
-                fingerprint,
+                board::BoardCommand {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
                 task,
                 clear_assignee.unwrap_or(false),
                 assignee,
@@ -796,10 +802,12 @@ pub async fn execute(
             tags,
         } => {
             board::board_update(
-                context,
-                account,
-                command_id,
-                fingerprint,
+                board::BoardCommand {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
                 board,
                 name,
                 claimants,
