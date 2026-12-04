@@ -558,6 +558,20 @@ async fn signing_out_one_space_keeps_other_sessions() {
         .await
         .unwrap();
     assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+    for path in ["/api/logout", "/api/logout/space"] {
+        let refused = client
+            .post(format!("{}{path}", running.url()))
+            .bearer_auth(&second_token)
+            .json(&json!({"scope": "space"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            refused.status(),
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "{path} must not accept an unknown scope field"
+        );
+    }
     let other = client
         .get(format!("{}/api/me", running.url()))
         .bearer_auth(&second_token)

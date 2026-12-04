@@ -348,6 +348,7 @@ function SpaceInvitationsDialog(props: SpaceInvitationsDialogProps) {
       if (reason instanceof HostError && reason.status === 403) {
         setActionError(t("host.space_invitations.forbidden"));
       } else if (reason instanceof HostError && reason.status === 404) {
+        setArmedInvitation(null);
         setActionError(t("host.space_invitations.not_found"));
         void loadInvitations();
       } else if (
@@ -355,12 +356,16 @@ function SpaceInvitationsDialog(props: SpaceInvitationsDialogProps) {
         reason.status === 409 &&
         reason.code === "invitation_not_pending"
       ) {
+        setArmedInvitation(null);
         setActionError(t("host.space_invitations.not_pending"));
         void loadInvitations();
       } else {
         setActionError(t("host.space_invitations.failed"));
       }
-      queueMicrotask(() => confirmButton?.focus());
+      queueMicrotask(() => {
+        if (armedInvitation() === null) closeButton?.focus();
+        else confirmButton?.focus();
+      });
     } finally {
       if (alive) setRevokingId(null);
     }
@@ -433,6 +438,14 @@ function SpaceInvitationsDialog(props: SpaceInvitationsDialogProps) {
                         <span class="host__space-invitation-time">
                           {t("host.space_invitations.created", {
                             time: invitationTime(invitation.created_at),
+                          })}
+                        </span>
+                        <span class="host__space-invitation-time">
+                          {t("host.space_invitations.creator", {
+                            creator:
+                              invitation.created_by === props.viewerId
+                                ? t("host.space_invitations.you")
+                                : invitation.created_by,
                           })}
                         </span>
                         <span class="host__space-invitation-time">

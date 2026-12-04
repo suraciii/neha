@@ -1112,12 +1112,18 @@ async function removeSpace(key) {
   // address the User typed: a loopback address redirects to the Space's own
   // host, and that host holds the cookie.
   const origin = entry?.origin ?? key;
+  // Cookies are scoped by hostname, not port or scheme. When another saved
+  // view on the same hostname exists, a cookie seen for this origin may belong
+  // to it; forget this row without touching any credential.
+  const ambiguous = selection.hasOtherViewOnHost([...spaces.values()], key, origin);
   let cookieName = null;
   try {
-    const cookies = await session.defaultSession.cookies.get({ url: origin });
+    const cookies = ambiguous
+      ? []
+      : await session.defaultSession.cookies.get({ url: origin });
     const candidates = cookies.filter((item) => selection.isSpaceCookie(item.name) && item.value);
-    // A shared host can expose another port's cookies. Without one unambiguous
-    // Space credential, forget the row and leave the server session alone.
+    // Without one unambiguous Space credential, leave the server session and
+    // every cookie alone.
     if (candidates.length === 1) {
       cookieName = candidates[0].name;
       const response = await send(origin, {
@@ -1138,7 +1144,7 @@ async function removeSpace(key) {
   } catch (error) {
     log("the Space did not confirm the sign-out:", error.message);
   }
-  await clearSpaceCookies(origin, cookieName);
+  if (cookieName !== null) await clearSpaceCookies(origin, cookieName);
   if (entry) {
     const wasActive = activeKey === entry.key;
     spaces.delete(entry.key);

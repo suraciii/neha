@@ -854,6 +854,7 @@ async fn finish_login(
 }
 
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub(super) struct LogoutRequest {
     /// End every session of the account, not only this one.
     #[serde(default)]

@@ -189,6 +189,22 @@ function isSpaceCookie(name) {
   );
 }
 
+/**
+ * Whether another open view shares this origin's hostname.
+ *
+ * Cookies ignore the port, so two saved loopback Spaces on one hostname can
+ * expose each other's cookies to the main process. Such a view's cookie is not
+ * safe to send or clear for one Space without a persisted Space id.
+ */
+function hasOtherViewOnHost(views, key, origin) {
+  const host = new URL(origin).hostname;
+  return views.some((view) => {
+    if (view.key === key || typeof view.origin !== "string") return false;
+    const other = originKey(view.origin);
+    return other !== null && new URL(other).hostname === host;
+  });
+}
+
 /** The saved entry that `url` belongs to, or -1. */
 function remoteIndexOf(model, url) {
   const key = originKey(url);
@@ -564,6 +580,7 @@ module.exports = {
   readModel,
   remoteIndexOf,
   rename,
+  hasOtherViewOnHost,
   rootOriginFor,
   serialize,
   settledRemoteUrl,

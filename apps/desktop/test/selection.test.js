@@ -7,6 +7,7 @@ const {
   canonicalRootLogin,
   emptyModel,
   evictionVictim,
+  hasOtherViewOnHost,
   nextAfterRemoval,
   normalizeRemoteUrl,
   normalizedRoot,
@@ -410,4 +411,15 @@ test("settles only the address that says where the Space lives", () => {
   assert.equal(settledRemoteUrl(invited, "https://acme.example/"), "https://acme.example/");
   // A join that lands somewhere other than the Space's root leaves the entry be.
   assert.equal(settledRemoteUrl(invited, "https://acme.example/chat/01a2"), null);
+});
+
+test("treats two views on one hostname as cookie-ambiguous", () => {
+  const views = [
+    { key: "http://127.0.0.1:7337", origin: "http://127.0.0.1:7337/" },
+    { key: "http://127.0.0.1:7338", origin: "http://127.0.0.1:7338/" },
+    { key: "https://acme.example", origin: "https://acme.example/" },
+  ];
+  assert.equal(hasOtherViewOnHost(views, views[0].key, views[0].origin), true);
+  assert.equal(hasOtherViewOnHost(views, views[2].key, views[2].origin), false);
+  assert.equal(hasOtherViewOnHost([views[0]], views[0].key, views[0].origin), false);
 });
