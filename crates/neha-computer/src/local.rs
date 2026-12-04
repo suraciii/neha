@@ -240,13 +240,19 @@ impl LocalRuntime {
     /// root is Bot-writable, so a worker must not require a `.tmp` directory
     /// there: a Bot could replace it with a file and break every run.
     fn managed_with_scratch(workspace: PathBuf, scratch: bool) -> Result<Self, RuntimeError> {
-        std::fs::create_dir_all(&workspace)?;
         #[cfg(windows)]
-        let workspace = windows_sandbox::verified_directory_path(&workspace)
+        let workspace = windows_sandbox::create_verified_directory(&workspace)
             .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))?;
         #[cfg(not(windows))]
-        let workspace = std::fs::canonicalize(&workspace)?;
+        let workspace = {
+            std::fs::create_dir_all(&workspace)?;
+            std::fs::canonicalize(&workspace)?
+        };
         if scratch {
+            #[cfg(windows)]
+            windows_sandbox::create_verified_directory(&workspace.join(".tmp"))
+                .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))?;
+            #[cfg(not(windows))]
             std::fs::create_dir_all(workspace.join(".tmp"))?;
         }
 
@@ -452,12 +458,12 @@ impl LocalRuntime {
         #[cfg(windows)]
         {
             let _ = bwrap;
-            std::fs::create_dir_all(&folder)?;
+            let root = windows_sandbox::create_verified_directory(&folder)
+                .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))?;
             let verify = |path: &Path| {
                 windows_sandbox::verified_directory_path(path)
                     .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))
             };
-            let root = verify(&folder)?;
             let hidden = hidden
                 .into_iter()
                 .map(|path| verify(&path))

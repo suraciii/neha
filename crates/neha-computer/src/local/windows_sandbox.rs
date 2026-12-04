@@ -1534,6 +1534,16 @@ impl OpenedPath {
 /// Verifies every component of an absolute directory path without following a
 /// reparse point, then returns the final path derived from its own handle.
 pub fn verified_directory_path(path: &Path) -> Result<PathBuf, Win32Error> {
+    walk_verified_directory(path, false)
+}
+
+/// Creates missing directory components one at a time under an already
+/// verified parent, then returns the final path derived from its own handle.
+pub fn create_verified_directory(path: &Path) -> Result<PathBuf, Win32Error> {
+    walk_verified_directory(path, true)
+}
+
+fn walk_verified_directory(path: &Path, create_missing: bool) -> Result<PathBuf, Win32Error> {
     if !path.is_absolute() {
         return Err(Win32Error::new(
             "verify_path",
@@ -1564,19 +1574,34 @@ pub fn verified_directory_path(path: &Path) -> Result<PathBuf, Win32Error> {
                 ));
             }
         }
-        let candidate = OpenedPath::open_metadata(&current)?;
-        if !candidate
-            .file
-            .metadata()
-            .map_err(|error| Win32Error::new("GetFileInformationByHandle", 0, error.to_string()))?
-            .is_dir()
-        {
-            return Err(Win32Error::new(
-                "verify_path",
-                0,
-                format!("{} is not a directory", current.display()),
-            ));
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if super::fs::is_reparse_point(&metadata) || !metadata.is_dir() {
+                    return Err(Win32Error::new(
+                        "verify_path",
+                        0,
+                        format!("{} is not an ordinary directory", current.display()),
+                    ));
+                }
+            }
+            Err(error) if create_missing && error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&current).map_err(|error| {
+                    Win32Error::new(
+                        "create_dir",
+                        error.raw_os_error().unwrap_or(0) as u32,
+                        error.to_string(),
+                    )
+                })?;
+            }
+            Err(error) => {
+                return Err(Win32Error::new(
+                    "symlink_metadata",
+                    error.raw_os_error().unwrap_or(0) as u32,
+                    error.to_string(),
+                ));
+            }
         }
+        let candidate = OpenedPath::open_metadata(&current)?;
         opened = Some(candidate);
     }
     opened

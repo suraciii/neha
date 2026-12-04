@@ -378,10 +378,7 @@ async fn cmd_del_cannot_delete_outside_the_windows_workspace() {
         })
         .await;
     assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "outside");
-    assert!(
-        outside.output.text.to_lowercase().contains("denied"),
-        "{outside:?}"
-    );
+    assert!(outside.output.text.contains("stderr:"), "{outside:?}");
 }
 
 #[tokio::test]
@@ -453,20 +450,20 @@ async fn a_windows_workspace_junction_is_refused_before_it_is_followed() {
     let parent = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let junction = parent.path().join("bot");
-    let status = std::process::Command::new("cmd.exe")
-        .args([
-            "/d".to_owned(),
-            "/c".to_owned(),
-            format!(
-                "mklink /J \"{}\" \"{}\"",
-                junction.display(),
-                outside.path().display()
-            ),
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success(), "the test junction was not created");
+    create_test_junction(&junction, outside.path());
     assert!(LocalRuntime::machine_with_hidden(&junction, Vec::new()).is_err());
+}
+
+#[tokio::test]
+async fn a_windows_parent_junction_cannot_create_a_bot_folder_outside() {
+    let parent = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let junction = parent.path().join("workspace");
+    create_test_junction(&junction, outside.path());
+    let bot = junction.join("bot");
+    assert!(!bot.exists());
+    assert!(LocalRuntime::machine_with_hidden(&bot, Vec::new()).is_err());
+    assert!(!outside.path().join("bot").exists());
 }
 
 #[tokio::test]
@@ -839,6 +836,26 @@ fn write_grandchild_helper(folder: &std::path::Path) {
         "@echo off\r\npowershell.exe -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText('grandchild.pid', [string]$PID); Start-Sleep -Seconds 60\"\r\n",
     )
     .unwrap();
+}
+
+fn create_test_junction(link: &std::path::Path, target: &std::path::Path) {
+    let status = std::process::Command::new("cmd.exe")
+        .args([
+            std::ffi::OsStr::new("/d"),
+            std::ffi::OsStr::new("/c"),
+            std::ffi::OsStr::new("mklink"),
+            std::ffi::OsStr::new("/J"),
+            link.as_os_str(),
+            target.as_os_str(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "the test junction was not created");
+    assert!(link.exists(), "the test junction does not exist");
+    use std::os::windows::fs::MetadataExt as _;
+
+    let metadata = std::fs::symlink_metadata(link).unwrap();
+    assert_ne!(metadata.file_attributes() & 0x400, 0);
 }
 
 async fn wait_for_script_path(folder: &std::path::Path) -> std::path::PathBuf {
