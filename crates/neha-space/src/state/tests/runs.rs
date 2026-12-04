@@ -1911,3 +1911,266 @@ fn the_chat_projection_reads_its_index_not_the_record_history() {
         .collect();
     assert_eq!(before, after);
 }
+
+#[test]
+fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
+    let mut state = State::default();
+    let owner = Id::new();
+    a_user(&mut state, owner, 1);
+    let bot = a_bot(&mut state, owner, 2);
+    let chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            chat_created(chat, owner, bot),
+            3,
+        ))
+        .unwrap();
+    let work = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "work": work,
+                "bot": bot,
+                "conversation": chat,
+                "creator": owner,
+                "name": "watch",
+                "trigger": {"kind": "watch", "command": "true", "every_seconds": 300},
+                "prompt": "explain a change",
+                "time_zone": "UTC"
+            }),
+            4,
+        ))
+        .unwrap();
+    let run = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+                "settles_command": false,
+                "origin": "standing_work",
+                "standing_work": work,
+                "quiet": true,
+                "standing_scheduled_at": "1970-01-01T00:05:00Z"
+            }),
+            5,
+        ))
+        .unwrap();
+    let duplicate = acted_event(
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": Id::new(),
+            "message": Id::new(),
+            "settles_command": false,
+            "origin": "standing_work",
+            "standing_work": work,
+            "quiet": true,
+            "standing_scheduled_at": "1970-01-01T00:05:00Z"
+        }),
+        6,
+    );
+    assert!(state.apply(&duplicate).is_err());
+    assert_eq!(state.chats[&chat].status, ChatStatus::Idle);
+    assert_eq!(state.chats[&chat].active_run, None);
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new()
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"run": run, "status": "failed", "error": "check failed"}),
+            7,
+        ))
+        .unwrap();
+    assert_eq!(state.chats[&chat].status, ChatStatus::Idle);
+    assert_eq!(state.standing_work[&work].failures, 0);
+    assert!(!state.standing_firings.contains_key(&work));
+}
+
+#[test]
+fn a_run_token_lapses_only_after_an_hour_of_silence() {
+    let mut state = State::default();
+    let binding = BotToken {
+        bot: Id::new(),
+        chat: Id::new(),
+        run: Id::new(),
+        acting: Id::new(),
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(120),
+    };
+    let token = state.issue_bot_token(binding.clone());
+
+    // A use keeps the token: the deadline moves an hour past it, so a
+    // shell that reaches the Space at intervals under an hour never holds
+    // a dead one. The bound is sampled around the call, so a descheduled
+    // test still asserts the same deadline.
+    let before = state.bot_tokens[&token].expires;
+    let earliest = std::time::Instant::now();
+    let used = state.bot_token(&token).expect("the token is valid");
+    let latest = std::time::Instant::now();
+    assert_eq!(
+        (used.bot, used.chat, used.run, used.acting),
+        (binding.bot, binding.chat, binding.run, binding.acting),
+        "the use answers the binding the run was issued"
+    );
+    let after = state.bot_tokens[&token].expires;
+    assert!(after > before, "a token in use is extended");
+    assert_eq!(used.expires, after, "the answer carries the new deadline");
+    assert!(
+        earliest + BOT_TOKEN_TTL <= after && after <= latest + BOT_TOKEN_TTL,
+        "the deadline is an hour past the use"
+    );
+
+    // A token nobody used for an hour is gone, binding and all.
+    state.bot_tokens.get_mut(&token).unwrap().expires = std::time::Instant::now();
+    assert!(state.bot_token(&token).is_none());
+    assert!(!state.bot_tokens.contains_key(&token));
+    assert!(state.bot_token("unknown").is_none());
+}
+
+#[test]
+fn a_token_is_never_issued_for_an_ended_run() {
+    let owner = Id::new();
+    let mut state = State::default();
+    a_user(&mut state, owner, 1);
+    let bot = a_bot(&mut state, owner, 2);
+    let chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            3,
+        ))
+        .unwrap();
+    let run = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            4,
+        ))
+        .unwrap();
+    let binding = || BotToken {
+        bot,
+        chat,
+        run,
+        acting: owner,
+        expires: std::time::Instant::now() + BOT_TOKEN_TTL,
+    };
+
+    // A run that is still queued receives one.
+    let token = state.issue_run_token(binding()).expect("a queued run");
+    assert!(state.bot_tokens.contains_key(&token));
+
+    // A run the User stopped receives none, and no entry outlives it.
+    state
+        .apply(&event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            serde_json::json!({"run": run, "status": "cancelled"}),
+            5,
+        ))
+        .unwrap();
+    assert!(state.issue_run_token(binding()).is_none());
+    assert!(
+        state.bot_tokens.is_empty(),
+        "a stopped run leaves no credential behind"
+    );
+}
+
+#[test]
+fn only_a_live_run_receives_a_token() {
+    let owner = Id::new();
+    let mut state = State::default();
+    a_user(&mut state, owner, 1);
+    let bot = a_bot(&mut state, owner, 2);
+    let chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            3,
+        ))
+        .unwrap();
+    let run = Id::new();
+    let queued = serde_json::json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": Id::new(),
+        "message": Id::new(),
+    });
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            queued.clone(),
+            4,
+        ))
+        .unwrap();
+    // A run that has not started can still act: its environment is minted
+    // as it starts.
+    assert!(state.run_accepts_actions(run), "queued");
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            queued,
+            5,
+        ))
+        .unwrap();
+    assert!(state.run_accepts_actions(run), "running");
+
+    // A start that crosses a stop mints nothing: the run has ended.
+    state
+        .apply(&event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            serde_json::json!({"run": run, "status": "cancelled"}),
+            6,
+        ))
+        .unwrap();
+    assert!(!state.run_accepts_actions(run), "cancelled");
+    assert!(!state.run_accepts_actions(Id::new()), "a record lost it");
+}
