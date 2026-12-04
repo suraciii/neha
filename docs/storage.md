@@ -132,6 +132,8 @@ A Local Computer is not part of a Space backup. By default, its pairing in `~/.c
 
 With local storage the objects are inside the home, so one copy covers both parts.
 
+For a whole deployment, use `neha deployment backup` and `neha deployment restore`; see [multi-space.md](multi-space.md#backing-up-and-restoring-a-deployment).
+
 Copy the Space home while the Space is stopped, so the record and the objects agree.
 
 The Space never overwrites or deletes an object, so an object you copied once stays current. A later backup adds only new objects.

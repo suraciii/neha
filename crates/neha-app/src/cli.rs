@@ -17,6 +17,7 @@ mod board;
 mod bot;
 mod chats;
 mod computer;
+mod deployment;
 mod mcp;
 mod operator;
 mod output;
@@ -111,6 +112,11 @@ enum Top {
     Operator {
         #[command(subcommand)]
         command: operator::OperatorCommand,
+    },
+    /// Back up or restore an offline deployment on its data host.
+    Deployment {
+        #[command(subcommand)]
+        command: deployment::DeploymentCommand,
     },
     /// Manage an Authenticator: the app that shows the code a sign-in asks
     /// for after the password.
@@ -274,6 +280,7 @@ pub async fn run() -> Result<()> {
         Top::User { command } => account::user(command).await,
         Top::Invitation { command } => account::invitation(command).await,
         Top::Operator { command } => operator::run(command).await,
+        Top::Deployment { command } => deployment::run(command).await,
         Top::Authenticator { command } => account::authenticator(command).await,
         Top::Session { command } => account::session(command).await,
         Top::Logout { all } => account::logout(all).await,

@@ -237,6 +237,48 @@ Shared Pages move to the Space Owner as read-only, private Pages are deleted,
 and Groups choose an in-Group successor. The Owner cannot leave. Returning
 requires a new invitation.
 
+## Backing up and restoring a deployment
+
+An Operator stops the deployment, then runs
+`neha deployment backup --data <root> --to <snapshot>`. The snapshot is a
+verified directory copy of the Hosting root: the host database, every Space
+Home (including each Space's `config.toml`), and a manifest of file sizes,
+modes, and SHA-256 digests. Backup probes each Space's lock and refuses a
+running deployment; a deployment with no Spaces cannot be detected, so the
+Operator must also confirm the service is stopped. `--allow-running` is an
+explicit override and may capture an inconsistent database.
+
+The snapshot covers `NEHA_HOME` only. Deployment environment variables
+(`NEHA_DOMAIN`, mail, Supervisor token), the compose `.env`, TLS, and Caddy
+configuration live outside it and must be backed up separately. External File
+stores (S3) are snapshotted by the provider's own tooling; the snapshot records
+their configuration but does not copy object bytes. Worker containers are not
+copied; rebuild them after a restore.
+
+Restore with `neha deployment restore --from <snapshot> --data <root>`. The
+target must be empty, or `--force` moves the old tree aside first. Restore
+verifies every digest before replacing anything. It then ends every Host and
+Space Session, account and Space invitation, handoff, Operator token, email
+code, Worker token, and Local Computer pairing token. Every Local Computer must
+pair again. Accounts, Spaces, Records, Workspaces, passwords, and passkeys
+remain.
+
+In a container deployment, run the command on the host while the stack is
+stopped, then restore ownership to UID 10001 before starting:
+
+```bash
+sudo chown -R 10001:10001 data
+docker compose start supervisor space
+```
+
+A `--force` restore renames the old tree, so it needs a real host filesystem,
+not a bind mount inside a container. Before starting, remove the old Worker
+containers that belong to the restored Spaces, filtered by their
+`neha.space_id` labels; never remove every `neha.worker=1` container on a host
+that runs more than one deployment. Let the Supervisor recreate them after
+the deployment starts, following
+[container.md](container.md#clean-up-orphan-workers).
+
 ## Removing a Member
 
 The Space Owner sees every active Member in **Members** and may remove one,
@@ -324,13 +366,12 @@ The commands are also available as `neha operator accounts`,
   seven days.
 - A deleted Space's address stays sealed; an Operator cannot release it yet.
 - Self-service restore during the seven-day retention is not here yet.
-- Restoring a deleted Space during the seven-day retention and restoring one
-  from backup arrive with later Slices.
+- Restoring a single deleted Space into a running deployment, rather than
+  replacing the whole deployment from a snapshot, is not here yet.
 - Leaving and removing a Member do not yet preview affected Bot and Standing
   Work counts; notifying other creators of Standing Work on the Member's Bot is
   still to come.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or
   Board cards.
-- Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and
   per-deployment disk budgets beyond `NEHA_MAX_SPACES` are not here yet.

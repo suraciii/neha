@@ -19,10 +19,10 @@ use thiserror::Error;
 use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 
 /// The file the deployment database lives in.
-const DATABASE_FILE: &str = "host.db";
+pub const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// What can go wrong in the deployment database.
 #[derive(Debug, Error)]

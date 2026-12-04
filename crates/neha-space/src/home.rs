@@ -15,7 +15,7 @@ use thiserror::Error;
 pub use crate::schema::SCHEMA_VERSION;
 
 /// The file name of the Space's database inside `db`.
-const DATABASE_FILE: &str = "neha.sqlite3";
+pub const DATABASE_FILE: &str = "neha.sqlite3";
 
 /// How long a start ignores a busy home lock that may belong to a fork.
 ///
@@ -212,7 +212,7 @@ impl Home {
     }
 }
 
-fn rename_legacy_database(root: &Path) -> Result<(), HomeError> {
+pub(crate) fn rename_legacy_database(root: &Path) -> Result<(), HomeError> {
     let db = root.join("db");
     let current = db.join(DATABASE_FILE);
     let legacy = db.join(LEGACY_DATABASE_FILE);
@@ -273,6 +273,20 @@ fn clear_dir(path: &Path) -> Result<(), HomeError> {
 pub struct HomeLock {
     /// The locked file. The lock lives exactly as long as this handle.
     _file: fs::File,
+}
+
+/// Reports whether a live Space holds the lock file in `root`.
+pub fn home_lock_held(root: &Path) -> Result<bool, HomeLockError> {
+    let path = root.join(LOCK_FILE);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+    match lock_exclusive(&file) {
+        Ok(()) => Ok(false),
+        Err(HomeLockError::Busy) => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 impl HomeLock {
