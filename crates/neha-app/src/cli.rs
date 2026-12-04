@@ -255,13 +255,29 @@ enum Top {
 }
 
 /// Runs the `neha` command line from this process's arguments.
+pub fn run() -> Result<()> {
+    let cli = Cli::parse();
+    // These synchronous, disposable helpers need neither the daemon's command
+    // future (larger than a Windows main thread's stack) nor a Tokio runtime.
+    use computer::ComputerCommand::{CaptureScreen, ProbeScreen};
+    use neha_computer::screen_backend::LocalScreen;
+    match cli.command {
+        Top::Computer {
+            command: ProbeScreen,
+        } => Ok(LocalScreen::from_environment().probe()?),
+        Top::Computer {
+            command: CaptureScreen,
+        } => Ok(LocalScreen::from_environment().capture_requested_pictures()?),
+        _ => run_command(cli),
+    }
+}
+
 #[tokio::main]
-pub async fn run() -> Result<()> {
+async fn run_command(cli: Cli) -> Result<()> {
     // The dependency graph carries one rustls provider (aws-lc-rs, pulled in
     // by reqwest's `rustls` feature). The command socket chooses it explicitly
     // before it connects.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let cli = Cli::parse();
     client::set_target(cli.target);
     diag::init(mode_of(&cli.command))?;
     let result = match cli.command {

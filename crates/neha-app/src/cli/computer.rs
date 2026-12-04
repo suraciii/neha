@@ -109,12 +109,8 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         } => computer_runtime::pair(space, ticket_file, workspace, yes).await?,
         ComputerCommand::Run { workspace } => computer_runtime::run(workspace).await?,
         ComputerCommand::Worker => computer_runtime::worker().await?,
-        ComputerCommand::ProbeScreen => {
-            neha_computer::screen_backend::LocalScreen::from_environment().probe()?
-        }
-        ComputerCommand::CaptureScreen => {
-            neha_computer::screen_backend::LocalScreen::from_environment()
-                .capture_requested_pictures()?
+        ComputerCommand::ProbeScreen | ComputerCommand::CaptureScreen => {
+            unreachable!("synchronous helper")
         }
         ComputerCommand::Add { code } => {
             let credential = Credential::load()?;

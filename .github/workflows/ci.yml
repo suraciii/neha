@@ -203,7 +203,9 @@ jobs:
           dir=$(mktemp -d /private/tmp/neha-watch.XXXXXX)
           chmod 755 "$dir"
           cp target/debug/neha eng/test_headless_watch.py "$dir/"
+          cd "$dir"
           sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
+          /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha" --sandbox
 
   macos-intel:
     name: macOS Intel link
@@ -224,6 +226,7 @@ jobs:
           dir=$(mktemp -d /private/tmp/neha-intel.XXXXXX)
           chmod 755 "$dir"
           cp target/x86_64-apple-darwin/debug/neha eng/test_headless_watch.py "$dir/"
+          cd "$dir"
           "$dir/neha" --version
           sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
 

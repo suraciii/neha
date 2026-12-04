@@ -4,6 +4,7 @@ use core_foundation::{
     base::{CFType, TCFType},
     boolean::CFBoolean,
     dictionary::{CFDictionary, CFDictionaryRef},
+    number::CFNumber,
     string::CFString,
 };
 use screencapturekit::{
@@ -48,7 +49,14 @@ fn check_session() -> io::Result<()> {
                 .map(|v| v.downcast::<CFBoolean>().map(bool::from))
         };
         // The lock key is absent in an unlocked session. Reject unknown types.
-        if flag("kCGSSessionOnConsoleKey") == Some(Some(true))
+        // sudo can change the effective user without changing the Aqua audit
+        // session or TCC grant. Never capture a different user's desktop.
+        let owner = session
+            .find(&CFString::new("kCGSSessionUserIDKey"))
+            .and_then(|value| value.downcast::<CFNumber>())
+            .and_then(|n| n.to_i64());
+        if owner == Some(i64::from(unsafe { libc::geteuid() }))
+            && flag("kCGSSessionOnConsoleKey") == Some(Some(true))
             && matches!(flag("CGSSessionScreenIsLocked"), None | Some(Some(false)))
         {
             return Ok(());
