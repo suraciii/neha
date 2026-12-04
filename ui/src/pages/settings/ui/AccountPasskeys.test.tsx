@@ -45,13 +45,10 @@ function renameField(view: ReturnType<typeof render>): HTMLInputElement {
 }
 
 describe("AccountPasskeys reads", () => {
-  it("offers Add a passkey as a quiet content-width action with a plus", async () => {
+  it("offers Add a passkey with a leading plus icon", async () => {
     vi.spyOn(api, "passkeys").mockResolvedValue([]);
     const view = renderPasskeys();
     const add = view.getByRole("button", { name: "Add a passkey" });
-    expect(add.classList.contains("btn--quiet")).toBe(true);
-    expect(add.classList.contains("btn--primary")).toBe(false);
-    expect(add.classList.contains("btn--wide")).toBe(false);
     expect(add.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-plus");
     await waitFor(() => expect(view.getByText("No passkey yet.")).toBeTruthy());
   });

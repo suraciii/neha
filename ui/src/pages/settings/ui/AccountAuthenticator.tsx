@@ -180,30 +180,32 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
               <span class="detail-row__label">{t("settings.account.authenticator.title")}</span>
             </div>
             <div class="detail-row__value">
-              <Show
-                when={enabled()}
-                fallback={
+              <Show when={known()} fallback={<p class="rows__empty">{t("common.loading")}</p>}>
+                <Show
+                  when={enabled()}
+                  fallback={
+                    <button
+                      ref={addTrigger}
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={props.busy}
+                      onClick={() => void start()}
+                    >
+                      <Icon name="plus" size="sm" />
+                      {t("settings.account.authenticator.add")}
+                    </button>
+                  }
+                >
                   <button
-                    ref={addTrigger}
+                    ref={removeTrigger}
                     class="btn btn--quiet"
                     type="button"
-                    disabled={props.busy || !known()}
-                    onClick={() => void start()}
+                    disabled={props.busy}
+                    onClick={beginRemove}
                   >
-                    <Icon name="plus" size="sm" />
-                    {t("settings.account.authenticator.add")}
+                    {t("settings.account.authenticator.remove")}
                   </button>
-                }
-              >
-                <button
-                  ref={removeTrigger}
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={props.busy}
-                  onClick={beginRemove}
-                >
-                  {t("settings.account.authenticator.remove")}
-                </button>
+                </Show>
               </Show>
             </div>
           </div>

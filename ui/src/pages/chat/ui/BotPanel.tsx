@@ -20,17 +20,14 @@ import type {
   Skill,
   StandingWorkView,
   ThinkingLevel,
-  Usage,
   User,
 } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { dateTimeLabel, tokenCount } from "@/shared/lib/format";
-import { hasUsage } from "@/shared/lib/usage";
+import { dateTimeLabel } from "@/shared/lib/format";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
-import UsageCounts from "@/shared/ui/UsageCounts";
 import { accepted, type Draft, draftOf, inUse, nearestLevel, targetLabel } from "../model/botPanel";
 import { computerKind, computerSharing } from "../model/computer";
 import { createNotificationMuteToggle } from "../model/notifications";
@@ -38,6 +35,7 @@ import type { StandingWorkState } from "../model/standing";
 import BotLibrary from "./BotLibrary";
 import BotModelPicker from "./BotModelPicker";
 import BotStandingWork from "./BotStandingWork";
+import BotUsageGroup from "./BotUsageGroup";
 import DeleteBotDialog from "./DeleteBotDialog";
 import PageViewer from "./PageViewer";
 
@@ -98,36 +96,6 @@ function Row(props: { label: string; note?: string; children: unknown }) {
       </div>
       <div class="detail-row__value">{props.children as never}</div>
     </div>
-  );
-}
-
-function UsageGroup(props: { group: (typeof USAGE_GROUPS)[number]; usage: Usage }) {
-  const [expanded, setExpanded] = createSignal(false);
-  const empty = () => !hasUsage(props.usage);
-  const detailsId = `bot-usage-${props.group.key}-counts`;
-
-  return (
-    <section class="bot-usage__group" aria-labelledby={`bot-usage-${props.group.key}`}>
-      <h3 class="bot-section__sub" id={`bot-usage-${props.group.key}`}>
-        <Show when={empty()} fallback={t(props.group.label)}>
-          <button
-            class="bot-usage__summary"
-            type="button"
-            aria-expanded={expanded() ? "true" : "false"}
-            aria-controls={expanded() ? detailsId : undefined}
-            onClick={() => setExpanded(!expanded())}
-          >
-            <span>{t(props.group.label)}</span>
-            <span>{tokenCount(0)}</span>
-          </button>
-        </Show>
-      </h3>
-      <Show when={!empty() || expanded()}>
-        <div id={detailsId}>
-          <UsageCounts usage={props.usage} />
-        </div>
-      </Show>
-    </section>
   );
 }
 
@@ -835,7 +803,7 @@ export default function BotPanel(props: BotPanelProps) {
                   >
                     <div class="bot-usage__groups">
                       <For each={USAGE_GROUPS}>
-                        {(group) => <UsageGroup group={group} usage={bot().usage[group.key]} />}
+                        {(group) => <BotUsageGroup group={group} usage={bot().usage[group.key]} />}
                       </For>
                     </div>
                   </Show>
@@ -969,7 +937,9 @@ export default function BotPanel(props: BotPanelProps) {
                             note={t("bot.fullAccess.note")}
                             name="full_access"
                             checked={fullOn()}
-                            status={fullOn() ? t("bot.fullAccess.on") : t("bot.fullAccess.off")}
+                            status={
+                              bot().full_access ? t("bot.fullAccess.on") : t("bot.fullAccess.off")
+                            }
                             disabled={props.busy}
                             rowClass="detail-row"
                             onChange={(checked) => {
