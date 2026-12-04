@@ -76,6 +76,27 @@ struct SessionResponse {
     account: Account,
 }
 
+/// Whether one revocation broadcast ends a socket's login.
+///
+/// A socket and a viewer both wait on the same broadcast, and both must answer
+/// this the same way: a named revocation ends only that session, while a burst
+/// the channel dropped is answered by the record instead of guessed.
+pub(super) async fn revocation_ends(
+    server: &Arc<SpaceServer>,
+    account: Id,
+    session: Id,
+    revoked: Result<Id, broadcast::error::RecvError>,
+) -> bool {
+    match revoked {
+        Ok(ended) => ended == session,
+        Err(broadcast::error::RecvError::Lagged(_)) => !server
+            .session_is_live(account, session)
+            .await
+            .unwrap_or(false),
+        Err(broadcast::error::RecvError::Closed) => false,
+    }
+}
+
 /// The event that admits a new User, and the state it projects.
 ///
 /// The join records who joined before the invitation is finished; a crash
