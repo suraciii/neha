@@ -233,6 +233,7 @@ export default function App() {
     backToList,
     busyChat,
     canStop,
+    cancelTakeover,
     chatProgress,
     chatStates,
     chatStatus,
@@ -762,6 +763,7 @@ export default function App() {
                         declineCredential={declineCredential}
                         allowAllApprovals={allowAllApprovals}
                         decideTakeover={decideTakeover}
+                        cancelTakeover={cancelTakeover}
                         closeChat={closeChat}
                         openBotPanel={openBotPanel}
                         finishChatRetire={finishChatRetire}

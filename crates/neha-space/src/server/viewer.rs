@@ -359,7 +359,7 @@ async fn serve_viewer(
                             .await;
                         break;
                     }
-                    if read_only {
+                    if is_local && !link.supports_local_control() {
                         refuse_viewer(&mut sink, "this Local screen is read-only", Some("read_only")).await;
                         continue;
                     }
@@ -395,6 +395,9 @@ async fn serve_viewer(
                                         Some("taken"),
                                     )
                                     .await;
+                                }
+                                ClaimOutcome::ReadOnly => {
+                                    refuse_viewer(&mut sink, "this Local screen is read-only", Some("read_only")).await;
                                 }
                                 ClaimOutcome::Unrecorded => {
                                     refuse_viewer(
@@ -643,7 +646,7 @@ async fn serve_viewer(
                     break;
                 }
                 Some(crate::screens::ScreenEvent::Stopped) | None => {
-                    if read_only { refuse_viewer(&mut sink, "the Local screen is unavailable", Some("no_screen")).await; }
+                    if is_local && !link.supports_local_control() { refuse_viewer(&mut sink, "the Local screen is unavailable", Some("no_screen")).await; }
                     break;
                 },
                 Some(crate::screens::ScreenEvent::ControlReleased) => {
@@ -717,7 +720,9 @@ async fn forward_control(
     event: neha_computer::channel::ControlEvent,
 ) -> Forwarded {
     let ordering = server.screens.lock_control(computer, bot).await;
-    if !server.screens.controls(session) {
+    if !server.screens.controls(session)
+        || !crate::screens::control::session_can_control(server, session, computer)
+    {
         return Forwarded::NotControlling;
     }
     let sent = notify_control(link, session, bot, event);

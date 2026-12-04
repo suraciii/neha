@@ -1125,7 +1125,7 @@ impl State {
         self.handoff_observed.contains(&run)
     }
 
-    fn screen_key(&self, computer: Id, bot: Id) -> (Id, Option<Id>) {
+    pub(crate) fn screen_key(&self, computer: Id, bot: Id) -> (Id, Option<Id>) {
         let shared = self
             .computers
             .get(&computer)

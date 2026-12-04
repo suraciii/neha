@@ -16,6 +16,9 @@ interface TakeoverCardProps {
   accepted: boolean;
   // The answer is on its way to the Space.
   pending: boolean;
+  // This client can reach a Screen it may claim. A same-machine or read-only
+  // Local client keeps Not now but cannot accept a request it cannot finish.
+  canControl: boolean;
   onDecide: (takeControl: boolean) => void;
 }
 
@@ -43,11 +46,16 @@ export default function TakeoverCard(props: TakeoverCardProps) {
         <Show when={props.accepted}>
           <p class="takeover__note">{t("chat.takeover.accepted")}</p>
         </Show>
+        <Show when={!props.canControl}>
+          <p class="takeover__note" role="status">
+            {t("chat.takeover.unavailable")}
+          </p>
+        </Show>
         <div class="approval__actions">
           <button
             class="btn btn--primary"
             type="button"
-            disabled={props.pending}
+            disabled={props.pending || !props.canControl}
             onClick={() => props.onDecide(true)}
           >
             {t("chat.takeover.take")}

@@ -785,9 +785,12 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
     #[allow(clippy::manual_async_fn)]
     fn yield_point(
         &self,
-        screen_input: bool,
+        screen_input: Option<bool>,
     ) -> impl std::future::Future<Output = Option<Yield>> + Send {
-        let controlled = self.screens.controlled(self.computer, self.bot);
+        let controlled =
+            self.screens
+                .blocks_action(self.computer, self.bot, screen_input.is_some());
+        let screen_input = screen_input == Some(true);
         let stale = !controlled
             && screen_input
             && self

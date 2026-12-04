@@ -374,8 +374,14 @@ impl Runtime for FakeRuntime {
     fn begin_decision(&self) {}
 
     #[allow(clippy::manual_async_fn)]
-    fn yield_point(&self, screen_input: bool) -> impl Future<Output = Option<Yield>> + Send {
-        self.input_checks.lock().unwrap().push(screen_input);
+    fn yield_point(
+        &self,
+        screen_input: Option<bool>,
+    ) -> impl Future<Output = Option<Yield>> + Send {
+        self.input_checks
+            .lock()
+            .unwrap()
+            .push(screen_input == Some(true));
         let reason = self.yields.lock().unwrap().pop_front().flatten();
         async move { reason }
     }

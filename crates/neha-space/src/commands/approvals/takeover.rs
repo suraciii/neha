@@ -54,6 +54,16 @@ pub(crate) async fn takeover_decide(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        if take_control
+            && let Some(machine) = state.computers.get(&computer)
+            && machine.kind == "local"
+            && (machine.owner != account.id
+                || state.owned_bot(first.bot, account.id).is_none()
+                || state.groups.contains_key(&first.chat)
+                || !context.links.supports_local_control(computer))
+        {
+            return Err(ApiError::invalid_argument("this Local screen is read-only"));
+        }
         state
             .runs
             .get(&run)

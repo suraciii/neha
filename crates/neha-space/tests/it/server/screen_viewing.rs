@@ -209,6 +209,7 @@ async fn a_local_screen_counts_its_viewers_and_refuses_control() {
     let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
     assert_eq!(shown["computer"]["screen"], true);
     assert_ne!(shown["computer"]["supports_local_viewing"], true);
+    assert_ne!(shown["computer"]["supports_local_control"], true);
     drop(legacy);
     device.close(None).await.ok();
     device = raw_computer(&running, &machine).await;
@@ -245,6 +246,7 @@ async fn a_local_screen_counts_its_viewers_and_refuses_control() {
         }
         let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
         assert_eq!(shown["computer"]["screen_viewers"], expected);
+        assert_ne!(shown["computer"]["supports_local_control"], true);
         viewers.push((viewer, session));
     }
     for (expected, (mut viewer, session)) in viewers.into_iter().enumerate() {

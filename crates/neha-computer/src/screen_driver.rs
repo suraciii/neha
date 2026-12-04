@@ -403,8 +403,25 @@ pub struct ScreenDriver {
     keysyms_per_keycode: usize,
     /// keysym -> keycode, first level only.
     by_keysym: std::collections::HashMap<u32, u8>,
+    /// Every keysym the display's keyboard map can produce.
+    known_keysyms: std::collections::HashSet<u32>,
     /// Keycodes no keysym uses, which text may borrow for one string.
     spare_keycodes: Vec<u8>,
+}
+
+/// Releases the server grab even when route verification or injection fails.
+#[cfg(target_os = "linux")]
+struct ServerGrab<'a>(&'a x11rb::rust_connection::RustConnection);
+
+#[cfg(target_os = "linux")]
+impl Drop for ServerGrab<'_> {
+    fn drop(&mut self) {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        if let Ok(cookie) = self.0.ungrab_server() {
+            let _ = cookie.check();
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -444,10 +461,12 @@ impl ScreenDriver {
             ));
         }
         let mut by_keysym = std::collections::HashMap::new();
+        let mut known_keysyms = std::collections::HashSet::new();
         let mut spare_keycodes = Vec::new();
         for index in 0..usize::from(count) {
             let base = index * keysyms_per_keycode;
             let symbols = &mapping.keysyms[base..base + keysyms_per_keycode];
+            known_keysyms.extend(symbols.iter().copied().filter(|symbol| *symbol != 0));
             if symbols.iter().all(|symbol| *symbol == 0) {
                 spare_keycodes.push(min_keycode + index as u8);
             }
@@ -464,6 +483,7 @@ impl ScreenDriver {
             height: geometry.height,
             keysyms_per_keycode,
             by_keysym,
+            known_keysyms,
             spare_keycodes,
         })
     }
@@ -590,6 +610,34 @@ impl ScreenDriver {
             }
             ControlEvent::Key { keysym, pressed } => self.key_sym(keysym, pressed),
         }
+    }
+
+    /// Whether the display's current keyboard map knows this keysym.
+    ///
+    /// Local control refuses unknown keysyms instead of allowing the text
+    /// fallback to borrow a spare keycode and rewrite the shared keyboard map.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn supports_key_sym(&self, keysym: u32) -> bool {
+        self.known_keysyms.contains(&keysym)
+    }
+
+    /// Rechecks an input route and injects on the same X connection while no
+    /// other client can change focus, window hierarchy, or grabs.
+    pub(crate) fn inject_with_route(
+        &self,
+        event: ControlEvent,
+        verify: impl FnOnce(&x11rb::rust_connection::RustConnection) -> Result<(), DriverError>,
+    ) -> Result<(), DriverError> {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        self.connection
+            .grab_server()
+            .map_err(|error| DriverError::Refused(error.to_string()))?
+            .check()
+            .map_err(|error| DriverError::Refused(error.to_string()))?;
+        let _server_grab = ServerGrab(&self.connection);
+        verify(&self.connection)?;
+        self.inject(event)
     }
 
     /// Injects one key event named by its keysym.

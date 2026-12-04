@@ -2,9 +2,9 @@
 // and offers the two answers. Taking control opens the screen and claims it;
 // Not now lets the Run continue. The screen client is stood in.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ScreenCallbacks } from "@/pages/chat/model/screen";
-import { space } from "@/test/fakeSpace";
+import { emitComputerChanged, space } from "@/test/fakeSpace";
 import { drain, element, openChat, record, useView, type View } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -37,10 +37,24 @@ vi.mock("@/pages/chat/model/screen", async (importOriginal) => ({
 
 useView();
 
+function desktopBridge(localComputerId: string | null) {
+  (window as Window).nehaDesktop = {
+    openSpaces: vi.fn(),
+    getSpaceLabel: vi.fn().mockResolvedValue("This computer"),
+    localComputerId: vi.fn().mockResolvedValue(localComputerId),
+    hostedRoot: vi.fn().mockResolvedValue(null),
+    openYourSpaces: vi.fn().mockResolvedValue({ ok: true }),
+    onSpaceAttention: vi.fn(() => () => {}),
+  };
+}
+
+afterEach(() => {
+  delete (window as { nehaDesktop?: unknown }).nehaDesktop;
+});
+
 // A Chat whose newest request waits for the User's screen.
-function waitingRun(reason: "takeover" | "control", text: string | null = null) {
-  // A Hosted Computer has a screen; a Local one would offer no panel.
-  space.bot.computer = "p5";
+function waitingRun(reason: "takeover" | "control", text: string | null = null, computer = "p5") {
+  space.bot.computer = computer;
   space.messages.push({
     id: "m1",
     chat: "h1",
@@ -126,6 +140,123 @@ describe("the takeover Card", () => {
     await waitFor(() => expect(screens.claims).toEqual(["b1"]));
     expect(view.container.querySelector(".screen")).toBeTruthy();
   });
+
+  it("keeps same-machine Take control disabled and still offers Not now", async () => {
+    onlyThisTest();
+    space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
+    space.computer.supports_local_control = true;
+    desktopBridge(space.computer.id);
+    waitingRun("takeover", null, space.computer.id);
+    const view = await openChat();
+    await waitFor(() => expect(card(view)).toBeTruthy());
+
+    const [take, notNow] = cardButtons(view);
+    expect(take?.disabled).toBe(true);
+    expect(notNow?.disabled).toBe(false);
+    expect(card(view)?.textContent).toContain("Use a remote client");
+    take?.click();
+    expect(space.takeovers).toEqual([]);
+    expect(screens.opened).toEqual([]);
+
+    press(view, "Not now");
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+    );
+    await waitFor(() => expect(card(view)).toBeNull());
+  });
+
+  it("keeps an older remote daemon read-only until the User chooses Not now", async () => {
+    onlyThisTest();
+    space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
+    space.computer.supports_local_control = false;
+    desktopBridge(null);
+    waitingRun("takeover", null, space.computer.id);
+    const view = await openChat();
+    await waitFor(() => expect(card(view)).toBeTruthy());
+
+    const [take, notNow] = cardButtons(view);
+    expect(take?.disabled).toBe(true);
+    expect(notNow?.disabled).toBe(false);
+    expect(card(view)?.textContent).toContain("Use a remote client");
+    expect(space.takeovers).toEqual([]);
+
+    press(view, "Not now");
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+    );
+    await waitFor(() => expect(card(view)).toBeNull());
+    expect(screens.opened).toEqual([]);
+  });
+
+  it("withdraws an accepted request when Local control is already unavailable", async () => {
+    onlyThisTest();
+    space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
+    space.computer.supports_local_control = false;
+    desktopBridge(null);
+    waitingRun("takeover", null, space.computer.id);
+    space.waiting.r1 = {
+      reason: "takeover",
+      text: null,
+      answer: "take_control",
+      request: "q1",
+    };
+    const view = await openChat();
+
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+    );
+    await waitFor(() => expect(card(view)).toBeNull());
+    expect(space.waiting.r1).toBeUndefined();
+    expect(screens.opened).toEqual([]);
+    expect(view.container.textContent).toContain("Use a remote client");
+  });
+
+  it.each(["capability", "connection"])(
+    "withdraws Take control when the Local %s is lost while pending",
+    async (lost) => {
+      onlyThisTest();
+      space.computer.screen = true;
+      space.computer.supports_local_viewing = true;
+      space.computer.supports_local_control = true;
+      desktopBridge(null);
+      waitingRun("takeover", null, space.computer.id);
+      let release = () => {};
+      space.takeoverDelay = () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      const view = await openChat();
+      await waitFor(() => expect(card(view)).toBeTruthy());
+      await waitFor(() => expect(cardButtons(view)[0]?.disabled).toBe(false));
+
+      press(view, "Take control");
+      await waitFor(() =>
+        expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: true }]),
+      );
+      expect(screens.opened).toEqual([]);
+
+      if (lost === "capability") space.computer.supports_local_control = false;
+      else space.computer.online = false;
+      emitComputerChanged(space.computer.id);
+      await waitFor(() => expect(cardButtons(view)[0]?.disabled).toBe(true));
+
+      release();
+      space.takeoverDelay = null;
+      await waitFor(() =>
+        expect(space.takeovers).toEqual([
+          { run: "r1", request: "q1", take_control: true },
+          { run: "r1", request: "q1", take_control: false },
+        ]),
+      );
+      await waitFor(() => expect(card(view)).toBeNull());
+      expect(space.waiting.r1).toBeUndefined();
+      expect(screens.opened).toEqual([]);
+      expect(view.container.textContent).toContain("Use a remote client");
+    },
+  );
 
   it("names a screen another client holds instead of offering to take it", async () => {
     waitingRun("control");

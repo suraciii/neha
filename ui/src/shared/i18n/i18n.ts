@@ -579,6 +579,8 @@ const en = {
   "chat.takeover.notNow": "Not now",
   "chat.takeover.accepted":
     "You accepted; choose Take control to claim the screen, or Not now to withdraw and continue without you.",
+  "chat.takeover.unavailable":
+    "Take control is unavailable here. Use a remote client that can control this Computer.",
   "chat.takeover.stale": "This request changed; reload the Chat and answer it there.",
   "chat.approval.allowOnce": "Allow once",
   "chat.approval.alwaysAllow": "Always allow",
@@ -2504,6 +2506,7 @@ const zh: Record<MessageKey, string> = {
   "chat.takeover.take": "接管",
   "chat.takeover.notNow": "不用了",
   "chat.takeover.accepted": "你已接受：选择 接管 取得屏幕，或选择 不用了 撤回。",
+  "chat.takeover.unavailable": "此客户端无法接管，请改用可控制此计算机的客户端。",
   "chat.takeover.stale": "这个请求已不同，请重新打开聊天再作答。",
   "chat.approval.allowOnce": "允许一次",
   "chat.approval.alwaysAllow": "总是允许",

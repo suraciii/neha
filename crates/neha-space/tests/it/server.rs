@@ -32,6 +32,7 @@ mod run_limits;
 mod runs;
 mod screen_control;
 mod screen_input;
+mod screen_local;
 mod screen_tools;
 mod screen_viewing;
 mod skills;

@@ -346,6 +346,7 @@ impl SpaceServer {
             None => None,
         };
 
+        let state = Arc::new(Mutex::new(state));
         let server = Self {
             _home_lock: Arc::new(home_lock),
             plane: Arc::new(crate::commands::plane::CommandPlane {
@@ -354,7 +355,7 @@ impl SpaceServer {
                 identity,
                 blobs: Arc::new(blobs),
                 authenticators: crate::authenticator::Challenges::default(),
-                state: Arc::new(Mutex::new(state)),
+                state: Arc::clone(&state),
                 secrets: Arc::new(secrets),
                 catalog,
                 events,
@@ -364,7 +365,7 @@ impl SpaceServer {
                 } else {
                     ComputerLinks::new()
                 }),
-                screens: Arc::new(crate::screens::Screens::default()),
+                screens: Arc::new(crate::screens::Screens::with_state(state)),
                 presence: crate::presence::Presence::with_clock(presence_clock),
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
                 approvals: Arc::new(tokio::sync::Mutex::new(())),

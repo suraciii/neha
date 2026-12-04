@@ -146,11 +146,12 @@ struct Inner {
     /// a reconnect's restatement reach the Computer in the order the Space
     /// applied them. A guard is never removed: a caller that read one cannot
     /// race a newer guard for the same pair.
-    guards: HashMap<Id, Arc<AsyncMutex<()>>>,
+    guards: HashMap<(Id, Option<Id>), Arc<AsyncMutex<()>>>,
 }
 
 /// The screens this Space relays, by session.
 pub struct Screens {
+    state: Option<Arc<Mutex<crate::state::State>>>,
     inner: Mutex<Inner>,
     /// How long control survives its viewer's disconnect, in milliseconds.
     grace: AtomicU64,
@@ -162,6 +163,7 @@ pub struct Screens {
 impl Default for Screens {
     fn default() -> Self {
         Self {
+            state: None,
             inner: Mutex::new(Inner::default()),
             grace: AtomicU64::new(CONTROL_GRACE.as_millis() as u64),
             pointer_interval: AtomicU64::new(POINTER_INTERVAL.as_micros() as u64),
@@ -203,6 +205,12 @@ pub struct Closed {
 }
 
 impl Screens {
+    pub(crate) fn with_state(state: Arc<Mutex<crate::state::State>>) -> Self {
+        Self {
+            state: Some(state),
+            ..Self::default()
+        }
+    }
     /// Opens a session for one viewer and returns its name and ends.
     ///
     /// A viewer of the account that holds a screen inside its reconnect grace

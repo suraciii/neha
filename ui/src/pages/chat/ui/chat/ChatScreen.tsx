@@ -3,7 +3,7 @@ import { createEffect, createSignal, Show } from "solid-js";
 import { computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
-import { localComputerCanControl, localComputerCanWatch } from "../../model/computer";
+import { computerCanControl, localComputerCanWatch } from "../../model/computer";
 import type { ScreenPanelProps } from "../ScreenPanel";
 import type { ChatViewProps } from "./props";
 
@@ -29,15 +29,14 @@ export default function ChatScreen(props: ChatScreenProps) {
   const [screenPanel, setScreenPanel] = createSignal<ScreenPanelComponent | null>(null);
   const [screenPanelFailed, setScreenPanelFailed] = createSignal(false);
   const hosted = () => computerOffersScreen(props.computer);
-  const localControl = () =>
-    localComputerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
   const available = () =>
     hosted() ||
     localComputerCanWatch(props.computer, props.bot, props.account.id, props.localComputerId);
   // Hosted Computers keep the existing watch-and-control surface. A remote
   // Local Computer can use it only when its daemon advertises control; an
   // older or watch-only daemon keeps the same viewer locked read-only.
-  const readOnly = () => !hosted() && !localControl();
+  const readOnly = () =>
+    !computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
   createEffect(
     () => {
       const bot = props.bot;

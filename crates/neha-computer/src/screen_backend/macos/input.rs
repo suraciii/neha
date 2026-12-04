@@ -1,6 +1,10 @@
 //! Resolve the visible window or keyboard focus, then post to that PID. A
 //! focus change between the two calls must never redirect input to Neha.
-use std::{ptr, sync::Mutex};
+use std::{
+    mem::MaybeUninit,
+    ptr,
+    sync::{LazyLock, Mutex},
+};
 
 use core_foundation::{
     array::CFArray,
@@ -24,6 +28,9 @@ use crate::{
 
 #[path = "keys.rs"]
 mod keys;
+#[path = "receivers.rs"]
+mod receivers;
+use receivers::{ProcessInstance, Receivers};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -164,41 +171,55 @@ fn focused_pid() -> Result<libc::pid_t, String> {
     Ok(pid)
 }
 
+// libproc supplies the process start time with microsecond precision. A PID
+// by itself may refer to a different app by the time a held input is released.
+fn process_instance(pid: i32) -> Result<ProcessInstance, String> {
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return Err(UNKNOWN_TARGET.into());
+    }
+    // proc_pidinfo successfully wrote the entire proc_bsdinfo buffer.
+    let info = unsafe { info.assume_init() };
+    if info.pbi_pid != pid as u32 || info.pbi_start_tvsec == 0 {
+        return Err(UNKNOWN_TARGET.into());
+    }
+    Ok(ProcessInstance {
+        pid,
+        started: (info.pbi_start_tvsec, info.pbi_start_tvusec),
+    })
+}
+
 // A PID-addressed CGEvent bypasses the system's HID state table. AppKit needs
 // modifier flags and a distinct event type for motion while a button is down.
 // The channel owns cleanup; its up events clear these encoding bits too.
 #[derive(Clone, Copy, Default)]
 struct QuartzState {
     modifiers: u16,
-    buttons: u8,
 }
 
 impl QuartzState {
     fn update(&mut self, event: ControlEvent) {
-        match event {
-            ControlEvent::Key {
-                keysym: sym @ 0xffe1..=0xffec,
-                pressed,
-            } => {
-                let bit = 1 << (sym - 0xffe1);
-                if pressed {
-                    self.modifiers |= bit
-                } else {
-                    self.modifiers &= !bit
-                }
+        if let ControlEvent::Key {
+            keysym: sym @ 0xffe1..=0xffec,
+            pressed,
+        } = event
+        {
+            let bit = 1 << (sym - 0xffe1);
+            if pressed {
+                self.modifiers |= bit
+            } else {
+                self.modifiers &= !bit
             }
-            ControlEvent::Button {
-                button: b @ 1..=3,
-                pressed,
-            } => {
-                let bit = 1 << (b - 1);
-                if pressed {
-                    self.buttons |= bit
-                } else {
-                    self.buttons &= !bit
-                }
-            }
-            _ => (),
         }
     }
 
@@ -220,31 +241,22 @@ impl QuartzState {
         }
         flags
     }
-
-    fn motion(self) -> (CGEventType, CGMouseButton) {
-        use CGEventType::*;
-        if self.buttons & 1 != 0 {
-            (LeftMouseDragged, CGMouseButton::Left)
-        } else if self.buttons & 2 != 0 {
-            (OtherMouseDragged, CGMouseButton::Center)
-        } else if self.buttons & 4 != 0 {
-            (RightMouseDragged, CGMouseButton::Right)
-        } else {
-            (MouseMoved, CGMouseButton::Left)
-        }
-    }
 }
 
 pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<(), String> {
     // Local has one physical screen and one active controller across all Bots.
-    static STATE: Mutex<QuartzState> = Mutex::new(QuartzState {
-        modifiers: 0,
-        buttons: 0,
-    });
-    let mut current = STATE.lock().map_err(|_| UNAVAILABLE)?;
+    static STATE: LazyLock<Mutex<(QuartzState, Receivers)>> = LazyLock::new(Default::default);
+    let mut locked = STATE.lock().map_err(|_| UNAVAILABLE)?;
+    let (current, receivers) = &mut *locked;
     let mut next = *current;
     next.update(event);
-    let result = post(event, next);
+    let prepared = prepare(event, next, receivers.drag_button());
+    let ready = prepared.as_ref().map_err(String::as_str);
+    let result = receivers.deliver(
+        event,
+        || ready?.current_receiver(),
+        |recipient| ready?.post_to(recipient),
+    );
     // Evict a released modifier even if the focus moved to a protected window
     // or the owner revoked TCC. It must not contaminate the next controller.
     if result.is_ok()
@@ -258,7 +270,42 @@ pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<(), Strin
     result
 }
 
-fn post(event: ControlEvent, state: QuartzState) -> Result<(), String> {
+struct Prepared {
+    event: CGEvent,
+    display: DisplayMap,
+    point: Option<CGPoint>,
+    warp: bool,
+}
+
+impl Prepared {
+    fn current_receiver(&self) -> Result<ProcessInstance, String> {
+        let pid = match self.point {
+            Some(p) if self.display.bounds.contains(&p) => window_at(p).ok_or(UNKNOWN_TARGET)?,
+            Some(_) => return Err("pointer is outside the captured display".into()),
+            None => focused_pid()?,
+        };
+        process_instance(pid)
+    }
+
+    fn post_to(&self, recipient: ProcessInstance) -> Result<(), String> {
+        verify_input_pid(recipient.pid as u32)?;
+        super::check_session().map_err(|e| e.to_string())?;
+        recipient.verify(process_instance(recipient.pid)?)?;
+        if self.warp
+            && let Some(point) = self.point
+        {
+            CGDisplay::warp_mouse_cursor_position(point).map_err(|_| UNAVAILABLE)?;
+        }
+        self.event.post_to_pid(recipient.pid);
+        Ok(())
+    }
+}
+
+fn prepare(
+    input: ControlEvent,
+    state: QuartzState,
+    drag_button: Option<u8>,
+) -> Result<Prepared, String> {
     if accessibility_permission() != "granted" {
         return Err("accessibility: denied".into());
     }
@@ -272,7 +319,7 @@ fn post(event: ControlEvent, state: QuartzState) -> Result<(), String> {
             .map(|e| e.location())
             .map_err(|()| UNAVAILABLE)
     };
-    let (event, point, warp) = match event {
+    let (event, point, warp) = match input {
         ControlEvent::Key { keysym, pressed } => {
             let (code, ch) = keys::key(keysym)?;
             let key =
@@ -286,7 +333,12 @@ fn post(event: ControlEvent, state: QuartzState) -> Result<(), String> {
         }
         ControlEvent::Pointer { x, y } => {
             let point = display.point(x, y)?;
-            let (kind, button) = state.motion();
+            let (kind, button) = match drag_button {
+                Some(1) => (CGEventType::LeftMouseDragged, CGMouseButton::Left),
+                Some(2) => (CGEventType::OtherMouseDragged, CGMouseButton::Center),
+                Some(3) => (CGEventType::RightMouseDragged, CGMouseButton::Right),
+                _ => (CGEventType::MouseMoved, CGMouseButton::Left),
+            };
             let motion =
                 CGEvent::new_mouse_event(source, kind, point, button).map_err(|()| UNAVAILABLE)?;
             (motion, Some(point), true)
@@ -320,21 +372,11 @@ fn post(event: ControlEvent, state: QuartzState) -> Result<(), String> {
             (scroll, Some(point), false)
         }
     };
-    if point.is_some_and(|p| !display.bounds.contains(&p)) {
-        return Err("pointer is outside the captured display".into());
-    }
     event.set_flags(state.flags());
-    let pid = match point {
-        Some(p) => window_at(p).ok_or(UNKNOWN_TARGET)?,
-        None => focused_pid()?,
-    };
-    verify_input_pid(pid as u32)?;
-    super::check_session().map_err(|e| e.to_string())?;
-    if warp && let Some(point) = point {
-        // PID-addressed events do not move the hardware pointer. Warp without
-        // generating a global mouse event, then deliver motion to its owner.
-        CGDisplay::warp_mouse_cursor_position(point).map_err(|_| UNAVAILABLE)?;
-    }
-    event.post_to_pid(pid);
-    Ok(())
+    Ok(Prepared {
+        event,
+        display,
+        point,
+        warp,
+    })
 }

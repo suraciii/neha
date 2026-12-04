@@ -3,7 +3,7 @@
 // name the same Computer, so one rule names its kind, its sharing and its
 // label wherever it appears.
 
-import type { Bot, Computer, ComputerSharing } from "@/shared/api";
+import { type Bot, type Computer, type ComputerSharing, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 
 // Its kind: a Local Computer the User controls, or a Hosted Computer the Space
@@ -76,5 +76,19 @@ export function localComputerCanControl(
   return (
     computer?.supports_local_control === true &&
     localComputerCanWatch(computer, bot, accountId, localComputerId)
+  );
+}
+
+// Hosted Computers keep their existing watch-and-control surface. A remote
+// Local Computer joins it only when its daemon advertises verified input.
+export function computerCanControl(
+  computer: Computer | null | undefined,
+  bot: Bot | null | undefined,
+  accountId: string,
+  localComputerId: string | null | undefined,
+): boolean {
+  return (
+    computerOffersScreen(computer) ||
+    localComputerCanControl(computer, bot, accountId, localComputerId)
   );
 }

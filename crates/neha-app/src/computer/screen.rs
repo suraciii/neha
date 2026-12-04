@@ -310,6 +310,17 @@ pub(super) async fn execute_screen_action(
     screen_generation: Option<u64>,
 ) -> DeviceFrame {
     let _ordering = ControlState::order_local_action(context.controls).await;
+    if !context.worker
+        && let Err(reason) = neha_computer::screen_backend::LocalScreen::from_environment()
+            .release_held(&mut HeldInput::default())
+    {
+        return DeviceFrame::Result {
+            id,
+            status: ActionStatus::Failed,
+            output: ToolOutput::full(reason),
+            picture: None,
+        };
+    }
     // A User holding the screen pauses the Bot: its input would race the
     // User's, and the picture it acts on is out of date. The action is
     // refused before it touches the desktop.
@@ -735,6 +746,14 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
     let Some((bot, mut held)) = state.release_input(session) else {
         return Vec::new();
     };
+    if state.local {
+        if let Err(reason) =
+            neha_computer::screen_backend::LocalScreen::from_environment().release_held(&mut held)
+        {
+            tracing::warn!(%reason, "Local releases pending");
+        }
+        return Vec::new();
+    }
     let releases = held.releases();
     if !releases.is_empty()
         && let Err(reason) = state.inject(desktops, &bot, &releases)
@@ -753,6 +772,14 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
 fn release_all_control(desktops: &Desktops, controls: &Controls) {
     if let Ok(mut state) = controls.lock() {
         for (bot, mut held) in state.release_all_input() {
+            if state.local {
+                if let Err(reason) = neha_computer::screen_backend::LocalScreen::from_environment()
+                    .release_held(&mut held)
+                {
+                    tracing::warn!(%reason, "Local releases pending");
+                }
+                continue;
+            }
             if let Err(reason) = state.inject(desktops, &bot, &held.releases()) {
                 tracing::warn!(%reason, "screen releases refused");
             }

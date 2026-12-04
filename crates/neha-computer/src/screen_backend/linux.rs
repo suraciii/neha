@@ -12,7 +12,7 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
 use x11rb::protocol::xtest::{ConnectionExt as _, X11_EXTENSION_NAME};
 
 use crate::channel::ControlEvent;
-use crate::screen_driver::ScreenDriver;
+use crate::screen_driver::{DriverError, ScreenDriver};
 
 /// Whether this display can be inspected and driven with XTest.
 pub(super) fn control_available(display: &str) -> bool {
@@ -48,6 +48,13 @@ pub(super) fn control_available(display: &str) -> bool {
 /// Verifies the event's receiving application, then injects it with XTest.
 pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
     let driver = ScreenDriver::open(display).map_err(unsupported)?;
+    if let ControlEvent::Key { keysym, .. } = event
+        && !driver.supports_key_sym(keysym)
+    {
+        return Err(unsupported(
+            "the display's keyboard map does not support this keysym",
+        ));
+    }
     let (connection, screen) = x11rb::connect(Some(display)).map_err(unsupported)?;
     let root = connection
         .setup()
@@ -55,18 +62,23 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
         .get(screen)
         .map(|root| root.root)
         .ok_or_else(|| unsupported("the display has no screen"))?;
-    let first = target_event(&connection, root, event, driver.size())?;
-    super::local::verify_input_pid(first.0)?;
-    // Process discovery is slower than an X round trip. Re-read the receiving
-    // window after it, and inject only if both the process and event still
-    // describe the same target.
-    let second = target_event(&connection, root, event, driver.size())?;
-    if second != first {
-        return Err(unsupported(
-            "the input target changed while it was being verified",
-        ));
-    }
-    driver.inject(second.1).map_err(unsupported)
+    let event = map_event(event, driver.size())?;
+    let owner = target_owner(&connection, root, event)?;
+    super::local::verify_input_pid(owner.1)?;
+    // Process discovery is slower than an X round trip. The driver rechecks the
+    // route on its own connection under a server grab, so no other client can
+    // change focus or install a grab between that check and XTest injection.
+    driver
+        .inject_with_route(event, |connection| {
+            let current = target_owner(connection, root, event).map_err(DriverError::Refused)?;
+            if current != owner {
+                return Err(DriverError::Refused(
+                    "the input target changed while it was being verified".into(),
+                ));
+            }
+            probe_input_grab(connection, root, event).map_err(DriverError::Refused)
+        })
+        .map_err(unsupported)
 }
 
 /// Whether the display has at least one viewable window whose process ownership
@@ -88,9 +100,30 @@ fn has_verifiable_window(
     if atom.atom == 0 {
         return false;
     }
+    if let Some(list) = connection
+        .intern_atom(true, b"_NET_CLIENT_LIST")
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        && list.atom != 0
+        && let Ok(clients) = property_u32s(connection, root, list.atom, AtomEnum::WINDOW.into())
+    {
+        for client in clients {
+            let Some(attributes) = connection
+                .get_window_attributes(client)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            else {
+                continue;
+            };
+            if attributes.map_state == MapState::VIEWABLE
+                && verifiable_pid(connection, client, atom.atom)
+            {
+                return true;
+            }
+        }
+    }
     let mut queue = vec![root];
     let mut seen = HashSet::from([root]);
-    let mut inspected = 0;
     for _ in 0..8 {
         let mut next = Vec::new();
         for window in queue {
@@ -105,10 +138,6 @@ fn has_verifiable_window(
                 if !seen.insert(child) {
                     continue;
                 }
-                inspected += 1;
-                if inspected > 256 {
-                    return false;
-                }
                 let Some(attributes) = connection
                     .get_window_attributes(child)
                     .ok()
@@ -119,11 +148,7 @@ fn has_verifiable_window(
                 if attributes.map_state != MapState::VIEWABLE {
                     continue;
                 }
-                if let Ok(Some(pid)) =
-                    property_u32(connection, child, atom.atom, AtomEnum::CARDINAL.into())
-                    && pid != 0
-                    && super::local::verify_input_pid(pid).is_ok()
-                {
+                if verifiable_pid(connection, child, atom.atom) {
                     return true;
                 }
                 next.push(child);
@@ -137,31 +162,118 @@ fn has_verifiable_window(
     false
 }
 
-/// The owning process an event will reach, and the event in display
-/// coordinates. A pointer event names its destination; button and wheel events
-/// use the current pointer; key events use the actual X input focus.
-fn target_event(
+/// Whether one window names a process outside Neha's own tree.
+fn verifiable_pid(
     connection: &x11rb::rust_connection::RustConnection,
-    root: Window,
-    event: ControlEvent,
-    size: (u16, u16),
-) -> Result<(u32, ControlEvent), String> {
+    window: Window,
+    atom: u32,
+) -> bool {
+    let Ok(Some(pid)) = property_u32(connection, window, atom, AtomEnum::CARDINAL.into()) else {
+        return false;
+    };
+    pid != 0 && super::local::verify_input_pid(pid).is_ok()
+}
+
+/// Maps the one event kind that carries frame coordinates.
+fn map_event(event: ControlEvent, size: (u16, u16)) -> Result<ControlEvent, String> {
     match event {
         ControlEvent::Pointer { x, y } => {
             let (x, y) = map_pointer(x, y, size)?;
+            Ok(ControlEvent::Pointer { x, y })
+        }
+        _ => Ok(event),
+    }
+}
+
+/// Returns the owning client window and process an event will reach. A pointer event names its
+/// destination; button and wheel events use the current pointer; key events use
+/// the actual X input focus.
+fn target_owner(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    event: ControlEvent,
+) -> Result<(Window, u32), String> {
+    match event {
+        ControlEvent::Pointer { x, y } => {
             let window = window_at(connection, root, x, y)?;
-            let pid = window_pid(connection, root, window, Some((x, y)))?;
-            Ok((pid, ControlEvent::Pointer { x, y }))
+            window_owner(connection, root, window, Some((x, y)))
         }
         ControlEvent::Button { .. } | ControlEvent::Wheel { .. } => {
             let (window, point) = pointer_window(connection, root)?;
-            let pid = window_pid(connection, root, window, Some(point))?;
-            Ok((pid, event))
+            window_owner(connection, root, window, Some(point))
         }
         ControlEvent::Key { .. } => {
             let (window, point) = focus_window(connection, root)?;
-            let pid = window_pid(connection, root, window, point)?;
-            Ok((pid, event))
+            window_owner(connection, root, window, point)
+        }
+    }
+}
+
+/// Probes the relevant core grab while the driver holds the server grab. A
+/// successful probe is released immediately; any existing grab keeps the input
+/// route unverified and therefore fails closed.
+///
+/// A third-party grab installed between a verified press and its release can
+/// still change routing: core X11 cannot name the active grab's owner. Releases
+/// therefore recheck the original client window and PID under the same server
+/// grab, but cannot prove that the implicit grab still belongs to that client.
+fn probe_input_grab(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    event: ControlEvent,
+) -> Result<(), String> {
+    use x11rb::protocol::xproto::{EventMask, GrabMode, GrabStatus};
+
+    match event {
+        // A release finishes the implicit grab created by a verified press;
+        // probing here would reject the receiving application's own grab.
+        ControlEvent::Button { pressed: false, .. } => Ok(()),
+        ControlEvent::Key { .. } => {
+            let reply = connection
+                .grab_keyboard(
+                    false,
+                    root,
+                    x11rb::CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )
+                .map_err(unsupported)?
+                .reply()
+                .map_err(unsupported)?;
+            if reply.status != GrabStatus::SUCCESS {
+                return Err(unsupported("another X11 client owns the keyboard grab"));
+            }
+            connection
+                .ungrab_keyboard(x11rb::CURRENT_TIME)
+                .map_err(unsupported)?
+                .check()
+                .map_err(unsupported)
+        }
+        ControlEvent::Pointer { .. }
+        | ControlEvent::Button { pressed: true, .. }
+        | ControlEvent::Wheel { .. } => {
+            let reply = connection
+                .grab_pointer(
+                    false,
+                    root,
+                    EventMask::NO_EVENT,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                    0u32,
+                    0u32,
+                    x11rb::CURRENT_TIME,
+                )
+                .map_err(unsupported)?
+                .reply()
+                .map_err(unsupported)?;
+            if reply.status != GrabStatus::SUCCESS {
+                return Err(unsupported("another X11 client owns the pointer grab"));
+            }
+            connection
+                .ungrab_pointer(x11rb::CURRENT_TIME)
+                .map_err(unsupported)?
+                .check()
+                .map_err(unsupported)
         }
     }
 }
@@ -251,14 +363,14 @@ fn active_window(
     Ok(window)
 }
 
-/// Finds the owning client PID, walking from a child window to its top-level
-/// client when necessary. Missing or malformed ownership fails closed.
-fn window_pid(
+/// Finds the owning client window and PID, walking from a child window to its
+/// top-level client when necessary. Missing or malformed ownership fails closed.
+fn window_owner(
     connection: &x11rb::rust_connection::RustConnection,
     root: Window,
     mut window: Window,
     point: Option<(u16, u16)>,
-) -> Result<u32, String> {
+) -> Result<(Window, u32), String> {
     let atom = intern(connection, b"_NET_WM_PID")?;
     let hit = window;
     let mut seen = HashSet::new();
@@ -266,7 +378,7 @@ fn window_pid(
         if let Some(pid) = property_u32(connection, window, atom, AtomEnum::CARDINAL.into())?
             .filter(|pid| *pid != 0)
         {
-            return Ok(pid);
+            return Ok((window, pid));
         }
         window = connection
             .query_tree(window)
@@ -276,7 +388,7 @@ fn window_pid(
             .parent;
     }
     if let Some(point) = point {
-        return descendant_pid(connection, root, hit, atom, point, 0)?
+        return descendant_owner(connection, root, hit, atom, point, 0)?
             .ok_or_else(|| unsupported("the input target does not identify its owning process"));
     }
     Err(unsupported(
@@ -287,14 +399,14 @@ fn window_pid(
 /// Finds the client inside a window-manager frame. The topmost viewable child
 /// containing the point is the receiving window; if it has no ownership, the
 /// target fails closed instead of falling through to a window below it.
-fn descendant_pid(
+fn descendant_owner(
     connection: &x11rb::rust_connection::RustConnection,
     root: Window,
     window: Window,
     atom: u32,
     point: (u16, u16),
     depth: u32,
-) -> Result<Option<u32>, String> {
+) -> Result<Option<(Window, u32)>, String> {
     if depth >= 32 {
         return Ok(None);
     }
@@ -310,9 +422,9 @@ fn descendant_pid(
         if let Some(pid) = property_u32(connection, child, atom, AtomEnum::CARDINAL.into())?
             .filter(|pid| *pid != 0)
         {
-            return Ok(Some(pid));
+            return Ok(Some((child, pid)));
         }
-        return descendant_pid(connection, root, child, atom, point, depth + 1);
+        return descendant_owner(connection, root, child, atom, point, depth + 1);
     }
     Ok(None)
 }
@@ -377,6 +489,27 @@ fn property_u32(
         return Ok(None);
     }
     Ok(value)
+}
+
+/// Reads all 32-bit values of one X property.
+fn property_u32s(
+    connection: &x11rb::rust_connection::RustConnection,
+    window: Window,
+    property: u32,
+    type_: u32,
+) -> Result<Vec<u32>, String> {
+    let reply = connection
+        .get_property(false, window, property, type_, 0, 4096)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    if reply.format == 0 || reply.type_ != type_ || reply.bytes_after != 0 {
+        return Ok(Vec::new());
+    }
+    let Some(values) = reply.value32() else {
+        return Ok(Vec::new());
+    };
+    Ok(values.collect())
 }
 
 fn intern(connection: &x11rb::rust_connection::RustConnection, name: &[u8]) -> Result<u32, String> {

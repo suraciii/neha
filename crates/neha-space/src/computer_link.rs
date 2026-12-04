@@ -230,6 +230,26 @@ pub struct ScreenDeclaration {
     pub permissions: Vec<neha_computer::channel::PlatformPermission>,
 }
 
+impl ScreenDeclaration {
+    fn requires_macos_permissions(&self) -> bool {
+        self.permissions
+            .iter()
+            .any(|p| p.kind == "screen_recording")
+    }
+
+    fn restrict_control(&mut self, macos: bool) {
+        if macos {
+            self.local_control &= ["screen_recording", "accessibility"].iter().all(|kind| {
+                self.permissions
+                    .iter()
+                    .filter(|p| &p.kind == kind)
+                    .map(|p| p.state.as_str())
+                    .eq(["granted"])
+            });
+        }
+    }
+}
+
 /// One picture a Computer sent back for an action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PictureBytes {
@@ -264,7 +284,8 @@ impl PictureBytes {
 
 impl ComputerLink {
     /// Builds a link over a frame writer.
-    fn new(computer: Id, frames: mpsc::Sender<HostFrame>, screen: ScreenDeclaration) -> Self {
+    fn new(computer: Id, frames: mpsc::Sender<HostFrame>, mut screen: ScreenDeclaration) -> Self {
+        screen.restrict_control(screen.requires_macos_permissions());
         let (closer, _) = watch::channel(false);
         let (writer_stopped, _) = watch::channel(false);
 
@@ -303,7 +324,10 @@ impl ComputerLink {
         if screen.permissions == permissions {
             return false;
         }
+        let macos = screen.requires_macos_permissions();
         screen.permissions = permissions;
+        let macos = macos || screen.requires_macos_permissions();
+        screen.restrict_control(macos);
         true
     }
 

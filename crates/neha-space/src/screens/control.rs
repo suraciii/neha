@@ -500,14 +500,12 @@ impl Screens {
             .pending_release(computer, bot, account)
     }
 
-    /// Returns the guard ordering every control change of one screen.
-    #[must_use]
-    pub fn control_guard(&self, computer: Id, _bot: Id) -> Arc<AsyncMutex<()>> {
+    fn scope_guard(&self, key: (Id, Option<Id>)) -> Arc<AsyncMutex<()>> {
         let mut inner = self.inner.lock().expect("the screen state is not poisoned");
         Arc::clone(
             inner
                 .guards
-                .entry(computer)
+                .entry(key)
                 .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
         )
     }
@@ -518,7 +516,13 @@ impl Screens {
     /// whatever record the change writes, so the next change of that screen
     /// happens after this one's effect.
     pub async fn lock_control(&self, computer: Id, bot: Id) -> tokio::sync::OwnedMutexGuard<()> {
-        self.control_guard(computer, bot).lock_owned().await
+        let key = self.state.as_ref().map_or((computer, Some(bot)), |state| {
+            state
+                .lock()
+                .expect("screen projection")
+                .screen_key(computer, bot)
+        });
+        self.scope_guard(key).lock_owned().await
     }
 
     /// Locks the ordering guards of every screen one Bot's move ends.
@@ -564,14 +568,25 @@ impl Screens {
     /// held for the pair, the screen's keyboard and mouse belong to a User.
     #[must_use]
     pub fn controlled(&self, computer: Id, bot: Id) -> bool {
+        self.blocks_action(computer, bot, true)
+    }
+
+    /// A Local lease pauses desktop actions across Bots. Hosted leases keep
+    /// the existing per-Bot handoff for all Computer work.
+    pub(crate) fn blocks_action(&self, computer: Id, bot: Id, desktop_action: bool) -> bool {
         self.inner
             .lock()
-            .map(|inner| {
-                inner.controls.iter().any(|(&(machine, owner_bot), lease)| {
-                    machine == computer && (lease.shared || owner_bot == bot)
-                })
+            .expect("control state")
+            .controls
+            .iter()
+            .any(|(&(machine, held_bot), lease)| {
+                machine == computer
+                    && if lease.shared {
+                        desktop_action
+                    } else {
+                        held_bot == bot
+                    }
             })
-            .unwrap_or(false)
     }
 
     /// Whether one session's input reaches its screen right now.
@@ -1417,6 +1432,17 @@ pub(crate) async fn record_events(
     Ok(())
 }
 
+pub(crate) fn session_can_control(server: &SpaceServer, session: &str, computer: Id) -> bool {
+    server
+        .screens
+        .inner
+        .lock()
+        .expect("control state")
+        .sessions
+        .get(session)
+        .is_some_and(|entry| !entry.shared || server.links.supports_local_control(computer))
+}
+
 /// What one viewer's claim settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ClaimOutcome {
@@ -1426,6 +1452,7 @@ pub(crate) enum ClaimOutcome {
     AlreadyHeld,
     /// The session could not claim the screen.
     Refused(ControlRefusal),
+    ReadOnly,
     /// The record refused the claim, so the live lease did not move.
     Unrecorded,
 }
@@ -1455,6 +1482,9 @@ where
     // the change and the waits it settles before the Space holds the screen or
     // the Computer hears it. A store failure then leaves a retry exactly one
     // transition to make.
+    if !session_can_control(server, session, held_computer) {
+        return ClaimOutcome::ReadOnly;
+    }
     let intent = match server.screens.claim_intent(session) {
         Ok(intent) => intent,
         Err(refusal) => {
@@ -1556,6 +1586,56 @@ where
     claim_control_with(server, session, account, Some(pause)).await
 }
 
+/// A permissions change is ordered with claims and input. Losing required
+/// access gives back a live or in-grace Local lease and resumes its Bots.
+pub(crate) async fn update_permissions(
+    server: &Arc<SpaceServer>,
+    link: &Arc<crate::computer_link::ComputerLink>,
+    permissions: Vec<neha_computer::channel::PlatformPermission>,
+) -> Result<(), StoreError> {
+    let computer = link.computer;
+    let _guard = server
+        .screens
+        .scope_guard((computer, None))
+        .lock_owned()
+        .await;
+    if !server
+        .links
+        .link(computer)
+        .is_some_and(|live| Arc::ptr_eq(&live, link))
+    {
+        return Ok(());
+    }
+    server.links.update_permissions(link, permissions);
+    if link.supports_local_control() {
+        return Ok(());
+    }
+    let change = {
+        let inner = server.screens.inner.lock().expect("control state");
+        inner
+            .controls
+            .iter()
+            .find_map(|(&(machine, bot), control)| {
+                (machine == computer && control.shared)
+                    .then(|| inner.pending_release(computer, bot, control.account))
+                    .flatten()
+            })
+    };
+    if let Some(change) = change {
+        let drafts = control_resume_drafts(&server.state, computer, change.bot());
+        let bots = record_control_change(server, &change, drafts).await?;
+        server
+            .screens
+            .release_held(computer, change.bot(), change.controller());
+        notify_control_change(&server.links, &server.state, &change);
+        drop(_guard);
+        for bot in bots {
+            server.runs.enqueue_deps(&server.run_deps(), bot);
+        }
+    }
+    Ok(())
+}
+
 /// What one viewer's release settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ReleaseOutcome {
@@ -1634,6 +1714,9 @@ where
         return InheritOutcome::NotInherited;
     };
     let ordering = server.screens.lock_control(held_computer, held_bot).await;
+    if !session_can_control(server, session, held_computer) {
+        return InheritOutcome::NotInherited;
+    }
     let inherited = server.screens.inherit(session);
     // The inheritance, the notice the Computer hears, and the answer the viewer
     // reads are one step under the guard.

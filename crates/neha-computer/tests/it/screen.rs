@@ -141,7 +141,9 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
 #[tokio::test]
 async fn local_control_verifies_the_receiving_x11_application() {
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+    use x11rb::protocol::xproto::{
+        ConnectionExt as _, EventMask, GrabMode, GrabStatus, InputFocus,
+    };
 
     let root = tempfile::tempdir().expect("a temporary workspace");
     let Some(programs) = desktop_programs(root.path()) else {
@@ -152,7 +154,13 @@ async fn local_control_verifies_the_receiving_x11_application() {
         eprintln!("skipped: this machine has no xterm");
         return;
     }
-    let desktops = Desktops::new(root.path(), settings(88, &programs));
+    let desktops = Desktops::new(
+        root.path(),
+        DesktopSettings {
+            displays: 180..=189,
+            ..settings(180, &programs)
+        },
+    );
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
     let display = format!(":{}", address.display);
     let local = LocalScreen::new(Some(display.clone()));
@@ -271,6 +279,107 @@ async fn local_control_verifies_the_receiving_x11_application() {
             )
             .expect("an external application accepts key down and key up");
     }
+
+    // Unknown keysyms are refused before the driver can borrow a spare keycode
+    // and rewrite the shared keyboard map.
+    let before = keyboard_mapping(&display);
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Key {
+                keysym: 0xdead_beef,
+                pressed: true,
+            }],
+        )
+        .expect_err("an unknown keysym is not injected");
+    assert!(error.starts_with("unsupported:"), "{error}");
+    assert!(error.contains("keysym"), "{error}");
+    let mapped: std::collections::HashSet<u32> = before.iter().copied().collect();
+    let unmapped = (0x0100_0000..=0x0110_ffff)
+        .find(|keysym| !mapped.contains(keysym))
+        .expect("the map leaves a Unicode keysym unused");
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Key {
+                keysym: unmapped,
+                pressed: false,
+            }],
+        )
+        .expect_err("a valid but unmapped keysym is not injected");
+    assert!(error.starts_with("unsupported:"), "{error}");
+    assert!(error.contains("keysym"), "{error}");
+    assert_eq!(keyboard_mapping(&display), before);
+
+    // A grab held by another X client makes the route unverifyable. The test
+    // process is itself protected, so this is the selfPid grab negative case.
+    let (grab_connection, grab_screen) =
+        x11rb::connect(Some(&display)).expect("the grab connection opens");
+    let grab_root = grab_connection.setup().roots[grab_screen].root;
+    let pointer_before = driver.pointer_position().expect("the pointer is read");
+    let status = grab_connection
+        .grab_pointer(
+            false,
+            grab_root,
+            EventMask::NO_EVENT,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            0u32,
+            0u32,
+            x11rb::CURRENT_TIME,
+        )
+        .expect("the pointer grab is requested")
+        .reply()
+        .expect("the pointer grab status is read");
+    assert_eq!(status.status, GrabStatus::SUCCESS);
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Pointer {
+                x: point.0 + 20,
+                y: point.1 + 20,
+            }],
+        )
+        .expect_err("a grabbed pointer route is refused");
+    assert!(error.contains("pointer grab"), "{error}");
+    assert_eq!(
+        driver.pointer_position().expect("the pointer is read"),
+        pointer_before,
+        "the refused event did not move the pointer"
+    );
+    grab_connection
+        .ungrab_pointer(x11rb::CURRENT_TIME)
+        .expect("the pointer grab is released")
+        .check()
+        .expect("the pointer grab release is checked");
+
+    let status = grab_connection
+        .grab_keyboard(
+            false,
+            grab_root,
+            x11rb::CURRENT_TIME,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        )
+        .expect("the keyboard grab is requested")
+        .reply()
+        .expect("the keyboard grab status is read");
+    assert_eq!(status.status, GrabStatus::SUCCESS);
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Key {
+                keysym: keysym_of('a'),
+                pressed: true,
+            }],
+        )
+        .expect_err("a grabbed keyboard route is refused");
+    assert!(error.contains("keyboard grab"), "{error}");
+    grab_connection
+        .ungrab_keyboard(x11rb::CURRENT_TIME)
+        .expect("the keyboard grab is released")
+        .check()
+        .expect("the keyboard grab release is checked");
 
     // This window belongs to the test process itself. Every input path,
     // including releases owed by HeldInput, must refuse it before XTest runs.

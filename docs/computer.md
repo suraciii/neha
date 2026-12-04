@@ -226,7 +226,7 @@ On Linux, a machine whose `bubblewrap` cannot start a sandbox does not serve as 
 
 ## Local screen viewing
 
-A paired Computer can offer its owner a read-only view of the Linux X11 display, the primary Windows desktop, or the primary macOS display (macOS 14 or later with Screen Recording permission). The desktop app checks both its own pairing and the CLI pairing for the open Space and shows the matched Computer’s viewing status. A daemon must advertise read-only viewing before Watch appears. See [Watch a Local Computer](screen.md#watch-a-local-computer) for setup and the scope of the shared picture.
+A paired Computer can offer its owner a live view of the Linux X11 display, the primary Windows desktop, or the primary macOS display (macOS 14 or later with Screen Recording permission). The desktop app checks both its own pairing and the CLI pairing for the open Space and shows the matched Computer’s viewing status. Watch appears when the daemon advertises viewing. On another device, **Take control** appears when the daemon also advertises verified keyboard and mouse input. The same account must own the Bot and Computer. Older daemons remain read-only. See [Watch a Local Computer](screen.md#watch-a-local-computer) for setup and the scope of the shared picture.
 
 ## Local application control
 

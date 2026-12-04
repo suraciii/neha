@@ -4,7 +4,7 @@ import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
-import { localComputerCanControl, localComputerCanWatch } from "../../model/computer";
+import { computerCanControl, localComputerCanWatch } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
 import type { GroupAction } from "../GroupActionDialog";
@@ -45,9 +45,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const hosted = () => computerOffersScreen(props.computer);
   const localWatch = () =>
     localComputerCanWatch(props.computer, props.bot, props.account.id, props.localComputerId);
-  const localControl = () =>
-    localComputerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
-  const readOnly = () => !hosted() && !localControl();
+  const readOnly = () =>
+    !computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
   const screenLabel = () => {
     if (props.screenOpen) return readOnly() ? t("chat.screen.hideReadOnly") : t("chat.screen.hide");
     return readOnly() ? t("chat.screen.watch") : t("chat.screen");
