@@ -140,7 +140,9 @@ export interface ChatPageProps {
     localComputerId?: string | null,
     unavailable?: boolean,
   ) => Promise<void>;
-  cancelTakeover: (run: string, localComputerId?: string | null) => Promise<void>;
+  cancelTakeover: (run: string, request: string, localComputerId?: string | null) => Promise<void>;
+  takeoverIntent: Accessor<{ run: string; request: string } | null>;
+  clearTakeoverIntent: () => void;
   closeChat: () => void;
   openBotPanel: (bot: Bot) => void;
   finishChatRetire: (id: string) => void;
@@ -182,10 +184,9 @@ export default function ChatPage(props: ChatPageProps) {
       const run = props.waitingRunOf();
       const waiting = props.waitingOf();
       const pending = props.chat.takeover;
-      const taking =
-        (pending?.run === run && pending.takeControl) ||
-        (waiting?.reason === "takeover" && waiting.answer === "take_control");
-      if (!run || !taking) return null;
+      const request = waiting?.request ?? pending?.request ?? null;
+      const intent = props.takeoverIntent();
+      if (!run || !request || intent?.run !== run || intent.request !== request) return null;
       const computer = props.chat.activeComputer;
       if (!computer || !props.chat.activeBot) return null;
       const localId = localComputerId();
@@ -196,10 +197,10 @@ export default function ChatPage(props: ChatPageProps) {
       if (computerCanControl(computer, props.chat.activeBot, props.account().id, localId)) {
         return null;
       }
-      return { run, localId };
+      return { run, request, localId };
     },
     (request) => {
-      if (request) void props.cancelTakeover(request.run, request.localId);
+      if (request) void props.cancelTakeover(request.run, request.request, request.localId);
     },
   );
   // A failed status means the workspace was never read in this session: a
@@ -236,6 +237,7 @@ export default function ChatPage(props: ChatPageProps) {
     setFocusMessage,
     screenOpen,
     takeoverClaim,
+    clearTakeoverIntent,
     setScreenOpen,
     setTakeoverClaim,
     isMobile,
@@ -509,7 +511,10 @@ export default function ChatPage(props: ChatPageProps) {
                 }}
                 screenOpen={screenOpen()}
                 claim={takeoverClaim()}
-                onClaimed={() => setTakeoverClaim(false)}
+                onClaimed={() => {
+                  clearTakeoverIntent();
+                  setTakeoverClaim(false);
+                }}
                 onScreenToggle={() => {
                   setScreenOpen(!screenOpen());
                   setTakeoverClaim(false);

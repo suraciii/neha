@@ -234,6 +234,7 @@ export default function App() {
     busyChat,
     canStop,
     cancelTakeover,
+    clearTakeoverIntent,
     chatProgress,
     chatStates,
     chatStatus,
@@ -308,6 +309,7 @@ export default function App() {
     selectGroup,
     stoppedActivity,
     takeoverClaim,
+    takeoverIntent,
     waitingBots,
     waitingOf,
     waitingRunOf,
@@ -764,6 +766,8 @@ export default function App() {
                         allowAllApprovals={allowAllApprovals}
                         decideTakeover={decideTakeover}
                         cancelTakeover={cancelTakeover}
+                        takeoverIntent={takeoverIntent}
+                        clearTakeoverIntent={clearTakeoverIntent}
                         closeChat={closeChat}
                         openBotPanel={openBotPanel}
                         finishChatRetire={finishChatRetire}

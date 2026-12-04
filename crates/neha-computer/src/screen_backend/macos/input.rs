@@ -173,7 +173,7 @@ fn focused_pid() -> Result<libc::pid_t, String> {
 
 // libproc supplies the process start time with microsecond precision. A PID
 // by itself may refer to a different app by the time a held input is released.
-fn process_instance(pid: i32) -> Result<ProcessInstance, String> {
+fn process_instance(pid: i32) -> Result<Option<ProcessInstance>, String> {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = size_of::<libc::proc_bsdinfo>() as i32;
     let written = unsafe {
@@ -186,6 +186,13 @@ fn process_instance(pid: i32) -> Result<ProcessInstance, String> {
         )
     };
     if written != size {
+        // A short/denied libproc read alone establishes nothing. Signal zero
+        // asks whether this PID exists without sending it a signal.
+        if unsafe { libc::kill(pid, 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return Ok(None);
+        }
         return Err(UNKNOWN_TARGET.into());
     }
     // proc_pidinfo successfully wrote the entire proc_bsdinfo buffer.
@@ -193,10 +200,10 @@ fn process_instance(pid: i32) -> Result<ProcessInstance, String> {
     if info.pbi_pid != pid as u32 || info.pbi_start_tvsec == 0 {
         return Err(UNKNOWN_TARGET.into());
     }
-    Ok(ProcessInstance {
+    Ok(Some(ProcessInstance {
         pid,
         started: (info.pbi_start_tvsec, info.pbi_start_tvusec),
-    })
+    }))
 }
 
 // A PID-addressed CGEvent bypasses the system's HID state table. AppKit needs
@@ -252,19 +259,29 @@ pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<(), Strin
     next.update(event);
     let prepared = prepare(event, next, receivers.drag_button());
     let ready = prepared.as_ref().map_err(String::as_str);
+    let release = matches!(
+        event,
+        ControlEvent::Key { pressed: false, .. } | ControlEvent::Button { pressed: false, .. }
+    );
     let result = receivers.deliver(
         event,
         || ready?.current_receiver(),
-        |recipient| ready?.post_to(recipient),
+        |recipient| {
+            recipient.deliver_if_live(
+                release,
+                process_instance,
+                || {
+                    ready?;
+                    verify_input_pid(recipient.pid as u32)?;
+                    super::check_session().map_err(|e| e.to_string())
+                },
+                || ready?.post_to(recipient),
+            )
+        },
     );
     // Evict a released modifier even if the focus moved to a protected window
     // or the owner revoked TCC. It must not contaminate the next controller.
-    if result.is_ok()
-        || matches!(
-            event,
-            ControlEvent::Key { pressed: false, .. } | ControlEvent::Button { pressed: false, .. }
-        )
-    {
+    if result.is_ok() || release {
         *current = next;
     }
     result
@@ -284,13 +301,10 @@ impl Prepared {
             Some(_) => return Err("pointer is outside the captured display".into()),
             None => focused_pid()?,
         };
-        process_instance(pid)
+        process_instance(pid)?.ok_or_else(|| UNKNOWN_TARGET.into())
     }
 
     fn post_to(&self, recipient: ProcessInstance) -> Result<(), String> {
-        verify_input_pid(recipient.pid as u32)?;
-        super::check_session().map_err(|e| e.to_string())?;
-        recipient.verify(process_instance(recipient.pid)?)?;
         if self.warp
             && let Some(point) = self.point
         {

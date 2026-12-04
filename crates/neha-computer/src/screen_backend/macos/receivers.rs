@@ -11,8 +11,24 @@ pub(super) struct ProcessInstance {
 }
 
 impl ProcessInstance {
-    pub(super) fn verify(self, current: Self) -> Result<(), String> {
-        if self == current {
+    pub(super) fn deliver_if_live(
+        self,
+        release: bool,
+        mut observe: impl FnMut(i32) -> Result<Option<Self>, String>,
+        authorize: impl FnOnce() -> Result<(), String>,
+        send: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if observe(self.pid)? == Some(self) {
+            authorize()?;
+            // Authorization can inspect the whole process tree. Recheck the
+            // start time immediately before delivery to catch intervening exits.
+            if observe(self.pid)? == Some(self) {
+                return send();
+            }
+        }
+        // A departed instance cannot have a held input. Its successor must
+        // never receive the release. Observation errors above remain retryable.
+        if release {
             Ok(())
         } else {
             Err("the Local input process instance changed".into())
@@ -64,7 +80,12 @@ impl Receivers {
                 press.active = false;
                 Some(press.receiver)
             }
-            Some((input, true)) => self.0.get(&input).filter(|p| p.active).map(|p| p.receiver),
+            Some((input, true)) => match self.0.get(&input) {
+                Some(press) if !press.active => {
+                    return Err("the previous input release is pending".into());
+                }
+                press => press.map(|p| p.receiver),
+            },
             None if matches!(event, ControlEvent::Pointer { .. }) => self
                 .drag_button()
                 .map(|b| self.0[&Input::Button(b)].receiver),
@@ -161,20 +182,26 @@ mod tests {
         let mut routes = Receivers::default();
         let button = |pressed| ControlEvent::Button { button: 1, pressed };
         routes.deliver(button(true), || Ok(A), |_| Ok(())).unwrap();
-        let replacement = ProcessInstance {
-            pid: A.pid,
-            started: (100, 0),
-        };
         let result = routes.deliver(
             button(false),
             || Ok(B),
             |saved| {
                 assert_eq!(saved, A);
-                saved.verify(replacement)
+                saved.deliver_if_live(
+                    true,
+                    |_| Err("permission denied".into()),
+                    || panic!("unverified"),
+                    || panic!("unverified"),
+                )
             },
         );
         assert!(result.is_err());
         assert_eq!(routes.drag_button(), None);
+        assert!(
+            routes
+                .deliver(button(true), || Ok(B), |_| panic!("overwrote release debt"))
+                .is_err()
+        );
         routes
             .deliver(
                 button(false),
@@ -192,5 +219,56 @@ mod tests {
                 |_| panic!("duplicate up"),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn departed_or_replaced_receiver_settles_a_release_without_delivery() {
+        let reused = ProcessInstance {
+            pid: A.pid,
+            started: (100, 0),
+        };
+        let key = |pressed| ControlEvent::Key {
+            keysym: 0xffe1,
+            pressed,
+        };
+        for gone in [None, Some(reused)] {
+            for during_authorization in [false, true] {
+                let mut routes = Receivers::default();
+                routes.deliver(key(true), || Ok(A), |_| Ok(())).unwrap();
+                let mut observations =
+                    [if during_authorization { Some(A) } else { gone }, gone].into_iter();
+                routes
+                    .deliver(
+                        key(false),
+                        || panic!("captured"),
+                        |saved| {
+                            saved.deliver_if_live(
+                                true,
+                                |_| Ok(observations.next().unwrap()),
+                                || Ok(()),
+                                || panic!("posted to departed receiver"),
+                            )
+                        },
+                    )
+                    .unwrap();
+                routes
+                    .deliver(
+                        key(false),
+                        || panic!("settled"),
+                        |_| panic!("debt survived"),
+                    )
+                    .unwrap();
+                routes
+                    .deliver(
+                        key(true),
+                        || Ok(B),
+                        |p| {
+                            assert_eq!(p, B);
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+            }
+        }
     }
 }

@@ -363,6 +363,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The User accepted a takeover request: the panel claims the screen once its
   // picture is live, and the page forgets the request once it holds it.
   const [takeoverClaim, setTakeoverClaim] = createSignal(false);
+  // Only this client's own Take control creates an intent to withdraw. The
+  // shared wait may say another client accepted; a bystander must not cancel
+  // that acceptance just because its own Screen is unavailable.
+  const [takeoverIntent, setTakeoverIntent] = createSignal<{
+    run: string;
+    request: string;
+  } | null>(null);
   // A control capability lost while Take control is in flight withdraws the
   // acceptance after that answer lands, before the page can open a viewer the
   // Computer can no longer serve.
@@ -381,6 +388,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       screenComputer = key;
       setScreenOpen(false);
       setTakeoverClaim(false);
+      setTakeoverIntent(null);
     },
   );
   // The Message a notification named, in the Chat it opened.
@@ -2739,6 +2747,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the button the User pressed.
   function applyTakeoverState(run: string, decision: TakeoverDecision) {
     const waiting = decision.waiting ?? null;
+    const intent = takeoverIntent();
+    if (
+      intent?.run === run &&
+      (waiting === null || waiting.request !== intent.request || waiting.answer === "not_now")
+    ) {
+      setTakeoverIntent(null);
+    }
     if (waiting === null) {
       // The request is over and the Run works again.
       resumeScreenWait(run);
@@ -2769,6 +2784,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function clearTakeoverCancellation(run: string) {
     if (takeoverCancellation.current?.run === run) takeoverCancellation.current = null;
+  }
+
+  function clearTakeoverIntent(run?: string) {
+    setTakeoverIntent((intent) =>
+      intent !== null && (run === undefined || intent.run === run) ? null : intent,
+    );
   }
 
   function takeoverUnavailableError(): { key: "chat.takeover.unavailable" } {
@@ -2821,6 +2842,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const generation = runGeneration;
     const chat = chatState.activeChat;
     takeoverCancellation.current = null;
+    if (takeControl) setTakeoverIntent({ run, request });
     updateChat({ takeover: { run, request, takeControl } });
     updateShell({ error: null });
     try {
@@ -2887,10 +2909,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The Chat page knows whether this desktop is the Computer itself. When
   // that identity or the daemon's grant changes, cancel an acceptance that can
   // no longer reach the Screen instead of leaving its Run waiting.
-  async function cancelTakeover(run: string, localComputerId: string | null | undefined) {
+  async function cancelTakeover(
+    run: string,
+    request: string,
+    localComputerId: string | null | undefined,
+  ) {
+    const intent = takeoverIntent();
+    if (!intent || intent.run !== run || intent.request !== request) return;
     const waiting = chatState.waits[run];
-    const request = waiting?.request ?? null;
-    if (!request || takeoverCanControl(localComputerId)) return;
+    if (takeoverCanControl(localComputerId)) return;
     const pending = chatState.takeover;
     if (pending?.run === run && pending.request === request && pending.takeControl) {
       takeoverCancellation.current = { run, request };
@@ -4510,6 +4537,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     stopRun,
     stoppedActivity,
     takeoverClaim,
+    takeoverIntent,
+    clearTakeoverIntent,
     updateBotAccess: botPage.updateBotAccess,
     vendors,
     waitingBots,

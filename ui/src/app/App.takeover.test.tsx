@@ -190,7 +190,7 @@ describe("the takeover Card", () => {
     expect(screens.opened).toEqual([]);
   });
 
-  it("withdraws an accepted request when Local control is already unavailable", async () => {
+  it("does not withdraw another client's accepted request without a local intent", async () => {
     onlyThisTest();
     space.computer.screen = true;
     space.computer.supports_local_viewing = true;
@@ -204,14 +204,22 @@ describe("the takeover Card", () => {
       request: "q1",
     };
     const view = await openChat();
+    await waitFor(() => expect(cardButtons(view)[0]?.disabled).toBe(true));
+    await drain();
 
+    // The shared answer belongs to the client that accepted it. This bystander
+    // may decline explicitly, but its own read-only Screen does not cancel the
+    // other client's acceptance.
+    expect(space.takeovers).toEqual([]);
+    expect(space.waiting.r1?.answer).toBe("take_control");
+    expect(screens.opened).toEqual([]);
+    expect(view.container.textContent).toContain("Use a remote client");
+
+    press(view, "Not now");
     await waitFor(() =>
       expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
     );
     await waitFor(() => expect(card(view)).toBeNull());
-    expect(space.waiting.r1).toBeUndefined();
-    expect(screens.opened).toEqual([]);
-    expect(view.container.textContent).toContain("Use a remote client");
   });
 
   it.each(["capability", "connection"])(
