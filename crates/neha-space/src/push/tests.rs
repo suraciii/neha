@@ -1,0 +1,1190 @@
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
+
+use neha::record::{Author, Event, EventKind, RunStatus};
+use neha::seq::Seq;
+use neha::time::Timestamp;
+
+use super::*;
+use crate::home::Home;
+use crate::secrets::Secrets;
+use crate::state::{BotView, ChatView, RunView};
+
+const P256DH: &str =
+    "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
+
+fn push() -> (tempfile::TempDir, Arc<Push>) {
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let secrets = Secrets::load(&home).unwrap();
+    let push = Push::open(&home, &secrets, "mailto:test@example.com".to_owned());
+    (directory, push)
+}
+
+/// A state with one Bot, Chat, and acting User.
+fn state() -> (State, Id, Id, Id, Id) {
+    let user = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let computer = Id::new();
+    let mut state = State::default();
+    state.bots.insert(
+        bot,
+        BotView {
+            id: bot,
+            owner: user,
+            access: neha::record::BotAccess::OwnerOnly,
+            manage_bots: false,
+            name: "Scout".to_owned(),
+            computer,
+            chat,
+            created: neha::time::Timestamp::UNIX_EPOCH,
+            full_access: false,
+            grants: Vec::new(),
+            thinking: None,
+            model: None,
+            model_name: None,
+            skills: Vec::new(),
+            mcps: Vec::new(),
+            picture: None,
+            response_mode: neha::surface::BotResponseMode::Mentions,
+            usage: Default::default(),
+        },
+    );
+    state.chats.insert(
+        chat,
+        ChatView {
+            id: chat,
+            owner: user,
+            bot,
+            status: crate::state::ChatStatus::Idle,
+            active_run: None,
+            plan: None,
+            waiting: None,
+        },
+    );
+    state.runs.insert(
+        run,
+        RunView {
+            id: run,
+            chat,
+            bot,
+            acting: user,
+            command: Id::new(),
+            settles_command: true,
+            origin: neha::record::RunOrigin::User,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: None,
+            message: Id::new(),
+            seq: Seq::ZERO,
+            started: None,
+            started_at: None,
+            status: RunStatus::Succeeded,
+            reply: Some(Id::new()),
+            usage: None,
+            usage_seq: Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+            allow_silent: false,
+        },
+    );
+    (state, user, bot, chat, run)
+}
+
+fn event(kind: EventKind, acting: Id, data: serde_json::Value) -> Event {
+    Event {
+        seq: Seq::ZERO,
+        kind,
+        version: 1,
+        at: Timestamp::from_microseconds(0).unwrap(),
+        author: Author::Bot(Id::new()),
+        acting: Some(acting),
+        command: None,
+        data,
+    }
+}
+
+#[test]
+fn mute_scopes_cover_the_space_group_or_bot_without_changing_state() {
+    use neha::record::NotificationScope::{Bot, Group, Space};
+    let (state, user, bot, group, _) = state();
+    let other = Id::new();
+    let mut state = state;
+    assert!(!state.muted(user, Space));
+    state.notification_mutes.insert((user, Space), true);
+    assert!(state.muted(user, Group { group }));
+    assert!(state.muted(user, Bot { bot }));
+    assert!(!state.muted(other, Space));
+    state.notification_mutes.insert((user, Space), false);
+    state
+        .notification_mutes
+        .insert((user, Group { group }), true);
+    assert!(state.muted(user, Group { group }));
+    assert!(!state.muted(user, Bot { bot }));
+    state.notification_mutes.insert((user, Bot { bot }), true);
+    assert!(state.notification_muted(user, Group { group }, Some(bot)));
+    state
+        .notification_mutes
+        .insert((user, Group { group }), false);
+    assert!(state.notification_muted(user, Group { group }, Some(bot)));
+    assert!(!state.notification_muted(user, Group { group }, Some(Id::new())));
+}
+
+#[test]
+fn a_vapid_key_persists_and_is_private() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let secrets = Secrets::load(&home).unwrap();
+    let first = secrets.vapid_private_key().unwrap();
+    let second = secrets.vapid_private_key().unwrap();
+    assert_eq!(first, second);
+    #[cfg(unix)]
+    {
+        let metadata = std::fs::metadata(home.root().join("secrets/vapid.key")).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn a_private_push_destination_is_refused() {
+    for endpoint in [
+        "https://127.0.0.1/push",
+        "https://localhost/push",
+        "https://10.0.0.1/push",
+        "https://169.254.169.254/latest",
+        "https://100.64.0.1/push",
+        "https://198.18.0.1/push",
+        "https://192.0.2.1/push",
+        "https://0.0.0.0/push",
+        "https://[::1]/push",
+        "https://[fec0::1]/push",
+        "https://[100::1]/push",
+        "https://[2001:db8::1]/push",
+        "https://[3fff::1]/push",
+        "https://[2002::1]/push",
+        "https://device.local/push",
+    ] {
+        assert!(
+            validate_subscription(endpoint, P256DH, AUTH).is_err(),
+            "{endpoint} must not be a push destination"
+        );
+    }
+    assert!(validate_subscription("https://push.example.com/a", P256DH, AUTH).is_ok());
+    assert!(validate_subscription("http://127.0.0.1/push", P256DH, AUTH).is_ok());
+}
+
+#[tokio::test]
+async fn the_push_client_resolves_only_public_addresses() {
+    use reqwest::dns::Resolve as _;
+
+    let name = "127.0.0.1".parse::<reqwest::dns::Name>().unwrap();
+    assert!(
+        PublicResolver {
+            allow_loopback: false
+        }
+        .resolve(name)
+        .await
+        .is_err()
+    );
+    let name = "127.0.0.1".parse::<reqwest::dns::Name>().unwrap();
+    assert!(
+        PublicResolver {
+            allow_loopback: true
+        }
+        .resolve(name)
+        .await
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_address_policy_is_global_unicast() {
+    for address in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "100.64.0.1",
+        "169.254.1.1",
+        "192.0.2.1",
+        "198.18.0.1",
+        "224.0.0.1",
+        "0.0.0.0",
+        "::1",
+        "::",
+        "fec0::1",
+        "100::1",
+        "fe80::1",
+        "fc00::1",
+        "2001:db8::1",
+        "2001::1",
+        "2001:2::1",
+        "2001:10::1",
+        "2001:20::1",
+        "2002::1",
+        "3fff::1",
+        "64:ff9b::1",
+    ] {
+        let address = address.parse().unwrap();
+        assert!(!public_address(address), "{address} must not be public");
+    }
+    for address in ["1.1.1.1", "2606:4700:4700::1111", "2001:4860:4860::8888"] {
+        let address = address.parse().unwrap();
+        assert!(public_address(address), "{address} must be public");
+    }
+}
+
+#[test]
+fn a_corrupt_subscription_file_is_not_overwritten() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let secrets = Secrets::load(&home).unwrap();
+    let path = home.root().join("state").join("push.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let corrupt = b"not a subscription file";
+    std::fs::write(&path, corrupt).unwrap();
+    let push = Push::open(&home, &secrets, "mailto:test@example.com".to_owned());
+    assert!(push.status().is_none());
+    assert!(
+        push.subscribe(
+            Id::new(),
+            Id::new(),
+            "https://push.example.com/a".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+}
+
+#[test]
+fn a_subscription_survives_a_restart() {
+    let (directory, push) = push();
+    let account = Id::new();
+    push.subscribe(
+        account,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    drop(push);
+    let home = Home::open(directory.path()).unwrap();
+    let secrets = Secrets::load(&home).unwrap();
+    let reopened = Push::open(&home, &secrets, "mailto:test@example.com".to_owned());
+    // Reopening keeps the key and the device.
+    let before = reopened.status().unwrap().key;
+    assert!(before.len() > 80);
+    assert!(
+        reopened
+            .store
+            .lock()
+            .unwrap()
+            .subscriptions
+            .iter()
+            .any(|subscription| subscription.endpoint == "https://push.example.com/a")
+    );
+}
+
+#[test]
+fn a_new_subscription_reclaims_dead_slots() {
+    let (_directory, push) = push();
+    {
+        // Ten rows a dispatch can never reach, as an upgraded Space may
+        // hold: legacy rows without a session, and rows whose session is
+        // gone.
+        let mut store = push.store.lock().unwrap();
+        store.subscriptions = (0..10)
+            .map(|index| Subscription {
+                endpoint: format!("https://push.example.com/{index}"),
+                p256dh: P256DH.to_owned(),
+                auth: AUTH.to_owned(),
+                account: Id::new(),
+                // Half are legacy rows from another account, half name a
+                // session that is gone.
+                session: (index % 2 == 1).then(Id::new),
+            })
+            .collect();
+    }
+    let account = Id::new();
+    let session = Id::new();
+    let live = std::collections::HashSet::from([session]);
+    push.subscribe(
+        account,
+        session,
+        "https://push.example.com/new".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        Some(&live),
+    )
+    .unwrap();
+    let store = push.store.lock().unwrap();
+    assert_eq!(
+        store.subscriptions.len(),
+        1,
+        "rows no live session reaches are reclaimed"
+    );
+    assert_eq!(store.subscriptions[0].session, Some(session));
+}
+
+#[test]
+fn a_new_subscription_keeps_another_accounts_live_device() {
+    let (_directory, push) = push();
+    let other_session = Id::new();
+    let other_account = Id::new();
+    {
+        let mut store = push.store.lock().unwrap();
+        store.subscriptions.push(Subscription {
+            endpoint: "https://push.example.com/other".to_owned(),
+            p256dh: P256DH.to_owned(),
+            auth: AUTH.to_owned(),
+            account: other_account,
+            session: Some(other_session),
+        });
+        for index in 0..9 {
+            store.subscriptions.push(Subscription {
+                endpoint: format!("https://push.example.com/dead/{index}"),
+                p256dh: P256DH.to_owned(),
+                auth: AUTH.to_owned(),
+                account: other_account,
+                session: None,
+            });
+        }
+    }
+    let account = Id::new();
+    let session = Id::new();
+    let live = std::collections::HashSet::from([session, other_session]);
+    push.subscribe(
+        account,
+        session,
+        "https://push.example.com/new".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        Some(&live),
+    )
+    .unwrap();
+    let store = push.store.lock().unwrap();
+    assert_eq!(store.subscriptions.len(), 2);
+    assert!(
+        store
+            .subscriptions
+            .iter()
+            .any(|row| { row.account == other_account && row.session == Some(other_session) })
+    );
+}
+
+#[test]
+fn a_standing_work_result_is_addressed_only_to_its_creator() {
+    let (mut state, user, bot, chat, run) = state();
+    let work = Id::new();
+    state.runs.get_mut(&run).unwrap().origin = neha::record::RunOrigin::StandingWork;
+    state.runs.get_mut(&run).unwrap().standing_work = Some(work);
+    state.standing_work.insert(
+        work,
+        crate::state::StandingWorkView {
+            work,
+            bot,
+            conversation: chat,
+            creator: user,
+            name: "daily".to_owned(),
+            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                every_seconds: Some(300),
+                ..Default::default()
+            }),
+            prompt: "do it".to_owned(),
+            time_zone: "UTC".to_owned(),
+            paused: false,
+            done: false,
+            next_due: None,
+            failures: 0,
+            seq: Seq::ZERO,
+            fingerprint: None,
+            trigger_generation: 0,
+            last_failed_run: None,
+        },
+    );
+    let (_directory, push) = push();
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    let notice = push
+        .notices(
+            &event(
+                EventKind::RunFinished,
+                user,
+                serde_json::json!({"run": run, "status": "succeeded"}),
+            ),
+            &state,
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(notice.account, user);
+    assert_eq!(notice.kind, "finished");
+    state.runs.get_mut(&run).unwrap().quiet = true;
+    assert!(
+        push.notices(
+            &event(
+                EventKind::RunFinished,
+                user,
+                serde_json::json!({"run": run, "status": "succeeded"}),
+            ),
+            &state,
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_finished_run_names_its_chat_and_reply() {
+    let (state, user, _, chat, run) = state();
+    let (_directory, push) = push();
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    let notice = push
+        .notices(
+            &event(
+                EventKind::RunFinished,
+                user,
+                serde_json::json!({
+                    "run": run,
+                    "status": "succeeded",
+                }),
+            ),
+            &state,
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(notice.account, user);
+    assert_eq!(notice.kind, "finished");
+    assert_eq!(notice.title, "Scout");
+    assert!(notice.url.contains(&format!("chat={chat}")));
+    assert!(notice.url.contains("message="));
+}
+
+#[test]
+fn the_next_send_rechecks_mute_and_the_subscription() {
+    use Readiness::{Gone, Muted, Ready};
+
+    let (_directory, push) = push();
+    let account = Id::new();
+    push.subscribe(
+        account,
+        Id::new(),
+        "https://push.example.com/first".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    push.subscribe(
+        account,
+        Id::new(),
+        "https://push.example.com/second".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    let (first, second, live) = {
+        let store = push.store.lock().unwrap();
+        let live = store
+            .subscriptions
+            .iter()
+            .filter_map(|subscription| subscription.session)
+            .collect();
+        (
+            store.subscriptions[0].clone(),
+            store.subscriptions[1].clone(),
+            live,
+        )
+    };
+    let notice = Notice {
+        account,
+        actor: None,
+        bot: None,
+        conversation: Id::new(),
+        scope: neha::record::NotificationScope::Space,
+        attention: crate::presence::NoticeKind::Result,
+        title: "Scout".to_owned(),
+        kind: "finished",
+        url: "/?chat=1".to_owned(),
+        tag: "chat-1".to_owned(),
+    };
+    assert!(matches!(
+        push.readiness(&notice, &first, &live, false),
+        Ready
+    ));
+    push.unsubscribe(account, &second.endpoint).unwrap();
+    assert!(matches!(
+        push.readiness(&notice, &second, &live, false),
+        Gone
+    ));
+    assert!(matches!(
+        push.readiness(&notice, &first, &live, false),
+        Ready
+    ));
+    assert!(matches!(
+        push.readiness(&notice, &first, &live, true),
+        Muted
+    ));
+}
+
+#[test]
+fn a_revoked_session_receives_no_notice() {
+    let (_directory, push) = push();
+    let account = Id::new();
+    let session = Id::new();
+    push.subscribe(
+        account,
+        session,
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    let notice = Notice {
+        account,
+        actor: None,
+        bot: None,
+        conversation: Id::new(),
+        scope: neha::record::NotificationScope::Space,
+        attention: crate::presence::NoticeKind::Result,
+        title: "Scout".to_owned(),
+        kind: "finished",
+        url: "/?chat=1".to_owned(),
+        tag: "chat-1".to_owned(),
+    };
+    let dead = std::collections::HashSet::new();
+    assert!(
+        push.jobs(&notice, &dead).is_none(),
+        "a device whose session is gone receives nothing"
+    );
+    let subscription = push.store.lock().unwrap().subscriptions[0].clone();
+    assert!(matches!(
+        push.readiness(&notice, &subscription, &dead, false),
+        Readiness::Gone
+    ));
+
+    let live = std::collections::HashSet::from([session]);
+    assert!(push.jobs(&notice, &live).is_some());
+    let subscription = push.store.lock().unwrap().subscriptions[0].clone();
+    assert!(matches!(
+        push.readiness(&notice, &subscription, &live, false),
+        Readiness::Ready
+    ));
+}
+
+#[test]
+fn a_muted_space_builds_no_notice() {
+    let (mut state, user, _, _, run) = state();
+    let (_directory, push) = push();
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    state
+        .notification_mutes
+        .insert((user, neha::record::NotificationScope::Space), true);
+    let finished = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "succeeded"}),
+    );
+    assert!(push.notices(&finished, &state).is_empty());
+    state
+        .notification_mutes
+        .insert((user, neha::record::NotificationScope::Space), false);
+    assert_eq!(push.notices(&finished, &state).len(), 1);
+}
+
+#[test]
+fn an_approval_names_its_chat_and_card() {
+    let (state, user, bot, chat, _) = state();
+    let (_directory, push) = push();
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    let approval = Id::new();
+    let notice = push
+        .notices(
+            &event(
+                EventKind::ApprovalRequested,
+                user,
+                serde_json::json!({
+                    "approval": approval,
+                    "run": Id::new(),
+                    "bot": bot,
+                    "computer": Id::new(),
+                    "chat": chat,
+                    "acting": user,
+                    "action": Id::new(),
+                    "index": 0,
+                    "step": 1,
+                    "call": "call",
+                    "tool": "shell",
+                    "arguments": {},
+                    "summary": "Run a command",
+                    "reason": "rule",
+                    "ambiguous": false,
+                    "rule": null,
+                    "lasting_scope": null,
+                    "grant_folder": null,
+                    "cautions": ["not_undoable"],
+                }),
+            ),
+            &state,
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(notice.kind, "approval");
+    assert_eq!(notice.url, format!("/?chat={chat}&approval={approval}"));
+}
+
+#[test]
+fn a_group_question_notices_its_acting_member() {
+    let (mut state, user, bot, chat, _) = state();
+    state.chats.clear();
+    state.groups.insert(
+        chat,
+        crate::state::GroupView {
+            id: chat,
+            owner: user,
+            name: "Team".to_owned(),
+            created: Timestamp::UNIX_EPOCH,
+            members: vec![crate::state::GroupMemberView {
+                member: neha::record::GroupMemberRef::User { id: user },
+                added_by: None,
+                role: neha::record::GroupRole::Post,
+                subscription: None,
+            }],
+            everyone: None,
+            status: crate::state::ChatStatus::Idle,
+            active_runs: Vec::new(),
+            deleted_bots: Vec::new(),
+            board_id: None,
+        },
+    );
+    let (_directory, push) = push();
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    let question = Id::new();
+    let notice = push
+        .notices(
+            &event(
+                EventKind::QuestionRequested,
+                user,
+                serde_json::json!({
+                    "question": question,
+                    "message": Id::new(),
+                    "run": Id::new(),
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": user,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call",
+                    "input": {"text": "Continue?"},
+                    "expires_at": null,
+                }),
+            ),
+            &state,
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(notice.kind, "question");
+    assert_eq!(notice.url, format!("/?chat={chat}&question={question}"));
+}
+
+#[test]
+fn a_credential_request_names_its_chat_and_card() {
+    let (state, user, bot, chat, _) = state();
+    let (_directory, push) = push();
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    let request = Id::new();
+    let notice = push
+        .notices(
+            &event(
+                EventKind::VaultRequested,
+                user,
+                serde_json::json!({
+                    "request": request,
+                    "run": Id::new(),
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": user,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call",
+                    "kind": "secret",
+                    "name": "site-api-key",
+                    "label": "Deploy key",
+                    "purpose": "Push the release",
+                    "replace": null,
+                }),
+            ),
+            &state,
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(notice.account, user);
+    assert_eq!(notice.kind, "credential");
+    assert_eq!(
+        notice.title, "Scout",
+        "the payload names the Bot, not the work it does"
+    );
+    assert!(
+        !format!("{}{}", notice.title, notice.url).contains("Deploy key"),
+        "the request's label stays in the Chat: {} {}",
+        notice.title,
+        notice.url
+    );
+    assert_eq!(
+        notice.url,
+        format!("/?chat={chat}&credential={request}"),
+        "the link opens the Chat where the User answers"
+    );
+    assert_eq!(notice.tag, format!("chat-{chat}"));
+}
+
+#[test]
+fn a_stopped_standing_work_notice_survives_its_conversation() {
+    let (state, user, bot, _chat, _run) = state();
+    let missing = Id::new();
+    let stopped_event = event(
+        EventKind::StandingWorkStopped,
+        user,
+        serde_json::json!({
+            "work": Id::new(),
+            "bot": bot,
+            "creator": user,
+            "conversation": missing,
+        }),
+    );
+    let notice = super::stopped(&stopped_event, &state).unwrap();
+    assert_eq!(notice.account, user);
+    assert_eq!(notice.kind, "standing_stopped");
+    assert_eq!(notice.title, "Standing Work stopped");
+    assert_eq!(notice.url, "/");
+    assert!(notice.actor.is_none());
+    assert_eq!(notice.bot, Some(bot));
+    assert!(matches!(notice.scope, NotificationScope::Space));
+}
+
+#[test]
+fn progress_and_other_users_are_not_noticed() {
+    let (state, user, _, _, run) = state();
+    let (_directory, push) = push();
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .unwrap();
+    assert!(
+        push.notices(
+            &event(EventKind::RunStep, user, serde_json::json!({})),
+            &state
+        )
+        .is_empty()
+    );
+    assert!(
+        push.notices(
+            &event(
+                EventKind::RunFinished,
+                Id::new(),
+                serde_json::json!({"run": Id::new(), "status": "failed"}),
+            ),
+            &state
+        )
+        .is_empty()
+    );
+    assert!(
+        push.notices(
+            &event(
+                EventKind::RunFinished,
+                user,
+                serde_json::json!({"run": run, "status": "cancelled"}),
+            ),
+            &state
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn group_audiences_follow_explicit_addresses_and_user_mentions() {
+    let (mut state, owner, bot, group, run) = state();
+    let other = Id::new();
+    state.chats.clear();
+    state.groups.insert(
+        group,
+        crate::state::GroupView {
+            id: group,
+            owner,
+            name: "Team".to_owned(),
+            created: Timestamp::UNIX_EPOCH,
+            members: vec![
+                crate::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: owner },
+                    added_by: None,
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
+                },
+                crate::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: other },
+                    added_by: None,
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
+                },
+                crate::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::Bot { id: bot },
+                    added_by: Some(owner),
+                    role: neha::record::GroupRole::Post,
+                    subscription: Some(neha::record::GroupBotSubscription::Mentions),
+                },
+            ],
+            everyone: None,
+            status: crate::state::ChatStatus::Idle,
+            active_runs: Vec::new(),
+            deleted_bots: Vec::new(),
+            board_id: None,
+        },
+    );
+    let source = Id::new();
+    state.runs.get_mut(&run).unwrap().message = source;
+    state.messages.push(crate::state::MessageView {
+        id: source,
+        chat: group,
+        author: Author::User(owner),
+        acting: None,
+        text: "work".to_owned(),
+        file: None,
+        card: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::ZERO,
+        run: None,
+        runs: Vec::new(),
+        mentions: vec![bot],
+        all_bots: false,
+        thread_id: None,
+        reply_to: None,
+        handoff: None,
+        compacted: Some(false),
+        compacted_summary: None,
+    });
+    let (_directory, push) = push();
+    for user in [owner, other] {
+        push.subscribe(
+            user,
+            Id::new(),
+            format!("https://push.example.com/{user}"),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .unwrap();
+    }
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded"}),
+    );
+    let notices = push.notices(&finished, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, owner);
+    assert!(notices[0].url.contains(&format!("chat={group}")));
+    state.messages[0].mentions.clear();
+    assert!(push.notices(&finished, &state).is_empty());
+    let bot_reply = Id::new();
+    let mut replied = state.messages[0].clone();
+    replied.id = bot_reply;
+    replied.author = Author::Bot(bot);
+    state.messages.push(replied);
+    state.messages[0].reply_to = Some(bot_reply);
+    assert_eq!(push.notices(&finished, &state)[0].account, owner);
+
+    let mut mentioned = event(
+        EventKind::MessageAdded,
+        owner,
+        serde_json::json!({
+            "message": Id::new(),
+            "chat": group,
+            "text": "@Eve look",
+            "mentions": [other],
+        }),
+    );
+    mentioned.author = Author::User(owner);
+    mentioned.acting = None;
+    let notices = push.notices(&mentioned, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, other);
+    assert_eq!(notices[0].kind, "message");
+
+    let mut all = mentioned.clone();
+    all.data["text"] = serde_json::json!("@all look");
+    all.data["mentions"] = serde_json::json!([owner, other]);
+    let notices = push.notices(&all, &state);
+    assert_eq!(notices.len(), 2);
+    assert!(notices.iter().all(|notice| notice.kind == "message"));
+    all.data["text"] = serde_json::json!("ordinary post");
+    all.data["mentions"] = serde_json::json!([]);
+    assert!(push.notices(&all, &state).is_empty());
+}
+
+#[test]
+fn the_push_client_ignores_proxy_environment() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "push::tests::proxy_probe_child", "--nocapture"])
+        .env("ALL_PROXY", "http://127.0.0.1:9")
+        .env("HTTP_PROXY", "http://127.0.0.1:9")
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env("NO_PROXY", "")
+        .status()
+        .unwrap();
+    assert!(status.success(), "a proxy must not intercept push delivery");
+}
+
+#[test]
+fn proxy_probe_child() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 4096];
+                let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                    .await
+                    .unwrap();
+                request.extend_from_slice(&chunk[..read]);
+                if read == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            tokio::io::AsyncWriteExt::write_all(
+                &mut socket,
+                b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        });
+        let (_directory, push) = push();
+        let subscription = Subscription {
+            endpoint: format!("http://{address}/push"),
+            p256dh: P256DH.to_owned(),
+            auth: AUTH.to_owned(),
+            account: Id::new(),
+            session: None,
+        };
+        assert!(matches!(
+            push.deliver(&subscription, br#"{"kind":"finished"}"#).await,
+            Delivery::Sent
+        ));
+        server.await.unwrap();
+    });
+}
+
+#[test]
+fn a_push_request_has_a_vapid_and_encrypted_body() {
+    use aes_gcm::aead::{Aead as _, KeyInit as _};
+    use aes_gcm::{Aes128Gcm, Nonce};
+    use hkdf::Hkdf;
+    use p256::SecretKey;
+    use p256::ecdh::diffie_hellman;
+    use p256::elliptic_curve::Generate as _;
+    use p256::elliptic_curve::sec1::ToSec1Point as _;
+    use sha2::Sha256;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut body = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 4096];
+                let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                    .await
+                    .unwrap();
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let split = request
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .unwrap()
+                + 4;
+            let headers = String::from_utf8_lossy(&request[..split]).to_string();
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            body.extend_from_slice(&request[split..]);
+            while body.len() < length {
+                let mut chunk = [0_u8; 4096];
+                let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                    .await
+                    .unwrap();
+                if read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..read]);
+            }
+            tokio::io::AsyncWriteExt::write_all(
+                &mut socket,
+                b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            (headers, body)
+        });
+
+        let browser = SecretKey::generate();
+        let ua_public = browser
+            .public_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
+        let auth: [u8; 16] = rand::random();
+        let payload = br#"{"kind":"finished"}"#;
+        let (_directory, push) = push();
+        let subscription = Subscription {
+            endpoint: format!("http://{address}/push"),
+            p256dh: URL_SAFE_NO_PAD.encode(&ua_public),
+            auth: URL_SAFE_NO_PAD.encode(auth),
+            account: Id::new(),
+            session: None,
+        };
+        let delivery = push.deliver(&subscription, payload).await;
+        assert!(matches!(delivery, Delivery::Sent));
+        let (headers, body) = server.await.unwrap();
+        assert!(headers.to_lowercase().contains("authorization: vapid t="));
+        assert!(
+            headers
+                .to_lowercase()
+                .contains("content-encoding: aes128gcm")
+        );
+        let public = push.public.as_ref().expect("a VAPID public key");
+        assert!(headers.contains(&format!("k={public}")));
+        assert_eq!(push.status().expect("push status").key, *public);
+
+        // Browser-side RFC8291 decryption: prove the body carries the
+        // notification, not just that it has the expected headers.
+        assert_eq!(u32::from_be_bytes(body[16..20].try_into().unwrap()), 4096);
+        let id_length = body[20] as usize;
+        assert_eq!(id_length, 65);
+        let as_public = &body[21..21 + id_length];
+        let ciphertext = &body[21 + id_length..];
+        let ephemeral = p256::PublicKey::from_sec1_bytes(as_public).unwrap();
+        let shared = diffie_hellman(browser.to_nonzero_scalar(), ephemeral.as_affine());
+        let mut key_info = Vec::with_capacity(14 + 130);
+        key_info.extend_from_slice(b"WebPush: info\0");
+        key_info.extend_from_slice(&ua_public);
+        key_info.extend_from_slice(as_public);
+        let prk_key = Hkdf::<Sha256>::new(Some(&auth), shared.raw_secret_bytes().as_slice());
+        let mut ikm = [0_u8; 32];
+        prk_key.expand(&key_info, &mut ikm).unwrap();
+        let prk = Hkdf::<Sha256>::new(Some(&body[..16]), &ikm);
+        let mut cek = [0_u8; 16];
+        prk.expand(b"Content-Encoding: aes128gcm\0", &mut cek)
+            .unwrap();
+        let mut nonce = [0_u8; 12];
+        prk.expand(b"Content-Encoding: nonce\0", &mut nonce)
+            .unwrap();
+        let plaintext = Aes128Gcm::new_from_slice(&cek)
+            .unwrap()
+            .decrypt(&Nonce::from(nonce), ciphertext)
+            .unwrap();
+        let end = plaintext
+            .iter()
+            .rposition(|byte| *byte == 0x02)
+            .expect("the final record delimiter");
+        assert_eq!(&plaintext[..end], payload);
+        assert!(plaintext[end + 1..].iter().all(|byte| *byte == 0));
+    });
+}
