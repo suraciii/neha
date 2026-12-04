@@ -101,7 +101,9 @@ Those directories grant the capability write and delete rights, deny ambient chi
 
 ACL reads and writes use verified non-reparse handles, and each write root is scanned for hard links, reparse points, special files, and trees beyond the managed limits.
 
-Windows machine file tools open the volume root with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`, then open children relative to verified handles with `NtCreateFile`. Directory listing uses `NtQueryDirectoryFile` on the opened handle. Hidden or denied paths are compared by the opened handle's final path, and reparse points and hard links are refused.
+Windows machine file tools open the volume root with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`, then open children relative to verified handles with `NtCreateFile`. Directory listing uses `NtQueryDirectoryFile` on the opened handle. Existing path prefixes, including 8.3 aliases, resolve through handles before write-root selection.
+
+Hidden or denied paths are compared by the opened handle's final path, and reparse points and hard links are refused.
 
 Windows comparisons ignore ASCII case and require a component boundary. The shell fence covers only the Bot folder and private temporary directory, matching the DSH write boundary.
 
