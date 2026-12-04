@@ -299,6 +299,17 @@ public class MainActivity extends BridgeActivity {
             && !list.hasHostnameConflict(target);
     }
 
+    /** A canonical loopback redirect blocked by another saved port. */
+    boolean isBlockedCanonical(String url) {
+        SpaceList list = new SpaceStore(this).spaces();
+        String origin = list.activeOrigin();
+        String target = SpaceAddress.originOf(url);
+        return origin != null
+            && target != null
+            && SpaceAddress.canonicalLocalRedirect(origin, url)
+            && list.hasHostnameConflict(target);
+    }
+
     boolean isSpaceRequested() {
         return spaceRequested;
     }
