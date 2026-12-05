@@ -51,6 +51,13 @@ function renderView(overrides: Partial<AddedViewProps> = {}) {
 afterEach(() => setLocale("en-US"));
 
 describe("AddedView", () => {
+  it("keeps the icon slot for a package the index offered without an icon", () => {
+    const { view } = renderView();
+    const row = element(view, '[data-package="g1"]');
+    expect(row.querySelector(".plugin-row__glyph")).toBeTruthy();
+    expect(row.querySelector(".plugin-row__icon")).toBeNull();
+  });
+
   it("shows package state and Bot count and lets a Member open management", () => {
     const { view, onPackageOpen } = renderView();
     const row = element(view, '[data-package="g1"]');

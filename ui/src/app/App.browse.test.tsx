@@ -87,7 +87,11 @@ describe("Plugins Discover", () => {
     const view = await boot();
 
     expect(space.asked).toContain("plugin_browse");
-    expect(row(view, "context7").textContent).toContain("Added by an Admin");
+    // One quiet note at the top of Discover, not the same sentence on every row.
+    const note = view.container.querySelector(".library__member-note");
+    expect(note?.textContent).toContain("An Admin adds packages to this Space");
+    expect(view.container.querySelectorAll(".library__member-note")).toHaveLength(1);
+    expect(row(view, "context7").textContent).not.toContain("Added by an Admin");
     expect(row(view, "context7").querySelector("button.btn--primary")).toBeNull();
     expect(row(view, "reports").textContent).toContain("Update available");
     expect(row(view, "reports").querySelector("button.btn--primary")).toBeNull();
@@ -98,6 +102,18 @@ describe("Plugins Discover", () => {
       "What it brings",
     );
     expect(maybeButton(view, "Install")).toBeNull();
+  });
+
+  it("keeps a 40px slot with a glyph when the index offers no icon", async () => {
+    const entry = space.browse.packages.find((known) => known.name === "github");
+    if (!entry) throw new Error("no github entry");
+    entry.icon = null;
+    const view = await boot();
+    const card = row(view, "github");
+    expect(card.querySelector(".plugin-row__glyph")).toBeTruthy();
+    expect(card.querySelector(".plugin-row__icon")).toBeNull();
+    // The action shares the card's head with the name; it is not a second row.
+    expect(row(view, "context7").querySelector(".library__actions")).toBeTruthy();
   });
 
   it("adds a built-in package in one press and enables it for the only Bot", async () => {

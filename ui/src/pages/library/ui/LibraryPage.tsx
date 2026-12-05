@@ -12,6 +12,7 @@ import AddFlowView from "./AddFlowView";
 import ManualAdd, { type ManualKind } from "./ManualAdd";
 import PackageDetailView from "./PackageDetailView";
 import PluginBrowseView from "./PluginBrowseView";
+import "./LibraryPage.css";
 
 export interface LibraryPageProps {
   commands: Commands;
@@ -468,71 +469,91 @@ export default function LibraryPage(props: LibraryPageProps) {
     );
   }
 
+  // The page head names the surface that is actually on screen: the list keeps
+  // Plugins, while a detail, Manual add, or install flow names its own subject.
+  function title(): string {
+    const source = library.sourcePreview();
+    if (source !== null) return source.view.name;
+    const browse = library.browsePreview();
+    if (browse !== null) return browse.entry.name;
+    const page = library.packageDetail();
+    if (page !== null) return page.name;
+    if (flow.active()) return flow.name() || t("plugins.title");
+    if (manualOpen()) return t("plugins.manual.title");
+    return t("plugins.title");
+  }
+
   return (
     <Show when={section() !== null}>
       <header class="library__head">
-        <button
-          class="btn btn--quiet library__back-button"
-          type="button"
-          title={t("common.back")}
-          onClick={() => (nested() ? closeNested() : onNavigate("chats"))}
-          aria-label={t("common.back")}
-          data-plugins-back
-        >
-          <Icon name="chevron-left" size="sm" />
-        </button>
-        <h1>{t("plugins.title")}</h1>
-        <Show when={!nested()}>
-          {/* biome-ignore lint/a11y/useSemanticElements: these are tab chips, not a form fieldset. */}
-          <div class="library__tabs" role="group" aria-label={t("plugins.tabs")}>
-            <button
-              class={`chip chip--button${props.tab() === "discover" ? " is-active" : ""}`}
-              type="button"
-              data-plugins-tab-button="discover"
-              aria-pressed={props.tab() === "discover" ? "true" : "false"}
-              onClick={() => selectTab("discover")}
-            >
-              {t("plugins.tab.discover")}
-            </button>
-            <button
-              class={`chip chip--button${props.tab() === "added" ? " is-active" : ""}`}
-              type="button"
-              data-plugins-tab-button="added"
-              aria-pressed={props.tab() === "added" ? "true" : "false"}
-              onClick={() => selectTab("added")}
-            >
-              {t("plugins.tab.added")}
-              <span class="chip__count">{addedCount()}</span>
-            </button>
-          </div>
+        <div class={`library__head-inner${nested() ? " library__head-inner--read" : ""}`}>
           <button
-            class="btn plugin-manual-add"
+            class="btn library__back-button"
             type="button"
-            data-plugins-manual-add
-            aria-expanded={manualOpen() ? "true" : "false"}
-            onClick={openManual}
+            title={t("common.back")}
+            onClick={() => (nested() ? closeNested() : onNavigate("chats"))}
+            aria-label={t("common.back")}
+            data-plugins-back
           >
-            <Icon name="plus" size="sm" />
-            {t("plugins.manual.add")}
+            <Icon name="chevron-left" size="sm" />
           </button>
-        </Show>
+          <h1>{title()}</h1>
+          <Show when={!nested()}>
+            {/* biome-ignore lint/a11y/useSemanticElements: these are tab pills, not a form fieldset. */}
+            <div class="library__tabs" role="group" aria-label={t("plugins.tabs")}>
+              <button
+                class={`tab-pill${props.tab() === "discover" ? " is-active" : ""}`}
+                type="button"
+                data-plugins-tab-button="discover"
+                aria-pressed={props.tab() === "discover" ? "true" : "false"}
+                onClick={() => selectTab("discover")}
+              >
+                {t("plugins.tab.discover")}
+              </button>
+              <button
+                class={`tab-pill${props.tab() === "added" ? " is-active" : ""}`}
+                type="button"
+                data-plugins-tab-button="added"
+                aria-pressed={props.tab() === "added" ? "true" : "false"}
+                onClick={() => selectTab("added")}
+              >
+                {t("plugins.tab.added")}
+                <span class="chip__count">{addedCount()}</span>
+              </button>
+            </div>
+            <button
+              class="btn plugin-manual-add"
+              type="button"
+              data-plugins-manual-add
+              aria-expanded={manualOpen() ? "true" : "false"}
+              onClick={openManual}
+            >
+              <Icon name="plus" size="sm" />
+              {t("plugins.manual.add")}
+            </button>
+          </Show>
+        </div>
       </header>
 
-      <Show when={library.signInFallback()}>
-        {(address) => (
-          <p class="banner library__signin" role="status" data-sign-in-fallback>
-            <Icon name="link" size="sm" />
-            <span>
-              {t("integrations.signInBlocked")}{" "}
-              <a href={address()} target="_blank" rel="noopener noreferrer">
-                {address()}
-              </a>
-            </span>
-          </p>
-        )}
-      </Show>
+      <div class="library-scroll">
+        <div class={`library-scroll__column${nested() ? " library-scroll__column--read" : ""}`}>
+          <Show when={library.signInFallback()}>
+            {(address) => (
+              <p class="banner library__signin" role="status" data-sign-in-fallback>
+                <Icon name="link" size="sm" />
+                <span>
+                  {t("integrations.signInBlocked")}{" "}
+                  <a href={address()} target="_blank" rel="noopener noreferrer">
+                    {address()}
+                  </a>
+                </span>
+              </p>
+            )}
+          </Show>
 
-      {content()}
+          {content()}
+        </div>
+      </div>
     </Show>
   );
 }

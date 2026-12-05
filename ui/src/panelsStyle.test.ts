@@ -63,6 +63,7 @@ const invitations = read("src", "pages", "settings", "ui", "settings", "Invitati
 const inlineConfirm = read("src", "shared", "ui", "InlineConfirm", "InlineConfirm.tsx");
 const search = read("src", "pages", "search", "ui", "SearchDialog.tsx");
 const appCard = read("src", "pages", "chat", "ui", "AppCard.tsx");
+const libraryCss = read("src", "pages", "library", "ui", "LibraryPage.css");
 
 describe("the Chat's Computer panel", () => {
   it("draws a compact head over the screen frame and its caption", () => {
@@ -309,6 +310,56 @@ describe("the App Card shell", () => {
     // the edge and the surface.
     expect(appCard).toContain('<div class="app-card" ref={container}>');
     expect(appCard).toContain('class="app-card__frame"');
+  });
+});
+
+describe("the Plugins page", () => {
+  it("draws one management head over one scroll shell", () => {
+    const head = rule(libraryCss, ".library__head");
+    expect(declaration(head, "min-height")).toBe("56px");
+    expect(declaration(head, "border-bottom")).toBe("1px solid var(--line)");
+
+    // One body owns the scroll, so a detail, Manual add, and the install flow
+    // cannot clip or go full-bleed.
+    expect(declaration(rule(libraryCss, ".library-scroll"), "overflow-y")).toBe("auto");
+    expect(declaration(rule(libraryCss, ".library-scroll"), "min-height")).toBe("0");
+    expect(declaration(rule(libraryCss, ".library-scroll__column"), "width")).toBe(
+      "min(100% - 2 * var(--gutter-page), var(--measure-wide))",
+    );
+    expect(declaration(rule(libraryCss, ".library-scroll__column--read"), "width")).toBe(
+      "min(100% - 2 * var(--gutter-page), var(--measure-read))",
+    );
+
+    // A section heading takes the column's full width: no second indentation.
+    const section = rule(libraryCss, ".library-section__head");
+    expect(declaration(section, "width")).toBe("100%");
+    expect(declaration(section, "margin")).toBe("0");
+  });
+
+  it("draws Discover as a two-column card directory", () => {
+    expect(declaration(rule(libraryCss, ".plugin-grid"), "grid-template-columns")).toBe(
+      "repeat(2, minmax(0, 1fr))",
+    );
+    const card = rule(libraryCss, ".plugin-card");
+    expect(declaration(card, "border")).toBe("1px solid var(--line)");
+    expect(declaration(card, "border-radius")).toBe("var(--r-lg)");
+    expect(declaration(card, "background")).toBe("var(--raised)");
+    expect(card).not.toContain("box-shadow");
+    expect(declaration(rule(libraryCss, ".plugin-card__description"), "-webkit-line-clamp")).toBe(
+      "2",
+    );
+  });
+
+  it("keeps the package page's marks tight and its long lists folded", () => {
+    expect(declaration(rule(libraryCss, ".package-detail__badges"), "gap")).toBe("var(--sp-2)");
+    expect(declaration(rule(libraryCss, ".package-detail__server-toggle"), "min-height")).toBe(
+      "40px",
+    );
+    expect(declaration(rule(libraryCss, ".package-detail__skill > summary"), "min-height")).toBe(
+      "40px",
+    );
+    // The Bot control is the shared check row, not a private switch.
+    expect(libraryCss).not.toContain(".plugin-switch__");
   });
 });
 

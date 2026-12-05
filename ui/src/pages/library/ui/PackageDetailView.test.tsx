@@ -156,11 +156,13 @@ describe("PackageDetailView", () => {
     expect(text).toContain("Writes the weekly report from the record.");
     expect(text).toContain("Acme");
     expect(text).toContain("https://example.com/reports");
-    expect(text).toContain("What it brings");
     expect(text).toContain("Reports");
     expect(text).toContain("Weekly report");
     expect(text).toContain("Sign-in required");
     expect(text).not.toContain("Connected by");
+    // An installed package already lists its tools and skills above, so the
+    // preview-only recap stays out of the page.
+    expect(view.container.querySelector('[data-group="contents"]')).toBeNull();
 
     const details = element<HTMLDetailsElement>(
       view as unknown as View,
@@ -177,6 +179,14 @@ describe("PackageDetailView", () => {
   it("does not turn a homepage the browser may not open into a link", () => {
     const { view } = renderPage({ package: { ...page, homepage: "javascript:alert(1)" } });
     expect(view.container.querySelector(".package-detail a")).toBeNull();
+  });
+
+  it("shows what a package brings in the pre-install preview", () => {
+    const { view } = renderPage({ package: { ...page, enabled: null } });
+    const contents = element(view, '[data-group="contents"]');
+    expect(contents.textContent).toContain("What it brings");
+    expect(contents.textContent).toContain("Reports");
+    expect(contents.textContent).toContain("Weekly report");
   });
 
   it("offers the state action and quiet update availability to an Admin", () => {
@@ -254,6 +264,8 @@ describe("PackageDetailView", () => {
   it("shows a connected server's tool names and descriptions", () => {
     const { view } = renderPage();
     const tools = element(view, '[data-group="tools"]');
+    flush(() => fireEvent.click(button(view, "Show tools")));
+    // The server's list is collapsed until the reader asks for it.
     expect(tools.textContent).toContain("write_report");
     expect(tools.textContent).toContain("Write the weekly report.");
   });
@@ -273,6 +285,7 @@ describe("PackageDetailView", () => {
         },
       },
     });
+    flush(() => fireEvent.click(button(view, "Show tools")));
     const text = element(view, '[data-tool-server="s3"] .package-detail__tool-text');
     expect(text.classList.contains("is-open")).toBe(false);
     flush(() => fireEvent.click(button(view, "Show more")));
@@ -295,6 +308,11 @@ describe("PackageDetailView", () => {
     expect(skills.textContent).toContain("report.py");
     expect(skills.textContent).toContain('print("Weekly report")');
     expect(maybeButton(view, "Edit Skill")).toBeNull();
+    // The Skill's details stay folded until the reader opens them.
+    const folded = element<HTMLDetailsElement>(view, ".package-detail__skill");
+    expect(folded.open).toBe(false);
+    flush(() => fireEvent.click(element(view, ".package-detail__skill summary")));
+    expect(folded.open).toBe(true);
   });
 
   it("keeps loading and failed reads distinct from empty contents", () => {

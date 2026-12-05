@@ -155,7 +155,14 @@ export default function AddedView(props: AddedViewProps) {
     const count = () => botsUsingPackage(pkg, props.bots).length;
     return (
       <div class="library__row" data-package={pkg.plugin}>
-        <Show when={entry()?.icon}>
+        <Show
+          when={entry()?.icon}
+          fallback={
+            <span class="plugin-row__glyph" aria-hidden="true">
+              <Icon name="server" size="md" />
+            </span>
+          }
+        >
           {(icon) => <img class="plugin-row__icon" src={icon()} alt="" />}
         </Show>
         <div class="library__server">
@@ -381,7 +388,7 @@ export default function AddedView(props: AddedViewProps) {
         </Show>
         <Show when={props.packages.length > 0}>
           <section class="library__group" data-group="packages" aria-label={t("plugins.packages")}>
-            <div class="library__head">
+            <div class="library-section__head">
               <h2>{t("plugins.packages")}</h2>
             </div>
             <For each={props.packages}>{(pkg) => packageRow(pkg)}</For>
@@ -393,7 +400,7 @@ export default function AddedView(props: AddedViewProps) {
             data-group="direct"
             aria-label={t("plugins.customMcp.title")}
           >
-            <div class="library__head">
+            <div class="library-section__head">
               <h2>{t("plugins.customMcp.title")}</h2>
             </div>
             <For each={directServers()}>{(server) => serverRow(server)}</For>
@@ -405,7 +412,7 @@ export default function AddedView(props: AddedViewProps) {
             data-group="skills"
             aria-label={t("plugins.customSkill.title")}
           >
-            <div class="library__head">
+            <div class="library-section__head">
               <h2>{t("plugins.customSkill.title")}</h2>
             </div>
             <For each={skillRows()}>{(row) => skillRow(row)}</For>

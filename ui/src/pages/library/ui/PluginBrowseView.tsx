@@ -103,104 +103,106 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
     void action().catch(() => undefined);
   }
 
-  function entryRow(entry: IndexEntryView) {
+  function entryCard(entry: IndexEntryView) {
     const official = () => builtin(props.data, entry);
     return (
       <div
-        class="library__row"
+        class="plugin-card"
         data-browse-index={entry.index}
         data-browse-name={entry.name}
         data-browse-source={official() ? "builtin" : "remote"}
       >
-        <Show when={entry.icon}>
-          {(icon) => <img class="plugin-row__icon" src={icon()} alt="" />}
-        </Show>
-        <div class="library__server">
-          <div class="library__name">
-            <button
-              class="plugin-row__name"
-              type="button"
-              data-browse-open={entry.name}
-              onClick={() => run(() => props.onDetails(entry))}
-            >
-              <span class="plugin-row__name-text">{entry.name}</span>
-            </button>
-            <Show
-              when={entry.installed_version}
-              fallback={
-                <Show when={entry.version}>
-                  {(version) => <span class="mono plugin-version">{version()}</span>}
-                </Show>
-              }
-            >
-              {(installed) => (
-                <>
-                  <span class="mono plugin-version">{installed()}</span>
-                  <Show when={entry.update_available ? entry.version : null}>
-                    {(version) => (
-                      <>
-                        <span class="plugin-version__arrow">→</span>
-                        <span class="mono plugin-version">{version()}</span>
-                      </>
-                    )}
-                  </Show>
-                </>
-              )}
-            </Show>
-          </div>
-          <Show when={packageDescription(entry.name, entry.description)}>
-            {(description) => <p class="library__description">{description()}</p>}
-          </Show>
-        </div>
-        <div class="library__actions">
+        <div class="plugin-card__head">
           <Show
-            when={props.isAdmin}
+            when={entry.icon}
             fallback={
-              <Show
-                when={entry.installed}
-                fallback={<span class="plugin-row__member-note">{t("plugins.memberAdd")}</span>}
-              >
-                <span class="plugin-row__action plugin-row__action--muted">
-                  <Icon name="check" size="sm" />
-                  {entry.update_available ? t("plugins.updateAvailable") : t("browse.installed")}
-                </span>
-              </Show>
+              <span class="plugin-row__glyph" aria-hidden="true">
+                <Icon name="server" size="md" />
+              </span>
             }
           >
-            <Show when={entry.update_available && entry.installed}>
+            {(icon) => <img class="plugin-row__icon" src={icon()} alt="" />}
+          </Show>
+          <div class="plugin-card__text">
+            <div class="library__name">
               <button
-                class="plugin-row__action"
+                class="plugin-row__name"
                 type="button"
-                disabled={props.busy}
-                onClick={() => run(() => props.onUpdate(entry))}
+                data-browse-open={entry.name}
+                onClick={() => run(() => props.onDetails(entry))}
               >
-                {t("plugins.update")}
+                <span class="plugin-row__name-text">{entry.name}</span>
               </button>
-            </Show>
-            <Show when={!entry.update_available && entry.installed}>
-              <span class="plugin-row__action plugin-row__action--muted">
-                <Icon name="check" size="sm" />
-                {t("browse.installed")}
-              </span>
-            </Show>
-            <Show when={!entry.update_available && !entry.installed}>
               <Show
-                when={props.packagesLoaded}
+                when={entry.installed_version}
                 fallback={
-                  <span class="plugin-row__member-note">{t("plugins.install.unconfirmed")}</span>
+                  <Show when={entry.version}>
+                    {(version) => <span class="mono plugin-version">{version()}</span>}
+                  </Show>
                 }
               >
+                {(installed) => (
+                  <>
+                    <span class="mono plugin-version">{installed()}</span>
+                    <Show when={entry.update_available ? entry.version : null}>
+                      {(version) => (
+                        <>
+                          <span class="plugin-version__arrow">→</span>
+                          <span class="mono plugin-version">{version()}</span>
+                        </>
+                      )}
+                    </Show>
+                  </>
+                )}
+              </Show>
+            </div>
+            <Show when={packageDescription(entry.name, entry.description)}>
+              {(description) => <p class="plugin-card__description">{description()}</p>}
+            </Show>
+          </div>
+          <Show when={props.isAdmin}>
+            <div class="library__actions">
+              <Show when={entry.update_available && entry.installed}>
                 <button
                   class="plugin-row__action"
                   type="button"
                   disabled={props.busy}
-                  onClick={() => run(() => props.onInstall(entry))}
+                  onClick={() => run(() => props.onUpdate(entry))}
                 >
-                  <Icon name="plus" size="sm" />
-                  {t("plugins.add")}
+                  {t("plugins.update")}
                 </button>
               </Show>
-            </Show>
+              <Show when={!entry.update_available && entry.installed}>
+                <span class="plugin-row__action plugin-row__action--muted">
+                  <Icon name="check" size="sm" />
+                  {t("browse.installed")}
+                </span>
+              </Show>
+              <Show when={!entry.update_available && !entry.installed}>
+                <Show
+                  when={props.packagesLoaded}
+                  fallback={
+                    <span class="plugin-row__member-note">{t("plugins.install.unconfirmed")}</span>
+                  }
+                >
+                  <button
+                    class="plugin-row__action"
+                    type="button"
+                    disabled={props.busy}
+                    onClick={() => run(() => props.onInstall(entry))}
+                  >
+                    <Icon name="plus" size="sm" />
+                    {t("plugins.add")}
+                  </button>
+                </Show>
+              </Show>
+            </div>
+          </Show>
+          <Show when={!props.isAdmin && entry.installed}>
+            <span class="plugin-row__action plugin-row__action--muted">
+              <Icon name="check" size="sm" />
+              {entry.update_available ? t("plugins.updateAvailable") : t("browse.installed")}
+            </span>
           </Show>
         </div>
       </div>
@@ -220,6 +222,10 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           <Icon name="alert" size="sm" />
           {t("plugins.install.unconfirmed")}
         </p>
+      </Show>
+
+      <Show when={!props.isAdmin}>
+        <p class="library__member-note">{t("plugins.memberNote")}</p>
       </Show>
 
       <div class="browse__search">
@@ -350,10 +356,12 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                   data-browse-category={group.value}
                   aria-label={group.label}
                 >
-                  <div class="library__head">
+                  <div class="library-section__head">
                     <h2>{group.label}</h2>
                   </div>
-                  <For each={group.entries}>{(entry) => entryRow(entry)}</For>
+                  <div class="plugin-grid">
+                    <For each={group.entries}>{(entry) => entryCard(entry)}</For>
+                  </div>
                 </section>
               )}
             </For>
