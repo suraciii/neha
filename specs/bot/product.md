@@ -132,7 +132,7 @@ A Bot keeps what it learns as Memory entries of two kinds.
 | `rule` | A lasting instruction; the Bot's job is the earliest `rule` in `owner` scope that still applies | A User's words, never the Bot on its own |
 | `note` | What the Bot noticed, kept as data | The Bot, with its memory tool |
 
-The default scope is the owner's Chats; a Chat entry belongs to that Chat's User, and a Group entry belongs to the Group.
+The conversation decides the scope; a Chat entry belongs to that Chat's User, and a Group entry belongs to the Group.
 
 | Scope | Applies in | Who reads it | Who clears it |
 | --- | --- | --- | --- |
@@ -144,7 +144,7 @@ When a User asks a Bot to remember something, it keeps the entry at the scope of
 
 The owner can audit every entry's scope, author, and source without reading a User entry's content. A User sees and clears the entries that are theirs, including the `note` entries the Bot wrote while acting for that User.
 
-The Bot merges or removes its own `note` entries. A Bot's memory holds at most 4 KiB of `rule` text and 16 KiB of `note` text, counted in UTF-8 bytes.
+The Bot merges or removes its own `note` entries. In a Group, that includes a note another member's turn wrote when the acting User MAY post. A Bot's memory holds at most 4 KiB of `rule` text and 16 KiB of `note` text, counted in UTF-8 bytes.
 
 A write that passes a limit changes nothing, and the Bot says that its memory is full. A write that makes room clears or changes entries in the same request, and the request changes everything or nothing.
 

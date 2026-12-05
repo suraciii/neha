@@ -49,7 +49,9 @@ mod approval;
 mod compaction;
 mod mcp;
 use approval::ApprovalPlan;
-pub(crate) use compaction::{Compactor, KEPT_TEXT_PERCENT, bot_replied_since, summary_message};
+pub(crate) use compaction::{
+    Compactor, FlushedNote, KEPT_TEXT_PERCENT, bot_replied_since, summary_message,
+};
 pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
 
 /// The longest name a Model's tool may take.
@@ -354,28 +356,15 @@ impl RunLog<'_> {
         compactor: &Compactor<'_>,
         conversation: &[LoopMessage],
     ) {
-        // The silent turn reads the memory section, so it can name the notes
-        // it replaces. A start-of-run compaction passes the Chat history
-        // alone; a mid-run one already carries the system prompt.
-        let mut messages = conversation.to_vec();
-        if !messages
-            .first()
-            .is_some_and(|message| message.role == LoopRole::System)
-        {
-            messages.insert(
-                0,
-                LoopMessage::system(prompt_for(
-                    self.state,
-                    &self.parts.bot_name,
-                    self.parts.bot,
-                    self.parts.chat,
-                    self.parts.run,
-                    self.parts.acting,
-                    &self.parts.skills,
-                )),
-            );
-        }
-        for note in compactor.flush(&messages).await {
+        let messages = self.flushed_conversation(conversation);
+        self.write_flushed_notes(compactor.flush(&messages).await)
+            .await;
+    }
+
+    /// Writes the notes one silent turn found, in the scope the conversation
+    /// decides, and merges the notes each one replaces.
+    pub(crate) async fn write_flushed_notes(&self, notes: Vec<FlushedNote>) {
+        for note in notes {
             let _write = self.approvals.lock().await;
             let write = {
                 let Ok(state) = self.state.lock() else {
@@ -417,6 +406,34 @@ impl RunLog<'_> {
                 return;
             }
         }
+    }
+
+    /// Returns the conversation a silent note turn reads.
+    ///
+    /// The turn reads the memory section, so it can name the notes it
+    /// replaces. A start-of-run compaction passes the Chat history alone; a
+    /// mid-run one already carries the system prompt. The prompt is rebuilt
+    /// without taking the one-time resume note.
+    pub(crate) fn flushed_conversation(&self, conversation: &[LoopMessage]) -> Vec<LoopMessage> {
+        let mut messages = conversation.to_vec();
+        if !messages
+            .first()
+            .is_some_and(|message| message.role == LoopRole::System)
+        {
+            messages.insert(
+                0,
+                LoopMessage::system(prompt_for(
+                    self.state,
+                    &self.parts.bot_name,
+                    self.parts.bot,
+                    self.parts.chat,
+                    self.parts.run,
+                    self.parts.acting,
+                    &self.parts.skills,
+                )),
+            );
+        }
+        messages
     }
 
     /// Records the summary that replaces a span of the Chat's Messages.

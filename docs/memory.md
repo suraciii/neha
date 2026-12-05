@@ -25,7 +25,7 @@ Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [
 
 ## Where an entry applies
 
-The default scope is the owner's Chats. An entry applies only in its scope.
+An entry applies only in its scope, and the conversation decides that scope.
 
 | Scope | Applies in | Who reads it | Who clears it |
 | --- | --- | --- | --- |

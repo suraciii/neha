@@ -197,24 +197,24 @@ const FILE_SKILL_PROMPT: &str = "\n\n         Files: the Conversation's Files ar
 /// The Page skill the system prompt carries.
 const PAGE_SKILL_PROMPT: &str = "\n\n         Pages: a Page is a durable HTML report for the User. Write the document to a Workspace file, then run `neha page save --file <path> --title <title>` in the shell; the first save posts a Page Card in the Conversation. Update the same Page with `--page <id>`. Keep CSS and scripts inline and load nothing from the network: a Page runs sandboxed with no network.";
 
-/// The memory tool guidance in the owner's own Chat.
-const MEMORY_OWNER_PROMPT: &str = "\n\n         Memory: `remember` writes to your owner's memory for this Chat. The conversation decides the scope, so do not name one. A `rule` is a lasting instruction from your owner and a `note` is data you noticed. The memory section lists each entry as `[id=<uuid> YYYY-MM-DD]`; give `forget` or `remember`'s `replaces` that id. Keep passwords and API keys in the Vault, never in memory.";
+/// The memory tool guidance; the conversation adds one scope sentence.
+const MEMORY_PROMPT: &str = "\n\n         Memory: `remember` writes one entry, and the conversation decides its scope, so do not name one. A `rule` is a lasting instruction from the User's words and a `note` is data you noticed. The memory section lists each entry as `[id=<uuid> YYYY-MM-DD]`; give `forget` or `remember`'s `replaces` that id. Keep passwords and API keys in the Vault, never in memory.";
 
-/// The memory tool guidance in another User's private Chat.
-const MEMORY_USER_PROMPT: &str = "\n\n         Memory: `remember` writes a private entry for this Chat. The conversation decides the scope, so do not name one; only your owner writes owner entries. A `rule` must come from this User's words and a `note` is data you noticed. The memory section lists each entry as `[id=<uuid> YYYY-MM-DD]`; give `forget` or `remember`'s `replaces` that id. Keep passwords and API keys in the Vault, never in memory.";
-
-/// The memory tool guidance in a Group.
-const MEMORY_GROUP_PROMPT: &str = "\n\n         Memory: `remember` writes an entry for this Group. The conversation decides the scope, so do not name one. A `rule` must come from the acting User's words and a `note` is data you noticed; only a member who may post writes memory. The memory section lists each entry as `[id=<uuid> YYYY-MM-DD]`; give `forget` or `remember`'s `replaces` that id. Keep passwords and API keys in the Vault, never in memory.";
+const MEMORY_OWNER_SCOPE: &str = " This is your owner's Chat; its rules are your owner's.";
+const MEMORY_USER_SCOPE: &str =
+    " This is another User's private Chat; only your owner writes owner entries.";
+const MEMORY_GROUP_SCOPE: &str = " This is a Group; only a member who may post writes its memory.";
 
 /// Returns the memory guidance that matches the conversation.
-fn memory_tool_prompt(group: bool, owner_chat: bool) -> &'static str {
-    if group {
-        MEMORY_GROUP_PROMPT
+fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
+    let scope = if group {
+        MEMORY_GROUP_SCOPE
     } else if owner_chat {
-        MEMORY_OWNER_PROMPT
+        MEMORY_OWNER_SCOPE
     } else {
-        MEMORY_USER_PROMPT
-    }
+        MEMORY_USER_SCOPE
+    };
+    format!("{MEMORY_PROMPT}{scope}")
 }
 
 /// The management guidance added only when this Run offers the Space tools.
@@ -306,7 +306,7 @@ pub(crate) fn prompt_for(
     prompt.push_str(skills);
     prompt.push_str(FILE_SKILL_PROMPT);
     prompt.push_str(PAGE_SKILL_PROMPT);
-    prompt.push_str(memory_tool_prompt(
+    prompt.push_str(&memory_tool_prompt(
         group,
         owner.is_some_and(|owner| owner == acting),
     ));

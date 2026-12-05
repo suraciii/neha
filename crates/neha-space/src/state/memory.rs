@@ -78,7 +78,7 @@ pub(super) fn apply_added(
         if target.superseded {
             return Err("a replaced entry must still apply".to_owned());
         }
-        if !state.may_remove_memory(target, data.acting) {
+        if !state.memory_orphaned(target) && !state.may_remove_memory(target, data.acting) {
             return Err("only the acting User's entries can be replaced".to_owned());
         }
     }
@@ -127,9 +127,12 @@ pub(super) fn apply_removed(
         return Err("a removed memory entry must still apply".to_owned());
     }
     let entry = state.memories[position].clone();
-    if !state.bots.contains_key(&entry.bot) {
-        return Err("a memory entry must belong to an existing Bot".to_owned());
-    }
+    let orphaned = state.memory_orphaned(&entry);
+    let owner = state
+        .bots
+        .get(&entry.bot)
+        .map(|bot| bot.owner)
+        .ok_or("a memory entry must belong to an existing Bot")?;
     match event.author {
         // The Bot removes a note it wrote for the User it acts for; it never
         // removes a rule on its own.
@@ -142,14 +145,14 @@ pub(super) fn apply_removed(
                 .ok_or("a Bot's removal names the User it acts for")?;
             if entry.kind != MemoryKind::Note
                 || !entry.author_bot
-                || !state.may_remove_memory(&entry, acting)
+                || (!orphaned && !state.may_remove_memory(&entry, acting))
             {
                 return Err("a Bot removes only a note it may clear".to_owned());
             }
         }
         Author::User(user) => {
             let acting = event.acting.unwrap_or(user);
-            if !state.may_remove_memory(&entry, acting) {
+            if !orphaned && !entry.removable_by(acting, owner) {
                 return Err("only an entry its remover may clear".to_owned());
             }
         }
@@ -189,13 +192,31 @@ pub(super) fn apply_answered(
 }
 
 impl State {
-    /// Returns whether one User may remove a memory entry.
+    /// Returns whether an entry points at a Chat or Group the record no longer
+    /// holds.
     ///
-    /// The owner removes any entry. Another User removes the rules their own
+    /// Removing a Group or a User leaves the entry in the record so a later
+    /// `MemoryRemoved` or `replaces` still applies; every read filters it out.
+    #[must_use]
+    pub(crate) fn memory_orphaned(&self, entry: &MemoryView) -> bool {
+        match entry.scope {
+            MemoryScope::Owner => false,
+            MemoryScope::User => entry
+                .scope_id
+                .is_none_or(|chat| !self.chats.contains_key(&chat)),
+            MemoryScope::Group => entry
+                .scope_id
+                .is_none_or(|group| !self.groups.contains_key(&group)),
+        }
+    }
+
+    /// Returns whether the Bot's memory tool may clear an entry for one User.
+    ///
+    /// The owner clears any entry. Another User clears the rules their own
     /// words gave, the notes the Bot wrote while acting for them, and, in a
-    /// Group they may post in, a Group note another member's turn wrote. The
-    /// memory tool's plan and the record's projection both ask this one
-    /// question, so a planned removal and a replayed one agree.
+    /// Group they may post in, a Group note another member's turn wrote. A
+    /// direct command or the panel asks [`MemoryView::removable_by`] instead,
+    /// because a User acting alone does not merge another member's Group note.
     #[must_use]
     pub fn may_remove_memory(&self, entry: &MemoryView, acting: Id) -> bool {
         let Some(bot) = self.bots.get(&entry.bot) else {
@@ -223,7 +244,7 @@ impl State {
     pub fn memories_of(&self, bot: Id) -> Vec<&MemoryView> {
         self.memories
             .iter()
-            .filter(|entry| entry.bot == bot)
+            .filter(|entry| entry.bot == bot && !self.memory_orphaned(entry))
             .collect()
     }
 
@@ -232,7 +253,7 @@ impl State {
     pub fn active_memories_of(&self, bot: Id) -> Vec<&MemoryView> {
         self.memories
             .iter()
-            .filter(|entry| entry.bot == bot && !entry.superseded)
+            .filter(|entry| entry.bot == bot && !entry.superseded && !self.memory_orphaned(entry))
             .collect()
     }
 
@@ -241,7 +262,12 @@ impl State {
     pub fn memory_used(&self, bot: Id, kind: MemoryKind) -> usize {
         self.memories
             .iter()
-            .filter(|entry| entry.bot == bot && !entry.superseded && entry.kind == kind)
+            .filter(|entry| {
+                entry.bot == bot
+                    && !entry.superseded
+                    && !self.memory_orphaned(entry)
+                    && entry.kind == kind
+            })
             .map(|entry| entry.text.len())
             .sum()
     }

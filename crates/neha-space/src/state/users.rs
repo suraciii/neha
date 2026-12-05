@@ -6,7 +6,6 @@
 //! nothing: their pending state belongs to the identity tables, and the
 //! record event only tells Admin clients to refresh.
 
-use neha::memory::MemoryScope;
 use neha::record::{
     Author, Event, GroupMemberRef, GroupRole, PageAccess, SpaceQuotasUpdated, SpaceUpdated,
     UserJoined, UserRemoved, UserTransferred, UserUpdated,
@@ -86,12 +85,6 @@ pub(super) fn apply_removed(
     {
         return Err("a removed User still owns an MCP server".to_owned());
     }
-    // The private memory of the User's own Chat goes with the User. The Group
-    // notes the Bot wrote while acting for them stay with the Group's history.
-    state
-        .memories
-        .retain(|entry| !(entry.scope == MemoryScope::User && entry.acting == user));
-
     // Private Pages disappear. Shared Pages become the Space Owner's read-only
     // archive and keep the audience they already had.
     let owned_pages = state

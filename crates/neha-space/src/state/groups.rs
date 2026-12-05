@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 
 use neha::id::Id;
-use neha::memory::MemoryScope;
 use neha::record::{
     Author, Event, GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated, GroupDeleted,
     GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
@@ -518,11 +517,6 @@ pub(super) fn apply_deleted(
     state.groups.remove(&data.group);
     state.group_order.retain(|known| *known != data.group);
     state.group_threads.remove(&data.group);
-    // The Group's memory lives with the Group; its Messages stay in the
-    // record, but no entry may point at a Group the projection no longer has.
-    state
-        .memories
-        .retain(|entry| !(entry.scope == MemoryScope::Group && entry.scope_id == Some(data.group)));
     for work in state
         .standing_work
         .values_mut()

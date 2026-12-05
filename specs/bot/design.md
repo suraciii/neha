@@ -336,7 +336,7 @@ For one Bot, a memory read, a tool write, and a management removal form one seri
 
 The Bot merges or removes its own `note` entries. A Bot never removes a `rule` on its own. The owner removes any entry.
 
-A User removes the `rule` entries that User's words gave and the `note` entries the Bot wrote while acting for that User. A User with Group `Post` consolidates a Group `note` another member's turn wrote.
+A User removes the `rule` entries that User's words gave and the `note` entries the Bot wrote while acting for that User. The Bot acting for a User with Group `Post` consolidates a Group `note` another member's turn wrote.
 
 The byte limit of each kind, the refusal of a write that passes it, and the all-or-nothing write follow [product](product.md#memory).
 

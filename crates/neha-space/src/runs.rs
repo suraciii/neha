@@ -49,6 +49,8 @@ pub(crate) use prompt::{
 };
 #[cfg(test)]
 pub(crate) use recorder::ExposedMcpTool;
+#[cfg(test)]
+pub(crate) use recorder::FlushedNote;
 #[cfg(feature = "test-support")]
 pub(crate) use recorder::memory_pause;
 pub(crate) use recorder::{

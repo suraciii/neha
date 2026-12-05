@@ -500,7 +500,8 @@ pub fn specs() -> Vec<ToolSpec> {
             description: "Forget memory entries by id or by exact text. The acting User clears \
                           their own rules, the notes the Bot wrote while acting for them, and, in \
                           a Group, a note another member's turn wrote. The owner clears any \
-                          entry. This changes nothing on the Computer and needs no approval."
+                          entry in scope. This changes nothing on the Computer and needs no \
+                          approval."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1890,8 +1891,6 @@ mod tests {
             spec.parameters["required"],
             serde_json::json!(["kind", "text"])
         );
-        assert!(spec.description.contains("conversation decides"));
-        assert!(spec.description.contains("Vault"));
     }
 
     #[test]

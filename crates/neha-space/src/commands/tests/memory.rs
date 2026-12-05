@@ -1001,6 +1001,11 @@ fn a_user_forgets_their_own_rule_but_not_another_users() {
         panic!("a User forgets the rule their own words gave");
     };
     assert_eq!(drafts.len(), 1);
+    assert_eq!(
+        drafts[0].author,
+        Author::User(alice),
+        "a rule is removed by the User whose words gave it"
+    );
     // A stranger cannot remove Alice's rule, and the Bot never removes a
     // rule on its own.
     let stranger = Id::new();
@@ -1815,6 +1820,31 @@ fn the_system_prompt_without_memory_still_states_the_memory_tool() {
 }
 
 #[test]
+fn the_memory_tool_guidance_names_the_conversation() {
+    let (mut state, owner, bot, chat) = memory_space();
+    let other = Id::new();
+    let other_chat = chat_for(&mut state, other, bot, 4);
+    joined(&mut state, owner, 5);
+    let group = group_for(&mut state, owner, bot, 6);
+    let state = Mutex::new(state);
+
+    let prompt =
+        |chat, acting| crate::runs::prompt_for(&state, "Scout", bot, chat, Id::new(), acting, "");
+    assert!(
+        prompt(chat, owner).contains("your owner's Chat"),
+        "the owner's Chat says so"
+    );
+    assert!(
+        prompt(other_chat, other).contains("another User's private Chat"),
+        "a private Chat says so"
+    );
+    assert!(
+        prompt(group, owner).contains("This is a Group"),
+        "a Group says so"
+    );
+}
+
+#[test]
 fn the_owner_audits_another_users_entry_without_reading_it() {
     let (mut state, owner, bot, _chat) = memory_space();
     state.bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Everyone;
@@ -1858,4 +1888,190 @@ fn the_owner_audits_another_users_entry_without_reading_it() {
     assert_eq!(listed["used"]["rule"], json!("Alice's rule".len()));
     assert_eq!(listed["limits"]["rule"], json!(4096));
     assert_eq!(listed["limits"]["note"], json!(16384));
+}
+
+#[tokio::test]
+async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let run = Id::new();
+    let replaced = Id::new();
+    {
+        let mut state = space.state.lock().unwrap();
+        for (id, admin, seq) in [(owner, true, 1), (member, false, 2)] {
+            state
+                .apply(&event(
+                    EventKind::UserJoined,
+                    Author::User(id),
+                    None,
+                    json!({"display_name": "User", "is_admin": admin}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                3,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                None,
+                json!({"group": group, "owner": owner, "name": "Team"}),
+                5,
+            ))
+            .unwrap();
+        for (member, seq) in [
+            (json!({"kind": "user", "id": member}), 6),
+            (json!({"kind": "bot", "id": bot}), 7),
+        ] {
+            state
+                .apply(&event(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    None,
+                    json!({"group": group, "member": member, "added_by": owner}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        state
+            .apply(&event(
+                EventKind::MemoryAdded,
+                Author::Bot(bot),
+                Some(member),
+                json!({
+                    "memory": replaced,
+                    "bot": bot,
+                    "kind": "note",
+                    "scope": "group",
+                    "scope_id": group,
+                    "author": bot,
+                    "author_bot": true,
+                    "acting": member,
+                    "source": Id::new(),
+                    "source_kind": "run",
+                    "text": "old group fact",
+                    "replaces": [],
+                }),
+                8,
+            ))
+            .unwrap();
+        for (kind, seq) in [(EventKind::RunQueued, 9), (EventKind::RunStarted, 10)] {
+            state
+                .apply(&event(
+                    kind,
+                    Author::Bot(bot),
+                    Some(member),
+                    json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                    seq,
+                ))
+                .unwrap();
+        }
+        state
+            .resume_notes
+            .insert(run, "one-time resume hint".to_owned());
+    }
+    let log = crate::runs::RunLog {
+        plane: None,
+        store: &space.store,
+        state: &space.state,
+        events: &space.events,
+        runs: &space.runs,
+        links: &space.links,
+        blobs: &space.blobs,
+        approvals: &space.approvals,
+        expiry: space.expiry.clone(),
+        standing: &space.standing,
+        bot,
+        acting: member,
+        run,
+        chat: group,
+        cwd: None,
+        access: AccessView {
+            full_access: false,
+            grants: Vec::new(),
+            cwd_writable: false,
+        },
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        parts: PromptParts {
+            bot_name: "Scout".to_owned(),
+            bot,
+            chat: group,
+            run,
+            acting: member,
+            skills: String::new(),
+        },
+    };
+    let messages = log.flushed_conversation(&[]);
+    let system = messages[0].content.as_deref().expect("the flush prompt");
+    assert!(system.contains("Memory: `remember` writes"), "{system}");
+    assert!(
+        !system.contains("one-time resume hint"),
+        "the flush prompt leaves the resume note for the run: {system}"
+    );
+    assert_eq!(
+        space.state.lock().unwrap().resume_note(run),
+        Some("one-time resume hint"),
+        "building the flush prompt consumes nothing"
+    );
+    log.write_flushed_notes(vec![crate::runs::FlushedNote {
+        text: "merged group fact".to_owned(),
+        replaces: vec![replaced],
+    }])
+    .await;
+
+    let state = space.state.lock().unwrap();
+    let active = state.active_memories_of(bot);
+    assert_eq!(active.len(), 1);
+    let entry = active[0];
+    assert_eq!(entry.scope, MemoryScope::Group);
+    assert_eq!(entry.scope_id, Some(group));
+    assert_eq!(entry.text, "merged group fact");
+    assert_eq!(entry.source, run);
+    assert_eq!(entry.source_kind, MemorySourceKind::Run);
+    assert!(
+        state
+            .memories
+            .iter()
+            .any(|entry| entry.memory == replaced && entry.superseded)
+    );
 }

@@ -678,7 +678,7 @@ fn a_group_memory_entry_names_an_existing_group() {
 }
 
 #[test]
-fn deleting_a_group_removes_its_memory() {
+fn deleting_a_group_hides_its_memory_and_keeps_its_removal_replayable() {
     let (mut state, owner, bot, _chat) = bot_state(1);
     a_space_owner(&mut state, owner, 4);
     let group = a_group(&mut state, owner, 5);
@@ -717,13 +717,94 @@ fn deleting_a_group_removes_its_memory() {
         ))
         .unwrap();
     assert!(
-        state.memories.iter().all(|entry| entry.memory != memory),
-        "a deleted Group takes its memory with it"
+        state.active_memories_of(bot).is_empty(),
+        "a deleted Group's memory applies to nothing"
+    );
+    assert_eq!(state.memory_used(bot, MemoryKind::Note), 0);
+    // The entry stays in the record, so a later removal the old UI could have
+    // written still replays instead of corrupting the projection.
+    state
+        .apply(&event(
+            EventKind::MemoryRemoved,
+            Author::User(owner),
+            serde_json::json!({"memory": memory}),
+            8,
+        ))
+        .unwrap();
+    assert!(state.memories.iter().all(|entry| entry.memory != memory));
+}
+
+#[test]
+fn an_orphaned_entry_still_replays_a_replacement() {
+    let (mut state, owner, bot, _chat) = bot_state(1);
+    a_space_owner(&mut state, owner, 4);
+    let group = a_group(&mut state, owner, 5);
+    let orphan = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            owner,
+            memory_added(
+                orphan,
+                bot,
+                "note",
+                "group",
+                Some(group),
+                bot,
+                true,
+                owner,
+                "a Group fact",
+                &[],
+            ),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupDeleted,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "deleted_by": owner,
+                "members": [owner],
+                "was_public": false,
+            }),
+            7,
+        ))
+        .unwrap();
+    let replacement = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            owner,
+            memory_added(
+                replacement,
+                bot,
+                "note",
+                "owner",
+                None,
+                bot,
+                true,
+                owner,
+                "a survivor",
+                &[orphan],
+            ),
+            8,
+        ))
+        .unwrap();
+    assert_eq!(state.active_memories_of(bot).len(), 1);
+    assert!(
+        state
+            .active_memories_of(bot)
+            .iter()
+            .any(|entry| entry.memory == replacement)
     );
 }
 
 #[test]
-fn removing_a_user_removes_their_private_memory_and_keeps_group_memory() {
+fn removing_a_user_hides_their_private_memory_and_keeps_group_memory() {
     let (mut state, owner, bot, _chat) = bot_state(1);
     a_space_owner(&mut state, owner, 4);
     let member = Id::new();
@@ -792,8 +873,11 @@ fn removing_a_user_removes_their_private_memory_and_keeps_group_memory() {
         ))
         .unwrap();
     assert!(
-        state.memories.iter().all(|entry| entry.memory != private),
-        "the User's private Chat memory goes with them"
+        !state
+            .active_memories_of(bot)
+            .iter()
+            .any(|entry| entry.memory == private),
+        "the User's private Chat memory applies to nothing"
     );
     assert!(
         state
@@ -802,4 +886,13 @@ fn removing_a_user_removes_their_private_memory_and_keeps_group_memory() {
             .any(|entry| entry.memory == group_note),
         "the Group keeps the note the Bot wrote for them"
     );
+    // The hidden private entry still accepts the removal a command recorded.
+    state
+        .apply(&event(
+            EventKind::MemoryRemoved,
+            Author::User(owner),
+            serde_json::json!({"memory": private}),
+            11,
+        ))
+        .unwrap();
 }
