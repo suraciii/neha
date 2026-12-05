@@ -856,6 +856,7 @@ const en = {
   "all.empty": "No readable Tasks yet.",
   "all.empty.text": "Tasks you can read in your Groups appear here.",
   "group.threads.label": "Threads",
+  "group.more": "More actions for {name}",
   "group.threads.open": "Open threads of {name}",
   "group.threads.title": "Threads of {name}",
   "group.threads.close": "Close Group threads",
@@ -1071,6 +1072,7 @@ const en = {
 
   "common.back": "Back",
   "common.cancel": "Cancel",
+  "common.close": "Close",
   "common.save": "Save",
   "common.remove": "Remove",
   "common.add": "Add",
@@ -2938,6 +2940,7 @@ const zh: Record<MessageKey, string> = {
   "all.empty": "还没有可读的 Task。",
   "all.empty.text": "群组里你能读到的 Task 会显示在这里。",
   "group.threads.label": "Thread",
+  "group.more": "{name} 的更多操作",
   "group.threads.open": "打开 {name} 的 Thread",
   "group.threads.title": "{name} 的 Thread",
   "group.threads.close": "关闭 Group Thread",
@@ -3147,6 +3150,7 @@ const zh: Record<MessageKey, string> = {
 
   "common.back": "返回",
   "common.cancel": "取消",
+  "common.close": "关闭",
   "common.save": "保存",
   "common.remove": "移除",
   "common.add": "添加",

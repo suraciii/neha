@@ -163,8 +163,8 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Chat empty | Bot picture, heading, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Bot picture | Neha's own d20: a front-facing d20 icon with a central triangular face and a faceted surround, an engraved cream numeral, and one of eleven die colours. The create page and the Info tab roll a result from 1 through 20 and offer Roll again; a persisted result wins, and a new create with no picture gets one from the Space. Only a historical picture without a result derives one from the name. Identity surfaces are still; the create preview moves. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
 | Group row | Group name, member pictures, latest Message, Viewer state | Idle, selected, working, waiting for you, waiting for another, unread | [Groups.tsx](../../ui/src/app/shell/Groups.tsx) |
-| Group header | Group name, view switch, member pictures, members control, Mute, private Leave or owner Delete, state marks | Stream, Threads, Board; working, waiting, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
-| Group members | Sheet with User and Bot Grants, the Everyone role, Bot subscriptions, and add and remove controls | Loading, ready, working, error | [GroupMembers.tsx](../../ui/src/pages/chat/ui/GroupMembers.tsx) |
+| Group header | Group name, view switch, member pictures, members control, one overflow holding Mute and a private Leave or owner Delete, state marks | Stream, Threads, Board; working, waiting, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Group members | Sheet with one quiet Threads action above hairline member rows, User and Bot Grants, the Everyone role, Bot subscriptions, and add and remove controls | Loading, ready, working, error | [GroupMembers.tsx](../../ui/src/pages/chat/ui/GroupMembers.tsx) |
 | Mention picker | Composer popover with resolved Users and Bots and an all-Bots row | Closed, filtering, empty, selected | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Message | Grey Bot bubble at the start, ink User bubble at the end, File card; Chat keeps a hidden author label, while Group names every author and shows a Bot author's picture | Text, File, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
@@ -182,7 +182,8 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/pages/chat/ui/AppCard.tsx) |
 | File card | Safe raster preview with a View control, name, size, and an independent download control; other Files keep the compact download row inside the Message bubble | Preview loading, ready, failed; metadata pending | [FileCard.tsx](../../ui/src/pages/chat/ui/FileCard.tsx), [FileLightbox.tsx](../../ui/src/pages/chat/ui/FileLightbox.tsx) |
 | Page Card | Raised row in the Message bubble: Page label, title, current version, and a quiet update badge | Loading, ready, new updates, private, unavailable | [PageCard.tsx](../../ui/src/pages/chat/ui/PageCard.tsx) |
-| Page viewer | Main-area surface with Back, title, version, owner actions, and a framed Page document | Loading, ready, unavailable, failed | [PageViewer.tsx](../../ui/src/pages/chat/ui/PageViewer.tsx) |
+| Page viewer | Main-area surface with Back, title, version, owner actions, and a framed Page document; Share and Delete open the standard dialog, Cancel before the action | Loading, ready, unavailable, failed | [PageViewer.tsx](../../ui/src/pages/chat/ui/PageViewer.tsx) |
+| Task card | Raised card in a Group stream: state, title, label-value rows, tags, actions; the card takes the reading column and its label column sizes to its text | Ready, working, done, failed, canceled | [TaskCard.tsx](../../ui/src/shared/ui/TaskCard/TaskCard.tsx) |
 | Library | Bot details tab: quiet filters, a pinned group, time groups, and hairline Page and File rows with a pin control | Loading, empty, no match, failed | [BotLibrary.tsx](../../ui/src/pages/chat/ui/BotLibrary.tsx) |
 | Package page | The page head's single Back and the package's name, then icon, version, description, facts, preview, connection and Bot controls (the shared check row), Tools folded per server, Skills folded in place, and collapsed technical details; the Contents recap stays in the pre-install preview | Compatible, incompatible, loading, failed, sign-in required, connection failed | [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
 | Browse list | Discover search with a 40x40 refresh control, index warnings, localized category groups, and a two-column card directory; one quiet Member note at the top | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx) |
@@ -268,10 +269,13 @@ The reference's conversation values the client applies:
 | Bubble | 18px corner; 10px 14px padding; at most 79% of the reading column, 84% from 561 to 900px, and 86% at 560px and narrower; no tail and no per-Message border |
 | Reading column | 720px at most, centred with growing side gutters. On a wide viewport the header, stream, and composer share its edges |
 | Turn spacing | 4px between consecutive turns by one author, about 16px where the author changes; a day or time label opens its span above them |
+| Turn actions | One quiet bar floating over the empty end of a Group turn's author line, the start for a User and the end for a Bot: Reply, and Create task and Promote task on an unclaimed root; it turns opacity only, so a pointer never moves a Message; a phone keeps it static under the author line with 40px targets |
 | Chat header | One quiet line: 26px Bot picture, name at the body step, then the state marks, Stop, and a 32px icon-only screen toggle at the right; no rule separates it from the stream |
 | Time group | Centred, 13px, in the quiet time role (`--ink-time`, `#767676` light / `#9a9a9a` dark); a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
 | Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; on a phone, the `+` floats as a 44px circle beside a field that is 44px minimum and 48px empty with a 40px send circle, and its placeholder asks the Bot (`Ask {name}`); a Group adds a separate 44px `@` mention circle |
+| Composer mode | A 28px pressed pill with a fold chevron, raised at rest and `--accent-soft` with ink while Queue is on; 40px on a phone |
 | In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
+| Task card | The in-chat card shell at the reading column's width; its label column starts at 64px and grows to the label's text |
 | File card | 10px corner; preview, name, size, and download stay inside the Message bubble, with no answers |
 
 The reference's panel, dialog, and card values the client applies:
@@ -290,6 +294,8 @@ The reference's panel, dialog, and card values the client applies:
 | Details section title | 16px semibold |
 | Details row | 12px vertical padding; hairline rules; 14px medium label and 14px value, with an optional 13px `--ink-4` note |
 | Dialog | White sheet, 14px corner, the soft shadow alone; a 56px head with a 16px semibold title |
+| Page viewer dialogs | The standard dialog at 480px (Share) or 420px (Delete), auto height; one head, a body of hairline rows, and a foot with Cancel before the action |
+| Group members sheet | One quiet Threads action above hairline member rows; a role label is the standard Badge at the 24px step |
 | Settings list | Personal groups Preferences, Notifications, Vault, Personal Computers, and Account above Space, which groups General, Models, Space Computers, Members, and Invitations. Each group is one flat list with no nested subgroup. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
 | Settings section title | 16px semibold |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
@@ -332,12 +338,13 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time; each takeover request has one raised Card in the stream. The pill names what waits: an Approval, a takeover request, or the User's screen.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, floating Back and name circles over the ground, and the composer at the foot.
+- Group: a turn's quiet actions float at the empty end of its author line, so sweeping the pointer never moves a Message. The header keeps Mute and Leave or Delete in one overflow beside the view switch; with an open Thread it wraps only the controls that no longer fit, and the Group's name keeps its readable basis.
 - In Search, the query field and Close share the top row. Filters wrap beneath them and stay in place while matches scroll.
 - Management: the Bot details header and tabs stay in place while the selected section scrolls. The Settings dialog holds the keyboard until it closes.
 - Settings: Personal rows precede Space rows, and Preferences is first. Each group is a flat list; the narrow sheet opens on the list, and its header keeps the full Personal or Space Computers title.
 - Plugins: Discover is the default, Added shares the page head, and Manual add stays quiet. Discover draws two-column light cards with a shared 40px icon slot; Added uses hairline rows with the same slot, and a row action is a quiet 40px text control.
 - Plugin details: connection and Bot controls precede read-only Tools and Skills. Tools fold per server, a Skill's details fold in place, technical details stay collapsed, and the page head's single Back hides the list tabs.
-- Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, and a private Card is text-only.
+- Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, Share and Delete open the standard dialog with Cancel before the action, and a private Card is text-only.
 - Mobile: 40px primary and row-action controls, including the screen's Take control and I'm done and the takeover Card's actions, 44px circles for navigation and attachment, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.

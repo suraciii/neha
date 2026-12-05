@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -43,6 +43,62 @@ type ChatHeaderProps = Pick<
 // the Run's working, stop, screen, and failed marks.
 export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
+  const [groupMenu, setGroupMenu] = createSignal(false);
+  let groupMenuWrap: HTMLDivElement | undefined;
+  let groupMenuTrigger: HTMLButtonElement | undefined;
+  // The overflow closes where it opened: a press outside, or Escape, which
+  // also puts the keyboard back on the trigger.
+  createEffect(
+    () => groupMenu(),
+    (open) => {
+      if (!open) return;
+      const close = (returnFocus: boolean) => {
+        setGroupMenu(false);
+        if (returnFocus) queueMicrotask(() => groupMenuTrigger?.focus());
+      };
+      const onPointer = (event: PointerEvent) => {
+        if (groupMenuWrap !== undefined && !groupMenuWrap.contains(event.target as Node)) {
+          close(false);
+        }
+      };
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          close(true);
+          return;
+        }
+        if (groupMenuWrap === undefined || !groupMenuWrap.contains(document.activeElement)) {
+          return;
+        }
+        const items = [
+          ...groupMenuWrap.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'),
+        ];
+        if (items.length === 0) return;
+        const current = items.indexOf(document.activeElement as HTMLButtonElement);
+        let next = -1;
+        if (event.key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
+        if (event.key === "ArrowUp") {
+          next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+        }
+        if (event.key === "Home") next = 0;
+        if (event.key === "End") next = items.length - 1;
+        if (next < 0) return;
+        event.preventDefault();
+        items[next]?.focus();
+      };
+      document.addEventListener("pointerdown", onPointer, true);
+      document.addEventListener("keydown", onKey);
+      queueMicrotask(() =>
+        groupMenuWrap
+          ?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')
+          ?.focus(),
+      );
+      onCleanup(() => {
+        document.removeEventListener("pointerdown", onPointer, true);
+        document.removeEventListener("keydown", onKey);
+      });
+    },
+  );
   const available = () => props.chat?.bot_usable !== false;
   const hosted = () => computerOffersScreen(props.computer);
   const localWatch = () =>
@@ -182,55 +238,65 @@ export default function ChatHeader(props: ChatHeaderProps) {
       </Show>
       <Show when={props.group}>
         {(group) => (
-          <button
-            class={`chat__group-mute${groupNotifications.muted() ? " is-muted" : ""}`}
-            type="button"
-            aria-label={
-              groupNotifications.muted()
-                ? t("notify.group.unmute", { name: group().name })
-                : t("notify.group.mute", { name: group().name })
-            }
-            title={
-              groupNotifications.muted()
-                ? t("notify.group.unmute", { name: group().name })
-                : t("notify.group.mute", { name: group().name })
-            }
-            aria-pressed={groupNotifications.muted() ? "true" : "false"}
-            disabled={groupNotifications.busy()}
-            onClick={() => void groupNotifications.toggle()}
-          >
-            <Icon name="bell" size="sm" />
-          </button>
-        )}
-      </Show>
-      <Show when={props.group}>
-        {(group) => (
-          <Show when={group().owner === props.account.id || group().everyone === undefined}>
+          <div class="chat__group-menu-wrap" ref={groupMenuWrap}>
             <button
-              class={`chat__group-action${group().owner === props.account.id ? " chat__group-action--danger" : ""}`}
+              class="chat__group-more"
               type="button"
-              aria-label={
-                group().owner === props.account.id
-                  ? t("group.delete.aria", { name: group().name })
-                  : t("group.leave.aria", { name: group().name })
-              }
-              title={
-                group().owner === props.account.id
-                  ? t("group.delete.action")
-                  : t("group.leave.action")
-              }
-              onClick={() =>
-                props.onGroupAction(group().owner === props.account.id ? "delete" : "leave")
-              }
+              ref={groupMenuTrigger}
+              aria-label={t("group.more", { name: group().name })}
+              aria-haspopup="menu"
+              aria-expanded={groupMenu() ? "true" : "false"}
+              onClick={() => setGroupMenu((open) => !open)}
             >
-              <Icon name={group().owner === props.account.id ? "x" : "arrow-right"} size="sm" />
-              <span class="chat__group-action-long">
-                {group().owner === props.account.id
-                  ? t("group.delete.action")
-                  : t("group.leave.action")}
-              </span>
+              <Icon name="more" size="sm" />
             </button>
-          </Show>
+            <Show when={groupMenu()}>
+              <div
+                class="roster__menu chat__group-menu"
+                role="menu"
+                aria-label={t("group.more", { name: group().name })}
+              >
+                <button
+                  class="roster__menu-item"
+                  type="button"
+                  role="menuitem"
+                  data-group-action="mute"
+                  disabled={groupNotifications.busy()}
+                  onClick={() => {
+                    setGroupMenu(false);
+                    groupMenuTrigger?.focus();
+                    void groupNotifications.toggle();
+                  }}
+                >
+                  <Icon name="bell" size="sm" />
+                  {groupNotifications.muted()
+                    ? t("notify.group.unmute", { name: group().name })
+                    : t("notify.group.mute", { name: group().name })}
+                </button>
+                <Show when={group().owner === props.account.id || group().everyone === undefined}>
+                  <button
+                    class="roster__menu-item roster__menu-item--danger"
+                    type="button"
+                    role="menuitem"
+                    data-group-action={group().owner === props.account.id ? "delete" : "leave"}
+                    onClick={() => {
+                      setGroupMenu(false);
+                      groupMenuTrigger?.focus();
+                      props.onGroupAction(group().owner === props.account.id ? "delete" : "leave");
+                    }}
+                  >
+                    <Icon
+                      name={group().owner === props.account.id ? "x" : "arrow-right"}
+                      size="sm"
+                    />
+                    {group().owner === props.account.id
+                      ? t("group.delete.action")
+                      : t("group.leave.action")}
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </div>
         )}
       </Show>
       <Show when={available() && status.waitingForAnswer()}>

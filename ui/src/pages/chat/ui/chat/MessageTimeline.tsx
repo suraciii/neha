@@ -332,7 +332,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 >
                   <span class="chat__author-sr">{author()}</span>
                   <Show when={props.group}>
-                    <span class="chat__author-line">
+                    <div class="chat__author-line">
                       <Show when={isBot()}>
                         <BotAvatar
                           name={author()}
@@ -345,7 +345,43 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       <span class="chat__author" aria-hidden="true">
                         {author()}
                       </span>
-                    </span>
+                    </div>
+                  </Show>
+                  <Show when={props.group}>
+                    {/* The bar floats over the empty end of the author line, so
+                        it never changes the row's width or moves the name. */}
+                    <div class="chat__turn-actions">
+                      <button
+                        class="chat__turn-action chat__reply"
+                        type="button"
+                        aria-label={t("group.reply.to", { name: author() })}
+                        onClick={() => props.onReply(message)}
+                      >
+                        {t("group.reply")}
+                      </button>
+                      <Show
+                        when={
+                          isRoot() &&
+                          rootTask() === undefined &&
+                          canPostGroup(props.group!, props.account)
+                        }
+                      >
+                        <button
+                          class="chat__turn-action"
+                          type="button"
+                          onClick={() => props.onCreateTask?.(message)}
+                        >
+                          {t("task.create")}
+                        </button>
+                        <button
+                          class="chat__turn-action"
+                          type="button"
+                          onClick={() => props.onPromoteTask?.(message)}
+                        >
+                          {t("task.promote")}
+                        </button>
+                      </Show>
+                    </div>
                   </Show>
                   <Show when={props.group ? message.handoff : null}>
                     {(handoff) => (
@@ -473,31 +509,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       />
                     )}
                   </Show>
-                  <Show
-                    when={
-                      props.group &&
-                      isRoot() &&
-                      rootTask() === undefined &&
-                      canPostGroup(props.group, props.account)
-                    }
-                  >
-                    <div class="group-thread-root__task-actions">
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        onClick={() => props.onCreateTask?.(message)}
-                      >
-                        {t("task.create")}
-                      </button>
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        onClick={() => props.onPromoteTask?.(message)}
-                      >
-                        {t("task.promote")}
-                      </button>
-                    </div>
-                  </Show>
                   <Show when={props.group ? summaries().get(message.id) : null}>
                     {(summary) => (
                       <button
@@ -533,16 +544,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   </Show>
                   <Show when={isBot() && startsRun() && message.acting === props.account.id}>
                     <span class="chat__acting">{t("chat.acting")}</span>
-                  </Show>
-                  <Show when={props.group}>
-                    <button
-                      class="chat__reply"
-                      type="button"
-                      aria-label={t("group.reply.to", { name: author() })}
-                      onClick={() => props.onReply(message)}
-                    >
-                      {t("group.reply")}
-                    </button>
                   </Show>
                 </article>
                 {/* The boundary the Chat's compaction left. The stream

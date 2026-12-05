@@ -66,6 +66,27 @@
   color: var(--ink);
 }
 
+/* A Thread takes 440px of the main area. When that leaves the Group header
+   less room, let its controls wrap instead of overflowing under the Thread:
+   an idle header still fits one line, and a waiting or working pill takes a
+   second line only when it needs one. */
+@media (max-width: 1280px) {
+  .chat--thread .chat__head--group {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  /* The Group's name keeps its natural width: the view switch wraps before the
+     header gives up the identity it is named for. */
+  .chat--thread .chat__titles {
+    flex: 1 1 auto;
+  }
+
+  .chat--thread .chat__group-view {
+    justify-content: center;
+  }
+}
+
 /* A root keeps the ordinary Message row and adds the Space's Thread projection
    beneath it. The latest reply never enters the Stream as a flattened turn. */
 .group-thread-root {
@@ -111,13 +132,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.group-thread-root__task-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-  margin-top: var(--sp-2);
-}
-
 /* Threads is a main-area view, not a sheet over the Stream. */
 .group-threads {
   display: flex;
@@ -132,18 +146,6 @@
   overflow-y: auto;
   padding: var(--sp-2) var(--chat-gutter) var(--sp-4);
   gap: var(--sp-2);
-}
-
-@media (max-width: 1280px) {
-  .chat--thread .chat__head--group {
-    flex-wrap: wrap;
-  }
-
-  .chat--thread .chat__group-view {
-    order: 10;
-    flex-basis: 100%;
-    justify-content: center;
-  }
 }
 
 .group-threads__list {
@@ -506,41 +508,19 @@
   display: inline;
 }
 
-/* Leave and Delete end a member's work, so they stay quiet until the header
-   action is chosen; the confirmation dialog owns the destructive moment. */
-.chat__group-action,
-.chat__group-threads {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+/* The Group's low-frequency controls (Mute, Leave or Delete) live in one
+   overflow beside the view switch, so opening a Thread never pushes the
+   switch onto a line of its own. */
+.chat__group-menu-wrap {
+  position: relative;
   flex: none;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--control-line);
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  white-space: nowrap;
 }
 
-.chat__group-action:hover,
-.chat__group-threads:hover {
-  border-color: var(--line-strong);
-  background: var(--ink-hover-soft);
-}
-
-.chat__group-action--danger {
-  color: var(--danger);
-}
-
-.chat__group-mute {
+.chat__group-more {
   display: grid;
-  flex: none;
+  place-items: center;
   width: 32px;
   height: 32px;
-  place-items: center;
   padding: 0;
   border: 0;
   border-radius: var(--r-sm);
@@ -548,14 +528,15 @@
   color: var(--ink-3);
 }
 
-.chat__group-mute:hover,
-.chat__group-mute.is-muted {
+.chat__group-more:hover,
+.chat__group-more[aria-expanded="true"] {
   background: var(--ink-hover-soft);
   color: var(--ink);
 }
 
-.chat__group-mute:disabled {
-  opacity: 0.6;
+.chat__group-menu {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
 }
 
 /* The screen toggle is part of the header's quiet control group: the reference
@@ -792,36 +773,52 @@
   overflow-wrap: anywhere;
 }
 
-.chat__reply {
-  align-self: flex-start;
-  height: 0;
-  min-height: 0;
-  overflow: hidden;
-  padding: 0 4px;
-  border-radius: var(--r-sm);
+/* A turn's actions are one quiet bar at the end of its author line. The bar
+   never changes the row's height: it only turns its opacity, so sweeping the
+   pointer down the stream cannot move a Message. The controls stay in the tab
+   order, and a focused action makes the bar visible through :focus-within. */
+.chat__turn-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms var(--ease-soft);
+  z-index: 1;
+}
+
+/* On a User turn the name sits at the end and the bar takes the empty start. */
+.chat__turn--user .chat__turn-actions {
+  right: auto;
+  left: 0;
+}
+
+.chat__turn:hover .chat__turn-actions,
+.chat__turn:focus-within .chat__turn-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.chat__turn-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
   color: var(--ink-4);
   font-size: var(--text-sm);
-  opacity: 0;
-  margin-top: -4px;
-  transition:
-    color 140ms var(--ease-soft),
-    background-color 140ms var(--ease-soft),
-    opacity 140ms var(--ease-soft);
+  white-space: nowrap;
 }
 
-.chat__turn--user .chat__reply {
-  align-self: flex-end;
-}
-
-.chat__turn:hover .chat__reply,
-.chat__reply:focus-visible {
-  height: 24px;
-  min-height: 24px;
-  margin-top: 0;
-  opacity: 1;
-}
-
-.chat__reply:hover {
+.chat__turn-action:hover {
   background: var(--ink-hover-soft);
   color: var(--ink);
 }
@@ -1018,20 +1015,43 @@
 
 /* The one-shot mode the next Message carries, beside what it will do. */
 .composer__mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
-  padding: 1px 9px;
+  min-height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: transparent;
+  background: var(--raised);
   color: var(--ink-3);
   font: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-soft),
+    border-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
 }
 
 .composer__mode:hover:not(:disabled) {
   border-color: var(--line-strong);
+  background: var(--sunken);
   color: var(--ink);
+}
+
+.composer__mode:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.composer__mode[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.composer__mode-chev {
+  color: var(--ink-4);
 }
 
 .composer__mode:disabled {
@@ -1416,8 +1436,6 @@
   .chat__attention,
   .chat__state,
   .chat__stop,
-  .chat__group-action,
-  .chat__group-threads,
   .chat__screen {
     flex: none;
     height: 40px;
@@ -1454,8 +1472,7 @@
 
   .chat__attention .icon,
   .chat__stop .icon,
-  .chat__group-action .icon,
-  .chat__group-threads .icon {
+  .chat__group-more .icon {
     width: 15px;
     height: 15px;
   }
@@ -1631,9 +1648,26 @@
     margin: 0 8px 6px;
   }
 
-  .chat__reply {
-    min-height: 40px;
+  /* A touch screen has no hover: the bar stays visible and keeps a finger's
+     target, still on its own line rather than over the bubble. */
+  .chat__turn-actions {
+    position: static;
+    justify-content: flex-start;
+    margin-top: var(--sp-1);
+    padding: 0;
+    border: 0;
+    background: transparent;
     opacity: 1;
+    pointer-events: auto;
+  }
+
+  .chat__turn-action {
+    min-height: 40px;
+    padding: 0 10px;
+  }
+
+  .composer__mode {
+    min-height: 40px;
   }
 
   .composer__reply {
@@ -1665,8 +1699,6 @@
   .chat__attention,
   .chat__state,
   .chat__stop,
-  .chat__group-action,
-  .chat__group-threads,
   .chat__screen {
     width: 40px;
     min-width: 40px;
@@ -1685,8 +1717,9 @@
     display: none;
   }
 
-  .chat__group-action-long {
-    display: none;
+  .chat__group-more {
+    width: 40px;
+    height: 40px;
   }
 
   .chat__bubble {

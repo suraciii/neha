@@ -134,9 +134,6 @@ export default function GroupMembers(props: GroupMembersProps) {
       >
         <header class="dialog__head">
           <h2 class="dialog__title">{t("group.members.title", { name: props.group.name })}</h2>
-          <button class="btn btn--quiet" type="button" onClick={props.onOpenThreads}>
-            {t("group.threads.label")}
-          </button>
           <button
             class="dialog__close"
             type="button"
@@ -148,6 +145,12 @@ export default function GroupMembers(props: GroupMembersProps) {
           </button>
         </header>
         <div class="group-sheet__form">
+          <div class="group-members__links">
+            <button class="link-btn" type="button" onClick={props.onOpenThreads}>
+              <Icon name="message" size="sm" />
+              {t("group.threads.label")}
+            </button>
+          </div>
           <section class="group-members__section" aria-labelledby="group-members-users">
             <h3 class="group-sheet__legend" id="group-members-users">
               {t("group.members.users")}
@@ -164,7 +167,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                   </span>
                   <Show
                     when={canManage() && known.member.id !== props.group.owner}
-                    fallback={<span class="roster__badge">{roleLabel(roleOf(known))}</span>}
+                    fallback={<span class="badge">{roleLabel(roleOf(known))}</span>}
                   >
                     <select
                       class="input group-members__role-select"
@@ -254,11 +257,11 @@ export default function GroupMembers(props: GroupMembersProps) {
                       )}
                     </Show>
                   </span>
-                  <span class="roster__badge">{roleLabel(roleOf(known))}</span>
+                  <span class="badge">{roleLabel(roleOf(known))}</span>
                   <Show
                     when={canManage()}
                     fallback={
-                      <span class="roster__badge">
+                      <span class="badge">
                         {known.subscription === "new_threads"
                           ? t("group.members.subscription.new")
                           : t("group.members.subscription.mentions")}
@@ -349,7 +352,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                   <span class="group-members__name">{t("group.members.everyone")}</span>
                   <Show
                     when={canManage()}
-                    fallback={<span class="roster__badge">{roleLabel(everyone())}</span>}
+                    fallback={<span class="badge">{roleLabel(everyone())}</span>}
                   >
                     <select
                       class="input group-members__role-select"

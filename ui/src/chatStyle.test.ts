@@ -66,6 +66,70 @@ const component = [
 ].join("\n");
 const approvals = read("src", "pages", "chat", "ui", "ApprovalCard.css");
 const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
+const taskCard = read("src", "shared", "ui", "TaskCard", "TaskCard.css");
+
+describe("the turn's actions and the composer's mode", () => {
+  it("floats the actions without ever changing the turn's height", () => {
+    const bar = rule(view, ".chat__turn-actions");
+    expect(declaration(bar, "position")).toBe("absolute");
+    expect(declaration(bar, "opacity")).toBe("0");
+    expect(declaration(bar, "pointer-events")).toBe("none");
+    expect(bar).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin):/);
+    const shown = ruleWith(view, ".chat__turn:hover .chat__turn-actions", "opacity");
+    expect(declaration(shown, "opacity")).toBe("1");
+    expect(shown).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin):/);
+    // A focused action reveals the bar too, so the keyboard can reach it.
+    expect(
+      declaration(
+        ruleWith(view, ".chat__turn:focus-within .chat__turn-actions", "opacity"),
+        "opacity",
+      ),
+    ).toBe("1");
+    // The old reply control grew on hover; it is gone.
+    expect(view).not.toContain(".chat__turn:hover .chat__reply");
+    expect(declaration(media(view, "(max-width: 900px)", ".chat__turn-actions"), "opacity")).toBe(
+      "1",
+    );
+    expect(declaration(media(view, "(max-width: 900px)", ".chat__turn-action"), "min-height")).toBe(
+      "40px",
+    );
+    expect(declaration(media(view, "(max-width: 900px)", ".chat__turn-actions"), "position")).toBe(
+      "static",
+    );
+    // A User's bar takes the empty start of the line; a Bot's takes the end.
+    const userBar = rule(view, ".chat__turn--user .chat__turn-actions");
+    expect(declaration(userBar, "left")).toBe("0");
+    expect(declaration(userBar, "right")).toBe("auto");
+  });
+
+  it("draws the composer's mode as a pressed control", () => {
+    const mode = rule(view, ".composer__mode");
+    expect(declaration(mode, "min-height")).toBe("28px");
+    expect(declaration(mode, "background")).toBe("var(--raised)");
+    const pressed = rule(view, '.composer__mode[aria-pressed="true"]');
+    expect(declaration(pressed, "background")).toBe("var(--accent-soft)");
+    expect(declaration(pressed, "color")).toBe("var(--ink)");
+  });
+
+  it("puts a Task card on the reading column and sizes its label column", () => {
+    expect(declaration(rule(taskCard, ".task-card"), "width")).toBe(
+      "min(100%, var(--measure-read))",
+    );
+    expect(declaration(rule(taskCard, ".task-card__label"), "grid-template-columns")).toBe(
+      "minmax(64px, max-content) minmax(0, 1fr)",
+    );
+  });
+});
+
+describe("the Group header with an open Thread", () => {
+  it("wraps only what no longer fits and keeps the Group's name readable", () => {
+    const head = media(view, "(max-width: 1280px)", ".chat--thread .chat__head--group");
+    expect(declaration(head, "flex-wrap")).toBe("wrap");
+    expect(
+      declaration(media(view, "(max-width: 1280px)", ".chat--thread .chat__titles"), "flex"),
+    ).toBe("1 1 auto");
+  });
+});
 
 describe("the Chat conversation surface", () => {
   it("draws every turn as one bubble with no tail and no per-Message border", () => {
