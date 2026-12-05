@@ -20,7 +20,7 @@ use crate::store::{AppendRequest, Projection};
 use crate::ticket::{self, TicketError};
 
 use super::proxy::local_ticket_only;
-use super::{ApiError, Authed, SpaceServer, broadcast, identity_error};
+use super::{ApiError, Authed, SpaceServer, identity_error, publish};
 
 /// How many anonymous pairing requests may wait on the record at once.
 ///
@@ -501,7 +501,7 @@ pub(super) async fn computer_pair(
                 .map_err(|error| ApiError::internal(error.to_string()))?;
         }
     }
-    broadcast(&server, &appended.events);
+    publish(&server, &appended.events);
 
     Ok(Json(PairedComputerBody {
         computer,

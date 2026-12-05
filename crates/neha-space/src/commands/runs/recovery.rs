@@ -34,6 +34,8 @@ use crate::runs::{
 };
 use crate::secrets::Secrets;
 use crate::server::ApiError;
+#[cfg(test)]
+use crate::server::FanoutRouter;
 use crate::state::State;
 use crate::store::Store;
 
@@ -116,6 +118,7 @@ pub(crate) async fn resume_run(
                     store,
                     state,
                     events,
+                    &plane.fanout,
                     run,
                     &format!("I could not continue my run: {error}"),
                     &error.to_string(),
@@ -148,7 +151,8 @@ pub(crate) async fn resume_run(
                 Ok(plan) => plan,
                 Err(error) => {
                     eprintln!("neha: cannot resume run {}: {error}", run.id);
-                    let events = fail_resume(store, state, events, run, runs).await?;
+                    let events =
+                        fail_resume(store, state, events, &plane.fanout, run, runs).await?;
                     return Ok(Finished::Completed(events));
                 }
             };
@@ -180,7 +184,7 @@ pub(crate) async fn resume_run(
             reason = "not_resumable",
             "run is not resumable"
         );
-        let events = fail_resume(store, state, events, run, runs).await?;
+        let events = fail_resume(store, state, events, &plane.fanout, run, runs).await?;
         return Ok(Finished::Completed(events));
     }
     // A run whose final answer the record already holds finishes without a
@@ -225,6 +229,7 @@ pub(crate) async fn resume_run(
                 store,
                 state,
                 events,
+                &plane.fanout,
                 run,
                 &format!("I could not continue after the interruption: {error}"),
                 &error,
@@ -249,6 +254,7 @@ pub(crate) async fn resume_run(
                     store,
                     state,
                     events,
+                    &plane.fanout,
                     run,
                     text,
                     succeeded,
@@ -288,6 +294,7 @@ pub(crate) async fn resume_run(
                                     store,
                                     state,
                                     events,
+                                    &plane.fanout,
                                     &current,
                                     &format!(
                                         "I could not continue after the interruption: {error}"
@@ -337,6 +344,7 @@ pub(crate) async fn resume_run(
                             store,
                             state,
                             events,
+                            &plane.fanout,
                             run,
                             &format!("I could not continue my run: {error}"),
                             &error.to_string(),
@@ -421,6 +429,7 @@ pub(crate) async fn record_recovered_action(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     pending: &PendingRun,
     action: &crate::state::ActionView,
     output: String,
@@ -429,7 +438,7 @@ pub(crate) async fn record_recovered_action(
     scrubbed: Scrubbed<'_>,
 ) -> Result<(), ApiError> {
     record_recovered_action_with(
-        store, state, events, pending, action, output, error, status, scrubbed,
+        store, state, events, fanout, pending, action, output, error, status, scrubbed,
     )
     .await
 }

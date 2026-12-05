@@ -433,9 +433,7 @@ fn fingerprint(kind: &str, account: Id, resource: Id, generation: i64) -> String
 }
 
 fn broadcast(context: &CommandContext<'_>, outcome: &Outcome) {
-    for event in &outcome.events {
-        let _ = context.events.send(event.clone());
-    }
+    context.publish(&outcome.events);
 }
 
 fn owned_work(context: &CommandContext<'_>, account: Id) -> Vec<Id> {

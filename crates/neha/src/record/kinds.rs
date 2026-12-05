@@ -42,8 +42,7 @@ macro_rules! event_kinds {
             }
 
             /// Every kind this version knows, in declaration order.
-            #[cfg(test)]
-            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant,)*];
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
         }
 
         impl FromStr for EventKind {

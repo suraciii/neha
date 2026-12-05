@@ -721,6 +721,7 @@ impl SpaceServer {
             auth_mode.space_id().unwrap_or("space"),
         );
         let state = Arc::new(Mutex::new(state));
+        let fanout = Arc::new(crate::server::FanoutRouter::default());
         crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
         let server = Self {
             _home_lock: home_lock,
@@ -736,6 +737,7 @@ impl SpaceServer {
                 secrets: Arc::new(secrets),
                 catalog,
                 events,
+                fanout: Arc::clone(&fanout),
                 revocations,
                 links: Arc::new(if worker_runtime.is_some() {
                     ComputerLinks::with_hosted_workers()
@@ -761,8 +763,9 @@ impl SpaceServer {
                     clock,
                     space_config.limits.unattended_expiry,
                 ),
-                standing: std::sync::Arc::new(crate::standing::StandingControl::new(
+                standing: std::sync::Arc::new(crate::standing::StandingControl::with_fanout(
                     space_config.limits,
+                    Arc::clone(&fanout),
                 )),
                 package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),

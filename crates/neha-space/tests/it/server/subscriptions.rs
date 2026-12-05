@@ -1688,3 +1688,260 @@ async fn a_long_record_of_large_events_catches_up_across_frames() {
     );
     store.close().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, token) = admin(&running, &invite).await;
+    let account = running
+        .test_fields()
+        .identity
+        .authenticate(&token)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let (reached, release) = neha_space::test_support::server::pause_live_for_test(account);
+    let mut subscriber =
+        open_socket_with(&running, &token, &[neha::surface::CURSOR_EXPIRY_CAPABILITY]).await;
+    subscriber
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: true,
+                limit: Some(256),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber).await else {
+        panic!("a tail subscription starts with an empty snapshot");
+    };
+    assert_eq!(cursor, before);
+    assert!(events.is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the live loop reaches its pause");
+
+    let drafts = (0..300)
+        .map(|_| {
+            EventDraft::new(
+                EventKind::InvitationChanged,
+                Author::User(account),
+                json!({}),
+            )
+        })
+        .collect();
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(Id::new(), "overflow", drafts))
+        .await
+        .unwrap();
+    for event in &appended.events {
+        running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .apply(event)
+            .unwrap();
+    }
+    neha_space::test_support::server::broadcast(&running, &appended.events);
+    release.notify_one();
+
+    let last = running.test_fields().store.last_seq().await.unwrap();
+    let mut seen = Vec::new();
+    loop {
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            next_frame(&mut subscriber),
+        )
+        .await
+        .expect("overflow recovery keeps sending");
+        match frame {
+            ServerFrame::Snapshot { cursor, events } => {
+                seen.extend(events.into_iter().map(|event| event.seq));
+                if cursor == last {
+                    break;
+                }
+            }
+            ServerFrame::Event { event } => seen.push(event.seq),
+            ServerFrame::Heartbeat { .. } => {}
+            other => panic!("unexpected frame during overflow recovery: {other:?}"),
+        }
+    }
+    let expected = ((before.as_i64() + 1)..=last.as_i64())
+        .map(|seq| neha::seq::Seq::from_i64(seq).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        seen, expected,
+        "overflow recovery repeats or skips an event"
+    );
+
+    let (reached, release) = neha_space::test_support::server::pause_live_for_test(account);
+    subscriber
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: true,
+                limit: Some(256),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, .. } = next_frame(&mut subscriber).await else {
+        panic!("the socket resubscribes after recovery");
+    };
+    assert_eq!(cursor, last);
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the replacement live loop reaches its pause");
+    let drafts = (0..2001)
+        .map(|_| {
+            EventDraft::new(
+                EventKind::InvitationChanged,
+                Author::User(account),
+                json!({}),
+            )
+        })
+        .collect();
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(Id::new(), "expired-overflow", drafts))
+        .await
+        .unwrap();
+    for event in &appended.events {
+        running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .apply(event)
+            .unwrap();
+    }
+    neha_space::test_support::server::broadcast(&running, &appended.events);
+    release.notify_one();
+    assert!(matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            next_frame(&mut subscriber)
+        )
+        .await
+        .expect("an expired overflow is reported"),
+        ServerFrame::Error {
+            id: None,
+            code: ErrorCode::CursorExpired,
+            ..
+        }
+    ));
+
+    subscriber.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn socket_disconnect_resubscribe_and_revocation_release_the_connection() {
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let mut socket = open_socket(&running, token).await;
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: true,
+                limit: Some(16),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut socket).await,
+        ServerFrame::Snapshot { .. }
+    ));
+    assert_eq!(running.connection_count(), 1);
+
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: true,
+                limit: Some(16),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut socket).await,
+        ServerFrame::Snapshot { .. }
+    ));
+    assert_eq!(running.connection_count(), 1);
+    socket.close(None).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while running.connection_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("disconnect releases the connection");
+
+    let mut revoked = open_socket(&running, token).await;
+    revoked
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: true,
+                limit: Some(16),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut revoked).await,
+        ServerFrame::Snapshot { .. }
+    ));
+    assert_eq!(running.connection_count(), 1);
+    revoked
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command {
+                id: Id::new(),
+                command: CommandCall::SessionRevokeAll,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(_message) = revoked.next().await {}
+    })
+    .await
+    .expect("revocation closes the socket");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while running.connection_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("revocation releases the connection");
+    running.shutdown().await;
+}

@@ -14,15 +14,50 @@ use neha::surface::{
     THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::diagnostics::scrub_error;
+use crate::state::State;
 use crate::store::{Store, StoreReader};
 
+use super::super::fanout::{LiveItem, SubscriptionQueue};
 use super::{SpaceServer, send};
 
 pub(super) const HEARTBEAT: Duration = Duration::from_secs(30);
+
+#[cfg(any(test, feature = "test-support"))]
+type LivePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static LIVE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, LivePause>>> =
+    std::sync::Mutex::new(None);
+
+/// Pauses the next live loop for one Account after its initial catch-up.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_live_for_test(account: Id) -> LivePause {
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    LIVE_PAUSES
+        .lock()
+        .expect("live subscription pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(account, (Arc::clone(&reached), Arc::clone(&release)));
+    (reached, release)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn live_pause(account: Id) {
+    let pause = LIVE_PAUSES
+        .lock()
+        .expect("live subscription pauses")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&account));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
 
 /// The largest cursor gap a subscription catches up from the record.
 const MAX_CATCHUP: i64 = 2000;
@@ -74,14 +109,8 @@ pub(super) async fn send_heartbeat(
     send(out, ServerFrame::Heartbeat { cursor }).await
 }
 
-pub(crate) fn broadcast(server: &SpaceServer, events: &[neha::record::Event]) {
-    for event in events {
-        let _ = server.events.send(event.clone());
-    }
-}
-
 pub(super) fn spawn_forwarder(
-    mut receiver: broadcast::Receiver<neha::record::Event>,
+    mut queue: SubscriptionQueue,
     server: Arc<SpaceServer>,
     out: mpsc::Sender<ServerFrame>,
     request: SubscriptionRequest,
@@ -139,7 +168,34 @@ pub(super) fn spawn_forwarder(
                 return;
             }
         };
+        #[cfg(any(test, feature = "test-support"))]
+        live_pause(account).await;
         loop {
+            if !queue.is_current() {
+                return;
+            }
+            if queue
+                .overflow
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                crate::metrics::install().ws_events_lagged();
+                match recover_subscription(&server.store, &context, cursor).await {
+                    Ok(Some(next)) => cursor = next,
+                    Ok(None) => return,
+                    Err(StreamError::Oversized(event)) => {
+                        let _ = out
+                            .send(ServerFrame::ProtocolError {
+                                message: format!("event {event} is larger than the frame limit"),
+                                code: None,
+                                release: None,
+                            })
+                            .await;
+                        break;
+                    }
+                    Err(StreamError::Store | StreamError::Closed) => break,
+                }
+                continue;
+            }
             let received = tokio::select! {
                 revoked = revocations.recv() => {
                     if super::super::sessions::revocation_ends(&server, account, session, revoked).await {
@@ -147,10 +203,37 @@ pub(super) fn spawn_forwarder(
                     }
                     continue;
                 }
-                event = receiver.recv() => event,
+                event = queue.receiver.recv() => event,
+                _ = queue.notify.notified() => continue,
             };
             match received {
-                Ok(event) => {
+                Some(LiveItem::Skipped(seq)) => {
+                    if seq <= cursor {
+                        continue;
+                    }
+                    if cursor.next() != Some(seq) {
+                        match recover_subscription(&server.store, &context, cursor).await {
+                            Ok(Some(next)) => cursor = next,
+                            Ok(None) => return,
+                            Err(StreamError::Oversized(event)) => {
+                                let _ = out
+                                    .send(ServerFrame::ProtocolError {
+                                        message: format!(
+                                            "event {event} is larger than the frame limit"
+                                        ),
+                                        code: None,
+                                        release: None,
+                                    })
+                                    .await;
+                                break;
+                            }
+                            Err(StreamError::Store | StreamError::Closed) => break,
+                        }
+                        continue;
+                    }
+                    cursor = seq;
+                }
+                Some(LiveItem::Event(event)) => {
                     if event.seq <= cursor {
                         continue;
                     }
@@ -191,8 +274,13 @@ pub(super) fn spawn_forwarder(
                     // and a later kind only when it named the capability that
                     // admits it. A skipped event still advances the cursor, so
                     // a later reconnect neither repeats nor misses it.
-                    let view = visibility(&server, account);
-                    let Some(event) = event_for_account(account, event, &view, &capabilities)
+                    let view = server
+                        .state
+                        .lock()
+                        .map(|state| sparse_visibility(&state, account, &event))
+                        .unwrap_or_default();
+                    let Some(event) =
+                        event_for_account(account, (*event).clone(), &view, &capabilities)
                     else {
                         cursor = seq;
                         continue;
@@ -213,27 +301,7 @@ pub(super) fn spawn_forwarder(
                     }
                     cursor = seq;
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    crate::metrics::install().ws_events_lagged();
-                    match recover_subscription(&server.store, &context, cursor).await {
-                        Ok(Some(next)) => cursor = next,
-                        Ok(None) => return,
-                        Err(StreamError::Oversized(event)) => {
-                            let _ = out
-                                .send(ServerFrame::ProtocolError {
-                                    message: format!(
-                                        "event {event} is larger than the frame limit"
-                                    ),
-                                    code: None,
-                                    release: None,
-                                })
-                                .await;
-                            break;
-                        }
-                        Err(StreamError::Store | StreamError::Closed) => break,
-                    }
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
+                None => break,
             }
         }
     })
@@ -825,112 +893,214 @@ pub(crate) struct Visibility {
 /// Reads the visibility snapshot one account has now.
 fn visibility(server: &SpaceServer, account: Id) -> Visibility {
     match server.state.lock() {
-        Ok(state) => Visibility {
-            administers: state
-                .users
-                .get(&account)
-                .is_some_and(|user| user.role.administers()),
-            usable_bots: state
-                .bots
-                .values()
-                .filter(|bot| bot.access.allows(bot.owner, account))
-                .map(|bot| bot.id)
-                .collect(),
-            owned_bots: state
-                .bots
-                .values()
-                .filter(|bot| bot.owner == account)
-                .map(|bot| bot.id)
-                .collect(),
-            readable_chats: state
-                .chats
-                .values()
-                .filter(|chat| state.reads_chat(chat.id, account).is_some())
-                .map(|chat| chat.id)
-                .collect(),
-            readable_runs: state
-                .runs
-                .values()
-                .filter(|run| {
-                    run.acting == account
-                        && (state.reads_chat(run.chat, account).is_some()
-                            || state.reads_group(run.chat, account).is_some())
-                })
-                .map(|run| run.id)
-                .collect(),
-            readable_groups: state
-                .groups
-                .values()
-                .filter(|group| state.user_in_group(group.id, account))
-                .map(|group| group.id)
-                .collect(),
-            posting_groups: state
-                .groups
-                .values()
-                .filter(|group| {
-                    state
-                        .group_role(group.id, account)
-                        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-                })
-                .map(|group| group.id)
-                .collect(),
-            known_groups: state.groups.keys().copied().collect(),
-            approval_conversations: state
-                .approvals
-                .iter()
-                .map(|approval| (approval.approval, approval.chat))
-                .collect(),
-            run_conversations: state
-                .runs
-                .iter()
-                .map(|(run, view)| (*run, view.chat))
-                .collect(),
-            readable_pages: state
-                .pages
-                .values()
-                .filter(|page| state.reads_page(page.view.id, account).is_some())
-                .map(|page| page.view.id)
-                .collect(),
-            task_groups: state
-                .tasks
-                .values()
-                .map(|task| (task.task, task.group))
-                .collect(),
-            readable_boards: state
-                .boards
-                .values()
-                .filter(|board| {
-                    board.owner == account
-                        || state
-                            .users
-                            .get(&account)
-                            .is_some_and(|user| user.role.administers())
-                        || state.groups.values().any(|group| {
-                            group.board_id == Some(board.board)
-                                && state.reads_group(group.id, account).is_some()
-                        })
-                })
-                .map(|board| board.board)
-                .collect(),
-            readable_chats_known: true,
-        },
+        Ok(state) => full_visibility(&state, account),
         Err(_) => Visibility {
-            administers: false,
-            usable_bots: HashSet::new(),
-            owned_bots: HashSet::new(),
-            readable_chats: HashSet::new(),
-            readable_groups: HashSet::new(),
-            posting_groups: HashSet::new(),
-            known_groups: HashSet::new(),
-            readable_runs: HashSet::new(),
-            approval_conversations: HashMap::new(),
-            run_conversations: HashMap::new(),
-            readable_pages: HashSet::new(),
-            task_groups: HashMap::new(),
-            readable_boards: HashSet::new(),
             readable_chats_known: false,
+            ..Visibility::default()
         },
     }
+}
+
+/// The original full-State visibility oracle used by catch-up pages and tests.
+fn full_visibility(state: &State, account: Id) -> Visibility {
+    Visibility {
+        administers: state
+            .users
+            .get(&account)
+            .is_some_and(|user| user.role.administers()),
+        usable_bots: state
+            .bots
+            .values()
+            .filter(|bot| bot.access.allows(bot.owner, account))
+            .map(|bot| bot.id)
+            .collect(),
+        owned_bots: state
+            .bots
+            .values()
+            .filter(|bot| bot.owner == account)
+            .map(|bot| bot.id)
+            .collect(),
+        readable_chats: state
+            .chats
+            .values()
+            .filter(|chat| state.reads_chat(chat.id, account).is_some())
+            .map(|chat| chat.id)
+            .collect(),
+        readable_runs: state
+            .runs
+            .values()
+            .filter(|run| {
+                run.acting == account
+                    && (state.reads_chat(run.chat, account).is_some()
+                        || state.reads_group(run.chat, account).is_some())
+            })
+            .map(|run| run.id)
+            .collect(),
+        readable_groups: state
+            .groups
+            .values()
+            .filter(|group| state.user_in_group(group.id, account))
+            .map(|group| group.id)
+            .collect(),
+        posting_groups: state
+            .groups
+            .values()
+            .filter(|group| {
+                state
+                    .group_role(group.id, account)
+                    .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+            })
+            .map(|group| group.id)
+            .collect(),
+        known_groups: state.groups.keys().copied().collect(),
+        approval_conversations: state
+            .approvals
+            .iter()
+            .map(|approval| (approval.approval, approval.chat))
+            .collect(),
+        run_conversations: state
+            .runs
+            .iter()
+            .map(|(run, view)| (*run, view.chat))
+            .collect(),
+        readable_pages: state
+            .pages
+            .values()
+            .filter(|page| state.reads_page(page.view.id, account).is_some())
+            .map(|page| page.view.id)
+            .collect(),
+        task_groups: state
+            .tasks
+            .values()
+            .map(|task| (task.task, task.group))
+            .collect(),
+        readable_boards: state
+            .boards
+            .values()
+            .filter(|board| {
+                board.owner == account
+                    || state
+                        .users
+                        .get(&account)
+                        .is_some_and(|user| user.role.administers())
+                    || state.groups.values().any(|group| {
+                        group.board_id == Some(board.board)
+                            && state.reads_group(group.id, account).is_some()
+                    })
+            })
+            .map(|board| board.board)
+            .collect(),
+        readable_chats_known: true,
+    }
+}
+
+/// Builds only the Visibility entries one event can inspect.
+///
+/// This is deliberately not a second ACL implementation: the ordered rules
+/// below remain authoritative. The event names a small set of resource ids, and
+/// every rule reads only those resources or their Conversation mapping.
+fn sparse_visibility(state: &State, account: Id, event: &neha::record::Event) -> Visibility {
+    let mut view = Visibility {
+        administers: state
+            .users
+            .get(&account)
+            .is_some_and(|user| user.role.administers()),
+        readable_chats_known: true,
+        ..Visibility::default()
+    };
+    let mut conversations = HashSet::new();
+    for key in ["chat", "source_chat", "group"] {
+        if let Some(conversation) = event_id(event, key) {
+            conversations.insert(conversation);
+        }
+    }
+    if let Some(groups) = event.data.get("groups").and_then(Value::as_array) {
+        for group in groups.iter().filter_map(Value::as_str) {
+            if let Ok(group) = group.parse() {
+                conversations.insert(group);
+            }
+        }
+    }
+    if let Some(approval) = event_id(event, "approval")
+        && let Some(conversation) = state
+            .approvals
+            .iter()
+            .find(|approval_view| approval_view.approval == approval)
+            .map(|approval_view| approval_view.chat)
+    {
+        view.approval_conversations.insert(approval, conversation);
+        conversations.insert(conversation);
+    }
+    if let Some(run) = event_id(event, "run")
+        && let Some(run_view) = state.runs.get(&run)
+    {
+        view.run_conversations.insert(run, run_view.chat);
+        conversations.insert(run_view.chat);
+        if run_view.acting == account
+            && (state.reads_chat(run_view.chat, account).is_some()
+                || state.reads_group(run_view.chat, account).is_some())
+        {
+            view.readable_runs.insert(run);
+        }
+    }
+    if let Some(task) = event_id(event, "task")
+        && let Some(task_view) = state.tasks.get(&task)
+    {
+        view.task_groups.insert(task, task_view.group);
+        conversations.insert(task_view.group);
+    }
+    for conversation in conversations {
+        if let Some(chat) = state.chats.get(&conversation) {
+            if state.reads_chat(conversation, account).is_some() {
+                view.readable_chats.insert(chat.id);
+            }
+        } else if state.groups.contains_key(&conversation) {
+            view.known_groups.insert(conversation);
+            if state.user_in_group(conversation, account) {
+                view.readable_groups.insert(conversation);
+            }
+            if state
+                .group_role(conversation, account)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+            {
+                view.posting_groups.insert(conversation);
+            }
+        }
+    }
+    if let Some(bot) = event_id(event, "bot")
+        && let Some(bot_view) = state.bots.get(&bot)
+    {
+        if bot_view.access.allows(bot_view.owner, account) {
+            view.usable_bots.insert(bot);
+        }
+        if bot_view.owner == account {
+            view.owned_bots.insert(bot);
+        }
+    }
+    if let Some(page) = event_id(event, "page")
+        && state.reads_page(page, account).is_some()
+    {
+        view.readable_pages.insert(page);
+    }
+    if let Some(board) = event_id(event, "board")
+        && let Some(board_view) = state.boards.get(&board)
+        && (board_view.owner == account
+            || view.administers
+            || state.groups.values().any(|group| {
+                group.board_id == Some(board) && state.reads_group(group.id, account).is_some()
+            }))
+    {
+        view.readable_boards.insert(board);
+    }
+    view
+}
+
+fn event_id(event: &neha::record::Event, key: &str) -> Option<Id> {
+    event
+        .data
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse().ok())
 }
 
 /// Returns the Bot an event is about, when it names one.
@@ -1780,5 +1950,584 @@ mod tests {
             json!({"scope": "user"}),
         );
         assert!(!visible_to(account, &personal, &view()));
+    }
+
+    struct Fixture {
+        state: State,
+        owner: Id,
+        admin: Id,
+        member: Id,
+        stranger: Id,
+        bot: Id,
+        chat: Id,
+        group: Id,
+        public_group: Id,
+        group_run: Id,
+        approval: Id,
+        question: Id,
+        page: Id,
+        task: Id,
+        board: Id,
+    }
+
+    fn fixture() -> Fixture {
+        use crate::state::{
+            ApprovalView, BoardView, BotView, ChatView, GroupView, PageRecord, QuestionView,
+            RunView, TaskView, UserView,
+        };
+
+        let owner = Id::new();
+        let admin = Id::new();
+        let member = Id::new();
+        let stranger = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let public_group = Id::new();
+        let run = Id::new();
+        let group_run = Id::new();
+        let approval = Id::new();
+        let question = Id::new();
+        let page = Id::new();
+        let task = Id::new();
+        let board = Id::new();
+        let mut state = State::default();
+        for (id, role) in [
+            (owner, "owner"),
+            (admin, "admin"),
+            (member, "member"),
+            (stranger, "member"),
+        ] {
+            let user: UserView = serde_json::from_value(json!({
+                "id": id,
+                "display_name": role,
+                "role": role,
+            }))
+            .unwrap();
+            state.users.insert(id, user);
+        }
+        let bot_view: BotView = serde_json::from_value(json!({
+            "id": bot,
+            "owner": owner,
+            "access": {"kind": "named", "users": [member]},
+            "name": "Shared",
+            "computer": Id::new(),
+            "chat": chat,
+            "response_mode": "all",
+        }))
+        .unwrap();
+        state.bots.insert(bot, bot_view);
+        let chat_view: ChatView = serde_json::from_value(json!({
+            "id": chat,
+            "owner": owner,
+            "bot": bot,
+        }))
+        .unwrap();
+        state.chats.insert(chat, chat_view);
+        let mut group_view: GroupView = serde_json::from_value(json!({
+            "id": group,
+            "owner": member,
+            "name": "Private",
+            "members": [
+                {"member": {"kind": "user", "id": member}, "role": "manage"},
+                {"member": {"kind": "user", "id": admin}, "role": "post"},
+                {"member": {"kind": "user", "id": owner}, "role": "read"},
+            ],
+        }))
+        .unwrap();
+        group_view.board_id = Some(board);
+        state.groups.insert(group, group_view);
+        let public_group_view: GroupView = serde_json::from_value(json!({
+            "id": public_group,
+            "owner": admin,
+            "name": "Public",
+            "members": [],
+            "everyone": "read",
+        }))
+        .unwrap();
+        state.groups.insert(public_group, public_group_view);
+        let run_view: RunView = serde_json::from_value(json!({
+            "id": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": Seq::from_i64(1).unwrap(),
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "usage_seq": Seq::ZERO,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        state.runs.insert(run, run_view);
+        let group_run_view: RunView = serde_json::from_value(json!({
+            "id": group_run,
+            "chat": group,
+            "bot": bot,
+            "acting": member,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": Seq::from_i64(2).unwrap(),
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "usage_seq": Seq::ZERO,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        state.runs.insert(group_run, group_run_view);
+        let approval_view: ApprovalView = serde_json::from_value(json!({
+            "approval": approval,
+            "run": group_run,
+            "bot": bot,
+            "computer": Id::new(),
+            "chat": group,
+            "acting": member,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "shell",
+            "arguments": {"command": "printf private"},
+            "summary": "private",
+            "reason": "rule",
+            "ambiguous": false,
+            "cautions": [],
+            "decided": null,
+            "expired": false,
+            "seq": Seq::from_i64(3).unwrap(),
+        }))
+        .unwrap();
+        state.approvals.push(approval_view);
+        let question_view: QuestionView = serde_json::from_value(json!({
+            "question": question,
+            "message": Id::new(),
+            "run": group_run,
+            "chat": group,
+            "bot": bot,
+            "acting": member,
+            "step": 1,
+            "index": 0,
+            "call": "call-2",
+            "input": {"text": "Continue?"},
+            "decision": null,
+            "answer": null,
+            "expired": false,
+            "closed": false,
+            "expires_at": null,
+            "seq": Seq::from_i64(4).unwrap(),
+        }))
+        .unwrap();
+        state.questions.insert(question, question_view);
+        let page_record: PageRecord = serde_json::from_value(json!({
+            "view": {
+                "id": page,
+                "chat": chat,
+                "owner": owner,
+                "bot": bot,
+                "title": "Shared Page",
+                "access": {"kind": "people", "users": [member]},
+                "read_only": false,
+                "current_version": 1,
+                "media_type": "text/html",
+                "size": 1,
+                "sha256": "a".repeat(64),
+                "created": neha::time::Timestamp::UNIX_EPOCH,
+                "updated": neha::time::Timestamp::UNIX_EPOCH,
+                "seq": Seq::from_i64(5).unwrap(),
+            },
+            "versions": {},
+        }))
+        .unwrap();
+        state.pages.insert(page, page_record);
+        let task_view: TaskView = serde_json::from_value(json!({
+            "task": task,
+            "group": group,
+            "root_message": Id::new(),
+            "thread": Id::new(),
+            "owner": member,
+            "assignee": null,
+            "tags": [],
+            "needs": [],
+            "state": "ready",
+            "active_run": null,
+            "claimed_by": null,
+            "created": neha::time::Timestamp::UNIX_EPOCH,
+            "changed_seq": Seq::from_i64(6).unwrap(),
+        }))
+        .unwrap();
+        state.tasks.insert(task, task_view);
+        let board_view: BoardView = serde_json::from_value(json!({
+            "board": board,
+            "owner": admin,
+            "name": "Board",
+            "claimants": [],
+            "tags": [],
+            "created": neha::time::Timestamp::UNIX_EPOCH,
+        }))
+        .unwrap();
+        state.boards.insert(board, board_view);
+        Fixture {
+            state,
+            owner,
+            admin,
+            member,
+            stranger,
+            bot,
+            chat,
+            group,
+            public_group,
+            group_run,
+            approval,
+            question,
+            page,
+            task,
+            board,
+        }
+    }
+
+    fn every_event_kind() -> &'static [EventKind] {
+        &[
+            EventKind::UserJoined,
+            EventKind::UserRemoved,
+            EventKind::UserUpdated,
+            EventKind::UserTransferred,
+            EventKind::InvitationChanged,
+            EventKind::SpaceUpdated,
+            EventKind::SpaceQuotasUpdated,
+            EventKind::ProviderAdded,
+            EventKind::ProviderModelsUpdated,
+            EventKind::ProviderKeyReplaced,
+            EventKind::ProviderRemoved,
+            EventKind::BotCreated,
+            EventKind::BotMoved,
+            EventKind::BotUpdated,
+            EventKind::BotRenamed,
+            EventKind::BotAccessChanged,
+            EventKind::BotDeleted,
+            EventKind::ComputerCreated,
+            EventKind::ComputerUpdated,
+            EventKind::ComputerRenamed,
+            EventKind::ComputerDeleted,
+            EventKind::ChatCreated,
+            EventKind::GroupCreated,
+            EventKind::GroupMemberAdded,
+            EventKind::GroupMemberRemoved,
+            EventKind::GroupDeleted,
+            EventKind::GroupGrantSet,
+            EventKind::GroupGrantRevoked,
+            EventKind::GroupBotSubscriptionSet,
+            EventKind::GroupStateChanged,
+            EventKind::GroupBoardSet,
+            EventKind::TaskCreated,
+            EventKind::TaskUpdated,
+            EventKind::TaskStateChanged,
+            EventKind::BoardCreated,
+            EventKind::BoardUpdated,
+            EventKind::BoardDeleted,
+            EventKind::MessageAdded,
+            EventKind::FileAdded,
+            EventKind::PageCreated,
+            EventKind::PageSaved,
+            EventKind::PageRenamed,
+            EventKind::PageAccessChanged,
+            EventKind::PageDeleted,
+            EventKind::PageTransferred,
+            EventKind::PageArchived,
+            EventKind::RunQueued,
+            EventKind::RunStarted,
+            EventKind::RunContext,
+            EventKind::RunAccess,
+            EventKind::RunFinished,
+            EventKind::RunStep,
+            EventKind::ActionStarted,
+            EventKind::ActionFinished,
+            EventKind::RunReply,
+            EventKind::RunSteered,
+            EventKind::ApprovalRequested,
+            EventKind::ApprovalDecided,
+            EventKind::ApprovalExpired,
+            EventKind::RuleAdded,
+            EventKind::RuleRemoved,
+            EventKind::SkillAdded,
+            EventKind::SkillUpdated,
+            EventKind::SkillRemoved,
+            EventKind::BotSkillEnabled,
+            EventKind::BotSkillDisabled,
+            EventKind::McpServerAdded,
+            EventKind::McpServerUpdated,
+            EventKind::McpServerRemoved,
+            EventKind::BotMcpEnabled,
+            EventKind::BotMcpDisabled,
+            EventKind::PluginInstalled,
+            EventKind::PluginUpdated,
+            EventKind::PluginRemoved,
+            EventKind::PluginEnabled,
+            EventKind::PluginDisabled,
+            EventKind::PluginReported,
+            EventKind::MemoryAdded,
+            EventKind::MemoryRemoved,
+            EventKind::MemoryAnswered,
+            EventKind::ChatCompacted,
+            EventKind::RunPlanned,
+            EventKind::VaultRequested,
+            EventKind::VaultSaved,
+            EventKind::VaultAnswered,
+            EventKind::VaultDeclined,
+            EventKind::CredentialExpired,
+            EventKind::VaultRemoved,
+            EventKind::VaultUsed,
+            EventKind::VaultUpdated,
+            EventKind::ScreenControl,
+            EventKind::RunWaiting,
+            EventKind::RunResumed,
+            EventKind::QuestionRequested,
+            EventKind::QuestionDecided,
+            EventKind::QuestionExpired,
+            EventKind::StandingWorkAdded,
+            EventKind::StandingWorkUpdated,
+            EventKind::StandingWorkRemoved,
+            EventKind::StandingWorkFired,
+            EventKind::StandingWorkFingerprint,
+            EventKind::StandingWorkAutoPaused,
+            EventKind::StandingWorkStopped,
+            EventKind::NotificationMuted,
+            EventKind::UserInFlightMode,
+            EventKind::UserPrimaryBotSet,
+        ]
+    }
+
+    fn all_capabilities() -> HashSet<String> {
+        [
+            neha::surface::MEMORY_CAPABILITY,
+            neha::surface::COMPACTION_CAPABILITY,
+            neha::surface::PLAN_CAPABILITY,
+            neha::surface::PACKAGE_REPORT_CAPABILITY,
+            neha::surface::VAULT_CAPABILITY,
+            neha::surface::VAULT_UPDATE_CAPABILITY,
+            neha::surface::SCREEN_CAPABILITY,
+            neha::surface::PAGE_CAPABILITY,
+            neha::surface::QUESTION_CAPABILITY,
+            neha::surface::NOTIFICATION_MUTE_CAPABILITY,
+            neha::surface::IN_FLIGHT_MODE_CAPABILITY,
+            neha::surface::PRIMARY_BOT_CAPABILITY,
+            neha::surface::EXPIRY_CAPABILITY,
+            neha::surface::STANDING_WORK_CAPABILITY,
+            neha::surface::THINKING_CAPABILITY,
+            neha::surface::BOT_PICTURE_CAPABILITY,
+            neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
+            neha::surface::BOT_MANAGEMENT_CAPABILITY,
+            neha::surface::BOT_RESPONSE_CAPABILITY,
+            neha::surface::MODEL_METADATA_CAPABILITY,
+            neha::surface::MODEL_METADATA_FIELDS_CAPABILITY,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    #[test]
+    fn sparse_visibility_and_candidate_audience_match_the_full_oracle_for_every_kind() {
+        assert_eq!(every_event_kind(), EventKind::ALL);
+        let fixture = fixture();
+        let accounts = [
+            fixture.owner,
+            fixture.admin,
+            fixture.member,
+            fixture.stranger,
+        ];
+        let capability_sets = [HashSet::new(), all_capabilities()];
+        let data = json!({
+            "bot": fixture.bot,
+            "chat": fixture.chat,
+            "group": fixture.group,
+            "run": fixture.group_run,
+            "approval": fixture.approval,
+            "question": fixture.question,
+            "page": fixture.page,
+            "task": fixture.task,
+            "board": fixture.board,
+            "owner": fixture.owner,
+            "user": fixture.member,
+            "acting": fixture.member,
+            "from": fixture.stranger,
+            "to": fixture.admin,
+            "users": [fixture.member, fixture.stranger],
+            "groups": [fixture.group, fixture.public_group],
+            "source_chat": fixture.group,
+            "member": {"kind": "user", "id": fixture.stranger},
+            "principal": {"kind": "user", "id": fixture.stranger},
+            "previous": PageAccess::Space,
+            "access": PageAccess::OwnerOnly,
+            "was_public": false,
+            "members": [fixture.owner, fixture.admin, fixture.member],
+            "library": "space",
+            "scope": "space",
+            "picture": {"shape": "heart", "colour": "cyan", "value": 1},
+        });
+        for kind in every_event_kind() {
+            for (author, acting) in [
+                (Author::User(fixture.owner), Some(fixture.member)),
+                (Author::Bot(fixture.bot), Some(fixture.stranger)),
+                (Author::User(fixture.stranger), None),
+            ] {
+                let mut data = data.clone();
+                if matches!(
+                    *kind,
+                    EventKind::RunFinished
+                        | EventKind::RunReply
+                        | EventKind::ApprovalRequested
+                        | EventKind::ApprovalDecided
+                        | EventKind::ApprovalExpired
+                        | EventKind::QuestionDecided
+                        | EventKind::QuestionExpired
+                ) {
+                    data.as_object_mut()
+                        .expect("event data is an object")
+                        .remove("chat");
+                }
+                let mut event = event(*kind, author, data);
+                event.acting = acting;
+                let candidates =
+                    super::super::super::fanout::candidate_accounts(&event, &fixture.state);
+                for account in accounts {
+                    let full = full_visibility(&fixture.state, account);
+                    let sparse = sparse_visibility(&fixture.state, account, &event);
+                    assert_eq!(
+                        visible_to(account, &event, &full),
+                        visible_to(account, &event, &sparse),
+                        "visibility differs for {kind:?}, account {account}"
+                    );
+                    for capabilities in &capability_sets {
+                        let expected =
+                            event_for_account(account, event.clone(), &full, capabilities);
+                        let actual =
+                            event_for_account(account, event.clone(), &sparse, capabilities);
+                        assert_eq!(
+                            actual, expected,
+                            "projection differs for {kind:?}, account {account}"
+                        );
+                        if expected.is_some() {
+                            assert!(
+                                candidates
+                                    .as_ref()
+                                    .is_none_or(|accounts| accounts.contains(&account)),
+                                "candidate audience misses {kind:?} for account {account}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn page_change_candidates_include_both_sides_of_the_audience() {
+        let fixture = fixture();
+        let changed = event(
+            EventKind::PageAccessChanged,
+            Author::User(fixture.owner),
+            json!({
+                "page": fixture.page,
+                "previous": PageAccess::People { users: vec![fixture.stranger] },
+                "access": PageAccess::People { users: vec![fixture.member] },
+            }),
+        );
+        let candidates = super::super::super::fanout::candidate_accounts(&changed, &fixture.state)
+            .expect("a People audience is bounded");
+        assert!(candidates.contains(&fixture.owner));
+        assert!(candidates.contains(&fixture.stranger));
+        assert!(candidates.contains(&fixture.member));
+
+        let deleted = event(
+            EventKind::PageDeleted,
+            Author::User(fixture.owner),
+            json!({
+                "page": Id::new(),
+                "access": PageAccess::Space,
+            }),
+        );
+        assert!(
+            super::super::super::fanout::candidate_accounts(&deleted, &fixture.state).is_none()
+        );
+
+        let transferred = event(
+            EventKind::PageTransferred,
+            Author::User(fixture.stranger),
+            json!({
+                "page": fixture.page,
+                "from": fixture.stranger,
+                "to": fixture.admin,
+                "access": PageAccess::People { users: vec![fixture.member] },
+            }),
+        );
+        let candidates =
+            super::super::super::fanout::candidate_accounts(&transferred, &fixture.state)
+                .expect("a People audience is bounded");
+        assert!(candidates.contains(&fixture.stranger));
+        assert!(candidates.contains(&fixture.admin));
+        assert!(candidates.contains(&fixture.member));
+
+        let public_grant = event(
+            EventKind::GroupGrantRevoked,
+            Author::User(fixture.member),
+            json!({
+                "group": fixture.group,
+                "principal": {"kind": "everyone"},
+            }),
+        );
+        assert!(
+            super::super::super::fanout::candidate_accounts(&public_grant, &fixture.state)
+                .is_none()
+        );
+
+        let public_deletion = event(
+            EventKind::GroupDeleted,
+            Author::User(fixture.member),
+            json!({
+                "group": fixture.public_group,
+                "members": [],
+                "was_public": true,
+            }),
+        );
+        assert!(
+            super::super::super::fanout::candidate_accounts(&public_deletion, &fixture.state)
+                .is_none()
+        );
+
+        let board_deleted = event(
+            EventKind::BoardDeleted,
+            Author::User(fixture.admin),
+            json!({
+                "board": fixture.board,
+                "owner": fixture.admin,
+                "groups": [fixture.group],
+            }),
+        );
+        let candidates =
+            super::super::super::fanout::candidate_accounts(&board_deleted, &fixture.state)
+                .expect("a private Group audience is bounded");
+        assert!(candidates.contains(&fixture.member));
+        assert!(!candidates.contains(&fixture.stranger));
     }
 }

@@ -184,9 +184,7 @@ async fn serve(
             ));
         }
     };
-    for event in &outcome.events {
-        let _ = plane.events.send(event.clone());
-    }
+    plane.publish(&outcome.events);
     Ok(outcome.result)
 }
 

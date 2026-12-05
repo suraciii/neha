@@ -20,6 +20,7 @@ use crate::expiry::Expiry;
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
+use crate::server::FanoutRouter;
 use crate::standing::StandingControl;
 use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
 use crate::store::{AppendRequest, Store};
@@ -145,10 +146,12 @@ fn run_deadline_at(
 }
 
 /// Records that the Bot starts a queued run and streams the event.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_run(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     pending: &PendingRun,
     runs: &RunQueue,
     expiry: &Expiry,
@@ -214,9 +217,7 @@ pub(crate) async fn start_run(
             return Err(error);
         }
     };
-    for event in appended.events {
-        let _ = events.send(event);
-    }
+    crate::server::fanout::publish(events, state, fanout, &appended.events);
 
     Ok(true)
 }
@@ -316,6 +317,7 @@ pub async fn fail_queued_run(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     run: &RunView,
     reason: &str,
     runs: &RunQueue,
@@ -378,9 +380,7 @@ pub async fn fail_queued_run(
         crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
-    for event in appended.events {
-        let _ = events.send(event);
-    }
+    crate::server::fanout::publish(events, state, fanout, &appended.events);
 
     Ok(())
 }
@@ -390,6 +390,7 @@ pub async fn fail_denied_run(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     run: &RunView,
     runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
@@ -426,6 +427,7 @@ pub async fn fail_denied_run(
         store,
         state,
         events,
+        fanout,
         run,
         "You denied the action, so I stopped.",
         "You denied the action, so I stopped.",
@@ -439,6 +441,7 @@ pub(crate) async fn fail_resume(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     run: &RunView,
     runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
@@ -446,6 +449,7 @@ pub(crate) async fn fail_resume(
         store,
         state,
         events,
+        fanout,
         run,
         "I could not continue after the approval.",
         "the approval could not be resumed",
@@ -455,10 +459,12 @@ pub(crate) async fn fail_resume(
 }
 
 /// Writes a Bot Message and a failed [`EventKind::RunFinished`] for one run.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn fail_run(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     run: &RunView,
     text: &str,
     error: &str,
@@ -514,9 +520,7 @@ pub(crate) async fn fail_run(
         crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
-    for event in &appended.events {
-        let _ = events.send(event.clone());
-    }
+    crate::server::fanout::publish(events, state, fanout, &appended.events);
 
     Ok(appended.events)
 }

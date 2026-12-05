@@ -416,6 +416,8 @@ pub struct CommandContext<'a> {
     pub(crate) standing: &'a crate::standing::StandingControl,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
+    /// The per-connection live queues this command publishes to.
+    pub(crate) fanout: &'a crate::server::FanoutRouter,
     /// Tells the sockets a command ended their session.
     pub revocations: &'a tokio::sync::broadcast::Sender<Id>,
     /// The models.dev catalog and its cache.

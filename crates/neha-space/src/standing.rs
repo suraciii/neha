@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use crate::commands::apply;
 use crate::config::LimitsConfig;
 use crate::expiry::Expiry;
-use crate::server::{ApiError, SpaceServer};
+use crate::server::{ApiError, FanoutRouter, SpaceServer};
 use crate::state::{RunStatus, StandingWorkView, State};
 use crate::store::{AppendRequest, Store};
 
@@ -33,14 +33,23 @@ pub(crate) struct StandingControl {
     pub limits: LimitsConfig,
     /// Serializes create, update, remove, Run now, and scheduler decisions.
     pub lock: tokio::sync::Mutex<()>,
+    /// The live WebSocket queues this control publishes to.
+    fanout: Arc<FanoutRouter>,
 }
 
 impl StandingControl {
     /// Builds the control from a Space's limits.
+    #[cfg(test)]
     pub(crate) fn new(limits: LimitsConfig) -> Self {
+        Self::with_fanout(limits, Arc::new(FanoutRouter::default()))
+    }
+
+    /// Builds the control with the Space's shared fanout router.
+    pub(crate) fn with_fanout(limits: LimitsConfig, fanout: Arc<FanoutRouter>) -> Self {
         Self {
             limits,
             lock: tokio::sync::Mutex::new(()),
+            fanout,
         }
     }
 }
@@ -388,9 +397,12 @@ impl<'a> StandingOps<'a> {
         if !appended.existing {
             apply(self.state, &appended.events)?;
         }
-        for event in appended.events {
-            let _ = self.events.send(event);
-        }
+        crate::server::fanout::publish(
+            self.events,
+            self.state,
+            &self.control.fanout,
+            &appended.events,
+        );
         Ok(())
     }
 

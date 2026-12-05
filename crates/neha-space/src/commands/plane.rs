@@ -20,7 +20,7 @@ use crate::presence::Presence;
 use crate::runs::RunQueue;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
-use crate::server::{ApiError, AuthMode, PairingAttempts, identity_error};
+use crate::server::{ApiError, AuthMode, FanoutRouter, PairingAttempts, identity_error};
 use crate::standing::StandingControl;
 use crate::state::State;
 use crate::store::Store;
@@ -104,6 +104,7 @@ pub struct CommandPlane {
     pub(crate) expiry: Expiry,
     pub(crate) standing: Arc<StandingControl>,
     pub(crate) events: broadcast::Sender<neha::record::Event>,
+    pub(crate) fanout: Arc<FanoutRouter>,
     pub(crate) revocations: broadcast::Sender<Id>,
     pub(crate) catalog: Arc<CatalogStore>,
     pub(crate) package_indexes: PackageIndexCache,
@@ -116,6 +117,11 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
+    /// Publishes recorded events to internal consumers and live connections.
+    pub(crate) fn publish(&self, events: &[neha::record::Event]) {
+        crate::server::fanout::publish(&self.events, &self.state, &self.fanout, events);
+    }
+
     /// Returns whether a local Account still belongs to this delegated Space.
     pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
         member_active(&self.identity, &self.auth_mode, account).await
@@ -224,6 +230,7 @@ impl CommandPlane {
             expiry: self.expiry.clone(),
             standing: &self.standing,
             events: &self.events,
+            fanout: &self.fanout,
             revocations: &self.revocations,
             catalog: &self.catalog,
             plugin_indexes: &self.package_indexes,
@@ -273,6 +280,11 @@ impl CommandPlane {
 }
 
 impl CommandContext<'_> {
+    /// Publishes recorded events to internal consumers and live connections.
+    pub(crate) fn publish(&self, events: &[neha::record::Event]) {
+        crate::server::fanout::publish(self.events, self.state, self.fanout, events);
+    }
+
     /// Returns whether one local Account still belongs to this delegated Space.
     pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
         member_active(self.identity, self.auth_mode, account).await

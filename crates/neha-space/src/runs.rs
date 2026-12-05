@@ -589,6 +589,7 @@ async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> Queu
             &deps.store,
             &deps.state,
             &deps.events,
+            &deps.plane.fanout,
             &run,
             reason,
             &deps.runs,
@@ -710,9 +711,15 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
             match work {
                 Work::Deny(run) => {
                     drop(admit);
-                    if let Err(error) =
-                        fail_denied_run(&deps.store, &deps.state, &deps.events, &run, &deps.runs)
-                            .await
+                    if let Err(error) = fail_denied_run(
+                        &deps.store,
+                        &deps.state,
+                        &deps.events,
+                        &deps.plane.fanout,
+                        &run,
+                        &deps.runs,
+                    )
+                    .await
                     {
                         crate::metrics::install().store_error("fail_denied_run");
                         tracing::error!(
@@ -763,9 +770,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                     {
                         Ok(commands::Finished::Completed(events)) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
-                            for event in events {
-                                let _ = deps.events.send(event);
-                            }
+                            deps.plane.publish(&events);
                         }
                         // The run may wait again on a later action. A screen
                         // that was given back while the wait was recorded
@@ -867,6 +872,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.store,
                             &deps.state,
                             &deps.events,
+                            &deps.plane.fanout,
                             &run,
                             "the acting User is no longer active in this Space",
                             &deps.runs,
@@ -913,6 +919,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                                 &deps.store,
                                 &deps.state,
                                 &deps.events,
+                                &deps.plane.fanout,
                                 &run,
                                 "the Bot owner's Account is disabled or has left the Space",
                                 &deps.runs,
@@ -949,6 +956,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                                 &deps.store,
                                 &deps.state,
                                 &deps.events,
+                                &deps.plane.fanout,
                                 &run,
                                 &reason,
                                 &deps.runs,
@@ -1009,6 +1017,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.store,
                             &deps.state,
                             &deps.events,
+                            &deps.plane.fanout,
                             &run,
                             "the acting User is no longer active in this Space",
                             &deps.runs,
@@ -1033,6 +1042,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.store,
                             &deps.state,
                             &deps.events,
+                            &deps.plane.fanout,
                             &run,
                             &reason,
                             &deps.runs,
@@ -1048,6 +1058,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         &deps.store,
                         &deps.state,
                         &deps.events,
+                        &deps.plane.fanout,
                         &pending,
                         &deps.runs,
                         &deps.expiry,
@@ -1115,9 +1126,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                     match outcome {
                         Ok(commands::Finished::Completed(events)) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
-                            for event in events {
-                                let _ = deps.events.send(event);
-                            }
+                            deps.plane.publish(&events);
                         }
                         Ok(commands::Finished::Waiting) => {
                             resume_if_free(&deps, run.id).await;
@@ -1424,6 +1433,7 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
             screens: &deps.screens,
             store: &deps.store,
             events: &deps.events,
+            fanout: &deps.plane.fanout,
         },
         run,
     )
