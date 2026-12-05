@@ -228,6 +228,7 @@ pub(super) fn apply_finished(
     // replay would read are dead weight: the run keeps the newest
     // list for `run_show`.
     state.plan_writes.retain(|(run, _, _), _| *run != data.run);
+    state.release_finished_replay_state(data.run);
     state.record_run_finished_usage(data.run, data.usage);
     let projected_usage = Some(state.run_usage(data.run));
     let run = state
@@ -916,7 +917,48 @@ impl State {
             .map(Vec::as_slice)
     }
 
-    /// Returns the replies the record holds for one run.
+    /// Releases the recovery-only inputs retained for one finished Run.
+    ///
+    /// Every production writer holds the Bot gate and rechecks that the Run is
+    /// active before appending: `RunLog::record` writes replies and
+    /// record-operation answers, and the locked `dispatch::send` path writes
+    /// steers. They cannot refill these maps after the end; replay still relies
+    /// on the record's order.
+    pub(crate) fn release_finished_replay_state(&mut self, run: Id) {
+        self.replies.remove(&run);
+        self.run_steers.remove(&run);
+        self.vault_answers
+            .retain(|(run_id, _, _), _| *run_id != run);
+        self.memory_answers
+            .retain(|(run_id, _, _), _| *run_id != run);
+    }
+
+    /// Releases replay-only state left by snapshots written before Run cleanup.
+    ///
+    /// Calling this after snapshot and tail replay makes an old snapshot agree
+    /// with a full replay without changing the snapshot format. Active Runs
+    /// keep their recovery inputs, and repeated calls are harmless.
+    pub(crate) fn prune_finished_replay_state(&mut self) {
+        let finished = self
+            .runs
+            .iter()
+            .filter_map(|(run, view)| {
+                matches!(
+                    view.status,
+                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                )
+                .then_some(*run)
+            })
+            .collect::<Vec<_>>();
+        for run in finished {
+            self.release_finished_replay_state(run);
+        }
+    }
+
+    /// Returns the recovery replies retained for an unfinished run.
+    ///
+    /// A finished run has no entries here; its retained [`super::RunView`]
+    /// carries the history a reader opens.
     #[must_use]
     pub fn run_replies(&self, run: Id) -> &[RunReply] {
         self.replies.get(&run).map_or(&[], Vec::as_slice)

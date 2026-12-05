@@ -1222,6 +1222,7 @@ pub(crate) async fn load_projection(
             state.apply(event).map_err(StoreError::Corrupt)?;
         }
         if page.next <= cursor {
+            state.prune_finished_replay_state();
             return Ok((state, cursor));
         }
         cursor = page.next;
@@ -2130,6 +2131,129 @@ mod tests {
         fallback.replay(&mut state).await.unwrap();
         assert_eq!(serde_json::to_value(&state).unwrap(), expected);
         fallback.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn loading_an_old_snapshot_prunes_finished_replay_state() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL snapshot prune test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let bot = Id::new();
+        let user = Id::new();
+        let run = Id::new();
+        let reply_message = Id::new();
+        let usage = neha::usage::Usage {
+            uncached_input: 10,
+            cache_read: 2,
+            cache_write: 1,
+            output: 3,
+            reasoning: 4,
+        };
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "snapshot:stale-finished-run",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": Id::new(),
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(user),
+                    EventDraft::new(
+                        EventKind::RunReply,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "step": 1,
+                            "content": "done",
+                            "calls": [],
+                            "usage": usage,
+                        }),
+                    )
+                    .acting(user),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "status": "succeeded",
+                            "reply": reply_message,
+                            "usage": usage,
+                        }),
+                    )
+                    .acting(user),
+                ],
+            ))
+            .await
+            .unwrap();
+        let expected = full_replay(&store).await;
+
+        // Simulate a snapshot written before finished Runs released these
+        // recovery inputs. The format stays compatible and must be pruned on
+        // load rather than invalidated cluster-wide.
+        {
+            let mut projection = store.projection.lock().await;
+            projection.state.replies.insert(
+                run,
+                vec![neha::record::RunReply {
+                    run,
+                    step: 1,
+                    consumed_steers: Vec::new(),
+                    content: Some("done".to_owned()),
+                    calls: Vec::new(),
+                    usage: Some(usage),
+                    decision: None,
+                }],
+            );
+            projection.state.run_steers.insert(run, vec![Id::new()]);
+            projection
+                .state
+                .vault_answers
+                .insert((run, 1, "vault-call".to_owned()), "vault answer".to_owned());
+            projection.state.memory_answers.insert(
+                (run, 1, "memory-call".to_owned()),
+                "memory answer".to_owned(),
+            );
+        }
+        store.close().await.unwrap();
+
+        let (loaded, cursor) = load_projection(&pool, space).await.unwrap();
+        assert_eq!(cursor, Seq::from_i64(3).unwrap());
+        assert!(!loaded.replies.contains_key(&run));
+        assert!(!loaded.run_steers.contains_key(&run));
+        assert!(loaded.vault_answers.is_empty());
+        assert!(loaded.memory_answers.is_empty());
+        assert_eq!(loaded.runs[&run].status, crate::state::RunStatus::Succeeded);
+        assert_eq!(loaded.runs[&run].reply, Some(reply_message));
+        assert_eq!(loaded.runs[&run].usage, Some(usage));
+        assert_eq!(loaded, expected, "snapshot pruning agrees with full replay");
+
+        // The snapshot row still holds the old shape. Append a tail event and
+        // load again so the snapshot-plus-tail path is covered too.
+        let restored = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        restored
+            .append(AppendRequest::new(
+                Id::new(),
+                "snapshot:stale-tail",
+                vec![event()],
+            ))
+            .await
+            .unwrap();
+        let (tail_loaded, tail_cursor) = load_projection(&pool, space).await.unwrap();
+        assert_eq!(tail_cursor, Seq::from_i64(4).unwrap());
+        assert_eq!(tail_loaded, expected);
+        restored.close().await.unwrap();
     }
 
     #[tokio::test]

@@ -1760,7 +1760,8 @@ pub struct State {
     run_usage: HashMap<Id, RunUsage>,
     /// The Messages that steered each Run, in record order. A Message a
     /// recorded reply consumed is read from that reply, not removed here, so
-    /// a replay rebuilds the same input the Model read.
+    /// a replay rebuilds the same input the Model read. `RunFinished` drops
+    /// the entry because a finished Run never resumes.
     pub(crate) run_steers: HashMap<Id, Vec<Id>>,
     /// The approvals in the order the record asked them.
     pub approvals: Vec<ApprovalView>,
@@ -1796,6 +1797,7 @@ pub struct State {
     pub standing_admissions: Vec<(Id, Timestamp)>,
     /// The answers Vault tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of asking for the credential again.
+    /// `RunFinished` drops the run's answers.
     pub vault_answers: HashMap<(Id, u32, String), String>,
     /// The (entry, Computer) pairs a `neha.vault.used` event delivered.
     ///
@@ -1815,7 +1817,8 @@ pub struct State {
     /// record.
     pub compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
     /// The answers memory tool calls gave, by run, step, and call. A replay
-    /// returns the answer instead of running the call again.
+    /// returns the answer instead of running the call again. `RunFinished`
+    /// drops the run's answers.
     pub memory_answers: HashMap<(Id, u32, String), String>,
     /// The plans the record holds, by run, step, and call. A plan write is the
     /// tool result a replay returns, so the record's list is kept beside its
@@ -1836,7 +1839,8 @@ pub struct State {
     pub screen_runs: HashSet<Id>,
     /// Local application consent within an individual run.
     pub app_control_runs: HashSet<Id>,
-    /// The Model's replies per run, in the order the record holds them.
+    /// The Model's replies per unfinished run, in the order the record holds
+    /// them. `RunFinished` drops the entry; history reads the retained RunView.
     pub replies: HashMap<Id, Vec<RunReply>>,
     /// Runs a Space start found interrupted and may recover. It is not part of
     /// the record: a later start rebuilds it from the same events.

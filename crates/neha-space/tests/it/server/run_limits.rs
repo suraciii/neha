@@ -1065,7 +1065,16 @@ async fn a_steer_that_races_a_wall_clock_deadline_is_not_read() {
     for event in &events {
         replayed.apply(event).unwrap();
     }
-    assert_eq!(replayed.unconsumed_steers(run), vec![steer_message]);
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::RunSteered && event.data["message"] == json!(steer_message)
+        }),
+        "the record keeps the unread steer"
+    );
+    assert!(
+        replayed.unconsumed_steers(run).is_empty(),
+        "a finished run retains no recovery-only steer state"
+    );
     assert_eq!(
         finished_event.data["usage"],
         serde_json::to_value(replayed.run_usage(run)).unwrap(),

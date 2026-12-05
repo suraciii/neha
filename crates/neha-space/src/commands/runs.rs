@@ -430,6 +430,98 @@ mod tests {
     use super::*;
     use crate::state::{ActionView, RunView, StepView};
 
+    #[tokio::test]
+    async fn run_show_keeps_a_finished_runs_history() {
+        use neha::record::{Event, KIND_VERSION};
+        use neha::time::Timestamp;
+
+        use crate::store::Projection as _;
+
+        let space = super::super::fixtures::TestSpace::open().await;
+        let mut run = super::super::fixtures::run_view(None);
+        let reply = Id::new();
+        let usage = neha::usage::Usage {
+            uncached_input: 10,
+            cache_read: 2,
+            cache_write: 1,
+            output: 3,
+            reasoning: 4,
+        };
+        run.actions.push(ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: "shell".to_owned(),
+            arguments: json!({"command": "true"}),
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: neha::record::ActionStatus::Succeeded,
+            output: "ok".to_owned(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        });
+        run.steps.push(StepView {
+            index: 1,
+            usage: Some(usage),
+            tool_calls: 1,
+            skipped: Vec::new(),
+        });
+        run.plan = vec![neha::record::PlanEntry {
+            title: "Inspect the receipts".to_owned(),
+            state: neha::record::PlanState::Done,
+        }];
+        {
+            let mut state = space.state.lock().unwrap();
+            state.runs.insert(run.id, run.clone());
+            state.replies.insert(run.id, Vec::new());
+            state.run_steers.insert(run.id, Vec::new());
+            state
+                .vault_answers
+                .insert((run.id, 1, "vault-call".to_owned()), "answer".to_owned());
+            state
+                .memory_answers
+                .insert((run.id, 1, "memory-call".to_owned()), "answer".to_owned());
+            state
+                .apply(&Event {
+                    seq: Seq::from_i64(3).unwrap(),
+                    kind: EventKind::RunFinished,
+                    version: KIND_VERSION,
+                    at: Timestamp::from_microseconds(0).unwrap(),
+                    author: Author::Bot(run.bot),
+                    acting: Some(run.acting),
+                    command: Some(Id::new()),
+                    data: json!({
+                        "run": run.id,
+                        "status": "succeeded",
+                        "reply": reply,
+                        "usage": usage,
+                    }),
+                })
+                .unwrap();
+            assert!(!state.replies.contains_key(&run.id));
+            assert!(!state.run_steers.contains_key(&run.id));
+            assert!(state.vault_answers.is_empty());
+            assert!(state.memory_answers.is_empty());
+        }
+
+        let account = crate::identity::Account {
+            id: run.acting,
+            ..super::super::fixtures::account(false)
+        };
+        let shown = run_show(&space.context(), &account, run.id).unwrap().result;
+        assert_eq!(shown["status"], json!("succeeded"));
+        assert_eq!(shown["reply"], json!(reply));
+        assert_eq!(shown["usage"], json!(usage));
+        assert_eq!(shown["actions"], json!(run.actions));
+        assert_eq!(shown["steps"], json!(run.steps));
+        assert_eq!(shown["plan"], json!(run.plan));
+    }
+
     #[test]
     fn a_truncated_run_keeps_the_projection_fields_and_usage_seq() {
         let mut run = super::super::fixtures::run_view(None);
