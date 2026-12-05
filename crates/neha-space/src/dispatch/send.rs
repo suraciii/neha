@@ -109,8 +109,8 @@ pub(crate) async fn message_send(
     }
     // The admit lock makes this the Bot's final Computer for the start event.
     // A queued run checks the same capability again when it actually starts.
-    // Global lock order: Bot admit, then Computer assignments. The lock plan
-    // above already holds every Bot admit needed for this send.
+    // The lock plan above holds the per-Bot admits and gates; assignments
+    // follow in the order documented on `CommandContext::computer_assignments`.
     let _assignment = if !is_group && arguments.cwd.is_some() {
         Some(context.computer_assignments.lock().await)
     } else {

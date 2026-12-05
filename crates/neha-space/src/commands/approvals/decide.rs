@@ -64,13 +64,13 @@ pub(crate) async fn approval_decide(
     // interleave with a run start's read and start event: hold the Bot's admit
     // lock in the same order a Bot update takes it.
     let _admit = context.runs.admit(view.bot).await;
-    // Global lock order: Bot admit, then Computer assignments. A move takes
-    // both in this order, so the final Computer cannot change below.
-    let _assignment = context.computer_assignments.lock().await;
-    // The answer is recorded under the Bot's gate, so a stop that ended the
-    // run first is seen here: a stopped run never resumes from an answer that
-    // landed after it.
+    // A per-Bot admit lock serializes the chains for one Bot; after it, take
+    // the Bot's gate before Computer assignments (see
+    // `CommandContext::computer_assignments`). The gate orders a stop before
+    // this answer; assignments then keep the Bot's final Computer stable below
+    // a resumed run.
     let _gate = context.runs.gate(view.bot).await;
+    let _assignment = context.computer_assignments.lock().await;
     let due = {
         let state = context
             .state
