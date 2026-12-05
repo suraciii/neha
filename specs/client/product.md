@@ -532,6 +532,14 @@ The panel places the screen status beneath its header and the Computer's details
 
 A Chat offers its Bot's worker-backed Hosted desktop beside the Messages. The header opens and hides it.
 
+On a viewport 900 CSS pixels or narrower, the screen is one full-viewport surface above the Chat. Back returns to the Chat at the scroll and draft it kept. On a wider viewport, the screen is a card in the Chat's reading column, and Full screen covers the client until the User collapses it.
+
+The picture shows the whole display by default, fitted to the frame. The User zooms with a pinch, a wheel, or the zoom controls, reads the scale as a percentage of the display's own pixels, and returns to the fitted view with Fit.
+
+A watched picture moves with one finger, a mouse drag, or the arrow keys while it has focus; a controlled one moves with two fingers. A gesture that moves the picture never reaches the desktop.
+
+The header names the Bot and the screen's state. The foot names who holds the screen and the gesture the current control allows, and it holds Fit, zoom out, and zoom in, with Full screen on a wider card.
+
 A remote Local Computer that advertises viewing offers its owner Watch and I'm done. Take control requires the daemon's input capability.
 
 On the paired desktop the Local Computer panel shows the machine's screen and viewer status. It opens no viewer connection and loads no noVNC client for that screen.

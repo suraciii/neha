@@ -1,10 +1,17 @@
-// The keyboard and mouse a viewer sends while it holds a screen.
+import { untrack } from "solid-js";
+
+// The keyboard and mouse a viewer sends while it holds a screen, and the
+// reader's own gestures on the picture.
 //
 // The picture is its own connection and the desktop's own input path; this
 // module turns browser events into the events the Computer injects, so the
 // frame buffer client never has to expose an input API. A viewer that does not
 // hold the screen sends nothing: the Space would drop it, and the page must
 // not capture the keys either.
+//
+// Watching still has a job for this module: one finger, a mouse drag, or a
+// wheel zooms and moves the picture locally. Those gestures never reach the
+// desktop, and they work on a read-only Local screen too.
 
 // One input event, as the Computer's `ControlEvent` reads it.
 export type ControlEvent =
@@ -19,12 +26,25 @@ export interface DisplaySize {
   height: number;
 }
 
+// The picture's local view, owned by the panel: gestures ask it to zoom or
+// move without this module knowing the picture's size.
+export interface ScreenView {
+  // Multiplies the picture's scale around one client point.
+  zoomAt(factor: number, clientX: number, clientY: number): void;
+  // Moves the picture by a client-space delta.
+  panBy(dx: number, dy: number): void;
+  // Toggles between the whole display and a closer look, around one point.
+  toggleZoom(clientX: number, clientY: number): void;
+}
+
 export interface InputOptions {
   // Whether this viewer holds the screen right now.
   controlled: () => boolean;
   // The display's pixel size, read when an event is sent: the frame buffer
   // reports it once the desktop answered, and may resize the screen later.
   displaySize: () => DisplaySize | null;
+  // The panel's local picture controls. Without them, gestures do nothing.
+  view?: ScreenView;
 }
 
 // The X keysyms a browser key names. Letters, digits, and punctuation are
@@ -55,6 +75,11 @@ const NAMED_KEYSYMS: Record<string, number> = {
 const WHEEL_STEP = 50;
 const WHEEL_LINE = 19;
 const WHEEL_PAGE = 100;
+
+// How far a held touch must move before it is a drag rather than a tap. A tap
+// sends its press and release together, so starting a pinch never clicks the
+// desktop on the way in.
+const TOUCH_SLOP = 6;
 
 /**
  * Returns the X keysym one key event names, or null when the desktop has no
@@ -105,6 +130,23 @@ function displayPoint(
   };
 }
 
+/** One finger on the picture, in client coordinates. */
+interface Touch {
+  id: number;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+}
+
+/** What one wheel event asks the local zoom to do. */
+function zoomFactorFor(event: WheelEvent): number {
+  const pixels =
+    event.deltaY * (event.deltaMode === 1 ? WHEEL_LINE : event.deltaMode === 2 ? 100 : 1);
+  const factor = Math.exp(-pixels * 0.0015);
+  return Math.min(Math.max(factor, 0.5), 2);
+}
+
 /**
  * Attaches the keyboard and mouse to one screen's canvas.
  *
@@ -131,9 +173,29 @@ export function attachInput(
   // Wheel distances shorter than a notch wait for the next event, so a
   // high-resolution trackpad does not flood the desktop with single turns.
   let wheel = 0;
+  // The touches on the picture, and the one that may still become a tap or a
+  // drag. A second touch turns both into the local pinch instead.
+  const touches = new Map<number, Touch>();
+  let single: { id: number; sent: boolean } | null = null;
+  // The local two-finger gesture in flight: the distance and centre the next
+  // move is measured against.
+  let pinch: { distance: number; centerX: number; centerY: number } | null = null;
+  // A mouse drag that pans a watched picture.
+  let panning: { x: number; y: number } | null = null;
 
+  const pointAt = (clientX: number, clientY: number) =>
+    displayPoint(canvas, clientX, clientY, options.displaySize());
   const point = (event: { clientX: number; clientY: number }) =>
-    displayPoint(canvas, event.clientX, event.clientY, options.displaySize());
+    pointAt(event.clientX, event.clientY);
+
+  function capture(pointerId: number) {
+    if (typeof canvas.setPointerCapture !== "function") return;
+    try {
+      canvas.setPointerCapture(pointerId);
+    } catch {
+      // The pointer is already gone; the browser sends its release itself.
+    }
+  }
 
   // Releases every key and button this adapter pressed and forgets them, so
   // the desktop never keeps a key or button down after the viewer lets go,
@@ -143,29 +205,184 @@ export function attachInput(
   function releaseAll() {
     const keysyms = [...keys.values()];
     const buttons = [...pointers.values()].flatMap((held) => [...held]);
+    // A touch drag the adapter started owes the desktop its release too.
+    const touchDown = single?.sent === true ? touches.get(single.id) : undefined;
     keys.clear();
     pointers.clear();
+    touches.clear();
+    single = null;
+    pinch = null;
+    panning = null;
     wheel = 0;
-    if (!options.controlled()) return;
+    // Teardown runs from an effect callback as well as from events; the
+    // control state is read once here rather than tracked.
+    if (!untrack(options.controlled)) return;
     for (const keysym of keysyms) send({ kind: "key", keysym, pressed: false });
+    if (touchDown) sendButton(touchDown, false);
     for (const button of buttons) send({ kind: "button", button, pressed: false });
   }
 
+  // One button press or release at a touch's own last point.
+  function sendButton(touch: Touch, pressed: boolean) {
+    const at = pointAt(touch.x, touch.y);
+    if (at) send({ kind: "pointer", x: at.x, y: at.y });
+    send({ kind: "button", button: 1, pressed });
+  }
+
+  function startPinch() {
+    const [first, second] = [...touches.values()];
+    if (!first || !second) {
+      pinch = null;
+      return;
+    }
+    pinch = {
+      distance: Math.hypot(second.x - first.x, second.y - first.y),
+      centerX: (first.x + second.x) / 2,
+      centerY: (first.y + second.y) / 2,
+    };
+    single = null;
+    panning = null;
+  }
+
+  function onTouchDown(event: PointerEvent) {
+    event.preventDefault();
+    capture(event.pointerId);
+    touches.set(event.pointerId, {
+      id: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: event.clientX,
+      y: event.clientY,
+    });
+    if (touches.size === 1) {
+      if (options.controlled()) {
+        // The press waits here: a second finger turns this into a pinch, and
+        // a pinch must not click the desktop on its way in.
+        single = { id: event.pointerId, sent: false };
+        canvas.focus({ preventScroll: true });
+      } else {
+        // Watching: one finger moves the picture instead of the desktop.
+        panning = { x: event.clientX, y: event.clientY };
+      }
+      return;
+    }
+    if (touches.size === 2) {
+      if (single?.sent) {
+        const held = touches.get(single.id);
+        if (held) sendButton(held, false);
+      }
+      startPinch();
+    }
+  }
+
+  function onTouchMove(event: PointerEvent) {
+    const touch = touches.get(event.pointerId);
+    if (!touch) return;
+    const dx = event.clientX - touch.x;
+    const dy = event.clientY - touch.y;
+    touch.x = event.clientX;
+    touch.y = event.clientY;
+
+    if (touches.size >= 2 && pinch) {
+      const [first, second] = [...touches.values()];
+      if (!first || !second) return;
+      const distance = Math.hypot(second.x - first.x, second.y - first.y);
+      const centerX = (first.x + second.x) / 2;
+      const centerY = (first.y + second.y) / 2;
+      if (pinch.distance > 0 && distance > 0) {
+        options.view?.zoomAt(distance / pinch.distance, centerX, centerY);
+      }
+      options.view?.panBy(centerX - pinch.centerX, centerY - pinch.centerY);
+      pinch = { distance, centerX, centerY };
+      return;
+    }
+
+    if (!options.controlled()) {
+      if (panning) {
+        options.view?.panBy(dx, dy);
+        panning = { x: event.clientX, y: event.clientY };
+      }
+      return;
+    }
+
+    if (!single || single.id !== event.pointerId) return;
+    const moved = Math.hypot(touch.x - touch.startX, touch.y - touch.startY);
+    if (!single.sent) {
+      if (moved <= TOUCH_SLOP) return;
+      single.sent = true;
+      const start = displayPoint(canvas, touch.startX, touch.startY, options.displaySize());
+      if (start) send({ kind: "pointer", x: start.x, y: start.y });
+      send({ kind: "button", button: 1, pressed: true });
+    }
+    const at = pointAt(touch.x, touch.y);
+    if (at) send({ kind: "pointer", x: at.x, y: at.y });
+  }
+
+  function onTouchUp(event: PointerEvent) {
+    const touch = touches.get(event.pointerId);
+    if (!touch) return;
+    touch.x = event.clientX;
+    touch.y = event.clientY;
+
+    // One finger of a pinch lifted: the other keeps panning a watched picture,
+    // and a controlled one starts fresh on the next touch.
+    if (pinch && touches.size === 2) {
+      touches.delete(event.pointerId);
+      const remaining = [...touches.values()][0];
+      pinch = null;
+      single = null;
+      panning = remaining ? { x: remaining.x, y: remaining.y } : null;
+      return;
+    }
+
+    if (single?.id === event.pointerId) {
+      if (options.controlled()) {
+        if (single.sent) sendButton(touch, false);
+        else {
+          sendButton(touch, true);
+          sendButton(touch, false);
+        }
+      }
+      single = null;
+    }
+    touches.delete(event.pointerId);
+    if (touches.size === 0) {
+      pinch = null;
+      panning = null;
+    }
+  }
+
+  function onTouchCancel(event: PointerEvent) {
+    const touch = touches.get(event.pointerId);
+    if (single?.id === event.pointerId) {
+      if (single.sent && touch) sendButton(touch, false);
+      single = null;
+    }
+    touches.delete(event.pointerId);
+    pinch = null;
+    if (touches.size === 0) panning = null;
+  }
+
   function onPointerDown(event: PointerEvent) {
-    if (!options.controlled()) return;
+    if (event.pointerType === "touch") {
+      onTouchDown(event);
+      return;
+    }
+    if (!options.controlled()) {
+      // Watching: a mouse drag moves the picture, not the desktop. Capture
+      // the pointer so a release outside the canvas still ends the pan.
+      panning = { x: event.clientX, y: event.clientY };
+      event.preventDefault();
+      capture(event.pointerId);
+      return;
+    }
     const button = buttonFor(event.button);
     if (button === null) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
     // A drag that leaves the canvas still owes the desktop its release, so the
     // pointer's later events keep coming here.
-    if (typeof canvas.setPointerCapture === "function") {
-      try {
-        canvas.setPointerCapture(event.pointerId);
-      } catch {
-        // The pointer is already gone; the release is the browser's to send.
-      }
-    }
+    capture(event.pointerId);
     const held = pointers.get(event.pointerId) ?? new Set<number>();
     pointers.set(event.pointerId, held);
     held.add(button);
@@ -175,6 +392,11 @@ export function attachInput(
   }
 
   function onPointerUp(event: PointerEvent) {
+    if (event.pointerType === "touch") {
+      onTouchUp(event);
+      return;
+    }
+    panning = null;
     const button = buttonFor(event.button);
     if (button === null) return;
     // The release is the browser's own even after control ended, so the
@@ -193,20 +415,46 @@ export function attachInput(
   // The pointer ended without a release — the browser took it, the page hid,
   // or the canvas went away. Every button that pointer held goes up.
   function onPointerCancel(event: PointerEvent) {
+    if (event.pointerType === "touch") {
+      onTouchCancel(event);
+      return;
+    }
+    panning = null;
     const held = pointers.get(event.pointerId);
-    if (held === undefined) return;
     pointers.delete(event.pointerId);
+    if (held === undefined) return;
     if (!options.controlled()) return;
     for (const button of held) send({ kind: "button", button, pressed: false });
   }
 
   function onPointerMove(event: PointerEvent) {
-    if (!options.controlled()) return;
+    if (event.pointerType === "touch") {
+      onTouchMove(event);
+      return;
+    }
+    if (!options.controlled()) {
+      if (panning) {
+        const dx = event.clientX - panning.x;
+        const dy = event.clientY - panning.y;
+        panning = { x: event.clientX, y: event.clientY };
+        options.view?.panBy(dx, dy);
+      }
+      return;
+    }
     const at = point(event);
     if (at) send({ kind: "pointer", x: at.x, y: at.y });
   }
 
   function onWheel(event: WheelEvent) {
+    const local =
+      options.view !== undefined && (!options.controlled() || event.ctrlKey || event.metaKey);
+    if (local) {
+      // A watched picture zooms under the pointer; a controlled one keeps the
+      // plain wheel for the desktop's own scrolling.
+      event.preventDefault();
+      options.view?.zoomAt(zoomFactorFor(event), event.clientX, event.clientY);
+      return;
+    }
     if (!options.controlled()) return;
     event.preventDefault();
     const at = point(event);
@@ -219,8 +467,39 @@ export function attachInput(
     send({ kind: "wheel", delta: steps });
   }
 
+  // A watched picture answers a double click with the closer look. A
+  // controlled one keeps both clicks for the desktop.
+  function onDoubleClick(event: MouseEvent) {
+    if (options.controlled()) return;
+    event.preventDefault();
+    options.view?.toggleZoom(event.clientX, event.clientY);
+  }
+
   function onKeyDown(event: KeyboardEvent) {
-    if (!options.controlled()) return;
+    if (!options.controlled()) {
+      // A watched picture answers the arrow keys, so a keyboard reader has
+      // the same move a pointer drag does.
+      if (!options.view || event.altKey || event.ctrlKey || event.metaKey) return;
+      const step = event.shiftKey ? 120 : 40;
+      switch (event.key) {
+        case "ArrowLeft":
+          options.view.panBy(step, 0);
+          break;
+        case "ArrowRight":
+          options.view.panBy(-step, 0);
+          break;
+        case "ArrowUp":
+          options.view.panBy(0, step);
+          break;
+        case "ArrowDown":
+          options.view.panBy(0, -step);
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+      return;
+    }
     // An input method is composing the key into text; the desktop gets the
     // composition's keys, not the half-finished key.
     if (event.isComposing) return;
@@ -264,6 +543,7 @@ export function attachInput(
   canvas.addEventListener("pointercancel", onPointerCancel);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("wheel", onWheel);
+  canvas.addEventListener("dblclick", onDoubleClick);
   canvas.addEventListener("keydown", onKeyDown);
   canvas.addEventListener("keyup", onKeyUp);
   canvas.addEventListener("blur", onBlur);
@@ -278,6 +558,7 @@ export function attachInput(
     canvas.removeEventListener("pointercancel", onPointerCancel);
     canvas.removeEventListener("pointermove", onPointerMove);
     canvas.removeEventListener("wheel", onWheel);
+    canvas.removeEventListener("dblclick", onDoubleClick);
     canvas.removeEventListener("keydown", onKeyDown);
     canvas.removeEventListener("keyup", onKeyUp);
     canvas.removeEventListener("blur", onBlur);
