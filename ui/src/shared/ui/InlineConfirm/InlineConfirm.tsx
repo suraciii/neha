@@ -14,11 +14,13 @@ export default function InlineConfirm(props: {
   hint: string;
   disabled?: boolean;
   working?: boolean;
+  tone?: "danger" | "neutral";
   actionClass?: string;
+  hiddenTrigger?: boolean;
   onArm: () => void;
   onCancel: () => void;
   onConfirm: () => Promise<void>;
-  fallback?: HTMLElement | null;
+  fallback?: HTMLElement | null | (() => HTMLElement | null | undefined);
 }) {
   const [working, setWorking] = createSignal(false);
   const hintId = createUniqueId();
@@ -70,14 +72,15 @@ export default function InlineConfirm(props: {
     ownerDialog ??= group?.closest<HTMLElement>(".dialog") ?? null;
     props.onCancel();
     afterRender(() => {
-      if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+      if (trigger?.isConnected && !trigger.disabled && !trigger.hidden) trigger.focus();
       else focusFallback();
     });
   }
 
   function focusFallback() {
     const dialog = ownerDialog?.isConnected ? ownerDialog : null;
-    const targets = [props.fallback, dialog?.querySelector<HTMLElement>(".dialog__close")];
+    const fallback = typeof props.fallback === "function" ? props.fallback() : props.fallback;
+    const targets = [fallback, dialog?.querySelector<HTMLElement>(".dialog__close")];
     for (const target of targets) {
       if (!target?.isConnected) continue;
       target.focus();
@@ -109,7 +112,7 @@ export default function InlineConfirm(props: {
           else focusFallback();
           return;
         }
-        if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+        if (trigger?.isConnected && !trigger.disabled && !trigger.hidden) trigger.focus();
         else focusFallback();
       });
     }
@@ -124,6 +127,7 @@ export default function InlineConfirm(props: {
           class={props.actionClass ?? "btn btn--quiet"}
           type="button"
           aria-label={props.ariaLabel}
+          hidden={props.hiddenTrigger}
           disabled={props.disabled}
           onClick={props.onArm}
         >
@@ -136,7 +140,7 @@ export default function InlineConfirm(props: {
           group = element;
           ownerDialog = element.closest<HTMLElement>(".dialog");
         }}
-        class="inline-confirm"
+        class={`inline-confirm${props.tone === "neutral" ? " inline-confirm--neutral" : ""}`}
       >
         <legend class="inline-confirm__hint" id={hintId}>
           {props.hint}
@@ -147,6 +151,7 @@ export default function InlineConfirm(props: {
             class="btn btn--quiet"
             type="button"
             aria-describedby={hintId}
+            aria-busy={working() || props.working ? "true" : undefined}
             disabled={working() || props.working}
             onClick={cancel}
           >
@@ -154,13 +159,16 @@ export default function InlineConfirm(props: {
           </button>
           <button
             ref={confirmButton}
-            class="btn btn--danger"
+            class={props.tone === "neutral" ? "btn btn--primary" : "btn btn--danger"}
             type="button"
             aria-describedby={hintId}
+            aria-busy={working() || props.working ? "true" : undefined}
             disabled={working() || props.working || props.disabled}
             onClick={() => void confirm()}
           >
-            <Icon name="alert" size="sm" />
+            <Show when={props.tone !== "neutral"}>
+              <Icon name="alert" size="sm" />
+            </Show>
             {props.confirmLabel}
           </button>
         </div>

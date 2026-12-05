@@ -172,26 +172,32 @@ export default function AuthView(props: AuthViewProps) {
 
       <section class="auth__card-wrap">
         <div class="auth__card">
-          <div class="auth__locale">
-            <LocaleSwitch />
+          <div class="auth__card-head">
+            <Show when={props.mode === "missing-invite"}>
+              <h2>{t("auth.missing.title")}</h2>
+            </Show>
+
+            <Show when={props.mode !== "missing-invite"}>
+              <h2>
+                {needsCode()
+                  ? t("auth.totp.title")
+                  : isJoin()
+                    ? t("auth.join.title")
+                    : t("auth.login.title")}
+              </h2>
+            </Show>
+            <div class="auth__locale">
+              <LocaleSwitch />
+            </div>
           </div>
           <Show when={props.mode === "missing-invite"}>
-            <h2>{t("auth.missing.title")}</h2>
-            <p class="muted">
+            <p class="muted auth__missing">
               {t("auth.missing.lead")} <code>neha serve</code> {t("auth.missing.mid")}{" "}
               <code>#</code>
               {t("auth.missing.tail")}
             </p>
           </Show>
-
           <Show when={props.mode !== "missing-invite"}>
-            <h2>
-              {needsCode()
-                ? t("auth.totp.title")
-                : isJoin()
-                  ? t("auth.join.title")
-                  : t("auth.login.title")}
-            </h2>
             <p class="auth__hint">
               {needsCode()
                 ? t("auth.totp.hint")

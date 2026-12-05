@@ -525,6 +525,27 @@ function buttonByText(container: HTMLElement, text: string): HTMLButtonElement |
   );
 }
 
+function rowAction(row: HTMLElement, text: string): HTMLButtonElement | undefined {
+  const direct = buttonByText(row, text);
+  if (direct) return direct;
+  const trigger = row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+  if (!trigger) return undefined;
+  if (trigger.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(trigger));
+  return buttonByText(row.ownerDocument.body, text);
+}
+
+function rowMenuItem(row: HTMLElement, text: string): HTMLButtonElement | undefined {
+  const trigger = row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+  if (!trigger) return undefined;
+  if (trigger.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(trigger));
+  const menu = document.querySelector<HTMLElement>(".action-menu");
+  return menu
+    ? Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+        (known) => known.textContent?.trim() === text,
+      )
+    : undefined;
+}
+
 function required<T>(value: T | null | undefined, message: string): T {
   if (value === null || value === undefined) throw new Error(message);
   return value;
@@ -935,6 +956,8 @@ describe("HostApp Space invitation management", () => {
     expect(buttonByText(row, "Members")).toBeUndefined();
     expect(buttonByText(row, "Rename")).toBeUndefined();
     expect(buttonByText(row, "Delete Space")).toBeUndefined();
+    // A Member has no administration actions, so there is no ellipsis to open.
+    expect(row.querySelector('[aria-haspopup="menu"]')).toBeNull();
     expect(required(buttonByText(row, "Open"), "the Open action is missing").disabled).toBe(false);
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/invitations"))).toBe(false);
   });
@@ -964,15 +987,16 @@ describe("HostApp Space invitation management", () => {
     const row = spaceRowByText(view.container, space.name);
     expect(row.textContent).toContain("Paused");
     expect(row.querySelector(".host__badge")?.textContent?.trim()).toBe("Paused");
-    for (const name of ["Invite", "Rename", "Open"]) {
+    for (const name of ["Invite", "Open"]) {
       expect(required(buttonByText(row, name), `the ${name} action is missing`).disabled).toBe(
         true,
       );
     }
+    expect(required(rowAction(row, "Rename"), "the Rename action is missing").disabled).toBe(true);
     expect(
-      required(buttonByText(row, "Delete Space"), "the Delete Space action is missing").disabled,
+      required(rowAction(row, "Delete Space"), "the Delete Space action is missing").disabled,
     ).toBe(false);
-    expect(required(buttonByText(row, "Members"), "the Members action is missing").disabled).toBe(
+    expect(required(rowAction(row, "Members"), "the Members action is missing").disabled).toBe(
       false,
     );
   });
@@ -1451,11 +1475,13 @@ describe("HostApp Space deletion", () => {
   };
 
   function openDeleteDialog(container: HTMLElement) {
+    const row = spaceRowByText(container, space.name);
+    const action = required(rowAction(row, "Delete Space"), "the Delete Space action is missing");
     const trigger = required(
-      buttonByText(spaceRowByText(container, space.name), "Delete Space"),
-      "the Delete Space action is missing",
+      row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
+      "the Space actions trigger is missing",
     );
-    flush(() => fireEvent.click(trigger));
+    flush(() => fireEvent.click(action));
     const dialog = required(
       container.querySelector<HTMLElement>('[role="dialog"]'),
       "the Space deletion dialog is missing",
@@ -1469,7 +1495,7 @@ describe("HostApp Space deletion", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const remove = required(
-      buttonByText(spaceRowByText(view.container, space.name), "Delete Space"),
+      rowAction(spaceRowByText(view.container, space.name), "Delete Space"),
       "the Delete Space action is missing",
     );
     expect(remove.getAttribute("aria-label")).toBe("Delete Space Work");
@@ -2006,11 +2032,13 @@ describe("HostApp Space members", () => {
   };
 
   function openMembersDialog(container: HTMLElement) {
+    const row = spaceRowByText(container, space.name);
+    const action = required(rowAction(row, "Members"), "the Members action is missing");
     const trigger = required(
-      buttonByText(spaceRowByText(container, space.name), "Members"),
-      "the Members action is missing",
+      row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
+      "the Space actions trigger is missing",
     );
-    flush(() => fireEvent.click(trigger));
+    flush(() => fireEvent.click(action));
     const dialog = required(
       container.querySelector<HTMLElement>('[role="dialog"]'),
       "the Space members dialog is missing",
@@ -2035,7 +2063,7 @@ describe("HostApp Space members", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const members = required(
-      buttonByText(spaceRowByText(view.container, space.name), "Members"),
+      rowAction(spaceRowByText(view.container, space.name), "Members"),
       "the Members action is missing",
     );
     expect(members.getAttribute("aria-label")).toBe("Manage members of Work");
@@ -2056,8 +2084,8 @@ describe("HostApp Space members", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const row = spaceRowByText(view.container, adminSpace.name);
-    expect(buttonByText(row, "Members")).not.toBeNull();
-    expect(buttonByText(row, "Invitations")).not.toBeNull();
+    expect(rowAction(row, "Members")).not.toBeNull();
+    expect(rowAction(row, "Invitations")).not.toBeNull();
     expect(buttonByText(row, "Invite")).not.toBeNull();
     expect(buttonByText(row, "Rename")).toBeUndefined();
     expect(buttonByText(row, "Delete")).toBeUndefined();
@@ -2065,7 +2093,7 @@ describe("HostApp Space members", () => {
     expect(row.textContent).toContain("Admin");
 
     const invitations = required(
-      buttonByText(row, "Invitations"),
+      rowAction(row, "Invitations"),
       "the Invitations action is missing",
     );
     fireEvent.click(invitations);
@@ -2086,7 +2114,7 @@ describe("HostApp Space members", () => {
       expect(view.container.querySelector('button[aria-label="Close invitations"]')).toBeNull(),
     );
 
-    const members = required(buttonByText(row, "Members"), "the Members action is missing");
+    const members = required(rowAction(row, "Members"), "the Members action is missing");
     fireEvent.click(members);
     await waitFor(() =>
       expect(
@@ -2439,7 +2467,7 @@ describe("HostApp Space members", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "你的 Spaces" })).toBeTruthy());
     const members = required(
-      buttonByText(spaceRowByText(view.container, space.name), "成员"),
+      rowAction(spaceRowByText(view.container, space.name), "成员"),
       "the localized Members action is missing",
     );
     expect(members.getAttribute("aria-label")).toBe("管理 Work 的成员");
@@ -2526,11 +2554,13 @@ describe("HostApp Space invitations", () => {
   }
 
   function openInvitationsDialog(container: HTMLElement) {
+    const row = spaceRowByText(container, space.name);
+    const action = required(rowAction(row, "Invitations"), "the Invitations action is missing");
     const trigger = required(
-      buttonByText(spaceRowByText(container, space.name), "Invitations"),
-      "the Invitations action is missing",
+      row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
+      "the Space actions trigger is missing",
     );
-    flush(() => fireEvent.click(trigger));
+    flush(() => fireEvent.click(action));
     const dialog = required(
       container.querySelector<HTMLElement>('[role="dialog"]'),
       "the Space invitations dialog is missing",
@@ -2555,7 +2585,7 @@ describe("HostApp Space invitations", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const action = required(
-      buttonByText(spaceRowByText(view.container, space.name), "Invitations"),
+      rowAction(spaceRowByText(view.container, space.name), "Invitations"),
       "the Invitations action is missing",
     );
     expect(action.getAttribute("aria-label")).toBe("Manage invitations of Work");
@@ -2607,7 +2637,7 @@ describe("HostApp Space invitations", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(buttonByText(spaceRowByText(view.container, space.name), "Invitations")).toBeUndefined();
+    expect(rowAction(spaceRowByText(view.container, space.name), "Invitations")).toBeUndefined();
   });
 
   it("confirms revoke, sends Origin once, and keeps the revoked row visible", async () => {
@@ -2806,7 +2836,7 @@ describe("HostApp Space invitations", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "你的 Spaces" })).toBeTruthy());
     const action = required(
-      buttonByText(spaceRowByText(view.container, space.name), "邀请"),
+      rowMenuItem(spaceRowByText(view.container, space.name), "邀请"),
       "the localized Invitations action is missing",
     );
     expect(action.getAttribute("aria-label")).toBe("管理 Work 的邀请");
@@ -3478,12 +3508,15 @@ describe("HostApp administration", () => {
     const row = rowByText(view.container, member.email);
     const disable = required(row.querySelector("button"), "the Disable action is missing");
     flush(() => fireEvent.click(disable));
-    expect(disable.textContent?.trim()).toBe("Confirm disable");
+    const confirmDisable = required(
+      buttonByText(row, "Confirm disable"),
+      "the disable confirmation is missing",
+    );
     expect(
       fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/host/admin/accounts/")),
     ).toBe(false);
 
-    flush(() => fireEvent.click(disable));
+    flush(() => fireEvent.click(confirmDisable));
     await waitFor(() =>
       expect(rowByText(view.container, member.email).textContent).toContain("Disabled"),
     );
@@ -3498,8 +3531,11 @@ describe("HostApp administration", () => {
       "the Resume action is missing",
     );
     flush(() => fireEvent.click(resume));
-    expect(resume.textContent?.trim()).toBe("Confirm resume");
-    flush(() => fireEvent.click(resume));
+    const confirmResume = required(
+      buttonByText(rowByText(view.container, member.email), "Confirm resume"),
+      "the resume confirmation is missing",
+    );
+    flush(() => fireEvent.click(confirmResume));
     await waitFor(() =>
       expect(rowByText(view.container, member.email).textContent).toContain("Active"),
     );
@@ -3522,7 +3558,7 @@ describe("HostApp administration", () => {
       "the Disable action is missing",
     );
     flush(() => fireEvent.click(disable));
-    expect(disable.textContent?.trim()).toBe("Confirm disable");
+    expect(rowByText(view.container, member.email).querySelector(".inline-confirm")).not.toBeNull();
 
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
@@ -3559,12 +3595,15 @@ describe("HostApp administration", () => {
     const row = rowByText(view.container, space.name);
     const disable = required(row.querySelector("button"), "the Disable action is missing");
     flush(() => fireEvent.click(disable));
-    expect(disable.textContent?.trim()).toBe("Confirm disable");
+    const confirmDisable = required(
+      buttonByText(row, "Confirm disable"),
+      "the disable confirmation is missing",
+    );
     expect(
       fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/host/admin/spaces/")),
     ).toBe(false);
 
-    flush(() => fireEvent.click(disable));
+    flush(() => fireEvent.click(confirmDisable));
     await waitFor(() =>
       expect(rowByText(view.container, space.name).textContent).toContain("Disabled"),
     );
@@ -3579,8 +3618,11 @@ describe("HostApp administration", () => {
       "the Resume action is missing",
     );
     flush(() => fireEvent.click(resume));
-    expect(resume.textContent?.trim()).toBe("Confirm resume");
-    flush(() => fireEvent.click(resume));
+    const confirmResume = required(
+      buttonByText(rowByText(view.container, space.name), "Confirm resume"),
+      "the resume confirmation is missing",
+    );
+    flush(() => fireEvent.click(confirmResume));
     await waitFor(() =>
       expect(rowByText(view.container, space.name).textContent).toContain("Active"),
     );
@@ -3690,10 +3732,12 @@ describe("HostApp administration", () => {
       "the Restore action is missing",
     );
     flush(() => fireEvent.click(restore));
-    expect(restore.textContent?.trim()).toBe("Confirm restore");
-    expect(restore.getAttribute("aria-label")).toBe(`Confirm restoring Space ${deleted.name}`);
+    const confirmRestore = required(
+      buttonByText(rowByText(view.container, deleted.name), "Confirm restore"),
+      "the restore confirmation is missing",
+    );
     const hintId = required(
-      restore.getAttribute("aria-describedby"),
+      confirmRestore.getAttribute("aria-describedby"),
       "the restoration consequence is not described",
     );
     expect(document.getElementById(hintId)?.textContent).toContain(
@@ -3701,7 +3745,7 @@ describe("HostApp administration", () => {
     );
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/restore"))).toBe(false);
 
-    flush(() => fireEvent.click(restore));
+    flush(() => fireEvent.click(confirmRestore));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
         `/api/host/admin/spaces/${deleted.id}/restore`,
@@ -3711,10 +3755,16 @@ describe("HostApp administration", () => {
         }),
       ),
     );
-    await waitFor(() => expect(restore.getAttribute("aria-busy")).toBe("true"));
-    expect(restore.disabled).toBe(true);
+    const busyRestore = required(
+      rowByText(view.container, deleted.name).querySelector<HTMLButtonElement>(
+        ".inline-confirm .btn--primary",
+      ),
+      "the busy restore confirmation is missing",
+    );
+    await waitFor(() => expect(busyRestore.getAttribute("aria-busy")).toBe("true"));
+    expect(busyRestore.disabled).toBe(true);
     const activeDisable = required(
-      buttonByText(rowByText(view.container, active.name), "Working…"),
+      buttonByText(rowByText(view.container, active.name), "Disable"),
       "the busy Space action is missing",
     );
     expect(activeDisable.disabled).toBe(true);
@@ -3724,7 +3774,7 @@ describe("HostApp administration", () => {
           String(url).includes("/api/host/admin/spaces/") && init?.method === "PATCH",
       ),
     ).toBe(false);
-    flush(() => fireEvent.click(restore));
+    flush(() => fireEvent.click(confirmRestore));
     expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/restore"))).toHaveLength(1);
 
     release();
@@ -3767,7 +3817,14 @@ describe("HostApp administration", () => {
       "the Restore action is missing",
     );
     flush(() => fireEvent.click(restore));
-    flush(() => fireEvent.click(restore));
+    flush(() =>
+      fireEvent.click(
+        required(
+          buttonByText(rowByText(view.container, deleted.name), "Confirm restore"),
+          "the restore confirmation is missing",
+        ),
+      ),
+    );
 
     await waitFor(() =>
       expect(view.container.textContent).toContain(

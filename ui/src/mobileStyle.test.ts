@@ -356,8 +356,8 @@ describe("the phone roster", () => {
     expect(declaration(media(styles, PHONE, ".roster__row .bav"), "--bav-ground")).toBe(
       "var(--raised)",
     );
-    // The New Bot form is the phone's floating white sheet.
-    expect(declaration(media(styles, PHONE, ".roster__form"), "border-radius")).toBe("20px");
+    // The New Bot dialog is the phone's bottom sheet.
+    expect(declaration(media(styles, PHONE, ".dialog.roster-create"), "align-self")).toBe("end");
     // A shared Bot's owner badge shares the row's line with the time, so on
     // the narrowest phone it keeps to the room the name can spare.
     expect(declaration(media(styles, SMALL, ".roster__badge"), "max-width")).toBe("40%");

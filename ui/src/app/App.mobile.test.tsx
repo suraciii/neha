@@ -154,13 +154,11 @@ describe("the mobile client", () => {
     await waitFor(() => expect(element(view, ".roster__new")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".roster__new")));
     flush(() => fireEvent.click(button(view, "New Bot")));
-    await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
-    // The form crosses the breakpoint as the window narrows: the sheet takes
-    // the form's place, the name field keeps the focus inside it, and Escape
-    // still closes it through the keyboard layer.
+    await waitFor(() => expect(document.querySelector(".dialog.roster-create")).toBeTruthy());
+    // The same dialog crosses the breakpoint as the window narrows: CSS turns
+    // it into the bottom sheet without remounting the form or losing its name.
     mobile();
-    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
-    expect(view.container.querySelector(".roster__form--create")).toBeNull();
+    expect(document.querySelector(".roster-create")).toBeTruthy();
     await waitFor(() =>
       expect(document.activeElement).toBe(
         document.querySelector('.roster-create [name="bot_name"]'),

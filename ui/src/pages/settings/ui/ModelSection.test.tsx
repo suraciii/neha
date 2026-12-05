@@ -223,7 +223,7 @@ describe("the default Model picker", () => {
     await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
     expect(view.container.querySelector(".model-picker")).toBeNull();
     await waitFor(() =>
-      expect(view.container.querySelector(".dialog__note")?.textContent).toBe(
+      expect(view.container.querySelector(".settings-models__note")?.textContent).toBe(
         "Default Model saved",
       ),
     );

@@ -1164,6 +1164,8 @@ export default function HostApp() {
                 accountId={account()?.id}
                 armedAccount={armedAccount()}
                 armedSpace={armedSpace()}
+                onCancelAccount={() => setArmedAccount(null)}
+                onCancelSpace={() => setArmedSpace(null)}
                 protectedAccount={protectedAccount}
                 toggleAccount={toggleAccount}
                 toggleSpace={toggleSpace}

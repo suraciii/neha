@@ -10,7 +10,6 @@ import {
   drain,
   element,
   field,
-  maybeButton,
   openSettings,
   press,
   record,
@@ -23,6 +22,27 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
+
+async function openComputerMenu(view: Awaited<ReturnType<typeof openSettings>>, name: string) {
+  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".rows .row")).find(
+    (known) => known.querySelector(".row__name")?.textContent === name,
+  );
+  const trigger = row?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+  if (!trigger) throw new Error(`no actions menu for ${name}`);
+  await waitFor(() => expect(trigger.disabled).toBe(false));
+  fireEvent.click(trigger);
+  flush();
+  if (!document.querySelector(".action-menu")) throw new Error("no action menu in the document");
+  return trigger;
+}
+
+function menuButton(text: string) {
+  const found = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(".action-menu [role='menuitem']"),
+  ).find((known) => known.textContent?.trim() === text);
+  if (!found) throw new Error(`no ${text} menu item`);
+  return found;
+}
 
 describe("App computer management", () => {
   useView();
@@ -599,12 +619,13 @@ describe("App computer management", () => {
     await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Asleep"));
     expect(anyPanelText(view, "Personal Computers")).toContain("1 of 3 Desktops used");
 
-    press(view, "Wake");
+    await openComputerMenu(view, "Build Box");
+    fireEvent.click(menuButton("Wake"));
     await waitFor(() => expect(space.computerWakes).toEqual(["d1"]));
     await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Setting up"));
 
-    await waitFor(() => expect(button(view, "Stop").disabled).toBe(false));
-    press(view, "Stop");
+    await openComputerMenu(view, "Build Box");
+    fireEvent.click(menuButton("Stop"));
     await waitFor(() => expect(button(view, "Stop Build Box?")).toBeTruthy());
     expect(space.computerStops).toEqual([]);
     press(view, "Stop Build Box?");
@@ -612,8 +633,8 @@ describe("App computer management", () => {
     await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Asleep"));
 
     // Deleting a Desktop is not reversible, so it arms on the first press.
-    await waitFor(() => expect(button(view, "Delete").disabled).toBe(false));
-    press(view, "Delete");
+    await openComputerMenu(view, "Build Box");
+    fireEvent.click(menuButton("Delete"));
     await waitFor(() => expect(button(view, "Delete Build Box?")).toBeTruthy());
     expect(space.computerDeletes).toEqual([]);
     press(view, "Delete Build Box?");
@@ -646,8 +667,29 @@ describe("App computer management", () => {
     const view = await openSettings("Personal Computers", "computers");
 
     await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Awake"));
-    expect(button(view, "Stop")).toBeTruthy();
+    await openComputerMenu(view, "Build Box");
+    expect(menuButton("Stop")).toBeTruthy();
     expect(view.container.textContent).not.toContain("Wake");
+    expect(document.querySelector(".action-menu")?.textContent).not.toContain("Wake");
+  });
+
+  it("keeps the Computer menu keyboard focus inside Settings", async () => {
+    space.hostedComputer.space = false;
+    space.hostedComputer.name = "Build Box";
+    const view = await openSettings("Personal Computers", "computers");
+    const trigger = await openComputerMenu(view, "Build Box");
+    const items = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".action-menu [role='menuitem']"),
+    );
+    expect(items.length).toBeGreaterThan(1);
+    const first = items[0];
+    const second = items[1];
+    if (!first || !second) throw new Error("no keyboard menu items");
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(second, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("hides Stop when the Space keeps Desktops awake", async () => {
@@ -673,8 +715,8 @@ describe("App computer management", () => {
     const view = await openSettings("Personal Computers", "computers");
 
     await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Awake"));
-    expect(maybeButton(view, "Stop")).toBeNull();
-    expect(maybeButton(view, "Stop this Desktop?")).toBeNull();
+    await openComputerMenu(view, "Build Box");
+    expect(document.querySelector(".action-menu")?.textContent).not.toContain("Stop");
   });
 
   it("renames a Desktop in its row", async () => {
@@ -801,9 +843,8 @@ describe("App computer management", () => {
     expect(row()?.textContent).toContain("Hosted Computer");
     expect(row()?.textContent).toContain("Exclusive");
     // Only an exclusive Hosted Computer offers the change.
-    await waitFor(() => expect(button(view, "Make shared")).toBeTruthy());
-
-    press(view, "Make shared");
+    await openComputerMenu(view, "Space Computer");
+    fireEvent.click(menuButton("Make shared"));
     await waitFor(() =>
       expect(space.computerUpdates).toEqual([{ computer: "p5", sharing: "shared" }]),
     );
@@ -853,8 +894,11 @@ describe("App computer management", () => {
     expect(rows[0]?.textContent).not.toContain("Reset Workspace");
     expect(rows[2]?.querySelector(".row__name")?.textContent).toBe("Space Computer");
     expect(rows[2]?.textContent).toContain("Hosted Computer");
-    expect(rows[2]?.textContent).toContain("Reset Workspace");
-    flush(() => fireEvent.click(button(view, "Reset Workspace")));
+    expect(rows[2]?.querySelector("button:not([hidden])")?.textContent).not.toContain(
+      "Reset Workspace",
+    );
+    await openComputerMenu(view, "Space Computer");
+    flush(() => fireEvent.click(menuButton("Reset Workspace")));
     // The first press only arms it, and says what it clears.
     expect(space.resets).toHaveLength(0);
     await waitFor(() => expect(button(view, "Reset Space Computer?")).toBeTruthy());
@@ -872,13 +916,25 @@ describe("App computer management", () => {
 
     const rows = view.container.querySelectorAll(".rows .row");
     // Only a Local Computer has a credential to revoke.
-    expect(rows[0]?.textContent).toContain("Revoke access");
-    expect(rows[1]?.textContent).toContain("Revoke access");
+    expect(
+      Array.from(rows[0]?.querySelectorAll<HTMLButtonElement>("button:not([hidden])") ?? []).some(
+        (known) => known.textContent?.trim() === "Revoke access",
+      ),
+    ).toBe(false);
+    expect(
+      Array.from(rows[1]?.querySelectorAll<HTMLButtonElement>("button:not([hidden])") ?? []).some(
+        (known) => known.textContent?.trim() === "Revoke access",
+      ),
+    ).toBe(false);
     expect(rows[2]?.querySelector(".row__name")?.textContent).toBe("Space Computer");
     expect(rows[2]?.textContent).toContain("Hosted Computer");
     expect(rows[2]?.textContent).not.toContain("Revoke access");
 
-    flush(() => fireEvent.click(button(view, "Revoke access")));
+    const trigger = await openComputerMenu(view, "Workstation");
+    fireEvent.keyDown(menuButton("Revoke access"), { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    await openComputerMenu(view, "Workstation");
+    flush(() => fireEvent.click(menuButton("Revoke access")));
     expect(space.revoked).toHaveLength(0);
     await waitFor(() => expect(button(view, "Revoke Workstation?")).toBeTruthy());
 

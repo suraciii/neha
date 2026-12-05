@@ -99,6 +99,24 @@ function press(element: Element) {
   flush();
 }
 
+function rowMenu(view: { container: HTMLElement }, name: string) {
+  const row = [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")].find(
+    (known) => known.querySelector(".row__name")?.textContent === name,
+  );
+  const trigger = row?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+  if (!trigger) throw new Error(`no actions menu for ${name}`);
+  const open = document.querySelector(".action-menu");
+  if (open) fireEvent.keyDown(open, { key: "Escape" });
+  press(trigger);
+  return trigger;
+}
+
+function menuItem(_view: { container: HTMLElement }, name: string) {
+  const menu = document.querySelector<HTMLElement>(".action-menu");
+  if (!menu) throw new Error("no action menu");
+  return within(menu).getByRole<HTMLButtonElement>("menuitem", { name });
+}
+
 function deferred<T>() {
   let resolve: ((value: T) => void) | undefined;
   const promise = new Promise<T>((finish) => {
@@ -173,7 +191,8 @@ describe("ComputersSection confirmations", () => {
         [testCase.command]: command,
       });
       const triggerName = `${testCase.trigger} Work`;
-      const trigger = view.getByRole("button", { name: triggerName });
+      rowMenu(view, "Work");
+      const trigger = menuItem(view, triggerName);
       expect(trigger.textContent?.trim()).toBe(testCase.trigger);
 
       press(trigger);
@@ -184,18 +203,19 @@ describe("ComputersSection confirmations", () => {
 
       press(cancel);
       await waitFor(() =>
-        expect(document.activeElement).toBe(view.getByRole("button", { name: triggerName })),
+        expect(document.activeElement).toBe(view.container.querySelector('[aria-haspopup="menu"]')),
       );
       expect(command).not.toHaveBeenCalled();
 
-      press(view.getByRole("button", { name: triggerName }));
+      rowMenu(view, "Work");
+      press(menuItem(view, triggerName));
       press(view.getByRole("button", { name: testCase.confirm }));
       await waitFor(() => expect(command).toHaveBeenCalledWith("c1"));
       if (testCase.done) {
         await waitFor(() => expect(onNote).toHaveBeenCalledWith(testCase.done));
       }
       await waitFor(() =>
-        expect(document.activeElement).toBe(view.getByRole("button", { name: triggerName })),
+        expect(document.activeElement).toBe(view.container.querySelector('[aria-haspopup="menu"]')),
       );
     },
   );
@@ -212,18 +232,18 @@ describe("ComputersSection confirmations", () => {
     const rows = view.container.querySelectorAll<HTMLElement>(".computer-rows .row");
     expect(rows).toHaveLength(4);
 
-    for (const [index, expected] of [
-      [0, "Stop Awake"],
-      [1, "Stop Starting"],
-      [2, "Wake Asleep"],
-      [3, null],
+    for (const [index, name, expected] of [
+      [0, "Awake", "Stop Awake"],
+      [1, "Starting", "Stop Starting"],
+      [2, "Asleep", "Wake Asleep"],
+      [3, "Offline", null],
     ] as const) {
-      const row = rows[index];
-      if (!row) throw new Error(`no Computer row ${index}`);
-      const actions = within(row);
-      expect(actions.queryByRole("button", { name: expected ?? "" }) !== null).toBe(
-        expected !== null,
-      );
+      expect(rows[index]).toBeTruthy();
+      rowMenu(view, name);
+      const menu = document.querySelector<HTMLElement>(".action-menu");
+      if (!menu) throw new Error(`no actions menu for ${name}`);
+      if (expected) expect(within(menu).getByRole("menuitem", { name: expected })).toBeTruthy();
+      else expect(within(menu).queryByRole("menuitem", { name: /Wake|Stop/ })).toBeNull();
     }
   });
 
@@ -352,7 +372,8 @@ describe("ComputersSection confirmations", () => {
     onReset.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const onNote = vi.fn();
     const view = renderSection({ computers: [makeComputer()], onReset, onNote });
-    const trigger = view.getByRole("button", { name: "Reset Workspace Work" });
+    rowMenu(view, "Work");
+    const trigger = menuItem(view, "Reset Workspace Work");
 
     press(trigger);
     press(view.getByRole("button", { name: "Reset Work?" }));
@@ -367,9 +388,7 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(onReset).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.reset.done"));
     await waitFor(() =>
-      expect(document.activeElement).toBe(
-        view.getByRole("button", { name: "Reset Workspace Work" }),
-      ),
+      expect(document.activeElement).toBe(view.container.querySelector('[aria-haspopup="menu"]')),
     );
   });
 
@@ -381,15 +400,17 @@ describe("ComputersSection confirmations", () => {
     });
     const props = defaults({ onDelete });
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
-    const trigger = view.getByRole("button", { name: "Delete Work" });
+    const trigger = rowMenu(view, "Work");
     const focus = vi.spyOn(trigger, "focus");
 
-    press(trigger);
+    press(menuItem(view, "Delete Work"));
     press(view.getByRole("button", { name: "Delete Work?" }));
     await waitFor(() => expect(view.container.querySelector(".computer-rows")).toBeNull());
     expect(onDelete).toHaveBeenCalledWith("c1");
     expect(trigger.isConnected).toBe(false);
-    expect(focus).not.toHaveBeenCalled();
+    // Closing the menu returns focus to its trigger while it is still mounted;
+    // the removed row never receives focus again once it is gone.
+    expect(document.activeElement).not.toBe(trigger);
   });
 
   it("focuses the Rename field and returns focus on Cancel, Escape, and success", async () => {

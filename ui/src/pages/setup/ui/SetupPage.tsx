@@ -8,6 +8,7 @@ import BotAvatar, {
   botColour,
   botShape,
 } from "@/shared/ui/BotAvatar";
+import BotColourPicker from "@/shared/ui/BotColourPicker";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import ProviderConnectForm, {
@@ -34,13 +35,15 @@ export interface SetupPageProps {
 export default function SetupPage(props: SetupPageProps) {
   const [botName, setBotName] = createSignal("");
   const [roll, setRoll] = createSignal(rollD20());
+  const [chosenColour, setChosenColour] = createSignal<BotColour | null>(null);
 
   // A default Model is what a Bot needs; a Provider add is what brings one, so
   // the setup keeps asking for a Provider until the Space holds a default.
   const modelReady = () => props.models.some((model) => model.is_default);
 
   const previewShape = () => (botName().trim() === "" ? "sparkle" : botShape(botName().trim()));
-  const previewColour = () => (botName().trim() === "" ? "violet" : botColour(botName().trim()));
+  const previewColour = () =>
+    chosenColour() ?? (botName().trim() === "" ? "violet" : botColour(botName().trim()));
 
   function createBot(event: SubmitEvent) {
     event.preventDefault();
@@ -167,6 +170,11 @@ export default function SetupPage(props: SetupPageProps) {
                   />
                   <span class="field__hint">{t("setup.bot.nameHint")}</span>
                 </label>
+                <BotColourPicker
+                  colour={previewColour()}
+                  disabled={props.busy}
+                  onPick={setChosenColour}
+                />
                 <div class="access-row">
                   <span class="access-row__icon">
                     <Icon name="lock" size="sm" />

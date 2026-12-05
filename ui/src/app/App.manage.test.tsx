@@ -77,9 +77,7 @@ describe("App management", () => {
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "info");
-    const danger = [...view.container.querySelectorAll<HTMLElement>(".bot-section")].find(
-      (section) => section.querySelector("h2")?.textContent === "Danger",
-    );
+    const danger = view.container.querySelector<HTMLElement>(".bot-section--danger");
     if (!danger) throw new Error("no Danger section");
     const deleteButton = [...danger.querySelectorAll<HTMLButtonElement>("button")].find(
       (known) => known.textContent === "Delete Bot",
@@ -347,10 +345,11 @@ describe("App management", () => {
     press(view, "Reset Workspace");
     expect(space.resets).toHaveLength(0);
     await waitFor(() =>
-      expect(button(view, "Press again to reset").className).toContain("btn--danger"),
+      expect(button(view, "Reset Workspace").className).toContain("btn--primary"),
     );
+    expect(element(view, ".inline-confirm--neutral")).toBeTruthy();
 
-    press(view, "Press again to reset");
+    press(view, "Reset Workspace");
     await waitFor(() => expect(space.resets).toEqual(["p1"]));
   });
 
@@ -384,9 +383,9 @@ describe("App management", () => {
     press(view, "Move to another Computer");
     // The first press only arms it.
     expect(space.moves).toHaveLength(0);
-    await waitFor(() => expect(button(view, "Press again to move")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Move")).toBeTruthy());
 
-    press(view, "Press again to move");
+    press(view, "Move");
     await waitFor(() => expect(space.moves).toEqual([{ bot: "b1", computer: "p9" }]));
     // The page reads the Bot again, so it names the Computer it moved to.
     await waitFor(() => expect(rowValue(view, "Computer", "Name")).toBe("Laptop"));
@@ -405,8 +404,8 @@ describe("App management", () => {
 
     choose(view, "move_target", "p9");
     press(view, "Move to another Computer");
-    await waitFor(() => expect(button(view, "Press again to move")).toBeTruthy());
-    press(view, "Press again to move");
+    await waitFor(() => expect(button(view, "Move")).toBeTruthy());
+    press(view, "Move");
     await waitFor(() => expect(space.moves).toEqual([{ bot: "b1", computer: "p9" }]));
   });
 
@@ -816,7 +815,9 @@ describe("App management", () => {
       expect(element(view, ".provider-line__name").textContent).toContain("OpenAI"),
     );
     await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
-    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Provider added."));
+    await waitFor(() =>
+      expect(element(view, ".settings-models__note").textContent).toBe("Provider added."),
+    );
   });
 
   it("previews inherited catalog metadata without writing a Provider", async () => {
@@ -1070,7 +1071,9 @@ describe("App management", () => {
     );
     expect(space.models.find((model) => model.name === "Atlas")?.is_default).toBe(false);
     expect(space.models.find((model) => model.name === "manual-model")?.is_default).toBe(true);
-    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Provider added."));
+    await waitFor(() =>
+      expect(element(view, ".settings-models__note").textContent).toBe("Provider added."),
+    );
     openProvider(view, "models.example");
     await waitFor(() =>
       expect(element(view, ".model-line__name").textContent).toBe("manual-model"),
@@ -1339,7 +1342,7 @@ describe("App management", () => {
     flush(() => fireEvent.click(radios()[1] as HTMLInputElement));
     await waitFor(() => expect(space.defaults).toEqual(["m2"]));
     await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Default Model saved"),
+      expect(element(view, ".settings-models__note").textContent).toBe("Default Model saved"),
     );
     // The default moved to the Model that was chosen, and the chooser closed.
     await waitFor(() =>
@@ -1392,7 +1395,7 @@ describe("App management", () => {
     press(view, "Refresh Models");
     await waitFor(() => expect(space.refreshes).toEqual(["v1"]));
     await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Models refreshed"),
+      expect(element(view, ".settings-models__note").textContent).toBe("Models refreshed"),
     );
   });
 
@@ -1412,7 +1415,9 @@ describe("App management", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[name="replace_api_key"]')).toBeNull(),
     );
-    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Key replaced."));
+    await waitFor(() =>
+      expect(element(view, ".settings-models__note").textContent).toBe("Key replaced."),
+    );
   });
 
   it("removes a Provider after a second press", async () => {
@@ -1680,8 +1685,8 @@ describe("App management", () => {
     await waitFor(() => expect(anyPanelText(view, "Computer")).toContain("/hosted"));
 
     press(view, "Reset Workspace");
-    await waitFor(() => expect(button(view, "Press again to reset")).toBeTruthy());
-    press(view, "Press again to reset");
+    await waitFor(() => expect(button(view, "Reset Workspace")).toBeTruthy());
+    press(view, "Reset Workspace");
     await waitFor(() => expect(space.resets).toEqual(["p5"]));
   });
 

@@ -550,20 +550,20 @@ describe("the keyboard layer", () => {
     // window before the page sees it, so the app's shortcut takes the extra
     // Alt and the browser keeps its own.
     press("n", { metaKey: true, altKey: true });
-    await waitFor(() => expect(view.container.querySelector(".roster__form")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".dialog.roster-create")).toBeTruthy());
     flush(() =>
       fireEvent.click(
-        Array.from(view.container.querySelectorAll<HTMLButtonElement>(".roster__form button")).find(
+        Array.from(document.querySelectorAll<HTMLButtonElement>(".roster-create button")).find(
           (known) => known.textContent?.trim() === "Cancel",
         )!,
       ),
     );
-    await waitFor(() => expect(view.container.querySelector(".roster__form")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
 
     // The browser's own chord is not ours: Cmd/Ctrl+N only opens a window.
     press("n", { metaKey: true });
     await drain();
-    expect(view.container.querySelector(".roster__form")).toBeNull();
+    expect(document.querySelector(".roster-create")).toBeNull();
 
     // Cmd/Ctrl+1–9 opens the row at that place in the roster.
     press("3", { metaKey: true });
@@ -595,7 +595,7 @@ describe("the keyboard layer", () => {
     pressOn(composer, "ArrowDown", { altKey: true });
     await drain();
     expect(element(view, ".chat__name-text").textContent).toBe(opened);
-    expect(view.container.querySelector(".roster__form")).toBeNull();
+    expect(document.querySelector(".roster-create")).toBeNull();
 
     // The search shortcut is the browser convention: it fires from the field.
     pressOn(composer, "k", { ctrlKey: true });

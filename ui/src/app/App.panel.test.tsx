@@ -316,7 +316,9 @@ describe("the Bot details panel", () => {
     expect(tabText(view, "Access")).toContain("Search");
     expect(tabText(view, "Access")).toContain("Only the owner");
     // A Bot that follows the Space's default Model says so.
-    expect(tabText(view, "Model")).toContain("Space default");
+    expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain(
+      "Space default",
+    );
   });
 
   it("opens Added from the owner's quiet Manage plugins link", async () => {

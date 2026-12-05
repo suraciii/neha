@@ -25,11 +25,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// The roster's New Bot form is a card in the list on a wide viewport and a sheet
-// in the document on a phone. The setup page names its own Bot form the same
-// way, so the tests read the roster's form through its own root.
+// The roster's New Bot form is a dialog in the document at every viewport. The
+// setup page names its own Bot form the same way, so tests use the dialog root.
 function formRoot(): ParentNode {
-  return document.querySelector(".roster-create, .roster__form--create") ?? document;
+  return document.querySelector(".dialog.roster-create") ?? document;
 }
 const doc = (): View => ({ container: formRoot() as HTMLElement }) as View;
 
@@ -130,6 +129,19 @@ async function computers(): Promise<HTMLSelectElement> {
 }
 
 describe("App bots", () => {
+  it("closes the desktop New Bot dialog with Escape and returns focus to the plus", async () => {
+    const view = await openBotsList();
+    await openNewBot(view, "");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector('[name="bot_name"]')),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
+    );
+  });
+
   it("offers a new Bot when the list holds none", async () => {
     // A Space with no Bot is where a Bot is needed most, so the action that
     // makes one is on the list that has nothing in it yet.
@@ -143,10 +155,10 @@ describe("App bots", () => {
     openNewMenu(view);
     expect(newItem(view, "New Bot")?.textContent?.trim()).toBe("New Bot");
 
-    // The form takes the list's place, and asks for the name alone.
+    // The dialog covers the list without replacing it, and asks for the name alone.
     await openNewBot(view, "");
     expect(element(doc(), '[name="bot_name"]')).toBeTruthy();
-    expect(view.container.querySelector(".side-empty__title")).toBeNull();
+    expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
     // A name that is not there yet sends nothing.
     expect(pressed(view, "Create Bot").disabled).toBe(true);
   });
@@ -280,7 +292,7 @@ describe("App bots", () => {
 
     await computers();
     const option = element<HTMLOptionElement>(
-      view,
+      doc(),
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
     );
     expect(option.textContent).toBe(`Local Computer ${space.computer.id}`);
@@ -296,13 +308,13 @@ describe("App bots", () => {
 
     await computers();
     const option = element<HTMLOptionElement>(
-      view,
+      doc(),
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
     );
     expect(option.textContent).toBe("Local Computer p1 · /w · Offline");
     expect(option.disabled).toBe(true);
     // The list says why it cannot be chosen.
-    expect(element(view, ".field__hint").textContent).toContain("offline Computer");
+    expect(element(doc(), ".field__hint").textContent).toContain("offline Computer");
     // A name that is typed still makes a Bot, on the Space Computer the form
     // starts with.
     type(view, "bot_name", "Nova");
@@ -370,7 +382,7 @@ describe("App bots", () => {
     expect(space.creates[0]).toMatchObject({ name: "Nova" });
     // The form is gone: there is nothing to submit again.
     await waitFor(() => expect(document.querySelector('[name="bot_name"]')).toBeNull());
-    expect(document.querySelector(".roster__form, .roster-create")).toBeNull();
+    expect(document.querySelector(".roster-create")).toBeNull();
 
     // A reload reads the Space again, and the Bot is in it.
     space.refuse.bot_list = undefined;
@@ -451,12 +463,12 @@ describe("App bots", () => {
 
     await openNewBot(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
-    await waitFor(() => expect(element(doc(), '.roster__form [role="alert"]')).toBeTruthy());
+    await waitFor(() => expect(element(doc(), '.roster-create [role="alert"]')).toBeTruthy());
 
     flush(() => fireEvent.click(pressed(view, "Cancel")));
     await openNewBot(view, "");
 
-    expect(document.querySelector('.roster__form [role="alert"]')).toBeNull();
+    expect(document.querySelector('.roster-create [role="alert"]')).toBeNull();
     expect(element(doc(), '[name="bot_name"]')).toHaveProperty("value", "");
     // And the form may ask again, which the Space now answers.
     space.refuse.bot_create = undefined;
@@ -526,9 +538,7 @@ describe("App bots", () => {
     space.chats = [];
     const view = await openBotsList();
     chooseNewBot(view);
-    await waitFor(() =>
-      expect(document.querySelector(".roster-create, .roster__form--create")).toBeTruthy(),
-    );
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
 
     // The create page no longer asks for a shape: the d20 is the identity. It
     // still offers the eleven colours and opens on the name-derived sparkle /
@@ -578,9 +588,7 @@ describe("App bots", () => {
     space.chats = [];
     const view = await openBotsList();
     chooseNewBot(view);
-    await waitFor(() =>
-      expect(document.querySelector(".roster-create, .roster__form--create")).toBeTruthy(),
-    );
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
 
     const shown = () =>
       formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value");
@@ -604,9 +612,7 @@ describe("App bots", () => {
     space.chats = [];
     const view = await openBotsList();
     chooseNewBot(view);
-    await waitFor(() =>
-      expect(document.querySelector(".roster-create, .roster__form--create")).toBeTruthy(),
-    );
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() =>

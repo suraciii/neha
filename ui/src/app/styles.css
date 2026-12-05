@@ -494,13 +494,24 @@ code,
 }
 
 .auth__locale {
-  position: absolute;
-  top: var(--sp-4);
-  right: var(--sp-4);
+  flex: none;
+}
+
+.auth__card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+
+.auth__card-head h2 {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
 }
 
 .auth__card h2 {
-  font-size: 18px;
+  font-size: var(--text-lg);
   line-height: 1.2;
   letter-spacing: -0.015em;
   font-weight: 500;
@@ -1057,6 +1068,17 @@ code,
   padding: 2px 10px var(--sp-2);
 }
 
+.roster__entries {
+  display: contents;
+}
+
+.roster__group-heading {
+  margin: var(--sp-3) 10px var(--sp-1);
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
 /* One Bot: its picture carries the Chat's state, and the line under its name
    carries either the latest Message or the one state that applies. The row is
    a soft filled pill when it is the Chat on screen; no rule divides rows. */
@@ -1392,18 +1414,6 @@ code,
   border: 0;
 }
 
-/* Naming a Bot opens a compact sheet over the list: the raised surface and the
-   one soft shadow, with the ink primary action at its foot. */
-.roster__form {
-  display: grid;
-  gap: 10px;
-  margin: 0 2px var(--sp-2);
-  padding: 12px;
-  border-radius: var(--r-md);
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-}
-
 .roster__form-actions {
   display: flex;
   gap: var(--sp-2);
@@ -1414,14 +1424,6 @@ code,
   color: var(--danger);
   font-size: var(--text-sm);
   line-height: 1.5;
-}
-
-.roster__form--create {
-  gap: 8px;
-}
-
-.roster__form--create .roster__form-actions {
-  justify-content: flex-end;
 }
 
 /* The New Group sheet keeps the dialog's raised surface and soft shadow. Its
@@ -1643,14 +1645,6 @@ code,
   color: var(--ink-3);
 }
 
-.create-bot__title {
-  margin: 0;
-  color: var(--ink);
-  font-size: var(--text-md);
-  font-weight: 600;
-  line-height: 1.35;
-}
-
 .create-bot__identity {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -1709,9 +1703,10 @@ code,
 .dialog.roster-create {
   display: flex;
   flex-direction: column;
+  width: min(100%, 480px);
   height: auto;
   max-height: 100%;
-  align-self: end;
+  align-self: center;
   overflow: hidden;
 }
 
@@ -2064,8 +2059,6 @@ button.page-card:active {
   color: var(--ink-4);
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .page-card__title {
@@ -2983,10 +2976,8 @@ button.page-card:active {
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  padding: var(--sp-3);
-  border: 1px solid var(--line-soft);
-  border-radius: var(--r-md);
-  background: var(--sunken);
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--line);
 }
 .access-row__icon {
   display: grid;
@@ -3120,35 +3111,6 @@ button.page-card:active {
   gap: var(--sp-1);
   min-width: 0;
   overflow-x: auto;
-}
-
-/* The five tabs are the reference's quiet pills: a soft filled pill marks the
-   chosen one, as the roster's selected row does. No underline is drawn. */
-.bot-panel__tab {
-  padding: 6px 12px;
-  border-radius: var(--r-sm);
-  color: var(--ink-3);
-  font-size: var(--text-md);
-  font-weight: 500;
-  white-space: nowrap;
-  transition:
-    background-color 140ms var(--ease-soft),
-    color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
-}
-
-.bot-panel__tab:hover {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
-}
-
-.bot-panel__tab.is-active {
-  background: var(--accent-soft);
-  color: var(--ink);
-}
-
-.bot-panel__tab:active {
-  transform: translateY(1px);
 }
 
 .bot-panel .page__body {
@@ -3382,7 +3344,7 @@ button.page-card:active {
 
 .detail-row {
   display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  grid-template-columns: minmax(120px, 42%) minmax(0, 1fr);
   gap: var(--sp-5);
   align-items: start;
   padding: 12px 0;
@@ -3419,6 +3381,8 @@ button.page-card:active {
   display: grid;
   gap: var(--sp-2);
   min-width: 0;
+  justify-self: end;
+  max-width: 100%;
   overflow-wrap: anywhere;
   font-size: var(--text-md);
 }
@@ -3459,6 +3423,7 @@ button.page-card:active {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-3);
+  justify-content: flex-end;
 }
 
 .detail-row__picture-tools {
@@ -3481,7 +3446,7 @@ button.page-card:active {
    paragraph, and the row has the width to give it. */
 .detail-row__value .btn {
   flex: none;
-  justify-self: start;
+  justify-self: end;
   white-space: nowrap;
 }
 
@@ -3489,7 +3454,7 @@ button.page-card:active {
    belongs to both, so it spans the row beneath them instead of making a third
    stacked line beside the box. */
 .detail-row.check-row {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(120px, max-content) minmax(0, 1fr);
   gap: 2px var(--sp-5);
   align-items: center;
 }
@@ -4133,7 +4098,8 @@ button.page-card:active {
   width: auto;
   min-width: 0;
   max-width: 18ch;
-  min-height: 36px;
+  height: 32px;
+  min-height: 32px;
   padding: 0 8px;
   font-size: var(--text-sm);
 }
@@ -4316,6 +4282,7 @@ button.page-card:active {
 
 .settings__pane {
   min-width: 0;
+  max-width: var(--measure-read);
   overflow-x: hidden;
   overflow-y: auto;
   padding: var(--sp-5) var(--sp-6) var(--sp-8);
@@ -4344,6 +4311,12 @@ button.page-card:active {
 .settings-section__meta {
   color: var(--ink-4);
   font-size: var(--text-sm);
+}
+
+.settings-account > .settings-account__block + .settings-account__block {
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--line);
 }
 
 .settings-preferences__group + .settings-preferences__group {
@@ -4427,6 +4400,60 @@ button.page-card:active {
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-2);
+}
+
+.inline-confirm--neutral {
+  border-color: var(--line);
+  background: var(--sunken);
+}
+
+.inline-confirm__actions .btn {
+  min-height: 40px;
+}
+
+.btn[hidden] {
+  display: none;
+}
+
+/* An overflow menu keeps the row quiet. It is portalled to the body so a
+   scrolling pane cannot clip it, and positions itself inside the viewport. */
+.action-menu {
+  position: fixed;
+  z-index: 120;
+  display: grid;
+  min-width: 180px;
+  max-width: min(280px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+}
+
+.action-menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 40px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.action-menu__item:hover,
+.action-menu__item:focus-visible {
+  background: var(--accent-soft);
+}
+
+.action-menu__item--danger {
+  color: var(--danger);
 }
 
 /* The Model section: one screen for the Space's Models. The section's head
@@ -4793,10 +4820,8 @@ button.page-card:active {
   display: grid;
   gap: var(--sp-3);
   flex-basis: 100%;
-  padding: var(--sp-3);
-  border: 1px solid var(--line-soft);
-  border-radius: var(--r-md);
-  background: var(--sunken);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line);
 }
 
 .model-metadata__editor > .input,
@@ -5308,6 +5333,11 @@ button.page-card:active {
     height: auto;
     align-self: end;
   }
+  .dialog.roster-create {
+    width: 100%;
+    height: auto;
+    align-self: end;
+  }
   .dialog__head {
     gap: 10px;
     padding: 8px var(--sp-4) 4px;
@@ -5468,12 +5498,6 @@ button.page-card:active {
     padding: 9px 12px;
     border-radius: var(--r-lg);
   }
-  /* The form replaces the list as a floating white sheet. */
-  .roster__form {
-    margin: 0 2px var(--sp-3);
-    padding: var(--sp-4);
-    border-radius: 20px;
-  }
   .create-bot__colour {
     width: 28px;
     height: 28px;
@@ -5487,10 +5511,6 @@ button.page-card:active {
     overflow: visible;
     row-gap: 4px;
   }
-  .bot-panel__tab {
-    min-height: 40px;
-    padding-inline: 10px;
-  }
   /* The Library's pin keeps a finger's target; the row's own control spans the
      remaining width. */
   .bot-library__item {
@@ -5503,6 +5523,30 @@ button.page-card:active {
   .detail-row {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-2);
+  }
+  .detail-row.check-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .detail-row.check-row .check-row__note,
+  .detail-row.check-row .check-row__feedback {
+    grid-column: 1;
+  }
+  .detail-row.check-row .check {
+    grid-column: 1;
+    grid-row: 3;
+    justify-self: start;
+  }
+  .detail-row.check-row .check-row__note {
+    grid-row: 2;
+  }
+  .detail-row.check-row .check-row__feedback {
+    grid-row: 4;
+  }
+  .detail-row__head {
+    max-width: 100%;
+  }
+  .detail-row__value {
+    justify-self: stretch;
   }
   /* The Bot's details pane is the phone's sheet: a white surface with rounded
      top corners, a floating Back circle, and the Bot's identity as a pill. */
@@ -5702,10 +5746,6 @@ button.page-card:active {
     border: 0;
     border-radius: 0;
     background: transparent;
-  }
-  .auth__locale {
-    top: calc(var(--safe-top) + 10px);
-    right: calc(14px + var(--safe-right));
   }
   .auth__card h2 {
     text-align: center;
@@ -6169,40 +6209,6 @@ html[lang="zh-CN"] .select-chat h2 {
   height: 32px;
   padding: 0 var(--sp-2);
   font-size: var(--text-sm);
-}
-
-/* Removing asks once, in the row it removes, and says what leaving costs. */
-.spacelist__confirm {
-  display: grid;
-  gap: var(--sp-2);
-  flex: 1;
-  margin: 0;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--r-md);
-  background: var(--sunken);
-}
-
-/* The confirmation asks its question first, then says what leaving costs. */
-.spacelist__confirm-title {
-  padding: 0;
-  color: var(--ink);
-  font-weight: 500;
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.spacelist__confirm-text {
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.spacelist__confirm-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
 }
 
 /* The launcher's list never carries row actions, so each row opens alone. */
@@ -7229,6 +7235,13 @@ html.spaces-page body {
   width: min(1120px, 100%);
 }
 
+.host__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
 .host__admin {
   display: flex;
   flex-direction: column;
@@ -7259,41 +7272,6 @@ html.spaces-page body {
 
 .host__admin-head p {
   margin-top: var(--sp-1);
-}
-
-.host__tabs {
-  display: flex;
-  gap: var(--sp-1);
-  border-bottom: 1px solid var(--line);
-}
-
-.host__tab {
-  min-height: 40px;
-  padding: 8px 14px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 8px 8px 0 0;
-  background: transparent;
-  color: var(--ink-3);
-  font: inherit;
-  font-size: var(--text-md);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.host__tab:hover {
-  background: var(--accent-wash);
-  color: var(--ink);
-}
-
-.host__tab[aria-selected="true"] {
-  border-bottom-color: var(--ink);
-  color: var(--ink);
-}
-
-.host__tab:focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: -2px;
 }
 
 .host__table-wrap {
@@ -7524,12 +7502,6 @@ html.spaces-page body {
 
   .host__tabs {
     overflow-x: auto;
-  }
-
-  .host__tab {
-    flex: 1 0 auto;
-    padding-inline: 10px;
-    white-space: nowrap;
   }
 
   .host__table-wrap {

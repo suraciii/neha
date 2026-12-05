@@ -171,13 +171,24 @@ describe("the Spaces picker", () => {
     flush(() => fireEvent.click(action(view, "Remove Acme")));
     // The first press only arms the row: nothing is removed yet.
     expect(api.remove).not.toHaveBeenCalled();
-    const confirm = view.container.querySelector(".spacelist__confirm");
-    expect(confirm?.querySelector(".spacelist__confirm-title")?.textContent).toBe(
-      "Remove Acme from this app?",
+    const confirm = view.container.querySelector(".inline-confirm");
+    expect(confirm?.querySelector(".inline-confirm__hint")?.textContent).toBe(
+      "Remove Acme from this app? This removes the Space from this app and signs this computer out when the Space answers. It does not leave or delete the Space.",
     );
-    expect(confirm?.querySelector(".spacelist__confirm-text")?.textContent).toBe(
-      "This removes the Space from this app and signs this computer out when the Space answers. It does not leave or delete the Space.",
+    const cancel = confirm?.querySelector<HTMLButtonElement>(
+      ".inline-confirm__actions .btn--quiet",
     );
+    expect(cancel?.textContent).toBe("Cancel");
+    // The confirmation takes the keyboard, and Escape gives it back to the row.
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    flush(() => fireEvent.keyDown(cancel!, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".inline-confirm")).toBeNull());
+    await waitFor(() =>
+      expect((document.activeElement as HTMLElement).classList.contains("spacelist__open")).toBe(
+        true,
+      ),
+    );
+    flush(() => fireEvent.click(action(view, "Remove Acme")));
 
     flush(() => fireEvent.click(button(view, "Remove from this app")));
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith("https://acme.example"));

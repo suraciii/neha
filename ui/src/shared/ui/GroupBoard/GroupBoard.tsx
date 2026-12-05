@@ -30,7 +30,6 @@ export default function GroupBoard(props: GroupBoardProps) {
     <section class="group-board" aria-label={t("group.view.board")}>
       <div class="group-board__body">
         <header class="group-board__head">
-          <h2>{t("group.view.board")}</h2>
           <Show
             when={
               canManageGroup(props.group, props.account) || canPostGroup(props.group, props.account)

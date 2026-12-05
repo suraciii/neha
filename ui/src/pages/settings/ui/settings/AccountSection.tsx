@@ -172,14 +172,14 @@ export default function AccountSection(
 
   return (
     <Show when={props.shown}>
-      <section class="settings-section">
+      <section class="settings-section settings-account">
         <h2 class="settings-section__title">{t("settings.section.account")}</h2>
         <p class="settings-section__meta">
           {props.account.display_name} · {roleLabel(props.account.role)}
         </p>
 
         <Show when={props.hosted === true}>
-          <div class="panel__form">
+          <div class="panel__form settings-account__block">
             <h3 class="panel__subtitle">{t("settings.account.yourSpaces.title")}</h3>
             <p class="panel__note">{t("settings.account.yourSpaces.note")}</p>
             <Show
@@ -251,7 +251,7 @@ export default function AccountSection(
         </Show>
 
         <div
-          class="panel__form"
+          class="panel__form settings-account__block"
           aria-busy={
             local() && (props.sessionsStatus === "idle" || props.sessionsStatus === "loading")
               ? "true"
@@ -354,7 +354,7 @@ export default function AccountSection(
 
         <Show when={local()}>
           <form
-            class="panel__form"
+            class="panel__form settings-account__block"
             onSubmit={(event) => {
               event.preventDefault();
               void changePassword();

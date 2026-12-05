@@ -174,7 +174,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
     <Show
       when={enrollment()}
       fallback={
-        <>
+        <div class="settings-account__block">
           <div class="detail-row">
             <div class="detail-row__head">
               <span class="detail-row__label">{t("settings.account.authenticator.title")}</span>
@@ -277,11 +277,14 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
               </p>
             )}
           </Show>
-        </>
+        </div>
       }
     >
       {(setup) => (
-        <section class="invite" aria-label={t("settings.account.authenticator.title")}>
+        <section
+          class="invite settings-account__block"
+          aria-label={t("settings.account.authenticator.title")}
+        >
           <form
             class="invite__details"
             onKeyDown={(event) => {
