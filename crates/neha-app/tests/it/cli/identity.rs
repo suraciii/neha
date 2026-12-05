@@ -260,6 +260,102 @@ fn a_cli_signs_in_with_a_device_code_from_another_terminal() {
     assert!(run(&home, &terminal, &["--target", &second_url, "whoami"]).contains("Account: Grace"));
 }
 
+/// Answers the Space's first requests with one JSON body each, in order.
+///
+/// The listener gives up rather than blocking a test whose client stopped
+/// early, and the request body is read before the answer so a client that is
+/// still writing never sees a reset.
+fn stub_space(bodies: Vec<&'static str>) -> String {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut remaining = bodies.into_iter();
+        while std::time::Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            };
+            let Some(body) = remaining.next() else {
+                break;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0usize;
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).is_err() || header == "\r\n" || header.is_empty() {
+                    break;
+                }
+                if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut request = vec![0_u8; length];
+            let _ = reader.read_exact(&mut request);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    format!("http://{address}")
+}
+
+#[test]
+fn a_declined_sign_in_ends_the_wait_without_a_credential() {
+    let url = stub_space(vec![
+        r#"{"device":"AAECAwQFBgcICQoLDA0ODw","code":"ABCD2345","expires_in":900,"interval":1}"#,
+        r#"{"state":"denied"}"#,
+    ]);
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("terminal").join("credential.json");
+
+    let (mut child, _lines, errors) = spawn_cli(
+        &home,
+        &credential,
+        &["login", "--server", &url, "--device-code"],
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut exited = false;
+    while Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !exited {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("a declined sign-in never ended");
+    }
+    let status = child.wait().unwrap();
+
+    assert!(!status.success(), "a declined sign-in is a failure");
+    assert!(
+        !credential.exists(),
+        "a declined sign-in saves no credential"
+    );
+    let mut said = String::new();
+    while let Ok(line) = errors.try_recv() {
+        said.push_str(&line);
+        said.push('\n');
+    }
+    assert!(said.contains("declined"), "the CLI says why: {said}");
+}
+
 #[test]
 fn space_list_imports_a_legacy_standalone_credential_once() {
     for selected in [None, Some("other")] {

@@ -1685,6 +1685,89 @@ async fn a_device_login_preview_reads_nothing_the_code_would_spend() {
 }
 
 #[tokio::test]
+async fn a_declined_device_login_answers_everyone_once() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, _session) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let started = start_device_login(&identity, "", "laptop", "cli-token", "poll-secret").await;
+
+    let command = Id::new();
+    identity
+        .deny_device_login(&started.code, command)
+        .await
+        .unwrap();
+
+    // The terminal learns the answer on its next poll, and the account that
+    // would have been is never asked to sign in.
+    assert_eq!(
+        identity
+            .device_login(&started.device, "poll-secret")
+            .await
+            .unwrap(),
+        Some(DeviceLoginState::Denied)
+    );
+    assert!(
+        identity
+            .device_login_preview(&started.code)
+            .await
+            .unwrap()
+            .is_none(),
+        "a declined code describes nothing"
+    );
+
+    // A declined code admits nothing, by either route, and describes itself
+    // the way an unknown code does.
+    assert!(matches!(
+        identity
+            .approve_device_login(&started.code, owner.id, Id::new())
+            .await,
+        Err(IdentityError::InvalidDeviceCode)
+    ));
+    assert!(matches!(
+        identity.deny_device_login(&started.code, Id::new()).await,
+        Err(IdentityError::InvalidDeviceCode)
+    ));
+
+    // The denial is replayable: a lost answer is answered again, for the same
+    // command and code only.
+    assert!(
+        identity
+            .device_denial_for_command(command, &started.code)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !identity
+            .device_denial_for_command(Id::new(), &started.code)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !identity
+            .device_denial_for_command(command, "ZZZZ-ZZZZ")
+            .await
+            .unwrap()
+    );
+
+    // Once the code expires, the poll answers as gone rather than denied, so
+    // the terminal stops for the reason its own clock gives.
+    sqlx::query("UPDATE device_logins SET expires_at = 0")
+        .execute(pool(&identity))
+        .await
+        .unwrap();
+    assert_eq!(
+        identity
+            .device_login(&started.device, "poll-secret")
+            .await
+            .unwrap(),
+        None,
+        "an expired decision is a gone login"
+    );
+}
+
+#[tokio::test]
 async fn a_device_login_token_already_in_use_does_not_claim_its_code() {
     let (_dir, _home, identity) = identity().await;
     let (owner, _session) = identity

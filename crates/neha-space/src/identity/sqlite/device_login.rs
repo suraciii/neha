@@ -29,6 +29,8 @@ pub enum DeviceLoginState {
         /// The account that approved the terminal.
         account: Account,
     },
+    /// A User declined this CLI, so the code admits nothing.
+    Denied,
 }
 
 /// What the browser learns about a device code before a User decides.
@@ -90,7 +92,7 @@ impl SqliteIdentity {
     ) -> Result<Option<DeviceLoginPreview>, IdentityError> {
         let row = sqlx::query(
             "SELECT client, expires_at FROM device_logins \
-             WHERE code_hash = ? AND owner IS NULL AND tries < ?",
+             WHERE code_hash = ? AND owner IS NULL AND denied_at IS NULL AND tries < ?",
         )
         .bind(digest(&normalize_code(code)).as_slice())
         .bind(MAX_CODE_TRIES)
@@ -107,6 +109,62 @@ impl SqliteIdentity {
             client: row.try_get("client")?,
             expires_in: u64::try_from((expires_at - now) / 1_000_000).unwrap_or_default(),
         }))
+    }
+
+    /// Declines a CLI's device code as the signed-in User.
+    ///
+    /// One statement claims the unexpired code and records the command, so a
+    /// retry can answer the same way. A declined row keeps no owner and leaves
+    /// the code's place through the index that ignores denied rows.
+    pub async fn deny_device_login(&self, code: &str, command: Id) -> Result<(), IdentityError> {
+        self.deny_device_login_at(now(), code, command).await
+    }
+
+    async fn deny_device_login_at(
+        &self,
+        now: i64,
+        code: &str,
+        command: Id,
+    ) -> Result<(), IdentityError> {
+        let denied = sqlx::query(
+            "UPDATE device_logins SET denied_at = ?, command = ? \
+             WHERE code_hash = ? AND owner IS NULL AND denied_at IS NULL AND expires_at > ?",
+        )
+        .bind(now)
+        .bind(command.to_string())
+        .bind(digest(&normalize_code(code)).as_slice())
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        if denied.rows_affected() != 1 {
+            return Err(IdentityError::InvalidDeviceCode);
+        }
+        Ok(())
+    }
+
+    /// Returns whether this command already declined this code.
+    ///
+    /// The denial transaction can commit before the command result does, so a
+    /// retry asks here instead of declining a code that is already gone.
+    pub async fn device_denial_for_command(
+        &self,
+        command: Id,
+        code: &str,
+    ) -> Result<bool, IdentityError> {
+        let row = sqlx::query(
+            "SELECT code_hash FROM device_logins WHERE command = ? AND denied_at IS NOT NULL",
+        )
+        .bind(command.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let stored: Vec<u8> = row.try_get("code_hash")?;
+        Ok(digest(&normalize_code(code))
+            .as_slice()
+            .ct_eq(stored.as_slice())
+            .into())
     }
 
     /// Approves a CLI's device code as the signed-in User.
@@ -280,7 +338,7 @@ impl SqliteIdentity {
         poll_secret: &str,
     ) -> Result<Option<DeviceLoginState>, IdentityError> {
         let row = sqlx::query(
-            "SELECT poll_hash, token_hash, owner, expires_at FROM device_logins \
+            "SELECT poll_hash, token_hash, owner, expires_at, denied_at FROM device_logins \
              WHERE device_id = ?",
         )
         .bind(device)
@@ -300,6 +358,10 @@ impl SqliteIdentity {
         let expires_at: i64 = row.try_get("expires_at")?;
         if now >= expires_at {
             return Ok(None);
+        }
+        let denied_at: Option<i64> = row.try_get("denied_at")?;
+        if denied_at.is_some() {
+            return Ok(Some(DeviceLoginState::Denied));
         }
         let token_hash: Vec<u8> = row.try_get("token_hash")?;
         let owner: Option<String> = row.try_get("owner")?;
@@ -341,7 +403,7 @@ impl SqliteIdentity {
         let result = async {
             let updated = sqlx::query(
                 "UPDATE device_logins SET owner = ?, command = ?, tries = tries + 1 \
-                 WHERE code_hash = ? AND owner IS NULL AND expires_at > ? AND tries < ?",
+                 WHERE code_hash = ? AND owner IS NULL AND denied_at IS NULL AND expires_at > ? AND tries < ?",
             )
             .bind(owner.to_string())
             .bind(command.to_string())

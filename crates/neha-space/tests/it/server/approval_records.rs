@@ -525,6 +525,14 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS device_logins_unclaimed_code")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE device_logins DROP COLUMN denied_at")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA user_version = 11")
         .execute(&mut connection)
         .await
@@ -594,6 +602,14 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
         .await
         .unwrap();
     sqlx::query("DROP TABLE vault_values")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS device_logins_unclaimed_code")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE device_logins DROP COLUMN denied_at")
         .execute(&mut connection)
         .await
         .unwrap();

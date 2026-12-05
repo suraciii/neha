@@ -37,6 +37,14 @@ async fn downgrade_to_v32(home: &Home) {
         .execute(&database)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS device_logins_unclaimed_code")
+        .execute(&database)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE device_logins DROP COLUMN denied_at")
+        .execute(&database)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA user_version = 32")
         .execute(&database)
         .await

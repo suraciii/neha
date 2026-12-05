@@ -90,6 +90,8 @@ pub enum DeviceLoginPoll {
     },
     /// The Space no longer knows the login: it expired or was replaced.
     Gone,
+    /// A User declined it, so waiting any longer answers nothing.
+    Denied,
 }
 
 /// A pairing a Space started for a machine that printed a code.
@@ -261,6 +263,7 @@ pub async fn poll_device_login(
         .context("the Space did not answer with JSON")?;
     match body["state"].as_str() {
         Some("pending") => Ok(DeviceLoginPoll::Pending),
+        Some("denied") => Ok(DeviceLoginPoll::Denied),
         Some("approved") => Ok(DeviceLoginPoll::Approved {
             account: serde_json::from_value(body["account"].clone())
                 .context("the approved account does not fit")?,
@@ -378,5 +381,37 @@ mod tests {
         );
         assert!(body.get("poll_secret").is_none());
         assert_ne!(body["token_hash"], "cli-token");
+    }
+
+    #[tokio::test]
+    async fn a_device_login_poll_reports_a_declined_sign_in() {
+        use axum::extract::Json as AxumJson;
+        use axum::routing::post;
+
+        let handler = || async {
+            AxumJson(serde_json::json!({
+                "state": "denied",
+            }))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                axum::Router::new().route("/api/devices/login/{device}", post(handler)),
+            )
+            .await
+            .unwrap();
+        });
+
+        let polled = poll_device_login(&format!("http://{address}"), "device", "poll-secret")
+            .await
+            .unwrap();
+        server.abort();
+
+        assert!(
+            matches!(polled, DeviceLoginPoll::Denied),
+            "a declined SignIn stops the wait: {polled:?}"
+        );
     }
 }

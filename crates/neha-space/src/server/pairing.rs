@@ -322,6 +322,8 @@ pub(super) enum DeviceLoginReply {
         /// The account that approved the terminal.
         account: crate::identity::Account,
     },
+    /// A User declined it, so the terminal stops waiting.
+    Denied,
 }
 
 /// Answers a CLI's device-login poll.
@@ -367,6 +369,7 @@ pub(super) async fn device_login_poll(
         Some(crate::identity::DeviceLoginState::Approved { account }) => {
             Ok(Json(DeviceLoginReply::Approved { account }))
         }
+        Some(crate::identity::DeviceLoginState::Denied) => Ok(Json(DeviceLoginReply::Denied)),
         None => Err(ApiError::not_found("no such device login")),
     }
 }

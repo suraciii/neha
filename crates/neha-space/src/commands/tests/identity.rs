@@ -29,6 +29,9 @@ fn a_delegated_space_refuses_every_local_identity_command() {
         CommandCall::DevicePreview {
             code: "ABCD-EFGH".to_owned(),
         },
+        CommandCall::DeviceDeny {
+            code: "ABCD-EFGH".to_owned(),
+        },
     ] {
         assert!(
             super::super::changes_local_identity(&command),

@@ -887,6 +887,139 @@ pub(super) async fn computer_reset(
     }
 }
 
+/// Declines a CLI's device code so the terminal learns it will not sign in.
+///
+/// The denial is one statement: the unexpired code keeps no owner and gains a
+/// decision, and a retry of the same command id answers the same way instead of
+/// declining a code that is already gone.
+pub(super) async fn device_deny(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    code: String,
+) -> Result<Outcome, ApiError> {
+    // A replay answers before taking a rate-limit place: the command already
+    // succeeded once, and a later throttle must not hide its answer.
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        if let Some(result) = record.result {
+            return replayed_device_denial(result);
+        }
+        if context
+            .identity
+            .device_denial_for_command(command_id, &code)
+            .await
+            .map_err(identity_error)?
+        {
+            return recorded_device_denial(context, command_id, fingerprint).await;
+        }
+        return Err(ApiError::conflict(
+            "a previous device denial with this command id did not finish; use a new command id",
+        ));
+    }
+    if context
+        .identity
+        .device_denial_for_command(command_id, &code)
+        .await
+        .map_err(identity_error)?
+    {
+        return recorded_device_denial(context, command_id, fingerprint).await;
+    }
+    if !context.pairings.lock().await.reserve(account.id) {
+        return Err(rate_limited(
+            "too many pairing attempts; wait a minute and try again",
+        ));
+    }
+    let claimed = match context.store.claim_command(command_id, &fingerprint).await {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            context.pairings.lock().await.settle(account.id, false);
+            return Err(store_error(error));
+        }
+    };
+    if let Some(record) = claimed {
+        context.pairings.lock().await.settle(account.id, false);
+        if let Some(result) = record.result {
+            return replayed_device_denial(result);
+        }
+        return recorded_device_denial(context, command_id, fingerprint).await;
+    }
+    let denied = context.identity.deny_device_login(&code, command_id).await;
+    let failed = matches!(
+        denied,
+        Err(crate::identity::IdentityError::InvalidDeviceCode)
+    );
+    context.pairings.lock().await.settle(account.id, failed);
+    if let Err(error) = denied {
+        let _ = context.store.settle_command(command_id, json!({})).await;
+        return Err(match error {
+            crate::identity::IdentityError::InvalidDeviceCode => {
+                ApiError::invalid_argument("the device code is not usable")
+            }
+            other => identity_error(other),
+        });
+    }
+    let result = json!({"denied": true});
+    context
+        .store
+        .settle_command(command_id, result.clone())
+        .await
+        .map_err(store_error)?;
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Answers a stored denial result.
+///
+/// A refusal settles its command with an empty result, and that answer must
+/// stay a refusal: replaying it as a success would tell the User a terminal
+/// was told when the code was never declined.
+fn replayed_device_denial(result: serde_json::Value) -> Result<Outcome, ApiError> {
+    if result["denied"] != serde_json::json!(true) {
+        return Err(ApiError::invalid_argument("the device code is not usable"));
+    }
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Records a denial whose transaction committed before its result did.
+async fn recorded_device_denial(
+    context: &CommandContext<'_>,
+    command_id: Id,
+    fingerprint: String,
+) -> Result<Outcome, ApiError> {
+    let result = json!({"denied": true});
+    match context
+        .store
+        .settle_command(command_id, result.clone())
+        .await
+    {
+        Ok(()) => {}
+        Err(crate::store::StoreError::UnclaimedCommand(_)) => {
+            context
+                .store
+                .record_command_result(command_id, fingerprint, result.clone())
+                .await
+                .map_err(store_error)?;
+        }
+        Err(error) => return Err(store_error(error)),
+    }
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
 /// Describes the terminal a device code belongs to, before a User decides.
 ///
 /// The answer names the terminal and says how long the code stays usable, and

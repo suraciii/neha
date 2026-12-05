@@ -141,6 +141,8 @@ The page names that terminal by the name it gave the Space when the Space knows 
 
 Allowing lets the terminal act as the User until the User signs that Session out. A signed-out browser signs in first and returns to the page with its code intact.
 
+A signed-in User can decline the sign-in from the same page. A declined code admits nothing, and the terminal learns the answer on its next poll and stops waiting.
+
 The page also accepts a typed code, and `neha device approve <code>` allows one from another signed-in terminal.
 
 A Delegated Space offers no terminal approval in Settings, and its terminal sign-in page says so.

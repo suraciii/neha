@@ -34,6 +34,23 @@ async fn connection() -> SqliteConnection {
         .unwrap()
 }
 
+/// Removes what version 35 adds, so a forged older version replays it.
+///
+/// These tests build a current database, take something away, and set the
+/// version back so `migrate` runs the newer steps again. A column an index
+/// mentions leaves only after its index does.
+async fn forget_device_denials(connection: &mut SqliteConnection) {
+    for statement in [
+        "DROP INDEX IF EXISTS device_logins_unclaimed_code",
+        "ALTER TABLE device_logins DROP COLUMN denied_at",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+}
+
 async fn user_version(connection: &mut SqliteConnection) -> i64 {
     sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
@@ -69,6 +86,7 @@ async fn a_version_twenty_seven_database_gains_delegated_identities() {
         .execute(&mut connection)
         .await
         .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 27")
         .execute(&mut connection)
         .await
@@ -456,6 +474,40 @@ async fn upgrades_a_version_two_database_and_keeps_its_tokens_final() {
     assert_eq!(
         finalized, 1,
         "a token written before the column existed was already final"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_code_leaves_its_place_for_a_new_login() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+
+    // A declined row keeps no owner, so the code index must ignore it. Two rows
+    // with one code hash can exist only when the declined one holds no place,
+    // which is what a later login needs to reuse that code.
+    let declined = "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, \
+         client, created_at, expires_at, tries, denied_at) \
+         VALUES ('declined', x'01', x'02', x'03', 'laptop', 0, 1, 0, 1)";
+    let later = "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, \
+         client, created_at, expires_at, tries, denied_at) \
+         VALUES ('later', x'01', x'02', x'03', 'laptop', 0, 1, 0, NULL)";
+    for statement in [declined, later] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .expect("a declined code leaves its place");
+    }
+
+    let predicate: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' \
+         AND name = 'device_logins_unclaimed_code'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        predicate.contains("denied_at IS NULL"),
+        "the index must ignore declined rows: {predicate}"
     );
 }
 
@@ -937,6 +989,7 @@ async fn upgrades_a_version_twenty_four_database_for_questions_and_expiry() {
         .execute(&mut connection)
         .await
         .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 24")
         .execute(&mut connection)
         .await
@@ -983,6 +1036,7 @@ async fn upgrades_a_version_thirty_one_database_and_keeps_unnamed_passkeys() {
     .execute(&mut connection)
     .await
     .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 31")
         .execute(&mut connection)
         .await
@@ -1038,6 +1092,7 @@ async fn an_old_database_without_the_key_falls_back_to_user_version() {
         .execute(&mut connection)
         .await
         .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 32")
         .execute(&mut connection)
         .await
@@ -1057,6 +1112,7 @@ async fn an_existing_min_reader_version_survives_migration() {
         .execute(&mut connection)
         .await
         .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 32")
         .execute(&mut connection)
         .await

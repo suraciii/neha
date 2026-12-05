@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 34;
+pub const SCHEMA_VERSION: i64 = 35;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -276,6 +276,18 @@ const VERSION_THIRTY_FOUR_STATEMENTS: [&str; 1] =
          created_at INTEGER NOT NULL, kek_version INTEGER NOT NULL DEFAULT 1 \
          CHECK(kek_version = 1))"];
 
+/// Version 35 records that a User declined a device login.
+///
+/// The unique index is rebuilt because it keeps a code unique only while the
+/// code is unclaimed: a declined row keeps no owner, so the old index would
+/// hold that code's place forever.
+const VERSION_THIRTY_FIVE_STATEMENTS: [&str; 3] = [
+    "ALTER TABLE device_logins ADD COLUMN denied_at INTEGER",
+    "DROP INDEX IF EXISTS device_logins_unclaimed_code",
+    "CREATE UNIQUE INDEX device_logins_unclaimed_code \
+     ON device_logins(code_hash) WHERE owner IS NULL AND denied_at IS NULL",
+];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -318,6 +330,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_THIRTY_TWO_STATEMENTS,
     &VERSION_THIRTY_THREE_STATEMENTS,
     &VERSION_THIRTY_FOUR_STATEMENTS,
+    &VERSION_THIRTY_FIVE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {

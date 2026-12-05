@@ -46,7 +46,7 @@ A command that names a `<user>` reads a display name first. If the argument is a
 
 The command then waits. While stdout is a terminal it reports the remaining lifetime once a minute; when piped it stays silent until the outcome. On approval it says it is signing in, then prints the sign-in.
 
-A User allows it in the browser at that link, or by entering the code at `/device`, or runs `neha device approve <code>` on a signed-in terminal.
+A User allows it in the browser at that link, or by entering the code at `/device`, or runs `neha device approve <code>` on a signed-in terminal. A User who declines the sign-in ends the wait at once: the command says the sign-in was declined and exits without saving a credential.
 
 The terminal saves its session credential only after the approved token works for an authenticated command; a failed or cancelled sign-in leaves any saved session credential unchanged.
 

@@ -191,7 +191,7 @@ A pairing code is eight letters shown as `XXXX-XXXX`, and it expires after fifte
 
 On a Local or Standalone Space, a CLI signing in without a session uses the same code shape and lifetime. The CLI generates its session token and polling secret, the Space stores only their digests, and approving the code inserts the session token's hash as that User's ordinary session in the same transaction that claims the code.
 
-A Delegated Space refuses `device_approve`.
+A Delegated Space refuses `device_approve`, `device_deny`, and `device_preview`.
 
 On a Local or Standalone Space, a retry of the approving command answers the account already bound instead of minting a second session.
 

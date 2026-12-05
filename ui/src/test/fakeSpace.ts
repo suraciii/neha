@@ -1652,6 +1652,7 @@ export const space = {
   resets: [] as string[],
   revoked: [] as string[],
   deviceApprovals: [] as string[],
+  deviceDenials: [] as string[],
   deviceClient: "pluto · pts-2",
   hosted: false,
   yourSpacesUrl: null as string | null,
@@ -1877,6 +1878,7 @@ export const space = {
     space.resets = [];
     space.revoked = [];
     space.deviceApprovals = [];
+    space.deviceDenials = [];
     space.deviceClient = "pluto · pts-2";
     space.hosted = false;
     space.yourSpacesUrl = null;
@@ -3164,6 +3166,11 @@ export class FakeCommands {
         const asked = args as { code: string };
         space.deviceApprovals.push(asked.code);
         return { account: { id: "a1", display_name: "Ada", is_admin: true } } as T;
+      }
+      case "device_deny": {
+        const asked = args as { code: string };
+        space.deviceDenials.push(asked.code);
+        return { denied: true } as T;
       }
       case "computer_revoke": {
         const asked = args as { computer: string };

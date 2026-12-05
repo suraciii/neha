@@ -63,8 +63,8 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS computer_tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, computer_id TEXT NOT NULL, created_at BIGINT NOT NULL, finalized BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(space_id, token_hash))",
     "CREATE TABLE IF NOT EXISTS computer_tickets (space_id UUID NOT NULL, ticket_hash BYTEA NOT NULL, owner BYTEA NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(space_id, ticket_hash))",
     "CREATE TABLE IF NOT EXISTS run_continuations (space_id UUID NOT NULL, run TEXT NOT NULL, step BIGINT NOT NULL, protocol TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(space_id, run, step))",
-    "CREATE TABLE IF NOT EXISTS device_logins (space_id UUID NOT NULL, device_id TEXT NOT NULL, code_hash BYTEA NOT NULL, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, tries BIGINT NOT NULL, owner TEXT, command TEXT, PRIMARY KEY(space_id, device_id))",
-    "CREATE UNIQUE INDEX IF NOT EXISTS device_logins_unclaimed_code ON device_logins(space_id, code_hash) WHERE owner IS NULL",
+    "CREATE TABLE IF NOT EXISTS device_logins (space_id UUID NOT NULL, device_id TEXT NOT NULL, code_hash BYTEA NOT NULL, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, tries BIGINT NOT NULL, owner TEXT, command TEXT, denied_at BIGINT, PRIMARY KEY(space_id, device_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS device_logins_unclaimed_code_live ON device_logins(space_id, code_hash) WHERE owner IS NULL AND denied_at IS NULL",
     "CREATE UNIQUE INDEX IF NOT EXISTS device_logins_command ON device_logins(space_id, command) WHERE command IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS invitations (space_id UUID NOT NULL, id TEXT NOT NULL, secret_hash BYTEA NOT NULL, created_by TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, claimed_by TEXT, label TEXT NOT NULL DEFAULT '', PRIMARY KEY(space_id, id))",
     "CREATE UNIQUE INDEX IF NOT EXISTS invitations_secret ON invitations(space_id, secret_hash)",
@@ -126,28 +126,38 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         baseline_versions(&mut transaction, "neha_schema", "host_schema").await?;
     if space_version == Some(SCHEMA_VERSION) && host_version == Some(HOST_SCHEMA_VERSION) {
         ensure_cluster_schema(&mut transaction).await?;
+        ensure_device_login_schema(&mut transaction).await?;
         ensure_migrate_reader(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
         transaction.commit().await?;
         return Ok(());
     }
-    if SCHEMA_VERSION == 34
-        && space_version == Some(33)
-        && host_version == Some(HOST_SCHEMA_VERSION)
+    // A baseline older than this build but still one the PostgreSQL backend
+    // has issued. Both steps below are idempotent, so one branch serves every
+    // issued baseline: the fourth version added the master key table, and the
+    // fifth adds the column and index a declined device code needs.
+    if host_version == Some(HOST_SCHEMA_VERSION)
+        && space_version.is_some_and(|version| (33..SCHEMA_VERSION).contains(&version))
     {
         if !space_tables_present(&mut transaction).await? {
             return Err(SchemaError::Database(sqlx::Error::Configuration(
-                "the PostgreSQL schema 33 baseline is incomplete".into(),
+                format!(
+                    "the PostgreSQL schema {} baseline is incomplete",
+                    space_version.unwrap_or_default()
+                )
+                .into(),
             )));
         }
         sqlx::query(CREATE_SPACE_MASTER_KEYS)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query("UPDATE neha_schema SET version = 34")
+        ensure_cluster_schema(&mut transaction).await?;
+        ensure_device_login_schema(&mut transaction).await?;
+        sqlx::query("UPDATE neha_schema SET version = $1")
+            .bind(SCHEMA_VERSION)
             .execute(&mut *transaction)
             .await?;
-        ensure_cluster_schema(&mut transaction).await?;
         ensure_migrate_reader(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
@@ -167,6 +177,25 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     enable_space_security(&mut transaction).await?;
     grant_runtime_role(&mut transaction).await?;
     transaction.commit().await?;
+    Ok(())
+}
+
+/// Gives `device_logins` the column a denial needs, once.
+///
+/// The code index keeps a place unique only while the code is unclaimed, so a
+/// denied row must not hold one: the replacement index ignores it, and the old
+/// index is dropped after the new one exists.
+async fn ensure_device_login_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let statements: [&str; 3] = [
+        "ALTER TABLE device_logins ADD COLUMN IF NOT EXISTS denied_at BIGINT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS device_logins_unclaimed_code_live ON device_logins(space_id, code_hash) WHERE owner IS NULL AND denied_at IS NULL",
+        "DROP INDEX IF EXISTS device_logins_unclaimed_code",
+    ];
+    for statement in statements {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
     Ok(())
 }
 
