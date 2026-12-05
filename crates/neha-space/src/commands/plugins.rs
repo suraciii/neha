@@ -1386,12 +1386,113 @@ pub(super) async fn install_read(
     expected_digest: Option<String>,
     expected_installed_digest: Option<String>,
 ) -> Result<Outcome, ApiError> {
+    let prepared = prepare_install(context, read, expected_digest.as_deref())?;
+
+    // Role changes take their own lock; holding it from the check through the
+    // append makes the role that admitted the command the role that writes it.
+    // The global order is `roles` -> `library` -> `approvals`, matching member
+    // disposal and Bot deletion; no holder of `approvals` takes the other two.
+    // The plan, the File store writes, and the append below all run under
+    // these three locks; none of them takes a lock of its own.
+    let _roles = context.roles.lock().await;
+    require_still_administers(context, account, "only the Admin installs a package")?;
+    // The install adds to the Space's library, so it takes the same lock a
+    // skill add or remove takes: its checks and its append are one decision. A
+    // retry of this same command may have finished while this one read, so ask
+    // again under the lock.
+    let _library = context.library.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        let failures = finish_recorded_cleanup(context, command_id).await;
+        return Ok(warned_replay(outcome, &failures));
+    }
+    // Rule additions, removals, and approval answers serialize on `approvals`.
+    // Keep that lock through the rule snapshot and append so a package update
+    // cannot delete a rule twice or miss one added while it was deciding.
+    // `approvals` is innermost: its holders never acquire `library` or `roles`.
+    let _decisions = context.approvals.lock().await;
+
+    let plan = plan_install(context, &prepared, expected_installed_digest.as_deref())?;
+    let published = publish_package(context, &prepared, &plan).await?;
+    let components = component_events(&plan, &published, account.id);
+    let rule_drafts = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        rule_removals(&state, &components, account.id)
+    };
+    #[cfg(feature = "test-support")]
+    rule_cleanup_pause::before_append(command_id).await;
+
+    let (drafts, result) = install_record(&prepared, &plan, &components, rule_drafts, account.id);
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    context.mcp_tools.invalidate();
+    // The replaced package's events are gone from the projection; its Vault
+    // credentials and its bytes are the Space's, not the record's. A cleanup
+    // that cannot finish is not an error: the record already changed, so the
+    // answer carries the warning and a retry finishes the cleanup.
+    let failures = if appended.existing || plan.replaced.is_some() {
+        finish_recorded_cleanup(context, command_id).await
+    } else {
+        Vec::new()
+    };
+    if appended.existing {
+        return Ok(warned_replay(
+            recorded_outcome(context.store, command_id).await?,
+            &failures,
+        ));
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result: with_cleanup(result, &failures),
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// A package read that passed every check a lock is not needed for, with the
+/// archive the install stores.
+struct PreparedInstall {
+    source: String,
+    source_identity: String,
+    commit: Option<String>,
+    package: Package,
+    digest: String,
+    version: Option<String>,
+    skipped: Vec<String>,
+    name: String,
+    archive: Vec<u8>,
+}
+
+/// Checks the read package against what the caller showed and what this Space
+/// runs, and encodes the archive the install stores.
+///
+/// These are the checks that refuse before anything is written: a digest that
+/// differs from the one the caller reviewed, or a package outside the Neha
+/// versions it supports. The archive records executable bits for the package's
+/// declared stdio commands, independent of which components this Space later
+/// registers.
+fn prepare_install(
+    context: &CommandContext<'_>,
+    read: ReadPackage,
+    expected_digest: Option<&str>,
+) -> Result<PreparedInstall, ApiError> {
     require_supported_stdio(&read.package, context.workers)?;
     // A caller that read the package first names the digest it showed, and a
     // directory source can change between the two reads. Refuse instead of
     // installing and recording bytes that are not the ones the caller showed.
-    if let Some(expected) = &expected_digest
-        && expected != &read.digest
+    if let Some(expected) = expected_digest
+        && expected != read.digest
     {
         return Err(ApiError::invalid_argument(
             "the package changed since it was read; review it again before installing",
@@ -1423,60 +1524,81 @@ pub(super) async fn install_read(
         skipped,
     } = read;
     let name = package.manifest.name.clone();
-    // The archive records executable bits for the package's declared stdio
-    // commands, independent of which components this Space later registers.
     let archive = encode_stored_archive(&files, &package_executable_paths(&package.servers))
         .map_err(plugin_error)?;
     drop(files);
+    Ok(PreparedInstall {
+        source,
+        source_identity,
+        commit,
+        package,
+        digest,
+        version,
+        skipped,
+        name,
+        archive,
+    })
+}
 
-    // Role changes take their own lock; holding it from the check through the
-    // append makes the role that admitted the command the role that writes it.
-    // The global order is `roles` -> `library` -> `approvals`, matching member
-    // disposal and Bot deletion; no holder of `approvals` takes the other two.
-    let _roles = context.roles.lock().await;
-    require_still_administers(context, account, "only the Admin installs a package")?;
-    // The install adds to the Space's library, so it takes the same lock a
-    // skill add or remove takes: its checks and its append are one decision. A
-    // retry of this same command may have finished while this one read, so ask
-    // again under the lock.
-    let _library = context.library.lock().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        let failures = finish_recorded_cleanup(context, command_id).await;
-        return Ok(warned_replay(outcome, &failures));
-    }
-    // Rule additions, removals, and approval answers serialize on `approvals`.
-    // Keep that lock through the rule snapshot and append so a package update
-    // cannot delete a rule twice or miss one added while it was deciding.
-    // `approvals` is innermost: its holders never acquire `library` or `roles`.
-    let _decisions = context.approvals.lock().await;
+/// What installing the package does to the Space's library, read under the
+/// install's locks.
+struct InstallPlan {
+    /// The plugin the record names: the replaced package's, or a new one.
+    plugin: Id,
+    /// Whether the new package comes from the source the installed one did.
+    align_components: bool,
+    /// The package the Space holds under this name, when it holds one.
+    replaced: Option<crate::state::PluginView>,
+    servers: Vec<crate::plugins::PackageServer>,
+    skills: Vec<crate::plugins::PackageSkill>,
+    /// Collisions the install leaves alone, bounded for the record.
+    skipped: Vec<String>,
+    old_servers: Vec<crate::state::McpServerView>,
+    old_skills: Vec<crate::state::SkillView>,
+}
 
+/// Plans the install against the library as the projection holds it now.
+///
+/// The preview showed this same plan against the state it read; the install
+/// applies it again now that it holds the locks, and records what it did. An
+/// update is refused when the installed package changed since the caller
+/// reviewed it, or offers an older version than the one installed.
+fn plan_install(
+    context: &CommandContext<'_>,
+    prepared: &PreparedInstall,
+    expected_installed_digest: Option<&str>,
+) -> Result<InstallPlan, ApiError> {
     // The loader keeps a stdio working directory symbolic. Validate it against
     // the root shape a launch extracts under; the package name still names the
     // persistent data directory.
     let published_root = planned_package_root();
     let published_data = context
         .local
-        .map_or_else(PathBuf::new, |local| local.plugin_data_dir(&name));
-    // The preview shows this same plan against the state it read; the install
-    // applies it again now that it holds the lock, and records what it did.
+        .map_or_else(PathBuf::new, |local| local.plugin_data_dir(&prepared.name));
     let (replaced, old_servers, old_skills, plan) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let replaced = state.plugins.iter().find(|view| view.name == name).cloned();
-        if let Some(expected) = expected_installed_digest.as_deref() {
+        let replaced = state
+            .plugins
+            .iter()
+            .find(|view| view.name == prepared.name)
+            .cloned();
+        if let Some(expected) = expected_installed_digest {
             let current = replaced.as_ref().filter(|old| {
                 old.digest == expected
-                    && old.source_identity.as_deref() == Some(source_identity.as_str())
+                    && old.source_identity.as_deref() == Some(prepared.source_identity.as_str())
             });
             let Some(current) = current else {
                 return Err(ApiError::invalid_argument(
                     "the installed package changed; review the update again",
                 ));
             };
-            if !crate::package_index::newer_version(version.as_deref(), current.version.as_deref())
-            {
+            if !crate::package_index::newer_version(
+                prepared.version.as_deref(),
+                current.version.as_deref(),
+            ) {
                 return Err(ApiError::invalid_argument(
                     "the package offers an older version; remove it first or install a newer one",
                 ));
@@ -1496,11 +1618,11 @@ pub(super) async fn install_read(
         });
         let plan = plan_package(
             &state,
-            &package,
+            &prepared.package,
             replaced.as_ref(),
             &published_root,
             &published_data,
-            skipped,
+            prepared.skipped.clone(),
         )?;
         (replaced, old_servers, old_skills, plan)
     };
@@ -1509,17 +1631,43 @@ pub(super) async fn install_read(
         skills,
         skipped,
     } = plan;
-    let skipped = bound_skipped(skipped);
-
     let plugin = replaced.as_ref().map_or_else(Id::new, |old| old.plugin);
-    let align_components = replaced
-        .as_ref()
-        .is_some_and(|old| old.source_identity.as_deref() == Some(source_identity.as_str()));
-    // A stdio server keeps its installed dependencies and its state in the
-    // plugin's data directory, which must exist before the first launch and
-    // outlives every update. A package that brings no stdio server needs none:
-    // installing it leaves no directory behind.
-    if servers.iter().any(|server| {
+    let align_components = replaced.as_ref().is_some_and(|old| {
+        old.source_identity.as_deref() == Some(prepared.source_identity.as_str())
+    });
+    Ok(InstallPlan {
+        plugin,
+        align_components,
+        replaced,
+        servers,
+        skills,
+        skipped: bound_skipped(skipped),
+        old_servers,
+        old_skills,
+    })
+}
+
+/// The package's bytes as the File store holds them, written before the
+/// record names any of them.
+struct PublishedPackage {
+    /// Every skill's files, by digest; the record keeps only path and digest.
+    stored: Vec<StoredSkillFiles>,
+}
+
+/// Writes the package's bytes: the archive, then every skill file.
+///
+/// The installed archive is durable before the record can name it; the
+/// content digest is the package file map's identity, so this named write
+/// deliberately does not use the content-addressed File `put` path. A stdio
+/// server keeps its installed dependencies and its state in the plugin's data
+/// directory, which must exist before the first launch and outlives every
+/// update; a package that brings no stdio server needs none.
+async fn publish_package(
+    context: &CommandContext<'_>,
+    prepared: &PreparedInstall,
+    plan: &InstallPlan,
+) -> Result<PublishedPackage, ApiError> {
+    if plan.servers.iter().any(|server| {
         matches!(
             &server.transport,
             crate::plugins::PackageTransport::Stdio(_)
@@ -1528,17 +1676,15 @@ pub(super) async fn install_read(
         let local = context
             .local
             .ok_or_else(|| ApiError::invalid_argument(crate::hosting::STDIO_REFUSAL))?;
-        std::fs::create_dir_all(local.plugin_data_dir(&name))
+        std::fs::create_dir_all(local.plugin_data_dir(&prepared.name))
             .map_err(|_| ApiError::internal("cannot create the package's data directory"))?;
     }
-    // The installed archive is durable before the record can name it. The
-    // content digest is the package file map's identity, so this named write
-    // deliberately does not use the content-addressed File `put` path.
-    context.blobs.put_plugin_archive(&digest, &archive).await?;
-    // Every skill file goes to the File store before the record names it; the
-    // record keeps only its path and digest.
-    let mut stored: Vec<StoredSkillFiles> = Vec::with_capacity(skills.len());
-    for skill in &skills {
+    context
+        .blobs
+        .put_plugin_archive(&prepared.digest, &prepared.archive)
+        .await?;
+    let mut stored: Vec<StoredSkillFiles> = Vec::with_capacity(plan.skills.len());
+    for skill in &plan.skills {
         let mut scripts = Vec::with_capacity(skill.scripts.len());
         for script in &skill.scripts {
             let sha256 = context.blobs.put(script.content.as_bytes()).await?;
@@ -1567,16 +1713,51 @@ pub(super) async fn install_read(
             assets,
         });
     }
+    Ok(PublishedPackage { stored })
+}
 
-    // Align servers only within the same source and at the same destination.
-    // A match keeps the identity that Vault credentials, Bot bindings, and
-    // Approval Rules name; a different URL or launch configuration does not.
+/// The server and skill events an install writes, and the components it
+/// removes.
+struct ComponentEvents {
+    server_ids: Vec<Id>,
+    skill_ids: Vec<Id>,
+    drafts: Vec<EventDraft>,
+    /// The replaced package's servers the new package leaves behind.
+    removed_server_rule_ids: Vec<Id>,
+    /// The replaced package's skills the new package leaves behind.
+    removed_skill_rule_ids: Vec<Id>,
+}
+
+/// Writes the server and skill events: removals first, then the additions and
+/// updates, for servers then skills.
+///
+/// Servers align only within the same source and at the same destination: a
+/// match keeps the identity that Vault credentials, Bot bindings, and Approval
+/// Rules name; a different URL or launch configuration does not. Skills from
+/// the same source align by name; their ids are the ones Bot bindings and
+/// script Approval Rules keep, so a match replaces only the document and
+/// files.
+fn component_events(
+    plan: &InstallPlan,
+    published: &PublishedPackage,
+    account: Id,
+) -> ComponentEvents {
+    let InstallPlan {
+        plugin,
+        align_components,
+        replaced,
+        servers,
+        skills,
+        old_servers,
+        old_skills,
+        ..
+    } = plan;
     let mut server_ids = Vec::with_capacity(servers.len());
     let mut server_drafts = Vec::with_capacity(servers.len());
     let mut matched_servers = HashSet::new();
-    for server in &servers {
+    for server in servers {
         let existing = old_servers.iter().find(|old| {
-            align_components
+            *align_components
                 && !matched_servers.contains(&old.server)
                 && server_matches(old, server)
         });
@@ -1587,13 +1768,13 @@ pub(super) async fn install_read(
             let mut data = json!({
                 "server": id,
                 "credential": false,
-                "by": account.id,
+                "by": account,
                 "scope": McpScope::Space,
             });
             put_server_configuration(server, &mut data);
             server_drafts.push(EventDraft::new(
                 EventKind::McpServerUpdated,
-                Author::User(account.id),
+                Author::User(account),
                 data,
             ));
         } else {
@@ -1602,13 +1783,13 @@ pub(super) async fn install_read(
                 "name": server.name,
                 "scope": McpScope::Space,
                 "user": null,
-                "by": account.id,
+                "by": account,
                 "plugin": plugin,
             });
             put_server_configuration(server, &mut data);
             server_drafts.push(EventDraft::new(
                 EventKind::McpServerAdded,
-                Author::User(account.id),
+                Author::User(account),
                 data,
             ));
         }
@@ -1625,28 +1806,22 @@ pub(super) async fn install_read(
             .filter(|server| !matched_servers.contains(server))
             .collect()
     });
-    let mut server_removals = Vec::with_capacity(removed_server_ids.len());
+    let mut drafts = Vec::with_capacity(removed_server_ids.len() + server_drafts.len());
     for server in &removed_server_ids {
-        server_removals.push(EventDraft::new(
+        drafts.push(EventDraft::new(
             EventKind::McpServerRemoved,
-            Author::User(account.id),
+            Author::User(account),
             json!({"server": server, "scope": McpScope::Space}),
         ));
     }
-    let mut ordered = Vec::with_capacity(server_removals.len() + server_drafts.len());
-    ordered.extend(server_removals);
-    ordered.extend(server_drafts);
-    let server_drafts = ordered;
+    drafts.extend(server_drafts);
 
-    // Skills from the same source align by name. Their ids are the ones Bot
-    // bindings and script Approval Rules keep, so a match replaces only the
-    // document and files.
     let mut skill_ids = Vec::with_capacity(skills.len());
     let mut skill_drafts = Vec::with_capacity(skills.len());
     let mut matched_skills = HashSet::new();
-    for (skill, files) in skills.iter().zip(&stored) {
+    for (skill, files) in skills.iter().zip(&published.stored) {
         let existing = old_skills.iter().find(|old| {
-            align_components && !matched_skills.contains(&old.id) && old.name == skill.name
+            *align_components && !matched_skills.contains(&old.id) && old.name == skill.name
         });
         let id = existing.map_or_else(Id::new, |old| old.id);
         skill_ids.push(id);
@@ -1654,14 +1829,14 @@ pub(super) async fn install_read(
             matched_skills.insert(id);
             skill_drafts.push(EventDraft::new(
                 EventKind::SkillUpdated,
-                Author::User(account.id),
-                skill_event_data(skill, id, plugin, files),
+                Author::User(account),
+                skill_event_data(skill, id, *plugin, files),
             ));
         } else {
             let mut draft = EventDraft::new(
                 EventKind::SkillAdded,
-                Author::User(account.id),
-                skill_event_data(skill, id, plugin, files),
+                Author::User(account),
+                skill_event_data(skill, id, *plugin, files),
             );
             if !files.references.is_empty() || !files.assets.is_empty() {
                 draft = draft.at_version(2);
@@ -1681,57 +1856,68 @@ pub(super) async fn install_read(
             .filter(|skill| !matched_skills.contains(skill))
             .collect()
     });
-    let mut skill_removals = Vec::with_capacity(removed_skill_ids.len());
     for skill in &removed_skill_ids {
-        skill_removals.push(EventDraft::new(
+        drafts.push(EventDraft::new(
             EventKind::SkillRemoved,
-            Author::User(account.id),
+            Author::User(account),
             json!({"skill": skill, "library": SkillLibrary::Space}),
         ));
     }
-    let mut ordered = Vec::with_capacity(skill_removals.len() + skill_drafts.len());
-    ordered.extend(skill_removals);
-    ordered.extend(skill_drafts);
-    let skill_drafts = ordered;
+    drafts.extend(skill_drafts);
 
-    // A removed component can leave rules that name its id. Remove those rules
-    // in the same append; rules for matched components stay untouched.
-    let rule_drafts = {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .rules
-            .iter()
-            .filter(|rule| {
-                rule.server
-                    .is_some_and(|server| removed_server_rule_ids.contains(&server))
-                    || rule
-                        .skill
-                        .is_some_and(|skill| removed_skill_rule_ids.contains(&skill))
-            })
-            .map(|rule| {
-                EventDraft::new(
-                    EventKind::RuleRemoved,
-                    Author::User(account.id),
-                    json!({"rule": rule.rule, "bot": rule.bot, "user": account.id}),
-                )
-                .acting(account.id)
-            })
-            .collect::<Vec<_>>()
-    };
-    #[cfg(feature = "test-support")]
-    rule_cleanup_pause::before_append(command_id).await;
+    ComponentEvents {
+        server_ids,
+        skill_ids,
+        drafts,
+        removed_server_rule_ids,
+        removed_skill_rule_ids,
+    }
+}
 
+/// The rules that name a component the install removes, as removals.
+///
+/// A removed component can leave rules that name its id; remove those rules in
+/// the same append. Rules for matched components stay untouched.
+fn rule_removals(state: &State, events: &ComponentEvents, account: Id) -> Vec<EventDraft> {
+    state
+        .rules
+        .iter()
+        .filter(|rule| {
+            rule.server
+                .is_some_and(|server| events.removed_server_rule_ids.contains(&server))
+                || rule
+                    .skill
+                    .is_some_and(|skill| events.removed_skill_rule_ids.contains(&skill))
+        })
+        .map(|rule| {
+            EventDraft::new(
+                EventKind::RuleRemoved,
+                Author::User(account),
+                json!({"rule": rule.rule, "bot": rule.bot, "user": account}),
+            )
+            .acting(account)
+        })
+        .collect()
+}
+
+/// The record of the install: the rule removals, the package event, the
+/// component events, and the report when something was skipped, with the
+/// answer the command returns.
+fn install_record(
+    prepared: &PreparedInstall,
+    plan: &InstallPlan,
+    events: &ComponentEvents,
+    rule_drafts: Vec<EventDraft>,
+    account: Id,
+) -> (Vec<EventDraft>, Value) {
     let result = json!({
-        "plugin": plugin,
-        "name": name,
-        "version": version,
-        "digest": digest,
-        "commit": commit,
-        "source": source,
-        "servers": servers.iter().zip(&server_ids).map(|(server, id)| {
+        "plugin": plan.plugin,
+        "name": prepared.name,
+        "version": prepared.version,
+        "digest": prepared.digest,
+        "commit": prepared.commit,
+        "source": prepared.source,
+        "servers": plan.servers.iter().zip(&events.server_ids).map(|(server, id)| {
             let mut row = json!({"server": id, "name": server.name});
             match &server.transport {
                 crate::plugins::PackageTransport::Http { url, .. } => {
@@ -1745,84 +1931,49 @@ pub(super) async fn install_read(
             }
             row
         }).collect::<Vec<_>>(),
-        "skills": skills.iter().zip(&skill_ids).map(|(skill, id)| json!({
+        "skills": plan.skills.iter().zip(&events.skill_ids).map(|(skill, id)| json!({
             "skill": id,
             "name": skill.name,
         })).collect::<Vec<_>>(),
-        "skipped": skipped.clone(),
+        "skipped": plan.skipped,
         // A recorded command answers only the User whose command it was.
-        "user": account.id,
+        "user": account,
     });
-
-    let replaced_a_package = replaced.is_some();
-    let mut drafts =
-        Vec::with_capacity(2 + rule_drafts.len() + server_drafts.len() + skill_drafts.len());
+    let mut drafts = Vec::with_capacity(2 + rule_drafts.len() + events.drafts.len());
     drafts.extend(rule_drafts);
     drafts.push(EventDraft::new(
-        if replaced_a_package {
+        if plan.replaced.is_some() {
             EventKind::PluginUpdated
         } else {
             EventKind::PluginInstalled
         },
-        Author::User(account.id),
+        Author::User(account),
         json!({
-            "plugin": plugin,
-            "name": name,
-            "version": version,
-            "digest": digest,
-            "commit": commit,
-            "source": source,
-            "source_identity": source_identity,
-            "servers": server_ids,
-            "skills": skill_ids,
+            "plugin": plan.plugin,
+            "name": prepared.name,
+            "version": prepared.version,
+            "digest": prepared.digest,
+            "commit": prepared.commit,
+            "source": prepared.source,
+            "source_identity": prepared.source_identity,
+            "servers": events.server_ids,
+            "skills": events.skill_ids,
         }),
     ));
-    drafts.extend(server_drafts);
-    drafts.extend(skill_drafts);
-    if !skipped.is_empty() || replaced.as_ref().is_some_and(|old| !old.skipped.is_empty()) {
+    drafts.extend(events.drafts.iter().cloned());
+    if !plan.skipped.is_empty()
+        || plan
+            .replaced
+            .as_ref()
+            .is_some_and(|old| !old.skipped.is_empty())
+    {
         drafts.push(EventDraft::new(
             EventKind::PluginReported,
-            Author::User(account.id),
-            json!({"plugin": plugin, "skipped": skipped}),
+            Author::User(account),
+            json!({"plugin": plan.plugin, "skipped": plan.skipped}),
         ));
     }
-    let appended = match append(
-        context.store,
-        context.state,
-        command_id,
-        fingerprint,
-        drafts,
-        Some(result.clone()),
-        None,
-    )
-    .await
-    {
-        Ok(appended) => appended,
-        Err(error) => return Err(error),
-    };
-    context.mcp_tools.invalidate();
-    // The replaced package's events are gone from the projection; its Vault
-    // credentials and its bytes are the Space's, not the record's. A cleanup
-    // that cannot finish is not an error: the record already changed, so the
-    // answer carries the warning and a retry finishes the cleanup.
-    let failures = if appended.existing || replaced_a_package {
-        finish_recorded_cleanup(context, command_id).await
-    } else {
-        Vec::new()
-    };
-    if appended.existing {
-        return Ok(warned_replay(
-            recorded_outcome(context.store, command_id).await?,
-            &failures,
-        ));
-    }
-
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result: with_cleanup(result, &failures),
-        queued: Vec::new(),
-        events: appended.events,
-    })
+    (drafts, result)
 }
 
 /// Lists the built-in official directory and configured package indexes.
