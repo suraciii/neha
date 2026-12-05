@@ -175,6 +175,7 @@ pub(super) async fn bot_create(
             "a Bot picture's d20 result is 1 through 20",
         ));
     }
+    let instructions = check_instructions(arguments.instructions)?;
     // A recorded create answers only its creator: its result names the Bot,
     // the Chat, and the Computer, so another account that knows the command
     // id and parameters must not read it.
@@ -296,7 +297,7 @@ pub(super) async fn bot_create(
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -309,6 +310,7 @@ pub(super) async fn bot_create(
             "access": {"kind": "owner_only"},
             "manage_bots": false,
             "name": name,
+            "instructions": instructions,
             "computer": computer,
             "chat": chat,
             "viewer_chat": chat,
@@ -1196,6 +1198,8 @@ pub(super) async fn bot_update(
 struct CheckedUpdate {
     /// The trimmed new name, when the update renames.
     name: Option<String>,
+    /// The instructions the update sets, clears, or leaves unchanged.
+    instructions: Option<Option<String>>,
     /// Which parts of the Bot the update changes.
     shape: ChangeShape,
 }
@@ -1212,6 +1216,7 @@ struct ChangeShape {
     management: bool,
     response_mode: bool,
     renamed: bool,
+    instructions: bool,
 }
 
 impl ChangeShape {
@@ -1225,6 +1230,7 @@ impl ChangeShape {
             && !self.management
             && !self.response_mode
             && !self.renamed
+            && !self.instructions
         {
             return Err(ApiError::invalid_argument("a Bot update needs a change"));
         }
@@ -1235,6 +1241,26 @@ impl ChangeShape {
         }
         Ok(())
     }
+}
+
+/// Checks and trims the instructions an owner sets on a Bot.
+fn check_instructions(instructions: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(text) = instructions else {
+        return Ok(None);
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "a Bot's instructions cannot be empty; clear them instead",
+        ));
+    }
+    if text.len() > neha::record::MAX_INSTRUCTIONS_BYTES {
+        return Err(ApiError::invalid_argument(format!(
+            "a Bot's instructions hold at most {} bytes",
+            neha::record::MAX_INSTRUCTIONS_BYTES
+        )));
+    }
+    Ok(Some(text.to_owned()))
 }
 
 /// Checks what an update asks for from its fields alone: the owner's answer to
@@ -1274,6 +1300,18 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
         }
         None => None,
     };
+    if update.instructions.is_some() && update.clear_instructions {
+        return Err(ApiError::invalid_argument(
+            "a Bot update sets or clears its instructions, not both",
+        ));
+    }
+    let instructions = if update.clear_instructions {
+        Some(None)
+    } else if let Some(text) = &update.instructions {
+        Some(check_instructions(Some(text.clone()))?)
+    } else {
+        None
+    };
     // A reset and a choice answer the same question; taking both would make
     // the result depend on their order, so the Space refuses the request.
     if update.reset_model && update.model.is_some() {
@@ -1299,9 +1337,14 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
         management: update.manage_bots.is_some(),
         response_mode: update.response_mode.is_some(),
         renamed: name.is_some(),
+        instructions: instructions.is_some(),
     };
 
-    Ok(CheckedUpdate { name, shape })
+    Ok(CheckedUpdate {
+        name,
+        instructions,
+        shape,
+    })
 }
 
 /// Refuses a file access change for a Bot on a Hosted Computer.
@@ -1537,6 +1580,18 @@ fn plan_update(
     if let Some(manage_bots) = update.manage_bots {
         bot.manage_bots = manage_bots;
         data["manage_bots"] = json!(manage_bots);
+    }
+    if let Some(instructions) = &checked.instructions {
+        match instructions {
+            Some(text) => {
+                bot.instructions = Some(text.clone());
+                data["instructions"] = json!(text);
+            }
+            None => {
+                bot.instructions = None;
+                data["clear_instructions"] = json!(true);
+            }
+        }
     }
     let mut renamed = None;
     if let Some(name) = &checked.name {

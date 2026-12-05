@@ -104,6 +104,8 @@ async fn a_bot_sends_its_thinking_level_to_each_protocol() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;

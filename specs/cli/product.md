@@ -258,17 +258,19 @@ Without the option, a new Bot starts on its owner's Space Computer. A machine wh
 
 `neha bot access <bot>` shows a Bot's file access: `full access: on` or `full access: off`, then one `grant <path>` line per granted folder, or `grants: none`. A User the Bot is shared with reads `file access: the owner's` instead: the owner's file access belongs to the owner, and the Space never sends it to another User.
 
-`neha bot show` prints the same lines for the owner, `file access: the owner's` for another User, the Bot's [sharing](#sharing-a-bot), the Bot's own Model and thinking level when set, and `manage Bots and Groups: on` or `off`.
+`neha bot show` prints the same lines for the owner and `file access: the owner's` for another User. It also prints the Bot's [sharing](#sharing-a-bot), its own Model and thinking level when set, its instructions when set, and `manage Bots and Groups: on` or `off`.
 
 A Hosted Bot has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
 
-`neha bot create --model <model>` chooses the Bot's Model, and `--thinking off|minimal|low|medium|high|max` its level. Without them the Bot follows the Space's default. `neha model list` shows the Models and their levels.
+`neha bot create --model <model>` chooses the Bot's Model, `--thinking off|minimal|low|medium|high|max` its level, and `--instructions <text>` its lasting instructions. Without them the Bot follows the Space's default and starts without instructions. `neha model list` shows the Models and their levels.
 
 `neha bot set <bot> --model <model> --thinking <level>` changes the Bot's Model or level. A Model that cannot call tools is refused, and a level the Model does not accept is refused.
 
 `neha bot set <bot> --reset-model` puts the Bot back on the Space's default Model, and `--reset-thinking` puts it back on the Space's default level; the command prints `Space default` for each.
 
 `neha bot set <bot> --manage-bots on|off` changes the owner's [Space management capability](../bot/product.md#managing-bots-and-groups). It starts off, the initial Neha Bot starts on, and a Bot created by a management tool stays off until its owner changes it. The command prints `manage Bots and Groups: on` or `off`.
+
+`neha bot set <bot> --instructions <text>` replaces the Bot's instructions, and `--clear-instructions` removes them. Empty instructions are refused; clear them instead.
 
 A reset names no value: giving `--model` with `--reset-model`, or `--thinking` with `--reset-thinking`, is refused. The browser's [Bot details panel](../client/product.md#bots) does the same.
 
@@ -457,7 +459,7 @@ The Bot's owner and a User allowed to use the Bot read its memory from the CLI. 
 
 `neha bot memory <bot>` prints the Memory entries the User reads. Each entry prints its id, kind, scope, author, source, size, and content. The owner also sees every entry the owner does not read, with its metadata only.
 
-The command prints each kind's total used size and its limit. With no entry, it says to ask the Bot in a Chat to remember something.
+The command prints the current scope's used size and each kind's limit. With no entry, it says to ask the Bot in a Chat to remember something.
 
 `neha bot memory remove <bot> <entry>` removes the entry with that id when the User can clear it, and refuses one the User cannot clear. The memory commands read and remove entries; a User adds and changes memory in a Chat.
 

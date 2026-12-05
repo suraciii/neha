@@ -2158,6 +2158,16 @@ fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> Strin
             if let Some(thinking) = call.arguments.get("thinking").and_then(Value::as_str) {
                 changes.push(format!("thinking {thinking}"));
             }
+            if let Some(instructions) = call.arguments.get("instructions").and_then(Value::as_str) {
+                changes.push(format!("instructions {:?}", sanitize_text(instructions)));
+            } else if call
+                .arguments
+                .get("clear_instructions")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                changes.push("no instructions".to_owned());
+            }
             if changes.is_empty() {
                 format!("Update Bot {group:?}")
             } else {

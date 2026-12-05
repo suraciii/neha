@@ -3473,6 +3473,26 @@ button.page-card:active {
   flex-basis: 100%;
 }
 
+/* Instructions are prose: the editor takes the row's full width, with its Save
+   action below, and a shared reader keeps every line the owner wrote. */
+.bot-instructions {
+  width: 100%;
+}
+
+.bot-instructions .input {
+  flex-basis: 100%;
+  resize: vertical;
+}
+
+.bot-instructions .btn {
+  margin-left: auto;
+}
+
+.bot-instructions__text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .detail-row__picture {
   display: flex;
   flex-wrap: wrap;

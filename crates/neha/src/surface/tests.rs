@@ -35,6 +35,8 @@ fn a_command_frame_round_trips() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     };
 
@@ -102,6 +104,8 @@ fn bot_create_keeps_its_old_shape_without_a_computer() {
         thinking: None,
         model: None,
         picture: None,
+
+        instructions: None,
     });
     let text = serde_json::to_string(&command).unwrap();
     assert!(
@@ -141,6 +145,8 @@ fn bot_create_carries_a_local_or_hosted_choice() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         });
         let text = serde_json::to_string(&command).unwrap();
         assert!(text.contains(&format!("\"computer\":\"{wire}\"")), "{text}");
@@ -163,6 +169,8 @@ fn bot_create_carries_a_computer_id() {
         thinking: None,
         model: None,
         picture: None,
+
+        instructions: None,
     });
     let text = serde_json::to_string(&command).unwrap();
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
@@ -180,6 +188,8 @@ fn bot_create_carries_a_picture_and_an_old_create_still_decodes() {
             colour: BotPictureColour::Violet,
             value: Some(20),
         }),
+
+        instructions: None,
     });
     let text = serde_json::to_string(&command).unwrap();
     assert!(
@@ -315,6 +325,9 @@ fn bot_update_carries_a_model_and_thinking() {
         thinking: Some(ThinkingLevel::Low),
         response_mode: None,
         manage_bots: None,
+
+        instructions: None,
+        clear_instructions: false,
     });
     let text = serde_json::to_string(&update).unwrap();
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
@@ -339,6 +352,9 @@ fn bot_update_carries_a_model_and_thinking() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         })
     );
 }
@@ -361,6 +377,9 @@ fn a_bot_update_can_reset_a_choice() {
         thinking: None,
         response_mode: None,
         manage_bots: None,
+
+        instructions: None,
+        clear_instructions: false,
     });
     let text = serde_json::to_string(&reset).unwrap();
     assert!(text.contains("\"reset_model\":true"), "{text}");
@@ -399,6 +418,9 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
         thinking: None,
         response_mode: None,
         manage_bots: None,
+
+        instructions: None,
+        clear_instructions: false,
     });
     let text = serde_json::to_string(&named).unwrap();
     assert!(text.contains("\"name\":\"Scout\""), "{text}");
@@ -427,6 +449,9 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         })
     );
 }

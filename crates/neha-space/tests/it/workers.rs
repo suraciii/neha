@@ -788,6 +788,8 @@ async fn a_worker_is_created_and_started_on_demand() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1148,6 +1150,8 @@ async fn worker_bot_create_failures_leave_the_workspace_parent_absent() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         })
     };
 
@@ -1475,6 +1479,8 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1615,6 +1621,8 @@ async fn a_desktop_with_a_bot_is_not_deleted() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1711,6 +1719,8 @@ async fn desktop_quotas_are_a_space_setting() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await
@@ -1843,6 +1853,8 @@ async fn admin_inventory_lists_every_managed_computer() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1855,6 +1867,8 @@ async fn admin_inventory_lists_every_managed_computer() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1878,6 +1892,8 @@ async fn admin_inventory_lists_every_managed_computer() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1985,6 +2001,8 @@ async fn an_admin_force_stops_another_users_desktop() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -2189,6 +2207,8 @@ async fn desktops_can_be_renamed() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -2242,6 +2262,8 @@ async fn desktop_quota_refuses_the_next_desktop() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await

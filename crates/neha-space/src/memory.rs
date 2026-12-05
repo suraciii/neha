@@ -13,12 +13,17 @@ use serde_json::{Value, json};
 use crate::state::{MemoryView, State};
 
 /// The bytes each kind of one Bot's memory uses, keyed by kind.
-pub(crate) fn memory_used_json(state: &State, bot: Id) -> Value {
+pub(crate) fn memory_used_json(
+    state: &State,
+    bot: Id,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+) -> Value {
     let mut used = serde_json::Map::new();
     for kind in MemoryKind::ALL {
         used.insert(
             kind.as_str().to_owned(),
-            json!(state.memory_used(bot, kind)),
+            json!(state.memory_used_in(bot, scope, scope_id, kind)),
         );
     }
 
@@ -83,12 +88,20 @@ pub(crate) fn memory_remaining_after_json(used: [usize; 2]) -> Value {
 }
 
 /// The bytes each kind of one Bot's memory has left.
-pub(crate) fn memory_remaining_json(state: &State, bot: Id) -> Value {
+pub(crate) fn memory_remaining_json(
+    state: &State,
+    bot: Id,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+) -> Value {
     let mut remaining = serde_json::Map::new();
     for kind in MemoryKind::ALL {
         remaining.insert(
             kind.as_str().to_owned(),
-            json!(kind.limit().saturating_sub(state.memory_used(bot, kind))),
+            json!(
+                kind.limit()
+                    .saturating_sub(state.memory_used_in(bot, scope, scope_id, kind))
+            ),
         );
     }
 
@@ -97,9 +110,9 @@ pub(crate) fn memory_remaining_json(state: &State, bot: Id) -> Value {
 
 /// Returns whether a memory entry applies to one request.
 ///
-/// An owner entry applies in every Chat of the owner; a private User entry
-/// applies only in its Chat; a Group entry applies in its Group. A Group
-/// prompt injects only the owner's job rule and the Group's own memory.
+/// An owner entry applies only in the owner's own Chat, a private User entry
+/// only in its Chat, and a Group entry only in its Group. The Bot's
+/// instructions apply everywhere and are not a memory entry.
 pub(crate) fn memory_applies(
     entry: &MemoryView,
     acting: Id,
@@ -108,9 +121,25 @@ pub(crate) fn memory_applies(
     group: bool,
 ) -> bool {
     match entry.scope {
-        MemoryScope::Owner => acting == owner || group,
+        MemoryScope::Owner => !group && acting == owner,
         MemoryScope::User => !group && entry.scope_id == Some(chat) && entry.acting == acting,
         MemoryScope::Group => group && entry.scope_id == Some(chat),
+    }
+}
+
+/// Returns the scope one request reads memory in, and its Group or Chat id.
+pub(crate) fn conversation_scope(
+    state: &State,
+    acting: Id,
+    chat: Id,
+    owner: Id,
+) -> (MemoryScope, Option<Id>) {
+    if state.groups.contains_key(&chat) {
+        (MemoryScope::Group, Some(chat))
+    } else if acting == owner {
+        (MemoryScope::Owner, None)
+    } else {
+        (MemoryScope::User, Some(chat))
     }
 }
 
@@ -146,7 +175,7 @@ pub(crate) fn remember_output(
         "scope": scope,
         "scope_id": scope_id,
         "replaced": replaced,
-        "remaining": memory_remaining_json(state, bot),
+        "remaining": memory_remaining_json(state, bot, scope, scope_id),
     })
     .to_string()
 }
@@ -321,15 +350,17 @@ pub(crate) fn plan_remember(
         }
         targets.push(entry);
     }
-    // Only a replaced entry of the same kind frees room in that kind's
-    // budget. A write may replace entries of both kinds, but replacing a note
-    // gives a rule no room and replacing a rule gives a note none: the kinds
-    // have separate limits.
+    // Each scope has its own budget. Only a replaced entry of this scope and
+    // kind frees room: a cross-scope replacement releases nothing here, and
+    // the kinds have separate limits.
     let mut used_after = [
-        state.memory_used(bot, MemoryKind::Rule),
-        state.memory_used(bot, MemoryKind::Note),
+        state.memory_used_in(bot, scope, scope_id, MemoryKind::Rule),
+        state.memory_used_in(bot, scope, scope_id, MemoryKind::Note),
     ];
     for target in &targets {
+        if target.scope != scope || target.scope_id != scope_id {
+            continue;
+        }
         let index = match target.kind {
             MemoryKind::Rule => 0,
             MemoryKind::Note => 1,
@@ -341,7 +372,7 @@ pub(crate) fn plan_remember(
         MemoryKind::Note => 1,
     };
     used_after[index] = used_after[index].saturating_add(text.len());
-    let used = state.memory_used(bot, kind);
+    let used = state.memory_used_in(bot, scope, scope_id, kind);
     let used_after_kind = used_after[index];
     if used_after_kind > kind.limit() {
         return MemoryWrite::Nothing(format!(
@@ -476,29 +507,17 @@ pub(crate) fn list_memories_output(
     owner: Id,
 ) -> String {
     let group = state.groups.contains_key(&chat);
-    let all = state.active_memories_of(bot);
-    let job = group.then(|| {
-        all.iter()
-            .copied()
-            .find(|entry| entry.scope == MemoryScope::Owner && entry.kind == MemoryKind::Rule)
-    });
-    let job_id = job.flatten().map(|entry| entry.memory);
-    let entries: Vec<Value> = all
+    let entries: Vec<Value> = state
+        .active_memories_of(bot)
         .into_iter()
-        .filter(|entry| {
-            if group {
-                (entry.scope == MemoryScope::Group && entry.scope_id == Some(chat))
-                    || Some(entry.memory) == job_id
-            } else {
-                memory_applies(entry, acting, chat, owner, false)
-            }
-        })
-        .map(|entry| memory_entry_json(state, entry, acting, Some(entry.memory) == job_id))
+        .filter(|entry| memory_applies(entry, acting, chat, owner, group))
+        .map(|entry| memory_entry_json(state, entry, acting, false))
         .collect();
+    let (scope, scope_id) = conversation_scope(state, acting, chat, owner);
 
     json!({
         "entries": entries,
-        "used": memory_used_json(state, bot),
+        "used": memory_used_json(state, bot, scope, scope_id),
         "limits": memory_limits_json(),
     })
     .to_string()

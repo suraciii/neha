@@ -8,10 +8,7 @@ async fn a_bot_remembers_what_its_owner_told_it() {
     let (mut socket, _token) = admin(&running, &invite).await;
     let rule = "Keep the deploy notes current.";
     let (base, provider_task, _gates, recorded) = gated_provider(vec![
-        tool(
-            "remember",
-            json!({"kind": "rule", "scope": "owner", "text": rule}),
-        ),
+        tool("remember", json!({"kind": "rule", "text": rule})),
         text("I will remember."),
         text("You asked me to keep the deploy notes current."),
     ])
@@ -41,8 +38,8 @@ async fn a_bot_remembers_what_its_owner_told_it() {
     assert_eq!(listed["used"], json!({"rule": rule.len(), "note": 0}));
     assert_eq!(listed["limits"], json!({"rule": 4096, "note": 16384}));
 
-    // The same record and a later request rebuild the prompt: the owner's
-    // earliest rule is the Bot's job.
+    // The same record and a later request rebuild the prompt: the owner's rule
+    // stays in the owner's Chat.
     let second = send(&mut socket, chat, "what did I ask you to remember?").await;
     assert_eq!(second["status"], "succeeded");
     let system = {
@@ -57,7 +54,8 @@ async fn a_bot_remembers_what_its_owner_told_it() {
             .expect("the second run's system prompt")
             .to_owned()
     };
-    assert!(system.contains("Your job"), "{system}");
+    assert!(system.contains("Rules from the User"), "{system}");
+    assert!(!system.contains("Your job"), "{system}");
     assert!(system.contains(rule), "{system}");
 
     // The entry belongs to a Bot the request names; naming another Bot answers
@@ -658,4 +656,106 @@ async fn a_command_removal_and_a_run_forget_do_not_both_write() {
     assert!(listed["entries"].as_array().unwrap().is_empty(), "{listed}");
     socket.close(None).await.unwrap();
     restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_sets_and_clears_the_bots_instructions() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![text("done"), text("done")]).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: Some("Keep answers short.".to_owned()),
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    assert_eq!(created["bot"]["instructions"], json!("Keep answers short."));
+
+    // A run reads the instructions in its system prompt.
+    let sent = send(&mut socket, chat, "hello").await;
+    assert_eq!(sent["status"], "succeeded");
+    {
+        let requests = recorded.lock().unwrap();
+        let system = requests[0]["messages"][0]["content"]
+            .as_str()
+            .expect("the system prompt");
+        assert!(
+            system.contains("Keep answers short."),
+            "the instructions reach the prompt: {system}"
+        );
+    }
+
+    let update = |instructions: Option<&str>, clear: bool| {
+        CommandCall::BotUpdate(BotUpdate {
+            picture: None,
+            bot,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: instructions.map(str::to_owned),
+            clear_instructions: clear,
+        })
+    };
+
+    let changed = command(
+        &mut socket,
+        Id::new(),
+        update(Some("Use tables for comparisons."), false),
+    )
+    .await;
+    assert_eq!(
+        changed["instructions"],
+        json!("Use tables for comparisons.")
+    );
+    let sent = send(&mut socket, chat, "hello again").await;
+    assert_eq!(sent["status"], "succeeded");
+    {
+        let requests = recorded.lock().unwrap();
+        let system = requests[1]["messages"][0]["content"]
+            .as_str()
+            .expect("the second run's system prompt");
+        assert!(system.contains("Use tables for comparisons."), "{system}");
+        assert!(!system.contains("Keep answers short."), "{system}");
+    }
+
+    let cleared = command(&mut socket, Id::new(), update(None, true)).await;
+    assert!(cleared["instructions"].is_null(), "{cleared}");
+
+    // Empty and over-limit instructions change nothing.
+    let empty = try_command(&mut socket, Id::new(), update(Some("   "), false)).await;
+    assert!(
+        matches!(empty, Err((ErrorCode::InvalidArgument, _))),
+        "empty instructions: {empty:?}"
+    );
+    let long = "x".repeat(neha::record::MAX_INSTRUCTIONS_BYTES + 1);
+    let too_long = try_command(&mut socket, Id::new(), update(Some(&long), false)).await;
+    assert!(
+        matches!(too_long, Err((ErrorCode::InvalidArgument, _))),
+        "over-limit instructions: {too_long:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
 }

@@ -30,6 +30,8 @@ async fn a_chat_round_trip_writes_messages_and_a_run() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -74,6 +76,8 @@ async fn a_bot_without_a_provider_cannot_work() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -98,6 +102,8 @@ async fn the_same_command_id_is_not_run_twice() {
 
         model: None,
         picture: None,
+
+        instructions: None,
     });
 
     let (first_seq, first) = try_command(&mut socket, command_id, create.clone())
@@ -133,6 +139,8 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
                 colour: neha::surface::BotPictureColour::Magenta,
                 value: Some(7),
             }),
+
+            instructions: None,
         }),
     )
     .await;
@@ -186,6 +194,8 @@ async fn chat_list_projects_a_working_chat_and_an_idle_one() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -363,6 +373,8 @@ async fn a_chat_send_returns_the_target_receipt() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -465,6 +477,8 @@ async fn a_message_send_replay_changes_nothing() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -525,6 +539,8 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -637,6 +653,8 @@ async fn a_failed_provider_leaves_a_failure_message_and_run() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -683,6 +701,8 @@ async fn a_missing_provider_key_fails_the_next_run() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;

@@ -632,7 +632,7 @@ A row states its label and its value, or the control that changes it; some rows 
 | --- | --- |
 | Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed; the Bot's Usage totals |
 | Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
-| Info | Who the Bot is: its name and picture, its owner, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
+| Info | Who the Bot is: its name and picture, its owner, its instructions, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
 | Rules & memory | What the Bot holds: its Ask and Allow rules and its memory entries |
 | Library | What the Bot made for the reader: its Pages and the Files it delivered, with filters, pins, and time groups |
 | Standing work | The Bot's Standing Work the reader can read: name, `When to run`, next run time, state, recent 20 Firings with `started`, `skipped`, or `checked` outcomes, and the controls the reader MAY use |
@@ -650,6 +650,8 @@ Only Runs still in the Space's Record contribute, and the tab states `Coverage s
 For the creator and the Bot's owner, the Standing work tab directly offers Pause or Resume, Run now, and Delete. For a Watcher, Run now performs one check: no change records `checked`, and a change records `started`. Edit opens the User's Chat with that Bot, where the User asks for the change; the tab provides no create or edit form.
 
 The owner changes the Bot's name in Info.
+
+Info shows the Bot's instructions. The owner edits them there; another User who MAY use the Bot reads them and changes nothing.
 
 The owner also changes its picture there, which offers the eleven die colors and **Roll again** as the create page does.
 
@@ -683,7 +685,7 @@ A Local Bot's Computer tab shows the folders it can write and whether it has ful
 
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
 
-The Rules & memory tab lists the Bot's Ask and Allow rules, and the owner removes them there. The panel adds rules for actions the Bot's Computer runs, and those rules belong to a Local Computer: a Hosted Computer takes none of them.
+The Rules & memory tab lists the Bot's Ask and Allow rules under **Approval rules**, and the owner removes them there. The panel adds rules for actions the Bot's Computer runs, and those rules belong to a Local Computer: a Hosted Computer takes none of them.
 
 A Hosted Bot's Rules & memory tab still lists and removes the rules it holds for calls the Space answers — a skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what a rule covers.
 
@@ -693,13 +695,13 @@ When the Bot's Computer is a Local Computer, Info states the machine risk beside
 
 ### Memory
 
-The Rules & memory tab lists the memory entries the User reads, grouped by kind and scope. Each entry names its author, source, and size and shows its content. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
+The Rules & memory tab lists the memory entries the User reads under **Memory rules** and **Notes**, grouped by scope. Each entry names its author, source, and size and shows its content. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
 
 The owner also sees every entry the owner does not read, with only its scope, author, source, and size.
 
 Each row offers removal to the User who can clear that entry.
 
-Rules & memory shows each kind's total used size and its limit.
+Rules & memory shows the current scope's used size and each scope group's used size against the kind's limit.
 
 With no entry, Rules & memory says to ask the Bot in a Chat to remember something.
 

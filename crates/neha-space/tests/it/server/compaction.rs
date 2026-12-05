@@ -63,7 +63,7 @@ async fn a_long_chat_compacts_before_the_run() {
         system.contains(rule),
         "the rule stays in the prompt: {system}"
     );
-    assert!(system.contains("Your job"), "{system}");
+    assert!(system.contains("Rules from the User"), "{system}");
     let history = main["messages"].as_array().unwrap();
     assert_eq!(
         history.len(),

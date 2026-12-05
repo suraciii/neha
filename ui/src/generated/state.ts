@@ -359,6 +359,10 @@ manage_bots: boolean,
  */
 name: string, 
 /**
+ * The lasting instructions its owner gave it; absent means none.
+ */
+instructions?: string | null, 
+/**
  * Its Computer.
  */
 computer: string, 

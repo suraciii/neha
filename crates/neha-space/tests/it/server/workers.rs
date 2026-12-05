@@ -351,6 +351,8 @@ async fn a_reset_follows_the_run_not_the_bot() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;

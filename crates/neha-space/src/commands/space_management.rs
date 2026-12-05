@@ -3,7 +3,6 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{GroupMemberRef, GroupPrincipal, McpScope, RunStatus, SkillLibrary};
 use neha::surface::{BotCreate, BotUpdate, GroupCreate};
 use neha_loop::tools::{SpaceManagementCall, is_space_management_read};
@@ -64,6 +63,7 @@ async fn serve(
                     thinking: arguments.thinking,
                     model: arguments.model,
                     picture: None,
+                    instructions: None,
                 },
             )
             .await?
@@ -89,6 +89,8 @@ async fn serve(
                     reset_thinking: false,
                     response_mode: None,
                     manage_bots: None,
+                    instructions: arguments.instructions,
+                    clear_instructions: arguments.clear_instructions,
                 },
             )
             .await?
@@ -312,14 +314,6 @@ fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
                     RunStatus::Waiting => "waiting",
                     _ => "working",
                 });
-            let owner_rules = state
-                .active_memories_of(bot.id)
-                .into_iter()
-                .filter(|memory| {
-                    memory.kind == MemoryKind::Rule && memory.scope == MemoryScope::Owner
-                })
-                .map(|memory| json!({"kind": memory.kind, "text": memory.text}))
-                .collect::<Vec<_>>();
             let skills = state
                 .skills_of(bot.id)
                 .into_iter()
@@ -341,7 +335,7 @@ fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
                 "model": bot.model.or_else(|| state.default_model().map(|model| model.id)),
                 "thinking": bot.thinking,
                 "access": bot.access,
-                "owner_rules": owner_rules,
+                "instructions": bot.instructions,
                 "skills": skills,
                 "mcp_servers": mcps,
                 "status": status,

@@ -823,6 +823,9 @@ async fn bot_update_and_move_return_the_same_fresh_usage_windows_as_bot_show() {
             reset_thinking: false,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;

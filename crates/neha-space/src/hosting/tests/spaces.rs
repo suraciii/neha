@@ -45,6 +45,8 @@ fn multi_space_s3_uploads_are_isolated_by_space_prefix() {
                     thinking: None,
                     model: None,
                     picture: None,
+
+                    instructions: None,
                 }),
             )
             .await
@@ -2198,6 +2200,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
                     thinking: None,
                     model: None,
                     picture: None,
+                    instructions: None,
                 }),
             )
             .await

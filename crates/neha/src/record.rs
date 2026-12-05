@@ -617,9 +617,17 @@ impl EventKind {
             Self::ProviderModelsUpdated => EventData::ProviderModelsUpdated(decode(data)?),
             Self::ProviderKeyReplaced => EventData::ProviderKeyReplaced(decode(data)?),
             Self::ProviderRemoved => EventData::ProviderRemoved(decode(data)?),
-            Self::BotCreated => EventData::BotCreated(decode(data)?),
+            Self::BotCreated => {
+                let data: BotCreated = decode(data)?;
+                data.validate()?;
+                EventData::BotCreated(data)
+            }
             Self::BotMoved => EventData::BotMoved(decode(data)?),
-            Self::BotUpdated => EventData::BotUpdated(decode(data)?),
+            Self::BotUpdated => {
+                let data: BotUpdated = decode(data)?;
+                data.validate()?;
+                EventData::BotUpdated(data)
+            }
             Self::BotRenamed => EventData::BotRenamed(decode(data)?),
             Self::BotAccessChanged => {
                 let data: BotAccessChanged = decode(data)?;
@@ -1393,6 +1401,9 @@ pub struct ProviderRemoved {
     pub provider: Id,
 }
 
+/// The largest instructions text a Bot may hold, in UTF-8 bytes.
+pub const MAX_INSTRUCTIONS_BYTES: usize = 4 * 1024;
+
 /// The data of `neha.bot.created`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -1427,6 +1438,9 @@ pub struct BotCreated {
     /// A record written before the capability reads as off.
     #[serde(default)]
     pub manage_bots: bool,
+    /// The lasting instructions its owner gave it; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
 }
 
 /// The data of `neha.bot.moved`.
@@ -1491,6 +1505,49 @@ pub struct BotUpdated {
     /// on or off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manage_bots: Option<bool>,
+    /// Its new instructions; absent leaves them unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// Whether it goes back to having no instructions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_instructions: bool,
+}
+
+impl BotCreated {
+    /// Checks the instructions a creation carries.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        validate_instructions(self.instructions.as_deref(), false)
+    }
+}
+
+impl BotUpdated {
+    /// Checks the instructions an update sets or clears.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        validate_instructions(self.instructions.as_deref(), self.clear_instructions)
+    }
+}
+
+/// Checks one optional instructions field.
+fn validate_instructions(instructions: Option<&str>, clear: bool) -> Result<(), EventDataError> {
+    if clear && instructions.is_some() {
+        return Err(EventDataError::Data(
+            "a Bot update sets or clears its instructions, not both".to_owned(),
+        ));
+    }
+    let Some(text) = instructions else {
+        return Ok(());
+    };
+    if text.trim().is_empty() {
+        return Err(EventDataError::Data(
+            "a Bot's instructions cannot be empty; clear them instead".to_owned(),
+        ));
+    }
+    if text.len() > MAX_INSTRUCTIONS_BYTES {
+        return Err(EventDataError::Data(format!(
+            "a Bot's instructions hold at most {MAX_INSTRUCTIONS_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
 /// The data of `neha.bot.renamed`.

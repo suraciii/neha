@@ -150,7 +150,7 @@ The CLI prints the Bot's reply and the run that produced it. Read the whole Chat
 target/debug/neha chat read "$CHAT_ID"
 ```
 
-Give the Bot its job first: ask it in the Chat to remember what its job is, then ask for the lasting preferences it should follow. [Memory](memory.md) covers the rules and notes it keeps, and how to read or clear them.
+Give the Bot its instructions in its details, then ask it in the Chat for the lasting rules it should follow. [Memory](memory.md) covers the instructions, rules, and notes it keeps, and how to read or clear them.
 
 A long Chat is summarized as it grows: the Chat keeps every Message and shows the marker **Earlier Messages were compacted** where a compacted part ends. [Memory](memory.md#long-conversations) covers it.
 

@@ -41,6 +41,9 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
             reset_thinking: false,
             response_mode,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         })
     };
     let update = |picture| request(picture, None);
@@ -314,6 +317,9 @@ async fn a_bot_owner_shares_it_with_a_member() {
                 reset_thinking: false,
                 response_mode: None,
                 manage_bots: None,
+
+                instructions: None,
+                clear_instructions: false,
             }),
         )
         .await

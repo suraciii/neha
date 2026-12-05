@@ -8,9 +8,10 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::EventKind;
 use neha::surface::{
-    BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY, BOT_PICTURE_UPDATE_CAPABILITY,
-    BOT_RESPONSE_CAPABILITY, CURSOR_EXPIRY_CAPABILITY, MAX_FRAME_BYTES, MODEL_METADATA_CAPABILITY,
-    MODEL_METADATA_FIELDS_CAPABILITY, ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
+    BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, CURSOR_EXPIRY_CAPABILITY,
+    MAX_FRAME_BYTES, MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, ServerFrame,
+    THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
@@ -413,6 +414,12 @@ pub(crate) fn project_event(
         && !capabilities.contains(BOT_MANAGEMENT_CAPABILITY)
     {
         data.remove("manage_bots");
+    }
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_INSTRUCTIONS_CAPABILITY)
+    {
+        data.remove("instructions");
+        data.remove("clear_instructions");
     }
     // The catalog-first metadata was added to Provider events after the base
     // vocabulary. A reader that did not name the capability still decodes the

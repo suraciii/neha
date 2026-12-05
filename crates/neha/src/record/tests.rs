@@ -2,11 +2,11 @@ use super::{
     APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotAccess, BotAccessChanged, BotMoved,
     BotRenamed, BotUpdated, CardData, Compacted, ComputerKind, ComputerSharing, ComputerUpdated,
     EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError, Handoff,
-    MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS, MAX_PLAN_ENTRIES,
-    MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
-    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
-    MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PlanEntry, PlanState,
-    PluginInstalled, PluginReported, QuestionDecided, QuestionDecision, QuestionInput,
+    MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES,
+    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
+    MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
+    MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PlanEntry,
+    PlanState, PluginInstalled, PluginReported, QuestionDecided, QuestionDecision, QuestionInput,
     QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
     RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillFile,
     SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TakeoverAnswer, VaultAnswered,
@@ -942,6 +942,67 @@ fn an_old_bot_create_has_space_management_off() {
         panic!("bot_created decodes to its data");
     };
     assert!(!created.manage_bots);
+}
+
+#[test]
+fn bot_instructions_are_additive() {
+    let bot = Id::new();
+    // A record written before instructions replays with none.
+    let old = serde_json::json!({"bot": bot, "grants": []});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&old).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.instructions, None);
+    assert!(!update.clear_instructions);
+
+    let set = serde_json::json!({"bot": bot, "instructions": "Keep answers short."});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&set).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.instructions.as_deref(), Some("Keep answers short."));
+    assert!(!update.clear_instructions);
+
+    let clear = serde_json::json!({"bot": bot, "clear_instructions": true});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&clear).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.instructions, None);
+    assert!(update.clear_instructions);
+
+    let created = serde_json::json!({
+        "bot": Id::new(),
+        "owner": Id::new(),
+        "name": "Scout",
+        "computer": Id::new(),
+        "chat": Id::new(),
+    });
+    let EventData::BotCreated(created) = EventKind::BotCreated.decode(&created).unwrap() else {
+        panic!("bot_created decodes to its data");
+    };
+    assert_eq!(created.instructions, None);
+
+    let both = serde_json::json!({
+        "bot": bot,
+        "instructions": "Keep answers short.",
+        "clear_instructions": true,
+    });
+    assert!(EventKind::BotUpdated.decode(&both).is_err());
+    let empty = serde_json::json!({"bot": bot, "instructions": "   "});
+    assert!(EventKind::BotUpdated.decode(&empty).is_err());
+    let over = serde_json::json!({
+        "bot": bot,
+        "instructions": "x".repeat(MAX_INSTRUCTIONS_BYTES + 1),
+    });
+    assert!(EventKind::BotUpdated.decode(&over).is_err());
+    let created_empty = serde_json::json!({
+        "bot": Id::new(),
+        "owner": Id::new(),
+        "name": "Scout",
+        "computer": Id::new(),
+        "chat": Id::new(),
+        "instructions": " ",
+    });
+    assert!(EventKind::BotCreated.decode(&created_empty).is_err());
 }
 
 #[test]

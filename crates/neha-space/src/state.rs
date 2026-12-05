@@ -274,6 +274,9 @@ pub struct BotView {
     pub manage_bots: bool,
     /// Its name.
     pub name: String,
+    /// The lasting instructions its owner gave it; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
     /// Its Computer.
     pub computer: Id,
     /// Its Chat with the owner.

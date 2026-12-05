@@ -19,7 +19,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 20;
+pub const PROTOCOL_VERSION: u16 = 21;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -73,6 +73,13 @@ pub const BOT_RESPONSE_CAPABILITY: &str = "bot_response";
 /// The capability a caller names to read a Bot's Space management flag in
 /// Bot event payloads.
 pub const BOT_MANAGEMENT_CAPABILITY: &str = "bot_management";
+/// The capability a caller names to read a Bot's instructions in Bot event
+/// payloads.
+///
+/// A caller that does not name it receives the shape written before the field
+/// existed: the event's `instructions` and `clear_instructions` keys are
+/// removed for that reader alone. The recorded event keeps them either way.
+pub const BOT_INSTRUCTIONS_CAPABILITY: &str = "bot_instructions";
 /// The capability a caller names to receive the Vault event kinds.
 pub const VAULT_CAPABILITY: &str = "vault";
 
@@ -1796,6 +1803,9 @@ pub struct BotCreate {
     /// name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<BotPicture>,
+    /// The lasting instructions its owner gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
 }
 
 /// A Bot's picture: one of the product's shapes and colours, and the d20
@@ -1952,6 +1962,12 @@ pub struct BotUpdate {
     /// never carry it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manage_bots: Option<bool>,
+    /// Its new instructions; absent leaves them unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// Whether it goes back to having no instructions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_instructions: bool,
 }
 
 /// How a Bot answers unaddressed Group Messages.

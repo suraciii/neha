@@ -297,6 +297,8 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
                 thinking: None,
                 model: None,
                 picture: None,
+
+                instructions: None,
             }),
         )
         .await

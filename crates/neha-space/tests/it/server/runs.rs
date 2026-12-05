@@ -297,6 +297,8 @@ async fn two_clients_on_one_chat_take_turns() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -566,6 +568,8 @@ async fn runs_of_different_bots_run_in_parallel() {
 
                 model: None,
                 picture: None,
+
+                instructions: None,
             }),
         )
         .await;
@@ -812,6 +816,8 @@ async fn a_replayed_command_does_not_hold_the_queue() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -951,6 +957,8 @@ async fn a_replay_that_misses_the_early_lookup_returns_the_settled_snapshot() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1143,6 +1151,8 @@ async fn a_shutdown_rejects_a_late_command() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1695,6 +1705,8 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1763,6 +1775,8 @@ async fn a_send_after_the_provider_is_removed_starts_a_failing_run() {
             thinking: None,
             model: Some(model),
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1866,6 +1880,8 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
             thinking: None,
             model: Some(model),
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1936,6 +1952,8 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
             thinking: None,
             model: Some(model),
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1984,6 +2002,9 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
                 thinking: None,
                 response_mode: None,
                 manage_bots: None,
+
+                instructions: None,
+                clear_instructions: false,
             }),
         )
         .await
@@ -2037,6 +2058,8 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
             thinking: None,
             model: Some(model),
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;

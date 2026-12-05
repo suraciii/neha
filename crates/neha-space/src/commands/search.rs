@@ -399,6 +399,7 @@ mod search_tests {
             access: neha::record::BotAccess::OwnerOnly,
             manage_bots: false,
             name: name.to_owned(),
+            instructions: None,
             computer: Id::new(),
             chat,
             created,

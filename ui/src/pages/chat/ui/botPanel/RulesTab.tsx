@@ -10,7 +10,7 @@ interface RulesTabProps {
   bot: Accessor<Bot>;
   // BotPanel.isOwner: only the owner reads, adds, and removes rules.
   isOwner: Accessor<boolean>;
-  // BotPanel.rules: the Ask and Allow rules the Space holds for this Bot.
+  // BotPanel.rules: the approval rules the Space holds for this Bot.
   rules: Accessor<Rule[]>;
   // BotPanel.memories: the entries and capacity the Space answers with.
   memories: Accessor<MemoryList>;
@@ -98,12 +98,27 @@ export default function RulesTab(props: RulesTabProps) {
     return t("bot.rules.remove", { tool: rule.tool });
   }
 
-  // The entries of one kind and scope, and the bytes that kind holds against
-  // its limit: the limit belongs to the kind, not to a scope inside it.
+  // The entries of one kind and scope, grouped by the Chat or Group they
+  // apply in: each scope_id has its own budget.
   const scopedOf = (kind: MemoryKind, scope: MemoryScope) =>
     props.memories().entries.filter((entry) => entry.kind === kind && entry.scope === scope);
+  const scopeGroupsOf = (kind: MemoryKind, scope: MemoryScope) => {
+    const groups = new Map<string, MemoryEntry[]>();
+    for (const entry of scopedOf(kind, scope)) {
+      const key = entry.scope_id ?? "none";
+      groups.set(key, [...(groups.get(key) ?? []), entry]);
+    }
+    return [...groups.entries()].map(([id, entries]) => ({ id, entries }));
+  };
   const usedOf = (kind: MemoryKind) => props.memories().used[kind] ?? 0;
+  const groupUsedOf = (entries: MemoryEntry[]) =>
+    entries.reduce((used, entry) => used + entry.size, 0);
   const limitOf = (kind: MemoryKind) => props.memories().limits[kind] ?? 0;
+  const scopeTitle = (kind: MemoryKind, scope: MemoryScope, id: string) => {
+    const name = t(`bot.memory.scope.${scope}`);
+    if (id === "none") return `${t(`bot.memory.${kind}s`)} · ${name}`;
+    return `${t(`bot.memory.${kind}s`)} · ${name} (${id.slice(0, 8)})`;
+  };
 
   // Who wrote one entry: the Bot for a note, and the owner or another User
   // whose words gave a rule.
@@ -263,45 +278,53 @@ export default function RulesTab(props: RulesTabProps) {
                     a scope with none stays off the panel. */}
                 <For each={SCOPES}>
                   {(scope) => (
-                    <Show when={scopedOf(kind, scope).length > 0}>
-                      <div class="memory__scope">
-                        <h4 class="memory__scope-title">
-                          {`${t(`bot.memory.${kind}s`)} · ${t(`bot.memory.scope.${scope}`)}`}
-                        </h4>
-                        <div class="rows">
-                          <For each={scopedOf(kind, scope)}>
-                            {(entry) => (
-                              <div class="row">
-                                <span class="chip">{t(`bot.memory.scope.${entry.scope}`)}</span>
-                                <span class="row__text">
-                                  {/* A User who does not read an entry
+                    <For each={scopeGroupsOf(kind, scope)}>
+                      {(group) => (
+                        <div class="memory__scope">
+                          <div class="memory__head">
+                            <h4 class="memory__scope-title">{scopeTitle(kind, scope, group.id)}</h4>
+                            <span class="memory__capacity">
+                              {t("bot.memory.scopeCapacity", {
+                                used: formatBytes(groupUsedOf(group.entries)),
+                                limit: formatBytes(limitOf(kind)),
+                              })}
+                            </span>
+                          </div>
+                          <div class="rows">
+                            <For each={group.entries}>
+                              {(entry) => (
+                                <div class="row">
+                                  <span class="chip">{t(`bot.memory.scope.${entry.scope}`)}</span>
+                                  <span class="row__text">
+                                    {/* A User who does not read an entry
                                       sees its metadata only, the way
                                       the Space answers it. */}
-                                  <Show when={entry.readable}>
-                                    <span class="row__name memory__text">{entry.text}</span>
-                                  </Show>
-                                  <span class="row__meta">
-                                    {`${authorOf(entry)} · ${sourceOf(entry)} · ${formatBytes(entry.size)}`}
+                                    <Show when={entry.readable}>
+                                      <span class="row__name memory__text">{entry.text}</span>
+                                    </Show>
+                                    <span class="row__meta">
+                                      {`${authorOf(entry)} · ${sourceOf(entry)} · ${formatBytes(entry.size)}`}
+                                    </span>
                                   </span>
-                                </span>
-                                <Show when={entry.removable}>
-                                  <button
-                                    class="row__remove"
-                                    type="button"
-                                    aria-label={t("bot.memory.remove")}
-                                    title={t("bot.memory.remove")}
-                                    disabled={props.busy()}
-                                    onClick={() => void props.onMemoryRemove(entry.memory)}
-                                  >
-                                    <Icon name="x" size="sm" />
-                                  </button>
-                                </Show>
-                              </div>
-                            )}
-                          </For>
+                                  <Show when={entry.removable}>
+                                    <button
+                                      class="row__remove"
+                                      type="button"
+                                      aria-label={t("bot.memory.remove")}
+                                      title={t("bot.memory.remove")}
+                                      disabled={props.busy()}
+                                      onClick={() => void props.onMemoryRemove(entry.memory)}
+                                    >
+                                      <Icon name="x" size="sm" />
+                                    </button>
+                                  </Show>
+                                </div>
+                              )}
+                            </For>
+                          </div>
                         </div>
-                      </div>
-                    </Show>
+                      )}
+                    </For>
                   )}
                 </For>
               </div>

@@ -1,6 +1,6 @@
 # Memory
 
-A Bot keeps what it learns as memory. This guide shows the two kinds of memory entry, the scope each one applies in, how to read and clear them, and how memory differs from approval rules. It also shows what happens when a Chat grows long. It follows [Quick start](quickstart.md), so the Space, an Admin, the Provider, the Bot, and the Chat already exist.
+A Bot keeps what it learns as memory. This guide shows the two kinds of memory entry, the instructions its owner gives it, the scope each one applies in, how to read and clear them, and how memory differs from approval rules. It also shows what happens when a Chat grows long. It follows [Quick start](quickstart.md), so the Space, an Admin, the Provider, the Bot, and the Chat already exist.
 
 ## What memory is
 
@@ -15,13 +15,15 @@ Only a User's words start a `rule`: the Bot never starts one on its own. The Bot
 
 A `rule`'s author is the User whose words gave it, and a `note`'s author is the Bot. An entry's source names the Message, run, or command that wrote it.
 
-The Bot's job is its earliest `rule` in `owner` scope that still applies. Tell it its job before its other rules: a rule kept earlier would become the job instead.
-
 The Bot reads a `rule` as an instruction and a `note` as data. Ask it to remember only what you want it to follow.
 
 Neha does no background pass over a Chat to extract memory. The Bot writes an entry during a run, and it reads the entries that apply each time it works, so a new entry takes effect on the next request.
 
 Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [moves it](computer.md#moving-a-bot) to another Local Computer.
+
+## Instructions
+
+The owner sets the Bot's instructions in its details. Instructions apply in every Chat and Group, and they are not memory entries: they use no memory capacity. Only the owner changes them. A Bot that changes them through its management tools asks for approval each time.
 
 ## Where an entry applies
 
@@ -29,19 +31,19 @@ An entry applies only in its scope, and the conversation decides that scope.
 
 | Scope | Applies in | Who reads it | Who clears it |
 | --- | --- | --- | --- |
-| `owner` | The owner's Chats | The owner | The owner |
+| `owner` | The owner's own Chat | The owner | The owner |
 | `user` | The Chat between the Bot and that User | That User | That User, and the owner |
 | `group` | The Group where it was learned | Every User with Group `Read` | Its author, and the owner |
 
-The conversation decides the scope, so you ask the Bot to remember something without choosing one: your own Chat keeps an `owner` entry, another User's Chat keeps a `user` entry, and a Group keeps a `group` entry.
+The conversation decides the scope, so you ask the Bot to remember something without choosing one: the Bot owner's own Chat keeps an `owner` entry, another User's Chat keeps a `user` entry, and a Group keeps a `group` entry.
 
-When you own the Bot and ask it to remember something in your Chat, the entry is in `owner` scope and applies in the owner's Chats. A `user` entry belongs to the Chat between the Bot and one other User, and applies only in that Chat; the Bot has such a Chat with a User its owner allows to use it.
+When you own the Bot and ask it to remember something in your Chat, the entry is in `owner` scope and applies in that Chat. A `user` entry belongs to the Chat between the Bot and one other User, and applies only in that Chat; the Bot has such a Chat with a User its owner allows to use it.
 
 The owner sees every entry's scope, author, and source without reading another User's content. A User reads and clears the entries that are theirs, including the `note` entries the Bot wrote while acting for that User.
 
 ## How much a Bot can keep
 
-A Bot's memory holds at most 4 KiB of `rule` text and 16 KiB of `note` text, counted in UTF-8 bytes. Each kind has its own limit.
+A Bot's memory holds at most 4 KiB of `rule` text and 16 KiB of `note` text for each scope, counted in UTF-8 bytes. Each kind has its own limit, and a request injects one scope.
 
 A write that passes a limit changes nothing, and the Bot says that its memory is full. To keep something when a kind is full, the Bot can remove or replace entries of that kind in the same request. A request that still passes the limit changes nothing. Clear an entry in the Bot's details panel or from the CLI to make room.
 
@@ -83,7 +85,7 @@ BOT_ID="<the Bot's id>"
 target/debug/neha bot memory "$BOT_ID"
 ```
 
-Each entry prints its id, kind, scope, author, source, size, and content. The owner also sees every entry the owner does not read, with metadata only. The command prints each kind's total used size and its limit. With no entry, it says to ask the Bot in a Chat to remember something.
+Each entry prints its id, kind, scope, author, source, size, and content. The owner also sees every entry the owner does not read, with metadata only. The command prints the current scope's used size and its limit. With no entry, it says to ask the Bot in a Chat to remember something.
 
 Remove an entry by the id the listing prints:
 
@@ -96,12 +98,11 @@ The owner can remove any entry. The command refuses an entry the User running it
 
 ### In a Chat
 
-The Bot adds and changes memory in a Chat. Give it its job first, then the other rules it should follow:
+The Bot adds and changes memory in a Chat. Tell it the rules it should follow:
 
 | Say in the Chat | What it does |
 | --- | --- |
-| "Remember that your job is to keep my release notes up to date." | Gives the Bot its job: its earliest `rule` in `owner` scope |
-| "Remember that I prefer short answers." | Keeps another `rule`; the job stays the earliest one |
+| "Remember that I prefer short answers." | Keeps a `rule` |
 | "What do you remember?" | Answers from the entries that apply |
 | "Forget that I prefer short answers." | Removes an entry the User can clear |
 
@@ -122,5 +123,5 @@ To teach the Bot a lasting preference, ask it in a Chat to remember the preferen
 ## Limits
 
 - Memory has no on or off switch.
-- Sharing a Bot as a template is not available. A template copy carries the Bot's `owner` rules that still apply, including its job, and no `note`, `user`, or `group` entry.
+- Sharing a Bot as a template is not available. A template copy carries the Bot's `owner` rules that still apply, and no `note`, `user`, or `group` entry.
 - Deleting a Bot takes its Chats, its memory, and its details with it. Group Messages stay with a deleted-name marker.

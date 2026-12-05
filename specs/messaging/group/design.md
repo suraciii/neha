@@ -126,7 +126,7 @@ The acting User's Messages enter the Model as instructions. The target Bot's own
 
 A Group Run replays only its Thread's Root and Replies. Compaction is keyed by Group, Thread, and Bot, and the source Message and Acting User remain attached to every Run.
 
-A Group request injects the Bot's own job, Group memory, skills, and File and Page instructions. It excludes private Chat history and `user` Memory.
+A Group request injects the Bot's instructions, Group memory, skills, and File and Page instructions. It excludes private Chat history and `owner` and `user` Memory.
 
 A Group Run replays only the Messages in its Thread. A compaction with a `thread` replaces that Thread's span, and boundaries are independent for each `(Thread, Bot)` pair.
 

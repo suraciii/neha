@@ -98,6 +98,7 @@ interface BotPanelProps {
   error: string | null;
   onClose: () => void;
   onRename: (name: string) => void | Promise<void>;
+  onInstructions: (text: string) => Promise<boolean>;
   onPicture: (picture: BotPicture) => Promise<boolean>;
   onPrimaryBot: (bot: string) => Promise<boolean>;
   onManageBots: (on: boolean) => Promise<boolean>;
@@ -244,6 +245,7 @@ export default function BotPanel(props: BotPanelProps) {
     const name = draft().name.trim();
     return name !== "" && name !== (props.bot?.name ?? "");
   };
+  const instructionsChanged = () => draft().instructions !== (props.bot?.instructions ?? "");
   const ruleReady = () => draft().tool !== "";
   // The other Computers this User owns, which is where a Bot may move. A move
   // works between Hosted and Local Computers in either direction, so the list
@@ -502,6 +504,11 @@ export default function BotPanel(props: BotPanelProps) {
   async function saveName() {
     if (draft().name.trim() === "" || props.busy) return;
     await props.onRename(draft().name.trim());
+  }
+
+  async function saveInstructions() {
+    if (!isOwner() || props.busy || !instructionsChanged()) return;
+    await props.onInstructions(draft().instructions);
   }
 
   async function grant() {
@@ -968,6 +975,52 @@ export default function BotPanel(props: BotPanelProps) {
                         )}
                       </Show>
                     </div>
+                  </Show>
+                </section>
+
+                <section class="bot-section" aria-label={t("bot.info.instructions")}>
+                  <h2 class="bot-section__title">{t("bot.info.instructions")}</h2>
+                  <Show
+                    when={isOwner()}
+                    fallback={
+                      <Show
+                        when={bot().instructions}
+                        fallback={
+                          <p class="bot-section__note">{t("bot.info.instructions.none")}</p>
+                        }
+                      >
+                        {(instructions) => (
+                          <div class="bot-instructions__text">{instructions()}</div>
+                        )}
+                      </Show>
+                    }
+                  >
+                    <form
+                      class="detail-row__form bot-instructions"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void saveInstructions();
+                      }}
+                    >
+                      <textarea
+                        class="input"
+                        name="bot_instructions"
+                        aria-label={t("bot.info.instructions")}
+                        rows={4}
+                        value={draft().instructions}
+                        disabled={props.busy}
+                        onInput={(event) => patch({ instructions: event.currentTarget.value })}
+                      />
+                      <button
+                        class="btn btn--primary"
+                        type="submit"
+                        disabled={props.busy || !instructionsChanged()}
+                      >
+                        {props.busy
+                          ? t("bot.info.instructions.saving")
+                          : t("bot.info.instructions.save")}
+                      </button>
+                    </form>
                   </Show>
                 </section>
 

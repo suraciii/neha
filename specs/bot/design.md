@@ -224,11 +224,13 @@ A restart that lost `ActionFinished` records the committed result as the Action'
 
 The tools construct a `CommandContext` through the shared `CommandPlane` and call the same Bot and Group handlers as the command surface. They do not duplicate ownership checks, event validation, or lock ordering.
 
-A management Approval has no lasting scope for deletion or a Model or thinking change. The command handler and projection both refuse `lasting=true` for those cards. Other writes MAY derive a tool-only Allow rule; `rule_add` refuses management tool names so a manual rule cannot stand in for a one-shot answer.
+A management Approval has no lasting scope for deletion or a Model, thinking, or instructions change. The command handler and projection both refuse `lasting=true` for those cards. Other writes MAY derive a tool-only Allow rule; `rule_add` refuses management tool names so a manual rule cannot stand in for a one-shot answer.
 
 In a Group, only the Acting User or the Bot's owner MAY answer a management Approval. The projection enforces the same audience. Other Group writers retain the ordinary Approval rules for non-management actions.
 
-The management read models select metadata explicitly. They omit Chat and Message bodies, private `note` and `user` Memory, Vault values, and MCP launch secrets. Old Records without `manage_bots` replay with the capability off.
+The management read models select metadata explicitly. They omit Chat and Message bodies, private `note` and `user` Memory, Vault values, and MCP launch secrets, and include a Bot's instructions.
+
+Old Records without `manage_bots` replay with the capability off.
 
 Bot event payloads carry `manage_bots` only for a reader that names `bot_management`. The Record and the current `BotView` keep the flag either way.
 
@@ -308,11 +310,13 @@ A Bot's memory is a set of entries in the record. An entry has an id, its Bot, i
 
 An entry has kind `rule` or `note`. A `rule` is a lasting instruction, and only a User's words start one. A `note` is data the Bot noticed and wrote for itself; the Bot extracts no `note` in the background.
 
-A `rule` entry's author is the User whose words gave it, and a `note` entry's author is the Bot. An entry applies only in its scope: an `owner` entry in every Chat of the Bot's owner, a `user` entry in the Chat where it was written, and a `group` entry in the Group where it was written.
+A `rule` entry's author is the User whose words gave it, and a `note` entry's author is the Bot. An entry applies only in its scope: an `owner` entry in the owner's own Chat, a `user` entry in the Chat where it was written, and a `group` entry in the Group where it was written.
 
 A `group` entry names an existing Group. The projection refuses an entry whose Group the record does not hold.
 
-The Bot's job is the earliest `rule` among the entries in `owner` scope that still apply. A superseded entry is not a candidate, and a Bot whose owner holds no such rule gets no job section.
+Deleting a Group or removing a User leaves its entries in the record so a later removal or replacement still replays; they apply to nothing, enter no prompt, and take no capacity.
+
+The owner MAY give the Bot instructions, a separate field from its Memory. The instructions apply in every Chat and Group, they carry no Memory capacity, and only the owner changes them. A management tool that changes them needs a fresh Approval, not a lasting one.
 
 The same text written again in the same Bot, kind, scope, and Acting User changes nothing, so a replay adds no entry. Two Users who write the same text keep one entry each.
 
@@ -344,11 +348,11 @@ A `remember` result names the entry's id, kind, and scope, and the capacity left
 
 The system prompt is rebuilt for every request from the entries that apply to the Acting User and the conversation. The same record and request give the same prompt.
 
-A Group request injects the Bot's own job, Group memory, skills, and File and Page instructions. It excludes private Chat history and `user` Memory.
+A Group request injects the Bot's instructions, Group memory, skills, and File and Page instructions. It excludes private Chat history and `owner` and `user` Memory.
 
-The prompt states the Bot's identity, then the skills and the File, Page, memory-tool, and token instructions, then the memory entries, and then the current Plan.
+The prompt states the Bot's identity, its instructions, then the skills and the File, Page, memory-tool, and token instructions, then the memory entries, and then the current Plan.
 
-The memory entries are the Bot's job when it has one, the other `rule` entries, and the `note` entries under a label that marks them as data; each names its id and date. A Chat receives only entries scoped to that Chat.
+The memory entries are the `rule` entries and the `note` entries under a label that marks them as data; each names its id and date. A Chat receives only entries scoped to that Chat.
 
 A Group Run replays only its Thread's Root and Replies. Other Threads and private Chat history do not enter its Model context.
 

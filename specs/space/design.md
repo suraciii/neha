@@ -298,16 +298,16 @@ The record holds these kinds for a Bot:
 
 | Kind | What it records |
 | --- | --- |
-| `neha.bot.created` | The Bot, its owner, its name, its Computer, and its Chat |
+| `neha.bot.created` | The Bot, its owner, its name, its Computer, its Chat, and its optional instructions |
 | `neha.bot.moved` | The Bot and the Computer it moved from and to |
-| `neha.bot.updated` | A change to the Bot's file access, its Model, or its thinking level |
+| `neha.bot.updated` | A change to the Bot's file access, its Model, thinking level, or instructions |
 | `neha.bot.renamed` | The Bot and the name its owner gave it |
 
 An owner renames a Bot with a `bot_update` that names the new name. The Space records the rename as its own `neha.bot.renamed` Event, which is a Presentation Event: a reader that does not know the kind skips it and shows the Bot under its earlier name.
 
 A rename changes no authority, so the Bot's owner, its access, and its rules stay as they were.
 
-A `bot_update` that clears the Bot's Model or thinking level records the clear on the same `neha.bot.updated` Event; a replay leaves the field empty and the Bot uses the Space's default. A record written before that flag replays as no clear. The Space refuses a clear and a choice for the same field together, so no Event holds both.
+A `bot_update` that clears the Bot's Model, thinking level, or instructions records the clear on the same `neha.bot.updated` Event; a replay leaves the field empty. A record written before that flag replays as no clear. The Space refuses a clear and a choice for the same field together, so no Event holds both.
 
 ## Memory Events
 

@@ -1,6 +1,7 @@
 //! Memory projection and write tests.
 
 use super::*;
+use neha::memory::MemoryScope;
 
 #[test]
 fn a_memory_entry_projects_and_a_write_supersedes_what_it_replaces() {
@@ -64,10 +65,13 @@ fn a_memory_entry_projects_and_a_write_supersedes_what_it_replaces() {
         "a replaced entry applies to nothing"
     );
     assert_eq!(
-        state.memory_used(bot, MemoryKind::Note),
+        state.memory_used_in(bot, MemoryScope::Owner, None, MemoryKind::Note),
         "The deploy lives in eng/deploy.md.".len()
     );
-    assert_eq!(state.memory_used(bot, MemoryKind::Rule), 0);
+    assert_eq!(
+        state.memory_used_in(bot, MemoryScope::Owner, None, MemoryKind::Rule),
+        0
+    );
 }
 
 #[test]
@@ -720,7 +724,10 @@ fn deleting_a_group_hides_its_memory_and_keeps_its_removal_replayable() {
         state.active_memories_of(bot).is_empty(),
         "a deleted Group's memory applies to nothing"
     );
-    assert_eq!(state.memory_used(bot, MemoryKind::Note), 0);
+    assert_eq!(
+        state.memory_used_in(bot, MemoryScope::Group, Some(group), MemoryKind::Note),
+        0
+    );
     // The entry stays in the record, so a later removal the old UI could have
     // written still replays instead of corrupting the projection.
     state

@@ -512,7 +512,11 @@ response_mode: BotResponseMode,
  *
  * A record written before the capability reads as off.
  */
-manage_bots: boolean, };
+manage_bots: boolean, 
+/**
+ * The lasting instructions its owner gave it; absent means none.
+ */
+instructions?: string | null, };
 
 /**
  * The data of `neha.bot.deleted`.
@@ -620,7 +624,15 @@ response_mode?: BotResponseMode | null,
  * Absent leaves the capability unchanged, so an old update never turns it
  * on or off.
  */
-manage_bots?: boolean | null, };
+manage_bots?: boolean | null, 
+/**
+ * Its new instructions; absent leaves them unchanged.
+ */
+instructions?: string | null, 
+/**
+ * Whether it goes back to having no instructions.
+ */
+clear_instructions?: boolean, };
 
 /**
  * A Card a Message shows after its text.

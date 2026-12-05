@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::state::{AccessView, RunView, State};
 
 /// The in-process State layout version. A change invalidates old snapshots.
+///
+/// Version 3 adds the event time to `MemoryView`.
 pub const STATE_FORMAT_VERSION: i32 = 3;
 
 #[derive(Serialize, Deserialize)]

@@ -1319,6 +1319,8 @@ async fn group_addresses_resolve_unique_names_all_replies_and_users() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;

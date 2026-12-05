@@ -113,6 +113,7 @@ interface RosterProps {
     name: string,
     computer?: string,
     picture?: { shape: BotShape; colour: BotColour; value: number },
+    instructions?: string,
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat) => void;
@@ -165,6 +166,7 @@ function NewBotForm(props: {
     name: string,
     computer?: string,
     picture?: { shape: BotShape; colour: BotColour; value: number },
+    instructions?: string,
   ) => Promise<string | null>;
   onCancel: () => void;
   onCreated: () => void;
@@ -177,6 +179,7 @@ function NewBotForm(props: {
   // A new Bot works on the owner's Space Computer unless the User gives it one
   // they already paired.
   const [computer, setComputer] = createSignal("");
+  const [instructions, setInstructions] = createSignal("");
   const [sending, setSending] = createSignal(false);
   const [refused, setRefused] = createSignal<string | null>(null);
 
@@ -233,17 +236,23 @@ function NewBotForm(props: {
     const chosen = computer();
     setSending(true);
     setRefused(null);
-    const said = await props.onCreate(name().trim(), chosen === "" ? undefined : chosen, {
-      shape: previewShape(),
-      colour: previewColour(),
-      value: previewValue(),
-    });
+    const said = await props.onCreate(
+      name().trim(),
+      chosen === "" ? undefined : chosen,
+      {
+        shape: previewShape(),
+        colour: previewColour(),
+        value: previewValue(),
+      },
+      instructions().trim() === "" ? undefined : instructions().trim(),
+    );
     // A create the Space answered is done: the Bot is there, so the form closes
     // over a clean slate whatever the lists went on to say.
     setSending(false);
     if (said === null) {
       setName("");
       setComputer("");
+      setInstructions("");
       setChosenColour(null);
       setRoll(rollD20());
       props.onCreated();
@@ -288,6 +297,17 @@ function NewBotForm(props: {
           />
         </label>
       </div>
+      <label class="field">
+        <span class="field__label">{t("bots.new.instructions")}</span>
+        <textarea
+          class="input"
+          name="bot_instructions"
+          rows={4}
+          value={instructions()}
+          disabled={sending()}
+          onInput={(event) => setInstructions(event.currentTarget.value)}
+        />
+      </label>
       <div class="create-bot__roll">
         <span class="create-bot__legend" role="status" aria-live="polite">
           {t("bots.new.rolled", { value: previewValue() })}
@@ -1010,7 +1030,9 @@ export default function Roster(props: RosterProps) {
           <Show when={naming()}>
             <NewBotForm
               computers={props.computers}
-              onCreate={(name, computer, picture) => props.onCreateBot(name, computer, picture)}
+              onCreate={(name, computer, picture, instructions) =>
+                props.onCreateBot(name, computer, picture, instructions)
+              }
               onCancel={() => {
                 setNaming(false);
                 focusNewBotTrigger();

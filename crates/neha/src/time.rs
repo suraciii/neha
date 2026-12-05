@@ -182,6 +182,15 @@ mod tests {
     }
 
     #[test]
+    fn the_date_is_the_utc_calendar_day() {
+        let last_microsecond = Timestamp::from_microseconds(1_767_225_599_999_999).unwrap();
+        let midnight = Timestamp::from_microseconds(1_767_225_600_000_000).unwrap();
+
+        assert_eq!(last_microsecond.date(), "2025-12-31");
+        assert_eq!(midnight.date(), "2026-01-01");
+    }
+
+    #[test]
     fn malformed_text_is_rejected() {
         assert!("2025-11-25 23:18:24".parse::<Timestamp>().is_err());
         assert!(serde_json::from_str::<Timestamp>("\"not-a-time\"").is_err());

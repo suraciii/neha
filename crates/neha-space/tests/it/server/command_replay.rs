@@ -17,6 +17,8 @@ async fn every_command_gets_accepted_committed_and_confirmed() {
 
                     model: None,
                     picture: None,
+
+                    instructions: None,
                 }),
             })
             .unwrap()
@@ -63,6 +65,8 @@ async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
                 colour: neha::surface::BotPictureColour::Cyan,
                 value: Some(8),
             }),
+
+            instructions: None,
         }),
     )
     .await;
@@ -86,6 +90,9 @@ async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
         reset_thinking: false,
         response_mode: None,
         manage_bots: None,
+
+        instructions: None,
+        clear_instructions: false,
     });
     let command_id = Id::new();
 
@@ -149,6 +156,8 @@ async fn a_bot_update_replays_after_its_bot_is_deleted_only_for_its_owner() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -172,6 +181,9 @@ async fn a_bot_update_replays_after_its_bot_is_deleted_only_for_its_owner() {
         reset_thinking: false,
         response_mode: None,
         manage_bots: None,
+
+        instructions: None,
+        clear_instructions: false,
     });
     let command_id = Id::new();
     let updated = command(&mut socket, command_id, call.clone()).await;
@@ -229,6 +241,8 @@ async fn the_same_command_with_new_parameters_conflicts() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -242,6 +256,8 @@ async fn the_same_command_with_new_parameters_conflicts() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -267,6 +283,8 @@ async fn the_next_message_sees_the_previous_one() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -315,6 +333,8 @@ async fn replaying_create_commands_has_no_side_effects() {
 
         model: None,
         picture: None,
+
+        instructions: None,
     });
     let first = command(&mut socket, create, bot_command.clone()).await;
     let second = command(&mut socket, create, bot_command).await;

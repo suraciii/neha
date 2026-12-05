@@ -257,9 +257,18 @@ impl State {
             .collect()
     }
 
-    /// Returns the bytes of one kind one Bot's memory holds.
+    /// Returns the bytes of one kind one Bot's memory holds in one scope.
+    ///
+    /// Each `(Bot, scope, scope_id)` has its own budget, because a request
+    /// injects at most one scope's entries.
     #[must_use]
-    pub fn memory_used(&self, bot: Id, kind: MemoryKind) -> usize {
+    pub fn memory_used_in(
+        &self,
+        bot: Id,
+        scope: MemoryScope,
+        scope_id: Option<Id>,
+        kind: MemoryKind,
+    ) -> usize {
         self.memories
             .iter()
             .filter(|entry| {
@@ -267,6 +276,8 @@ impl State {
                     && !entry.superseded
                     && !self.memory_orphaned(entry)
                     && entry.kind == kind
+                    && entry.scope == scope
+                    && entry.scope_id == scope_id
             })
             .map(|entry| entry.text.len())
             .sum()

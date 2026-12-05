@@ -219,6 +219,8 @@ fn provider_connect_catalog_and_bot_model_parse() {
                 reset_model,
                 reset_thinking,
                 manage_bots,
+                instructions,
+                clear_instructions,
             },
     } = update.command
     else {
@@ -230,6 +232,8 @@ fn provider_connect_catalog_and_bot_model_parse() {
     assert!(!reset_model, "choosing a Model is not a reset");
     assert!(!reset_thinking, "choosing a level is not a reset");
     assert_eq!(manage_bots, None);
+    assert_eq!(instructions, None);
+    assert!(!clear_instructions);
 
     let reset = Cli::try_parse_from([
         "neha",
@@ -409,6 +413,36 @@ fn a_provider_protocol_and_thinking_level_parse() {
         panic!("expected bot create");
     };
     assert_eq!(thinking, Some(neha::surface::ThinkingLevel::Low));
+
+    let bot = parse(&[
+        "bot",
+        "create",
+        "Scout",
+        "--instructions",
+        "Keep answers short.",
+    ]);
+    let Top::Bot {
+        command: super::bot::BotCommand::Create { instructions, .. },
+    } = bot
+    else {
+        panic!("expected bot create");
+    };
+    assert_eq!(instructions.as_deref(), Some("Keep answers short."));
+
+    let bot = parse(&["bot", "set", &Id::new().to_string(), "--clear-instructions"]);
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Set {
+                clear_instructions,
+                instructions,
+                ..
+            },
+    } = bot
+    else {
+        panic!("expected bot set");
+    };
+    assert!(clear_instructions);
+    assert_eq!(instructions, None);
 }
 
 #[test]

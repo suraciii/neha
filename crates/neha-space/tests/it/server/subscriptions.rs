@@ -107,6 +107,8 @@ async fn a_tail_subscription_skips_history_and_streams_live_events() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -160,6 +162,8 @@ async fn a_tail_subscription_skips_history_and_streams_live_events() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -185,6 +189,8 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -348,6 +354,8 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -440,6 +448,8 @@ async fn a_cursor_skips_the_events_it_already_holds() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -550,6 +560,8 @@ async fn a_subscription_streams_live_events_and_resumes() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -694,6 +706,8 @@ async fn a_long_history_streams_in_pages_without_gaps() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -774,6 +788,8 @@ async fn a_long_history_streams_in_pages_without_gaps() {
 
                     model: None,
                     picture: None,
+
+                    instructions: None,
                 }),
             })
             .unwrap()
@@ -921,6 +937,8 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1004,6 +1022,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
             neha::surface::THINKING_CAPABILITY,
             neha::surface::BOT_PICTURE_CAPABILITY,
             neha::surface::BOT_MANAGEMENT_CAPABILITY,
+            neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
         ],
     )
     .await;
@@ -1116,6 +1135,8 @@ async fn event_payloads_follow_the_readers_capabilities() {
                 colour: neha::surface::BotPictureColour::Violet,
                 value: Some(20),
             }),
+
+            instructions: Some("Keep answers short.".to_owned()),
         }),
     )
     .await;
@@ -1135,6 +1156,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         json!({"shape": "sparkle", "colour": "violet", "value": 20})
     );
     assert_eq!(event.data["manage_bots"], false);
+    assert_eq!(event.data["instructions"], "Keep answers short.");
     current_live.push(event);
 
     // The Admin sets the Bot to Off: the legacy reader must see the clear its
@@ -1157,6 +1179,9 @@ async fn event_payloads_follow_the_readers_capabilities() {
             thinking: Some(ThinkingLevel::Off),
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;
@@ -1177,6 +1202,71 @@ async fn event_payloads_follow_the_readers_capabilities() {
         json!("off"),
         "the current reader receives the recorded level"
     );
+    current_live.push(event);
+
+    // Instructions follow the same capability: the legacy reader sees the
+    // shape it published, and the current reader sees the text.
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            picture: None,
+            bot,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: Some("Keep answers very short.".to_owned()),
+            clear_instructions: false,
+        }),
+    )
+    .await;
+    let event = next_live_event(&mut legacy, neha::record::EventKind::BotUpdated).await;
+    let _: LegacyBotUpdated = legacy_data(&event);
+    assert!(event.data.get("instructions").is_none());
+    legacy_live.push(event);
+    let event = next_live_event(&mut current, neha::record::EventKind::BotUpdated).await;
+    assert_eq!(event.data["instructions"], "Keep answers very short.");
+    current_live.push(event);
+
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            picture: None,
+            bot,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: true,
+        }),
+    )
+    .await;
+    let event = next_live_event(&mut legacy, neha::record::EventKind::BotUpdated).await;
+    let _: LegacyBotUpdated = legacy_data(&event);
+    assert!(event.data.get("clear_instructions").is_none());
+    legacy_live.push(event);
+    let event = next_live_event(&mut current, neha::record::EventKind::BotUpdated).await;
+    assert_eq!(event.data["clear_instructions"], true);
+    assert!(event.data.get("instructions").is_none());
     current_live.push(event);
 
     // The Admin changes High to xhigh: the legacy reader sees no mapping on
@@ -1266,6 +1356,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
             neha::surface::THINKING_CAPABILITY,
             neha::surface::BOT_PICTURE_CAPABILITY,
             neha::surface::BOT_MANAGEMENT_CAPABILITY,
+            neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
         ],
     )
     .await;
@@ -1313,6 +1404,8 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -1371,6 +1464,9 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
             reset_thinking: false,
             response_mode,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         })
     };
     command(&mut owner, Id::new(), update(8, None)).await;

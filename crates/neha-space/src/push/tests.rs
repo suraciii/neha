@@ -51,6 +51,8 @@ fn state() -> (State, Id, Id, Id, Id) {
             picture: None,
             response_mode: neha::surface::BotResponseMode::Mentions,
             usage: Default::default(),
+
+            instructions: None,
         },
     );
     state.chats.insert(

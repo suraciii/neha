@@ -1301,6 +1301,8 @@ async fn hosted_bot(socket: &mut Socket) -> (Id, Id, Id) {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -2436,6 +2438,8 @@ async fn create_bot(socket: &mut Socket) -> (Id, Id, Id) {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -2672,6 +2676,8 @@ fn add_bot_on(name: &str, computer: Option<BotComputer>) -> CommandCall {
 
         model: None,
         picture: None,
+
+        instructions: None,
     })
 }
 
@@ -3328,6 +3334,9 @@ fn bot_update(
         thinking: None,
         response_mode: None,
         manage_bots: None,
+
+        instructions: None,
+        clear_instructions: false,
     })
 }
 
@@ -5705,6 +5714,8 @@ fn bot_create() -> CommandCall {
         thinking: None,
         model: None,
         picture: None,
+
+        instructions: None,
     })
 }
 
