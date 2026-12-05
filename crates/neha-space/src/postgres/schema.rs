@@ -137,7 +137,8 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     // has issued. Both steps below are idempotent, so one branch serves every
     // issued baseline: the fourth version added the master key table, and the
     // fifth adds the column and index a declined device code needs.
-    if host_version == Some(HOST_SCHEMA_VERSION - 1)
+    if host_version
+        .is_some_and(|version| (HOST_SCHEMA_VERSION - 1..=HOST_SCHEMA_VERSION).contains(&version))
         && space_version.is_some_and(|version| (33..SCHEMA_VERSION).contains(&version))
     {
         if !space_tables_present(&mut transaction).await? {
