@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import { type Account, ApiError, type Commands, ProtocolError } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
@@ -78,9 +78,6 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     setPreviewClient(null);
     if (requested === "") return;
     let active = true;
-    onCleanup(() => {
-      active = false;
-    });
     void props.commands
       .command<{ client: string; expires_in: number }>("device_preview", { code: requested })
       .then(
@@ -91,6 +88,9 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
           // The preview is a read, not a precondition for approval.
         },
       );
+    return () => {
+      active = false;
+    };
   });
 
   createEffect(

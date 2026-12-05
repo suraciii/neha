@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Commands } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { FakeCommands, space } from "@/test/fakeSpace";
-import { button, element, useView } from "@/test/view";
+import { button, drain, element, useView } from "@/test/view";
 import TerminalApprovalPage from "./TerminalApprovalPage";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -20,8 +20,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderPage(code: string | null = "ABCD-2345") {
-  const commands = new FakeCommands() as unknown as Commands;
+function renderPage(
+  code: string | null = "ABCD-2345",
+  commands: Commands = new FakeCommands() as unknown as Commands,
+) {
   const onLeave = vi.fn();
   const onOpenSessions = vi.fn();
   const view = render(() => (
@@ -34,6 +36,25 @@ function renderPage(code: string | null = "ABCD-2345") {
     />
   ));
   return { view, onLeave, onOpenSessions };
+}
+
+type PreviewReply = { client: string; expires_in: number };
+
+function controlledPreviews() {
+  const inner = new FakeCommands() as unknown as Commands;
+  const pending = new Map<string, { resolve: (reply: PreviewReply) => void }>();
+  const commands = {
+    command: (name: never, args: never, timeoutMs?: number) => {
+      if (name === "device_preview") {
+        const code = (args as { code: string }).code;
+        return new Promise<PreviewReply>((resolve) => {
+          pending.set(code, { resolve });
+        });
+      }
+      return inner.command(name, args, timeoutMs);
+    },
+  } as unknown as Commands;
+  return { commands, pending };
 }
 
 async function ready(view: ReturnType<typeof render>) {
@@ -56,6 +77,67 @@ describe("TerminalApprovalPage", () => {
       args: { code: "ABCD-2345" },
     });
     expect(space.asked.filter((name) => name === "device_preview")).toHaveLength(1);
+  });
+
+  it("ignores an older code's preview that answers after the newer one", async () => {
+    const { commands, pending } = controlledPreviews();
+    const { view } = renderPage("ABCD-2345", commands);
+    await waitFor(() => expect(pending.has("ABCD-2345")).toBe(true));
+
+    space.refuse.device_approve = new ProtocolError(
+      "invalid_argument",
+      "the device code is not usable",
+    );
+    await ready(view);
+    flush(() => fireEvent.click(button(view, "Allow")));
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "That code isn't valid or has expired",
+      ),
+    );
+    flush(() => fireEvent.click(button(view, "Try another code")));
+    const input = element<HTMLInputElement>(view, 'input[name="device_code"]');
+    flush(() => fireEvent.input(input, { target: { value: "efgh-jklm" } }));
+    const form = input.closest("form");
+    if (!form) throw new Error("no terminal sign-in form");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(pending.has("EFGH-JKLM")).toBe(true));
+
+    const newer = pending.get("EFGH-JKLM");
+    if (!newer) throw new Error("no newer preview request");
+    newer.resolve({ client: "new · tty1", expires_in: 900 });
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        'Terminal "new · tty1" wants to sign in as Ada (Owner)',
+      ),
+    );
+
+    const older = pending.get("ABCD-2345");
+    if (!older) throw new Error("no older preview request");
+    older.resolve({ client: "old · pts-2", expires_in: 900 });
+    await drain();
+    expect(element(view, ".terminal-approval__title").textContent).toBe(
+      'Terminal "new · tty1" wants to sign in as Ada (Owner)',
+    );
+  });
+
+  it("does not consume a preview that answers after unmount", async () => {
+    const { commands, pending } = controlledPreviews();
+    const { view } = renderPage("ABCD-2345", commands);
+    await waitFor(() => expect(pending.has("ABCD-2345")).toBe(true));
+    const client = vi.fn(() => "late · tty1");
+
+    view.unmount();
+    const preview = pending.get("ABCD-2345");
+    if (!preview) throw new Error("no preview request");
+    preview.resolve({
+      get client() {
+        return client();
+      },
+      expires_in: 900,
+    });
+    await drain();
+    expect(client).not.toHaveBeenCalled();
   });
 
   it("keeps the generic heading and Allow when the preview refuses", async () => {

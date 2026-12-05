@@ -153,7 +153,12 @@ export default function App() {
     return code === "" ? null : code;
   }
 
-  const readDeviceRouteIntoState = () => setPendingDeviceCode(readDeviceRoute());
+  const readDeviceRouteIntoState = () => {
+    const previous = pendingDeviceCode();
+    const next = readDeviceRoute();
+    setPendingDeviceCode(next);
+    if (previous !== undefined && next === undefined) void enterWorkspace();
+  };
 
   // The route first: it owns the signals and history the chat runtime reads,
   // and the chat it asks for is the runtime created just below.
@@ -389,7 +394,7 @@ export default function App() {
   // only after Settings opened. A reconnect reads it again, so a change made
   // on another client reaches this one.
   createEffect(
-    () => ready() && shellState.account !== null,
+    () => ready() && shellState.account !== null && pendingDeviceCode() === undefined,
     (signedIn) => {
       if (!signedIn) return;
       void readInFlightMode().catch(() => {
@@ -429,16 +434,22 @@ export default function App() {
 
   // Leaving the device page returns to the workspace; Sessions opens Settings
   // at Account, the one place that can end the sign-in the page just allowed.
+  async function enterWorkspace(): Promise<void> {
+    if (shellState.account === null) return;
+    await enter(shellState.account);
+  }
+
   function leaveDevice(): void {
     history.pushState({}, "", "/");
     setPendingDeviceCode(undefined);
-    if (shellState.account) void enter(shellState.account);
+    void enterWorkspace();
   }
 
   async function openDeviceSessions(): Promise<void> {
     history.pushState({}, "", "/");
     setPendingDeviceCode(undefined);
-    if (shellState.account) await enter(shellState.account);
+    await enterWorkspace();
+    if (shellState.workspace !== "ready") return;
     untrack(() => {
       openSettings();
       chooseSettingsSection("account");
@@ -446,7 +457,7 @@ export default function App() {
   }
 
   function openDeviceEntry(): void {
-    closeSettings();
+    leaveSettingsTo({ ...route.screen(), settings: false, section: null });
     history.pushState({}, "", "/device");
     setPendingDeviceCode(null);
   }

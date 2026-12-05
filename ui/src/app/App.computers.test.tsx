@@ -2,7 +2,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
-import { renderApp } from "@/test/view";
+import { mobile, renderApp } from "@/test/view";
 import {
   anyPanelText,
   button,
@@ -905,6 +905,51 @@ describe("App computer management", () => {
     expect(space.deviceApprovals).toEqual([]);
   });
 
+  it("enters the workspace when Back leaves the device page", async () => {
+    const view = await openSettings("Account");
+    flush(() => fireEvent.click(button(view, "Enter a code")));
+    await waitFor(() => expect(view.container.querySelector(".terminal-approval")).toBeTruthy());
+
+    const release = space.holdCommand("bot_list");
+    try {
+      history.back();
+      await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
+      // Back is a real entry: the workspace reads again before its shell shows.
+      expect(view.container.querySelector(".boot")).toBeTruthy();
+      expect(view.container.querySelector(".terminal-approval")).toBeNull();
+      expect(view.container.querySelector(".settings")).toBeNull();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    expect(location.pathname).toBe("/");
+    expect(space.asked).toContain("bot_list");
+    expect(space.asked).toContain("chat_list");
+    expect(space.asked).toContain("computer_list");
+  });
+
+  it("keeps the workspace before the device page in phone history", async () => {
+    mobile();
+    const view = await openSettings("Account");
+    const before = history.length;
+    flush(() => fireEvent.click(button(view, "Enter a code")));
+    await waitFor(() => expect(view.container.querySelector(".terminal-approval")).toBeTruthy());
+    expect(history.length).toBe(before + 1);
+
+    const release = space.holdCommand("bot_list");
+    try {
+      history.back();
+      await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
+      expect(view.container.querySelector(".boot")).toBeTruthy();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(view.container.querySelector(".app")).toBeTruthy());
+    expect(location.pathname).toBe("/");
+    expect(view.container.querySelector(".settings")).toBeNull();
+    expect(view.container.querySelector(".terminal-approval")).toBeNull();
+  });
+
   it("opens terminal approval before the workspace and loads it before Sessions", async () => {
     history.replaceState(null, "", "/device?code=ABCD-2345");
     const view = renderApp();
@@ -922,6 +967,7 @@ describe("App computer management", () => {
     expect(space.asked).not.toContain("bot_list");
     expect(space.asked).not.toContain("chat_list");
     expect(space.asked).not.toContain("computer_list");
+    expect(space.asked).not.toContain("preference_list");
     expect(location.pathname).toBe("/device");
     expect(location.search).toBe("?code=ABCD-2345");
 
@@ -952,7 +998,30 @@ describe("App computer management", () => {
     expect(space.asked).toContain("bot_list");
     expect(space.asked).toContain("chat_list");
     expect(space.asked).toContain("computer_list");
+    expect(space.asked).toContain("preference_list");
     expect(location.pathname).toBe("/");
     expect(location.search).toBe("");
+  });
+
+  it("leaves Settings closed when the workspace read after approval fails", async () => {
+    history.replaceState(null, "", "/device?code=ABCD-2345");
+    const view = renderApp();
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345"),
+    );
+    await waitFor(() => expect(button(view, "Allow").disabled).toBe(false));
+    flush(() => fireEvent.click(button(view, "Allow")));
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe("Terminal signed in"),
+    );
+
+    space.refuse.provider_list = new Error("the workspace read failed");
+    flush(() => fireEvent.click(button(view, "Manage in Sessions")));
+    await waitFor(() =>
+      expect(element(view, ".select-chat h2").textContent).toBe("Could not read the Space"),
+    );
+    expect(view.container.querySelector(".settings")).toBeNull();
+    expect(view.container.querySelector(".terminal-approval")).toBeNull();
+    expect(location.pathname).toBe("/");
   });
 });

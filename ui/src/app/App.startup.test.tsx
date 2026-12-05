@@ -45,8 +45,36 @@ describe("App startup", () => {
     expect(space.asked).not.toContain("bot_list");
     expect(space.asked).not.toContain("chat_list");
     expect(space.asked).not.toContain("computer_list");
+    expect(space.asked).not.toContain("preference_list");
     expect(location.pathname).toBe("/device");
     expect(location.search).toBe("?code=ABCD-2345");
+  });
+
+  it("keeps a signed-out device entry on /device without a code", async () => {
+    history.replaceState({}, "", "/device");
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    vi.spyOn(api, "login").mockResolvedValue(space.account);
+    const view = render(() => <App />);
+    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    flush(() => {
+      fireEvent.input(element(view, 'input[name="display_name"]'), {
+        target: { value: "Ada" },
+      });
+      fireEvent.input(element(view, 'input[name="password"]'), {
+        target: { value: "password1" },
+      });
+    });
+    flush(() => fireEvent.click(button(view, "Sign in")));
+
+    await waitFor(() =>
+      expect(element<HTMLInputElement>(view, 'input[name="device_code"]')).toBeTruthy(),
+    );
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("");
+    expect(space.asked).not.toContain("bot_list");
+    expect(space.asked).not.toContain("chat_list");
+    expect(space.asked).not.toContain("computer_list");
+    expect(space.asked).not.toContain("preference_list");
   });
 
   it("returns to Boot while a signed-in workspace is loading", async () => {
