@@ -5,9 +5,9 @@ use sqlx::Row;
 use subtle::ConstantTimeEq;
 
 use super::{
-    Account, DEVICE_BYTES, Identity, IdentityError, MAX_CODE_TRIES, MAX_PENDING_PAIRINGS,
-    MAX_PENDING_PER_SOURCE, PAIRING_TTL_SECS, account_from_row, digest, normalize_code, now,
-    random_base64, random_code,
+    Account, DEVICE_BYTES, IdentityError, MAX_CODE_TRIES, MAX_PENDING_PAIRINGS,
+    MAX_PENDING_PER_SOURCE, PAIRING_TTL_SECS, SqliteIdentity, account_from_row, digest,
+    normalize_code, now, random_base64, random_code,
 };
 
 /// What a CLI learns when a device login starts.
@@ -31,7 +31,7 @@ pub enum DeviceLoginState {
     },
 }
 
-impl Identity {
+impl SqliteIdentity {
     /// Starts a device login for a CLI without a session.
     ///
     /// The CLI generated its token and polling secret and keeps them; the

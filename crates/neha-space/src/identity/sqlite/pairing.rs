@@ -13,7 +13,7 @@ use sqlx::Row;
 use subtle::ConstantTimeEq;
 
 use super::{
-    DEVICE_BYTES, Identity, IdentityError, begin_immediate, digest, finish_immediate,
+    DEVICE_BYTES, IdentityError, SqliteIdentity, begin_immediate, digest, finish_immediate,
     normalize_code, now, random_base64, random_code,
 };
 
@@ -158,7 +158,7 @@ pub struct PairingClaim {
     pub finalized: bool,
 }
 
-impl Identity {
+impl SqliteIdentity {
     /// Starts pairing a real Computer.
     ///
     /// The machine generated `token` and `poll_secret` and keeps them; the

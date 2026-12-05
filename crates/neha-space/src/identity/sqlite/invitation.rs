@@ -3,9 +3,9 @@
 use neha::id::Id;
 use sqlx::Row;
 
-use super::{Identity, IdentityError, digest, now};
+use super::{IdentityError, SqliteIdentity, digest, now};
 
-impl Identity {
+impl SqliteIdentity {
     /// Claims an invitation for one account that is about to be created.
     ///
     /// The claim is one conditional update, so two joins that present the same

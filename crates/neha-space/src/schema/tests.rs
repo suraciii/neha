@@ -40,6 +40,15 @@ async fn user_version(connection: &mut SqliteConnection) -> i64 {
         .unwrap()
 }
 
+async fn min_reader_version(connection: &mut SqliteConnection) -> i64 {
+    let value: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+    value.parse().unwrap()
+}
+
 async fn table_exists(connection: &mut SqliteConnection, table: &str) -> bool {
     let found: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
@@ -1009,4 +1018,120 @@ async fn upgrades_a_version_thirty_one_database_and_keeps_unnamed_passkeys() {
             .await
             .unwrap();
     assert_eq!(name.as_deref(), Some("Phone"));
+}
+
+#[tokio::test]
+async fn a_new_database_records_the_current_min_reader_version() {
+    let mut connection = connection().await;
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn an_old_database_without_the_key_falls_back_to_user_version() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query("DELETE FROM meta WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 32")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn an_existing_min_reader_version_survives_migration() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query("UPDATE meta SET value = '32' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 32")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, 32);
+}
+
+async fn connection_with_versions(user_version: i64, min_reader_version: i64) -> SqliteConnection {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {user_version}"
+    )))
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
+        .bind(min_reader_version.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection
+}
+
+#[tokio::test]
+async fn current_schema_and_reader_versions_allow_a_start() {
+    let mut connection = connection_with_versions(SCHEMA_VERSION, SCHEMA_VERSION).await;
+
+    migrate(&mut connection).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_newer_min_reader_version_refuses_a_current_schema() {
+    let mut connection = connection_with_versions(SCHEMA_VERSION, SCHEMA_VERSION + 1).await;
+
+    let refused = migrate(&mut connection).await.unwrap_err();
+
+    assert!(matches!(
+        refused,
+        SchemaError::ReaderTooNew {
+            found,
+            supported,
+        } if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+    ));
+}
+
+#[tokio::test]
+async fn a_newer_schema_refuses_even_an_older_reader_version() {
+    let mut connection = connection_with_versions(SCHEMA_VERSION + 1, SCHEMA_VERSION - 1).await;
+
+    let refused = migrate(&mut connection).await.unwrap_err();
+
+    assert!(matches!(
+        refused,
+        SchemaError::TooNew {
+            found,
+            supported,
+        } if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+    ));
+}
+
+#[tokio::test]
+async fn a_newer_schema_is_refused_before_the_reader_policy() {
+    let mut connection = connection_with_versions(SCHEMA_VERSION + 1, SCHEMA_VERSION + 1).await;
+
+    let refused = migrate(&mut connection).await.unwrap_err();
+
+    assert!(matches!(
+        refused,
+        SchemaError::TooNew {
+            found,
+            supported,
+        } if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+    ));
 }

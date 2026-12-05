@@ -50,6 +50,12 @@ pub(crate) enum SpaceBackendError {
 
 /// The operations hosting needs without opening a Space runtime.
 pub(crate) trait SpaceBackend: Send + Sync {
+    /// Returns whether one Space has a usable local directory.
+    fn directory_available(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'static, Result<bool, SpaceBackendError>>;
+
     /// Reads the roles and delegated Memberships of one cold Space.
     fn read_directory(
         &self,
@@ -78,6 +84,38 @@ impl SqliteSpaceBackend {
 }
 
 impl SpaceBackend for SqliteSpaceBackend {
+    fn directory_available(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'static, Result<bool, SpaceBackendError>> {
+        let path = self.space_path(space_id);
+        let spaces_root = self.spaces_root.clone();
+        Box::pin(async move {
+            let metadata = match tokio::fs::symlink_metadata(&path).await {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(SpaceBackendError::Io(error)),
+            };
+            if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+                return Ok(false);
+            }
+            let Some(root) = spaces_root.parent() else {
+                return Ok(false);
+            };
+            let root = tokio::fs::canonicalize(root)
+                .await
+                .map_err(|_| SpaceBackendError::DirectoryUnavailable)?;
+            let spaces_root = tokio::fs::canonicalize(&spaces_root)
+                .await
+                .map_err(|_| SpaceBackendError::DirectoryUnavailable)?;
+            let canonical = tokio::fs::canonicalize(&path)
+                .await
+                .map_err(|_| SpaceBackendError::DirectoryUnavailable)?;
+            Ok(spaces_root.parent() == Some(root.as_path())
+                && canonical == spaces_root.join(space_id.to_string()))
+        })
+    }
+
     fn read_directory(
         &self,
         space_id: Id,
@@ -247,5 +285,28 @@ mod tests {
             backend.read_directory(Id::new()).await,
             Err(SpaceBackendError::DirectoryUnavailable)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_missing_space_directory_is_not_available() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = SqliteSpaceBackend::new(directory.path().join("spaces"));
+
+        assert!(!backend.directory_available(Id::new()).await.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlinked_space_directory_is_not_available() {
+        let directory = tempfile::tempdir().unwrap();
+        let spaces = directory.path().join("spaces");
+        let outside = directory.path().join("outside");
+        std::fs::create_dir_all(&spaces).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let space_id = Id::new();
+        std::os::unix::fs::symlink(&outside, spaces.join(space_id.to_string())).unwrap();
+        let backend = SqliteSpaceBackend::new(spaces);
+
+        assert!(!backend.directory_available(space_id).await.unwrap());
     }
 }

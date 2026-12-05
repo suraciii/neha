@@ -1279,9 +1279,11 @@ async fn metrics(
         .await
         .map_or(0, |seq| u64::try_from(seq.as_i64()).unwrap_or(0));
     instruments.record_seq.record(seq, &[]);
-    let bytes = std::fs::metadata(server.store.database_file())
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
+    let bytes = server
+        .store
+        .database_file()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map_or(0, |metadata| metadata.len());
     instruments.record_bytes.record(bytes, &[]);
 
     match instruments.render() {

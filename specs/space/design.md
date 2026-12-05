@@ -186,6 +186,10 @@ The Space keeps `schema_version` (highest applied migration) and `min_reader_ver
 
 In Local and Standalone SQLite deployments, a Space migrates an older record in place in one transaction, and a failed migration leaves the version it found. PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations.
 
+SQLite start applies two gates in order. A Space MUST first refuse `user_version` newer than the build's `SCHEMA_VERSION`, because every reader MUST understand the physical schema.
+
+A Space MUST then refuse `min_reader_version` newer than the build's `SCHEMA_VERSION`, because the writer declares which readers it supports. A build at schema 33 therefore refuses `user_version = 34` even when `min_reader_version = 32`.
+
 A Cluster deployment MUST NOT run implicit destructive migrations on Pod boot. Upgrades MUST run an expand-and-contract pre-upgrade migration that advances `schema_version` while keeping `min_reader_version` compatible with the previous build during rolling rollouts, then raise `min_reader_version` after rollout completes.
 
 On `SIGTERM`, a Cluster Space Pod MUST set `cluster_nodes.draining = true`, then checkpoint, close, and release its owned Spaces at a bounded rate to avoid thundering herds.
@@ -433,4 +437,4 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
 - The PostgreSQL backend, `host_config`, envelope KEK encryption, full Cluster startup refusal checks, `pg_try_advisory_xact_lock` singleton locking, and `neha migrate-db` are not yet implemented; the codebase currently uses SQLite. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- Cluster placement (`cluster_nodes`, `space_leases`, `fencing_token`, Watchdog self-fencing, `space_snapshots`, passivation, `space_next_wakeups`), binary role flags, `SIGTERM` rate-limited draining, `neha-gateway`, cross-Pod administrative control requests, and `min_reader_version` expand-and-contract migrations are not yet implemented.
+- Cluster placement (`cluster_nodes`, `space_leases`, `fencing_token`, Watchdog self-fencing, `space_snapshots`, passivation, `space_next_wakeups`), binary role flags, `SIGTERM` rate-limited draining, `neha-gateway`, cross-Pod administrative control requests, and PostgreSQL expand-and-contract migration rollout are not yet implemented.

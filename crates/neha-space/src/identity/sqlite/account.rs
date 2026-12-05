@@ -14,8 +14,8 @@ use ts_rs::TS;
 
 use super::session::{issue_session_in, liveness_cutoffs};
 use super::{
-    Identity, IdentityError, SessionClient, begin_immediate, caller_live, finish_immediate, now,
-    record_command_answer, recorded_identity_command,
+    IdentityError, SessionClient, SqliteIdentity, begin_immediate, caller_live, finish_immediate,
+    now, record_command_answer, recorded_identity_command,
 };
 use crate::passkey::PasskeyView;
 
@@ -115,7 +115,7 @@ pub enum Login {
     },
 }
 
-impl Identity {
+impl SqliteIdentity {
     /// Returns whether the Space has any account.
     pub async fn has_accounts(&self) -> Result<bool, IdentityError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
