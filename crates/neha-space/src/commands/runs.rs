@@ -57,9 +57,9 @@ pub(super) use crate::runs::run_access;
 pub(super) use crate::runs::verify_recovered_action;
 #[cfg(test)]
 pub(super) use crate::runs::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, MemoryPrompt, compaction_span,
-    history_messages, mcp_declaration_fits, memory_prompt, model_message, recorded_pictures,
-    screens_offered_in, system_prompt, unrecoverable_action_reply,
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, compaction_span, history_messages,
+    mcp_declaration_fits, memory_prompt, model_message, recorded_pictures, screens_offered_in,
+    system_prompt, unrecoverable_action_reply,
 };
 #[cfg(test)]
 pub(super) use crate::vault::{

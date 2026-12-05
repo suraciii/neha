@@ -794,6 +794,7 @@ mod search_tests {
             source: Id::new(),
             source_kind: MemorySourceKind::Message,
             text: "the budget is a secret".to_owned(),
+            at: at(4),
             seq: seq(4),
             superseded: false,
             superseded_by: None,

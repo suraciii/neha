@@ -609,6 +609,29 @@ describe("App management", () => {
     expect(memoryRow(view, "Keep replies short.").textContent).toContain("User");
   });
 
+  it("shows removal only for a memory entry the User may clear", async () => {
+    space.memories = {
+      b1: [
+        memoryOf({ memory: "mem9", text: "The owner may clear this." }),
+        memoryOf({
+          memory: "mem10",
+          text: "The owner may not clear this.",
+          removable: false,
+        }),
+      ],
+    };
+    const view = await openBots();
+
+    const removable = memoryRow(view, "The owner may clear this.");
+    const retained = memoryRow(view, "The owner may not clear this.");
+    expect(removable.querySelector(".row__remove")).toBeTruthy();
+    expect(retained.querySelector(".row__remove")).toBeNull();
+    // The entry stays readable even when the User may not clear it.
+    expect(retained.querySelector(".memory__text")?.textContent).toBe(
+      "The owner may not clear this.",
+    );
+  });
+
   it("shows a memory entry it does not read with its metadata only", async () => {
     space.memories = {
       b1: [

@@ -284,16 +284,18 @@ export default function RulesTab(props: RulesTabProps) {
                                     {`${authorOf(entry)} · ${sourceOf(entry)} · ${formatBytes(entry.size)}`}
                                   </span>
                                 </span>
-                                <button
-                                  class="row__remove"
-                                  type="button"
-                                  aria-label={t("bot.memory.remove")}
-                                  title={t("bot.memory.remove")}
-                                  disabled={props.busy()}
-                                  onClick={() => void props.onMemoryRemove(entry.memory)}
-                                >
-                                  <Icon name="x" size="sm" />
-                                </button>
+                                <Show when={entry.removable}>
+                                  <button
+                                    class="row__remove"
+                                    type="button"
+                                    aria-label={t("bot.memory.remove")}
+                                    title={t("bot.memory.remove")}
+                                    disabled={props.busy()}
+                                    onClick={() => void props.onMemoryRemove(entry.memory)}
+                                  >
+                                    <Icon name="x" size="sm" />
+                                  </button>
+                                </Show>
                               </div>
                             )}
                           </For>

@@ -6,7 +6,7 @@
 //! same authority rules as the command that wrote them.
 
 use neha::memory::{MemoryKind, MemoryScope};
-use neha::record::{Author, Event, MemoryAdded, MemoryAnswered, MemoryRemoved};
+use neha::record::{Author, Event, GroupRole, MemoryAdded, MemoryAnswered, MemoryRemoved};
 
 use super::*;
 
@@ -51,7 +51,14 @@ pub(super) fn apply_added(
                 return Err("a user entry belongs to the acting User's own Chat".to_owned());
             }
         }
-        MemoryScope::Group => {}
+        MemoryScope::Group => {
+            let Some(scope) = data.scope_id else {
+                return Err("a group entry names its Group".to_owned());
+            };
+            if !state.groups.contains_key(&scope) {
+                return Err("a group entry belongs to an existing Group".to_owned());
+            }
+        }
     }
     if state
         .memories
@@ -71,7 +78,7 @@ pub(super) fn apply_added(
         if target.superseded {
             return Err("a replaced entry must still apply".to_owned());
         }
-        if !target.removable_by(data.acting, owner) {
+        if !state.may_remove_memory(target, data.acting) {
             return Err("only the acting User's entries can be replaced".to_owned());
         }
     }
@@ -97,6 +104,7 @@ pub(super) fn apply_added(
         source: data.source,
         source_kind: data.source_kind,
         text: data.text,
+        at: event.at,
         seq: event.seq,
         superseded: false,
         superseded_by: None,
@@ -119,11 +127,9 @@ pub(super) fn apply_removed(
         return Err("a removed memory entry must still apply".to_owned());
     }
     let entry = state.memories[position].clone();
-    let owner = state
-        .bots
-        .get(&entry.bot)
-        .map(|bot| bot.owner)
-        .ok_or("a memory entry must belong to an existing Bot")?;
+    if !state.bots.contains_key(&entry.bot) {
+        return Err("a memory entry must belong to an existing Bot".to_owned());
+    }
     match event.author {
         // The Bot removes a note it wrote for the User it acts for; it never
         // removes a rule on its own.
@@ -134,13 +140,16 @@ pub(super) fn apply_removed(
             let acting = event
                 .acting
                 .ok_or("a Bot's removal names the User it acts for")?;
-            if entry.kind != MemoryKind::Note || !entry.author_bot || entry.acting != acting {
-                return Err("a Bot removes only its own note".to_owned());
+            if entry.kind != MemoryKind::Note
+                || !entry.author_bot
+                || !state.may_remove_memory(&entry, acting)
+            {
+                return Err("a Bot removes only a note it may clear".to_owned());
             }
         }
         Author::User(user) => {
             let acting = event.acting.unwrap_or(user);
-            if !entry.removable_by(acting, owner) {
+            if !state.may_remove_memory(&entry, acting) {
                 return Err("only an entry its remover may clear".to_owned());
             }
         }
@@ -180,6 +189,35 @@ pub(super) fn apply_answered(
 }
 
 impl State {
+    /// Returns whether one User may remove a memory entry.
+    ///
+    /// The owner removes any entry. Another User removes the rules their own
+    /// words gave, the notes the Bot wrote while acting for them, and, in a
+    /// Group they may post in, a Group note another member's turn wrote. The
+    /// memory tool's plan and the record's projection both ask this one
+    /// question, so a planned removal and a replayed one agree.
+    #[must_use]
+    pub fn may_remove_memory(&self, entry: &MemoryView, acting: Id) -> bool {
+        let Some(bot) = self.bots.get(&entry.bot) else {
+            return false;
+        };
+        if acting == bot.owner {
+            return true;
+        }
+        match entry.kind {
+            MemoryKind::Rule => entry.author == acting,
+            MemoryKind::Note => {
+                entry.author_bot
+                    && (entry.acting == acting
+                        || (entry.scope == MemoryScope::Group
+                            && entry.scope_id.is_some_and(|group| {
+                                self.group_role(group, acting)
+                                    .is_some_and(|role| role.includes(GroupRole::Post))
+                            })))
+            }
+        }
+    }
+
     /// Returns every memory entry of one Bot, a replaced entry included.
     #[must_use]
     pub fn memories_of(&self, bot: Id) -> Vec<&MemoryView> {

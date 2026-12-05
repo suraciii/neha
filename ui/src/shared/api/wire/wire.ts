@@ -718,6 +718,8 @@ export interface MemoryEntry {
   size: number;
   // Whether the User reads the entry's text.
   readable: boolean;
+  // Whether the User may remove the entry.
+  removable: boolean;
   // The entry's text, present only when the User reads it.
   text?: string;
 }

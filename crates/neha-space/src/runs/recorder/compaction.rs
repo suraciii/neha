@@ -13,8 +13,19 @@ use crate::state::State;
 
 /// The instruction the silent turn before a compaction reads.
 const FLUSH_PROMPT: &str = "Write down the important facts from this conversation \
-that are not in your notes yet. Output only a JSON array of objects like \
-[{\"text\": \"...\"}], one object per fact, and do nothing else.";
+that are not in your notes yet. The notes you already have are listed in your memory \
+section, one per line as [id=<uuid> <date>] <text>. Output only a JSON array of \
+objects like [{\"text\": \"...\"}], one object per fact, and do nothing else. When a \
+fact updates a note you already have, add its id to that object's \"replaces\" array \
+so the old note stops applying instead of piling up: \
+{\"text\": \"...\", \"replaces\": [\"<uuid>\"]}. Omit \"replaces\" for a new fact.";
+
+/// One note a silent turn asks to write, and the entries it replaces.
+#[derive(Debug, PartialEq)]
+pub(crate) struct FlushedNote {
+    pub(crate) text: String,
+    pub(crate) replaces: Vec<Id>,
+}
 
 /// The handoff prompt a summary request carries.
 const SUMMARY_PROMPT: &str = "You summarize a Bot's earlier conversation for another \
@@ -120,7 +131,7 @@ impl<'a> Compactor<'a> {
     }
 
     /// Runs the silent turn and returns the notes it names.
-    pub(super) async fn flush(&self, conversation: &[LoopMessage]) -> Vec<String> {
+    pub(super) async fn flush(&self, conversation: &[LoopMessage]) -> Vec<FlushedNote> {
         let mut messages = conversation.to_vec();
         messages.push(LoopMessage::user(FLUSH_PROMPT));
         let cap = FLUSH_MAX_OUTPUT.min(self.output_cap());
@@ -156,7 +167,7 @@ impl<'a> Compactor<'a> {
 }
 
 /// Parses the notes one silent turn names.
-fn parse_notes(text: &str) -> Vec<String> {
+fn parse_notes(text: &str) -> Vec<FlushedNote> {
     let Some(start) = text.find('[') else {
         return Vec::new();
     };
@@ -172,8 +183,26 @@ fn parse_notes(text: &str) -> Vec<String> {
 
     entries
         .into_iter()
-        .filter_map(|entry| entry.get("text").and_then(Value::as_str).map(str::to_owned))
-        .filter(|text| !text.trim().is_empty())
+        .filter_map(|entry| {
+            let text = entry.get("text").and_then(Value::as_str)?.to_owned();
+            if text.trim().is_empty() {
+                return None;
+            }
+            // A reader written before `replaces` still reads the plain
+            // `{"text": "..."}` shape: an absent or malformed list names no
+            // entry, so the note is new.
+            let replaces = entry
+                .get("replaces")
+                .and_then(Value::as_array)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|entry| serde_json::from_value::<Id>(entry.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(FlushedNote { text, replaces })
+        })
         .collect()
 }
 
@@ -241,4 +270,49 @@ pub(crate) fn bot_replied_since(
             && message.seq > compaction_seq
             && message.seq <= cutoff
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flush_reply_reads_text_and_optional_replaces() {
+        let replaced = Id::new();
+        let reply = format!(
+            r#"Here are the facts:
+[
+  {{"text": "The release ships on Friday."}},
+  {{"text": "The project uses Node 22.", "replaces": ["{replaced}"]}},
+  {{"text": "   "}}
+]"#
+        );
+
+        assert_eq!(
+            parse_notes(&reply),
+            [
+                FlushedNote {
+                    text: "The release ships on Friday.".to_owned(),
+                    replaces: Vec::new(),
+                },
+                FlushedNote {
+                    text: "The project uses Node 22.".to_owned(),
+                    replaces: vec![replaced],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_flush_reply_with_an_unreadable_replaces_list_still_keeps_the_note() {
+        let reply = r#"[{"text": "A fact", "replaces": ["not-a-uuid"]}]"#;
+        assert_eq!(
+            parse_notes(reply),
+            [FlushedNote {
+                text: "A fact".to_owned(),
+                replaces: Vec::new(),
+            }]
+        );
+        assert!(parse_notes("no array here").is_empty());
+    }
 }

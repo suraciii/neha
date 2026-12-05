@@ -786,6 +786,10 @@ source_kind: MemorySourceKind,
  */
 text: string, 
 /**
+ * When the record wrote it.
+ */
+at: string, 
+/**
  * The cursor of `memory.added`.
  */
 seq: string, 
