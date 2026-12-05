@@ -1005,7 +1005,7 @@ async function clearSpaceCookies(origin, onlyName = null) {
   }
 }
 
-async function spaceEntries() {
+function spaceEntries() {
   const waiting = {};
   const online = {};
   for (const entry of spaces.values()) {
@@ -1578,6 +1578,20 @@ function isTrustedPage(sender) {
   return false;
 }
 
+/** The deployment root the picker may open: its current Space first, then a recorded root. */
+function pickerRoot() {
+  const active = spaceEntries().spaces.find((space) => space.active);
+  if (active) {
+    const root = selection.hostedRootFor(active.key);
+    if (root !== null) return { root, key: active.key };
+  }
+  for (const value of [...(model.roots ?? [])].reverse()) {
+    const root = selection.normalizedRoot(value);
+    if (root !== null) return { root, key: null };
+  }
+  return null;
+}
+
 function registerIpc() {
   ipcMain.handle("desktop:hosted-root", async (event) => {
     return rootForSender(event.sender)?.root ?? null;
@@ -1588,6 +1602,24 @@ function registerIpc() {
     if (source === null) return { ok: false, message: "this page has no deployment root" };
     try {
       await openRoot(source.root, `${source.root}/`, source.key);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle("desktop:spaces-root", (event) => {
+    if (!isTrustedPage(event.sender)) return null;
+    return pickerRoot()?.root ?? null;
+  });
+
+  ipcMain.handle("desktop:spaces-open-root", async (event) => {
+    if (!isTrustedPage(event.sender)) return { ok: false };
+    const target = pickerRoot();
+    if (target === null) return { ok: false, message: "this app has no deployment root" };
+    try {
+      await openRoot(target.root, `${target.root}/`, target.key);
+      closePicker();
       return { ok: true };
     } catch (error) {
       return { ok: false, message: error?.message || String(error) };

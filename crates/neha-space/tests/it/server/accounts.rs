@@ -788,6 +788,7 @@ async fn a_space_can_turn_off_the_first_bot() {
     assert_eq!(settings["standing_work_paused"], false);
     assert_eq!(settings["hosted"], false);
     assert_eq!(settings["your_spaces_url"], Value::Null);
+    assert_eq!(settings["space_name"], Value::Null);
     let changed = command(
         &mut owner,
         Id::new(),
@@ -803,6 +804,7 @@ async fn a_space_can_turn_off_the_first_bot() {
     assert_eq!(settings["standing_work_paused"], false);
     assert_eq!(settings["hosted"], false);
     assert_eq!(settings["your_spaces_url"], Value::Null);
+    assert_eq!(settings["space_name"], Value::Null);
 
     // The invitation still admits the Member, but this Space creates no Bot
     // for the join.

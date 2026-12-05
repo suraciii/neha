@@ -1656,6 +1656,9 @@ export const space = {
   deviceClient: "pluto · pts-2",
   hosted: false,
   yourSpacesUrl: null as string | null,
+  // The name the hosting directory gives this Space, like `space_settings`
+  // answers; null on a Local Space and while the directory has no record.
+  spaceName: null as string | null,
   // The Hosted Computers the Space was asked to create, and the sharing
   // changes it was asked to make.
   computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
@@ -1896,6 +1899,9 @@ export const space = {
     space.memoryRemoves = [];
     space.account.is_admin = true;
     space.account.role = "owner";
+    space.hosted = false;
+    space.yourSpacesUrl = null;
+    space.spaceName = null;
     space.users = defaultUsers();
     space.invitations = [];
     space.invitationSeq = 0;
@@ -4221,6 +4227,7 @@ export class FakeCommands {
         return {
           hosted: space.hosted,
           your_spaces_url: space.yourSpacesUrl,
+          space_name: space.spaceName,
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
           default_thinking: space.defaultThinking,

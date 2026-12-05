@@ -58,6 +58,10 @@ export interface RouteChat {
 export interface RouteDeps {
   chat: () => RouteChat;
   chatState: ChatState;
+  // The Hosted Space's directory name, or null while its read is on its way
+  // and for a Local Space. The window title names the Space this browser
+  // serves, so it follows this as well as the desktop shell's label.
+  hostedSpaceName: () => string | null;
   shell: {
     account: { is_admin: boolean } | null;
     providers: unknown[];
@@ -652,7 +656,7 @@ export function createRoute(deps: RouteDeps) {
     });
     createEffect(
       () => {
-        const label = spaceName() ?? location.hostname;
+        const label = spaceName() ?? deps.hostedSpaceName() ?? location.hostname;
         const waiting = chat().waitingBots();
         return waiting > 0
           ? t("title.space.waiting", { count: waiting, label })

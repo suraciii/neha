@@ -28,6 +28,8 @@ if (window.location.protocol === "neha:") {
     remove: (key) => ipcRenderer.invoke("desktop:spaces-remove", String(key)),
     rename: (key, label) => ipcRenderer.invoke("desktop:spaces-rename", String(key), String(label)),
     sync: () => ipcRenderer.invoke("desktop:spaces-sync"),
+    hostedRoot: () => ipcRenderer.invoke("desktop:spaces-root"),
+    openYourSpaces: () => ipcRenderer.invoke("desktop:spaces-open-root"),
     close: () => ipcRenderer.invoke("desktop:spaces-close"),
     onChanged: (callback) => {
       const listener = () => callback();

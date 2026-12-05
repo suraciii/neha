@@ -42,6 +42,11 @@ export interface SpacesBridge {
   rename(key: string, label: string): Promise<BridgeResult>;
   /** Reads every recorded deployment root and folds new Spaces into this list. */
   sync(): Promise<BridgeResult & { changed?: boolean }>;
+  // The deployment root this picker can open: the current Space's root first,
+  // then a root the shell recorded. `null` when this app knows none.
+  hostedRoot(): Promise<string | null>;
+  // Opens that root in the shell's independent root view.
+  openYourSpaces(): Promise<BridgeResult>;
   close(): void;
   // Calls back when a Space's waiting count changes, so an open picker reads
   // the list again instead of showing what it saw when it opened.

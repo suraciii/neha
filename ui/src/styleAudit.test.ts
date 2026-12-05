@@ -87,6 +87,11 @@ describe("the static style audit", () => {
       ["app/styles.css", ".spaces__close", "40px", "40px"],
       ["app/styles.css", ".spacelist__action", "40px", "40px"],
       ["pages/library/ui/LibraryPage.css", ".package-detail__tool-toggle", "40px"],
+      // The Hosted Space chip and its inline invitation form keep the same
+      // floor on a phone as the rest of the roster.
+      ["app/styles.css", ".spacechip", "44px"],
+      ["app/styles.css", ".spacejoin__input", "44px"],
+      ["app/styles.css", ".spacejoin__actions .btn", "44px"],
     ];
     for (const [file, selector, floor, wide] of targets) {
       const body = phoneRule(file, selector);

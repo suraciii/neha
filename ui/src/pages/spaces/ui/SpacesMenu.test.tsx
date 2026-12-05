@@ -47,6 +47,8 @@ function picker(listed: SpaceEntry[] = spaces) {
     remove: vi.fn().mockResolvedValue({ ok: true }),
     rename: vi.fn().mockResolvedValue({ ok: true }),
     sync: vi.fn().mockResolvedValue({ ok: true, changed: true }),
+    hostedRoot: vi.fn().mockResolvedValue("https://acme.example"),
+    openYourSpaces: vi.fn().mockResolvedValue({ ok: true }),
     close: vi.fn(),
     onChanged: vi.fn(() => () => {}),
   };
@@ -244,7 +246,7 @@ describe("the Spaces picker", () => {
 
     expect(api.add).not.toHaveBeenCalled();
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "Enter a Space address such as https://space.example.com.",
+      "Enter a Space address such as https://space.example.com, or paste the invitation link you were sent.",
     );
   });
 
@@ -255,10 +257,55 @@ describe("the Spaces picker", () => {
 
     flush(() => fireEvent.click(button(view, "Add a Space…")));
     const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+    expect(view.container.querySelector(".field__hint")?.textContent).toBe(
+      "Paste a Space address or the invitation link you were sent.",
+    );
     flush(() => fireEvent.input(field!, { target: { value: "https://new.example" } }));
     flush(() => fireEvent.click(button(view, "Connect")));
 
     await waitFor(() => expect(api.add).toHaveBeenCalledWith("https://new.example"));
+  });
+
+  it("shows Your Spaces when the shell knows a deployment root", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+    await waitFor(() => expect(api.hostedRoot).toHaveBeenCalledTimes(1));
+
+    await waitFor(() => expect(button(view, "Your Spaces")).toBeTruthy());
+  });
+
+  it("opens Your Spaces from the foot", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+    await waitFor(() => expect(button(view, "Your Spaces")).toBeTruthy());
+
+    flush(() => fireEvent.click(button(view, "Your Spaces")));
+    await waitFor(() => expect(api.openYourSpaces).toHaveBeenCalledTimes(1));
+  });
+
+  it("reports when Your Spaces cannot open", async () => {
+    const api = picker();
+    api.openYourSpaces.mockResolvedValue({ ok: false, message: "nope" });
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+    await waitFor(() => expect(button(view, "Your Spaces")).toBeTruthy());
+
+    flush(() => fireEvent.click(button(view, "Your Spaces")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe("nope"),
+    );
+  });
+
+  it("hides Your Spaces when the shell knows no deployment root", async () => {
+    const api = picker();
+    api.hostedRoot.mockResolvedValue(null);
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+    await waitFor(() => expect(api.hostedRoot).toHaveBeenCalledTimes(1));
+
+    expect(view.container.querySelector(".spaces__foot")).toBeNull();
   });
 
   it("says when the page is not the shell's picker", () => {

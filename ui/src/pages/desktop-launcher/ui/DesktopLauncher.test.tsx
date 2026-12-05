@@ -42,6 +42,8 @@ function bridges(spaces: SpaceEntry[] = []) {
     remove: vi.fn().mockResolvedValue({ ok: true }),
     rename: vi.fn().mockResolvedValue({ ok: true }),
     sync: vi.fn().mockResolvedValue({ ok: true, changed: false }),
+    hostedRoot: vi.fn().mockResolvedValue("https://acme.example"),
+    openYourSpaces: vi.fn().mockResolvedValue({ ok: true }),
     close: vi.fn(),
     onChanged: vi.fn(() => () => {}),
   };
@@ -173,7 +175,7 @@ describe("DesktopLauncher", () => {
 
     expect(shell.connectRemote).not.toHaveBeenCalled();
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "Enter a Space address such as https://space.example.com.",
+      "Enter a Space address such as https://space.example.com, or paste the invitation link you were sent.",
     );
   });
 

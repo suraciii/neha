@@ -235,6 +235,9 @@ export interface ProviderPreviewResult {
 export interface SpaceSettings {
   hosted: boolean;
   your_spaces_url: string | null;
+  // The hosting directory's name for this Space. A Local Space and an older
+  // Space answer no name, and the client falls back to the host.
+  space_name?: string | null;
   welcome_bot: boolean;
   standing_work_paused: boolean;
   default_thinking?: ThinkingLevel | null;

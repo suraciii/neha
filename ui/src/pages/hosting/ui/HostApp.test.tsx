@@ -3873,3 +3873,123 @@ describe("HostApp administration", () => {
     expect(admin.textContent?.trim()).toBe("Admin");
   });
 });
+
+describe("HostApp joining a Space from Your Spaces", () => {
+  const account: TestAccount = {
+    id: "owner-join",
+    email: "owner@example.test",
+    email_verified: true,
+    display_name: "Owner",
+    is_operator: false,
+    space_quota: 2,
+  };
+  const space: TestAdminSpace = {
+    id: "space-join",
+    owner_account_id: account.id,
+    address: "work",
+    name: "Work",
+    owner_email: account.email,
+    status: "active",
+  };
+
+  function joinField(view: ReturnType<typeof render>): HTMLInputElement {
+    return inputBySelector(view.container, 'input[name="invitation_link"]');
+  }
+
+  function submitJoin(view: ReturnType<typeof render>, value: string) {
+    const field = joinField(view);
+    flush(() => fireEvent.input(field, { target: { value } }));
+    const form = required(field.closest("form"), "the Join form is missing");
+    flush(() => fireEvent.submit(form));
+  }
+
+  it("shows Join a Space to an Account with no quota and hides the failing form", async () => {
+    mockHostApi({ account: { ...account, space_quota: 0 }, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.getByRole("heading", { name: "Join a Space" })).toBeTruthy();
+    expect(joinField(view)).toBeTruthy();
+    expect(view.container.querySelector(".host__create form")).toBeNull();
+    expect(view.container.textContent).toContain("You have no Space quota right now.");
+    expect(view.container.textContent).toContain(
+      "No Space yet. Paste an invitation link below to join one.",
+    );
+  });
+
+  it("hides a create that a full quota would refuse", async () => {
+    mockHostApi({ account: { ...account, space_quota: 1 }, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.container.querySelector(".host__create form")).toBeNull();
+    expect(view.container.textContent).toContain("You have used all 1 of your 1 Spaces.");
+  });
+
+  it("keeps the create form while the quota has room", async () => {
+    mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.container.querySelector(".host__create form")).not.toBeNull();
+    expect(view.container.querySelector(".host__join-space")).not.toBeNull();
+  });
+
+  it("opens this deployment's Space invitation in place", async () => {
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+
+    submitJoin(view, "/space-invite#secret");
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Join this Space" })).toBeTruthy(),
+    );
+    expect(window.location.pathname).toBe("/space-invite");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/space-invitations/lookup",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ token: "secret" }) }),
+    );
+    // The route is a state of this page: the deployment was not read again.
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config")).toHaveLength(
+      1,
+    );
+  });
+
+  it("opens an Account invitation for the signed-in Account in place", async () => {
+    const fetchSpy = mockHostApi({ account, quota: 3 });
+    const view = render(() => <HostApp />);
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+
+    submitJoin(view, "http://localhost:3000/invite#account-secret");
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Accept your invitation" })).toBeTruthy(),
+    );
+    expect(window.location.pathname).toBe("/invite");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/invitations/lookup",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ token: "account-secret" }),
+      }),
+    );
+  });
+
+  it("refuses a link from another origin without leaving Your Spaces", async () => {
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+
+    submitJoin(view, "https://evil.example/space-invite#secret");
+
+    expect(window.location.pathname).toBe("/");
+    expect(view.container.textContent).toContain(
+      "Paste a Space or Account invitation link from localhost:3000.",
+    );
+    expect(joinField(view).getAttribute("aria-invalid")).toBe("true");
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/lookup"),
+    ).toBe(false);
+  });
+});

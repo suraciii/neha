@@ -1,8 +1,10 @@
-//! The signed-in Host home: email verification, Space cards and creation.
+//! The signed-in Host home: email verification, Space cards, joining another
+//! Space, and creation.
 
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import { readInvitationLink } from "@/shared/lib/domain";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import type { Account, CreatedSpaceInvitation, Space } from "../model/hostTypes";
 
@@ -84,6 +86,8 @@ export interface SpacesHomeActions {
   dismissSpaceInvitation: () => void;
   /** From HostApp's open handler. */
   open: (space: Space) => void;
+  /** Routes to a checked invitation page without leaving the page. */
+  joinInvitation: (url: string) => void;
 }
 
 export interface SpacesHomeRefs {
@@ -106,10 +110,46 @@ export interface SpacesHomeProps {
   invitationControls: () => JSX.Element;
   /** From HostApp's configured deployment domain. */
   domain: string;
+  /** From HostApp's deployment origin, which an invitation must belong to. */
+  origin: string;
 }
 
 export default function SpacesHome(props: SpacesHomeProps) {
   const menuTriggers = new Map<string, HTMLButtonElement>();
+  const [joinDraft, setJoinDraft] = createSignal("");
+  const [joinError, setJoinError] = createSignal<string | null>(null);
+
+  // A quota names how many Spaces the Account may own in all, so a full quota
+  // is the count already owned. The create form appears only when a create can
+  // succeed; the two refused states say why in one quiet line.
+  const quota = () => props.state.account?.space_quota ?? 0;
+  const canCreate = () => quota() > 0 && props.state.ownedSpaceCount < quota();
+  const createNote = () =>
+    quota() === 0
+      ? t("host.spaces.quotaZero")
+      : t("host.spaces.quotaFull", {
+          used: props.state.ownedSpaceCount,
+          total: quota(),
+        });
+  const joinDomain = () => {
+    try {
+      return new URL(props.origin).host;
+    } catch {
+      return props.domain;
+    }
+  };
+  // The row and the Space menu share one rule: only this deployment's
+  // invitation pages are read, and a refused link says where one comes from.
+  function join(event: SubmitEvent) {
+    event.preventDefault();
+    const link = readInvitationLink(joinDraft(), props.origin);
+    if (link === null) {
+      setJoinError(t("spaces.join.error", { domain: joinDomain() }));
+      return;
+    }
+    setJoinError(null);
+    props.actions.joinInvitation(link.url);
+  }
 
   // A Member has no administration action; the row then shows only Open and
   // Leave rather than an ellipsis that opens an empty menu.
@@ -270,7 +310,11 @@ export default function SpacesHome(props: SpacesHomeProps) {
         </Show>
         <Show
           when={props.state.spaces.length > 0}
-          fallback={<p class="host__muted">{t("host.spaces.empty")}</p>}
+          fallback={
+            <p class="host__muted">
+              {quota() === 0 ? t("host.spaces.emptyJoin") : t("host.spaces.empty")}
+            </p>
+          }
         >
           <ul class="host__spaces">
             <For each={props.state.spaces}>
@@ -425,35 +469,78 @@ export default function SpacesHome(props: SpacesHomeProps) {
         </Show>
       </section>
 
-      <section class="host__card host__create">
-        <h2>{t("host.create.title")}</h2>
-        <p class="host__muted">{t("host.create.hint")}</p>
-        <form onSubmit={props.actions.create}>
+      <section class="host__card host__join-space" aria-labelledby="host-join-space-title">
+        <h2 id="host-join-space-title">{t("host.spaces.joinTitle")}</h2>
+        <p class="host__muted">{t("host.spaces.joinHint")}</p>
+        <form class="host__join-form" onSubmit={join}>
           <label class="field">
-            <span class="field__label">{t("host.create.name")}</span>
+            <span class="field__label">{t("host.spaces.joinLabel")}</span>
             <input
               class="input"
-              value={props.state.spaceName}
-              onInput={(event) => props.actions.setSpaceName(event.currentTarget.value)}
-              placeholder={t("host.create.name_hint")}
-              required
-            />
-          </label>
-          <label class="field">
-            <span class="field__label">{t("host.create.address")}</span>
-            <input
-              class="input"
-              value={props.state.spaceAddress}
-              onInput={(event) => props.actions.setSpaceAddress(event.currentTarget.value)}
-              placeholder={t("host.create.address_hint")}
-              pattern="[a-z0-9][a-z0-9-]*[a-z0-9]"
+              name="invitation_link"
+              inputmode="url"
+              autocomplete="off"
+              spellcheck={false}
+              placeholder={t("host.spaces.joinPlaceholder")}
+              value={joinDraft()}
+              aria-invalid={joinError() === null ? undefined : "true"}
+              aria-describedby={joinError() === null ? undefined : "host-join-space-error"}
+              onInput={(event) => {
+                setJoinDraft(event.currentTarget.value);
+                setJoinError(null);
+              }}
             />
           </label>
           <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
-            {props.state.busy ? t("host.working") : t("host.create.action")}
+            {t("host.spaces.joinAction")}
           </button>
         </form>
+        <Show when={joinError()}>
+          <p class="form__error" id="host-join-space-error" role="alert">
+            {joinError()}
+          </p>
+        </Show>
       </section>
+
+      <Show
+        when={canCreate()}
+        fallback={
+          <section class="host__card host__create">
+            <h2>{t("host.create.title")}</h2>
+            <p class="host__muted">{createNote()}</p>
+          </section>
+        }
+      >
+        <section class="host__card host__create">
+          <h2>{t("host.create.title")}</h2>
+          <p class="host__muted">{t("host.create.hint")}</p>
+          <form onSubmit={props.actions.create}>
+            <label class="field">
+              <span class="field__label">{t("host.create.name")}</span>
+              <input
+                class="input"
+                value={props.state.spaceName}
+                onInput={(event) => props.actions.setSpaceName(event.currentTarget.value)}
+                placeholder={t("host.create.name_hint")}
+                required
+              />
+            </label>
+            <label class="field">
+              <span class="field__label">{t("host.create.address")}</span>
+              <input
+                class="input"
+                value={props.state.spaceAddress}
+                onInput={(event) => props.actions.setSpaceAddress(event.currentTarget.value)}
+                placeholder={t("host.create.address_hint")}
+                pattern="[a-z0-9][a-z0-9-]*[a-z0-9]"
+              />
+            </label>
+            <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
+              {props.state.busy ? t("host.working") : t("host.create.action")}
+            </button>
+          </form>
+        </section>
+      </Show>
 
       <Show when={props.state.account?.is_operator}>
         <section class="host__section host__operator" aria-labelledby="host-operator-title">

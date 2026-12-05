@@ -9,6 +9,7 @@ import { createEmailVerification } from "../model/emailVerification";
 import { call, HostError } from "../model/hostApi";
 import { invitationTime } from "../model/hostFormat";
 import {
+  enterInvitationRoute,
   inviteTokenFromLocation,
   isAdminLocation,
   isJoinLocation,
@@ -846,6 +847,15 @@ export default function HostApp() {
     });
   }
 
+  // The Host home's Join field reads a link with the same rule the Space menu
+  // uses. An accepted link opens its invitation page in place: the route is a
+  // state of this page, so the Account already signed in keeps its session.
+  function joinInvitation(url: string) {
+    setError(null);
+    setNotice(null);
+    enterInvitationRoute(url);
+  }
+
   const invitationControls = (showListHeading: boolean) => (
     <OperatorInvitationControls
       showListHeading={showListHeading}
@@ -939,6 +949,7 @@ export default function HostApp() {
     copySpaceInvitation,
     dismissSpaceInvitation,
     open,
+    joinInvitation,
   };
 
   return (
@@ -1139,6 +1150,7 @@ export default function HostApp() {
               }}
               invitationControls={() => invitationControls(true)}
               domain={config()?.domain ?? ""}
+              origin={config()?.origin ?? window.location.origin}
             />
           </Show>
           <Show when={!joining() && !spaceJoining() && !resetting() && admin() && account()}>

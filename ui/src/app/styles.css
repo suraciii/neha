@@ -955,6 +955,73 @@ code,
   font-variant-numeric: tabular-nums;
 }
 
+/* A browser reaches one Hosted Space, so its chip needs no shell: it anchors
+   its own quiet menu. The wrap holds the chip's room and the menu's place. */
+.spacechip-wrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  max-width: 54%;
+}
+
+.spacechip-wrap .spacechip {
+  max-width: 100%;
+}
+
+.spacechip-wrap .roster__menu {
+  width: min(288px, calc(100vw - var(--sp-8)));
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+}
+
+/* The menu's head repeats the chip's own mark and name, so the Space it
+   belongs to reads before its actions. */
+.spacechip__heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.spacechip__heading .spacemark {
+  width: 22px;
+  height: 22px;
+}
+
+.spacechip__name {
+  min-width: 0;
+}
+
+/* The inline invitation field keeps the menu's rhythm: a 40px field, an
+   actionable error under it, and the two actions below. */
+.spacejoin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: 2px 6px 6px;
+}
+
+.spacejoin__input {
+  min-height: 40px;
+}
+
+.spacejoin__error {
+  margin: 0 2px;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.spacejoin__actions {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.spacejoin__actions .btn {
+  min-height: 40px;
+}
+
 /* One Space's mark: a rounded square carrying the first letter of its name, in
    the ink when the Space is the current one and on the sunken fill when not. */
 .spacemark {
@@ -5205,6 +5272,12 @@ button.page-card:active {
   .spacechip {
     height: 44px;
   }
+  .spacejoin__input {
+    min-height: 44px;
+  }
+  .spacejoin__actions .btn {
+    min-height: 44px;
+  }
   .roster__foot {
     padding: 2px 12px 10px;
   }
@@ -6405,6 +6478,17 @@ html.spaces-page body {
   flex: 1;
 }
 
+/* The quiet secondary entry under the Add action: the deployment's own Your
+   Spaces page, when this app knows a root to open. */
+.spaces__foot {
+  display: flex;
+  padding: 2px 10px 4px;
+}
+
+.spaces__foot .link-btn {
+  min-height: 40px;
+}
+
 /* A press reads the same wherever it lands: every control gives one pixel. */
 .btn:active,
 .chip--button:active,
@@ -6885,6 +6969,24 @@ html.spaces-page body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+/* The Join field is the one Host form that reads as a row: a pasted link and
+   its action. A phone stacks them. */
+form.host__join-form {
+  flex-direction: row;
+  align-items: flex-end;
+  gap: var(--sp-2);
+}
+
+.host__join-form .field {
+  flex: 1;
+  min-width: 0;
+}
+
+.host__join-form .btn {
+  flex: none;
+  min-height: 40px;
 }
 
 .host__email-field {
@@ -7638,6 +7740,15 @@ html.spaces-page body {
   .host__invite-form {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  form.host__join-form {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .host__join-form .btn {
+    align-self: flex-start;
   }
 
   .host__quota {
