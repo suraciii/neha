@@ -3,6 +3,153 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
+    use neha::surface::{BotPicture, BotPictureColour, BotPictureShape, BotResponseMode};
+
+    let (_dir, running, invite) = running().await;
+    let (mut owner, _, _) = owner_socket(&running, &invite).await;
+    let secret = make_invite(&mut owner).await;
+    let (mut member, _, _) = member_socket(&running, &secret, "Eve").await;
+    let (bot, _) = bot_of(&mut owner, "Scout").await;
+    command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::Everyone,
+        }),
+    )
+    .await;
+
+    let picture = BotPicture {
+        shape: BotPictureShape::Heart,
+        colour: BotPictureColour::Cyan,
+        value: Some(7),
+    };
+    let request = |picture, response_mode| {
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            bot,
+            picture,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode,
+            manage_bots: None,
+        })
+    };
+    let update = |picture| request(picture, None);
+    let changed = command(&mut owner, update(Some(picture))).await;
+    assert_eq!(
+        changed["picture"],
+        json!({"shape": "heart", "colour": "cyan", "value": 7})
+    );
+    let shown = command(&mut member, CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["bot"]["picture"], changed["picture"]);
+
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut member,
+        update(Some(BotPicture {
+            value: Some(0),
+            ..picture
+        })),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::NotFound, _))),
+        "a non-owner is refused before picture validation: {refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before
+    );
+
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(&mut member, update(Some(picture))).await;
+    assert!(
+        matches!(refused, Err((ErrorCode::NotFound, _))),
+        "a member cannot change the picture: {refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before
+    );
+
+    for value in [0, 21] {
+        let refused = try_command(
+            &mut owner,
+            update(Some(BotPicture {
+                value: Some(value),
+                ..picture
+            })),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err((ErrorCode::InvalidArgument, ref message)) if message.contains("picture") && message.contains("1 through 20")),
+            "a d20 result of {value} is refused: {refused:?}"
+        );
+    }
+    let refused = try_command(
+        &mut owner,
+        update(Some(BotPicture {
+            value: None,
+            ..picture
+        })),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message)) if message.contains("picture") && message.contains("1 through 20")),
+        "a picture update needs a result: {refused:?}"
+    );
+
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let unchanged = command(&mut owner, update(Some(picture))).await;
+    assert_eq!(unchanged["picture"], changed["picture"]);
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "the same picture writes no event"
+    );
+
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let mixed = command(
+        &mut owner,
+        request(Some(picture), Some(BotResponseMode::All)),
+    )
+    .await;
+    assert_eq!(mixed["response_mode"], json!("all"));
+    let events = running
+        .test_fields()
+        .store
+        .events_from(before, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let updated = events
+        .iter()
+        .find(|event| event.kind == EventKind::BotUpdated)
+        .expect("the mixed update records its other change");
+    assert_eq!(updated.data["response_mode"], json!("all"));
+    assert!(
+        updated.data.get("picture").is_none(),
+        "an unchanged picture stays out of a mixed update"
+    );
+
+    let shown = command(&mut owner, CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["bot"]["picture"], changed["picture"]);
+
+    member.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_owner_shares_it_with_a_member() {
     let (_dir, running, invite) = running().await;
     let (mut owner, owner_id, _owner_token) = owner_socket(&running, &invite).await;
@@ -124,6 +271,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
         try_command(
             &mut member,
             CommandCall::BotUpdate(neha::surface::BotUpdate {
+                picture: None,
                 bot,
                 name: Some("Taken".to_owned()),
                 full_access: None,

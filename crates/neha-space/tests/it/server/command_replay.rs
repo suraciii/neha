@@ -47,6 +47,173 @@ async fn every_command_gets_accepted_committed_and_confirmed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: Some(neha::surface::BotPicture {
+                shape: neha::surface::BotPictureShape::Heart,
+                colour: neha::surface::BotPictureColour::Cyan,
+                value: Some(8),
+            }),
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let call = CommandCall::BotUpdate(BotUpdate {
+        bot,
+        picture: Some(neha::surface::BotPicture {
+            shape: neha::surface::BotPictureShape::Heart,
+            colour: neha::surface::BotPictureColour::Cyan,
+            value: Some(8),
+        }),
+        name: None,
+        full_access: None,
+        full_access_consent: None,
+        grants: None,
+        grant_add: None,
+        grant_remove: None,
+        model: None,
+        thinking: None,
+        reset_model: false,
+        reset_thinking: false,
+        response_mode: None,
+        manage_bots: None,
+    });
+    let command_id = Id::new();
+
+    async fn frames(socket: &mut Socket, id: Id, call: CommandCall) -> Vec<ServerFrame> {
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientFrame::Command { id, command: call })
+                    .unwrap()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+        loop {
+            match next_frame(socket).await {
+                ServerFrame::Heartbeat { .. } => {}
+                frame => {
+                    let confirmed = matches!(frame, ServerFrame::Confirmed { .. });
+                    seen.push(frame);
+                    if confirmed {
+                        return seen;
+                    }
+                }
+            }
+        }
+    }
+
+    for _ in 0..2 {
+        let seen = frames(&mut socket, command_id, call.clone()).await;
+        assert!(
+            seen.iter()
+                .any(|frame| matches!(frame, ServerFrame::Accepted { id } if *id == command_id))
+        );
+        assert!(
+            seen.iter().any(
+                |frame| matches!(frame, ServerFrame::Confirmed { id, .. } if *id == command_id)
+            )
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|frame| matches!(frame, ServerFrame::Committed { .. })),
+            "a picture repeat writes no event: {seen:?}"
+        );
+    }
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_update_replays_after_its_bot_is_deleted_only_for_its_owner() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _) = admin(&running, &invite).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let call = CommandCall::BotUpdate(BotUpdate {
+        bot,
+        picture: Some(neha::surface::BotPicture {
+            shape: neha::surface::BotPictureShape::Heart,
+            colour: neha::surface::BotPictureColour::Cyan,
+            value: Some(8),
+        }),
+        name: None,
+        full_access: None,
+        full_access_consent: None,
+        grants: None,
+        grant_add: None,
+        grant_remove: None,
+        model: None,
+        thinking: None,
+        reset_model: false,
+        reset_thinking: false,
+        response_mode: None,
+        manage_bots: None,
+    });
+    let command_id = Id::new();
+    let updated = command(&mut socket, command_id, call.clone()).await;
+    command(&mut socket, Id::new(), CommandCall::BotDelete { bot }).await;
+
+    let replayed = command(&mut socket, command_id, call.clone()).await;
+    assert_eq!(replayed, updated);
+
+    let CommandCall::BotUpdate(mut different) = call.clone() else {
+        unreachable!("the recorded call is a Bot update");
+    };
+    different.picture = Some(neha::surface::BotPicture {
+        shape: neha::surface::BotPictureShape::Heart,
+        colour: neha::surface::BotPictureColour::Cyan,
+        value: Some(9),
+    });
+    let different = CommandCall::BotUpdate(different);
+    let owner_conflict = try_command(&mut socket, command_id, different.clone()).await;
+    assert!(
+        matches!(owner_conflict, Err((ErrorCode::IdempotencyConflict, _))),
+        "the owner still learns that changed parameters conflict: {owner_conflict:?}"
+    );
+
+    let grace = add_joined_account(&running, "Grace").await;
+    let mut grace_socket = open_socket(&running, &grace).await;
+    let matching = try_command(&mut grace_socket, command_id, call).await;
+    let changed = try_command(&mut grace_socket, command_id, different).await;
+    let matching = matching.unwrap_err();
+    let changed = changed.unwrap_err();
+    assert_eq!(matching.0, ErrorCode::Forbidden);
+    assert_eq!(changed.0, ErrorCode::Forbidden);
+    assert_eq!(
+        matching.1, changed.1,
+        "parameter matching does not change the owner refusal"
+    );
+
+    grace_socket.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_same_command_with_new_parameters_conflicts() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;

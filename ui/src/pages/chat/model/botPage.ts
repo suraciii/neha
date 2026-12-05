@@ -181,24 +181,19 @@ export function createBotPage(deps: BotPageDeps) {
     updateSettings({ managing: true, manageError: null });
     try {
       await commands.write("bot_update", { bot: id, ...patch });
-      // A write that lands after the User opened another Bot is dropped: the
-      // page it would write belongs to a Bot the User is no longer reading. The
-      // answer is checked again before the page is written, because the User
-      // may have moved on while the second read was on its way.
-      if (gen !== pageGen) return false;
-      const readGen = ++pageReads;
-      const read = await readPage(id);
-      if (gen !== pageGen || readGen !== pageReads) return false;
-      // A shared Bot's read carries no Models. The shell keeps the Space's
-      // list, so a switch made from another Bot's row cannot empty it.
-      adopt(read, "owner");
-      await refreshBots();
-      return true;
     } catch (reason) {
       if (gen !== pageGen) return false;
       updateSettings({ manageError: reason, managing: false });
       return false;
     }
+    // The acknowledged command is the save result. A later event read may
+    // already have refreshed this page, and a read may belong to a page the
+    // User left; neither turns an accepted write into a refusal.
+    if (gen === pageGen) {
+      await reloadPageBot(id);
+      if (gen === pageGen) await refreshBots();
+    }
+    return true;
   }
 
   // The Primary Bot is a User setting, but the details panel is where the owner

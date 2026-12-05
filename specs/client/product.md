@@ -589,7 +589,11 @@ Only Runs still in the Space's Record contribute, and the tab states `Coverage s
 
 For the creator and the Bot's owner, the Standing work tab directly offers Pause or Resume, Run now, and Delete. For a Watcher, Run now performs one check: no change records `checked`, and a change records `started`. Edit opens the User's Chat with that Bot, where the User asks for the change; the tab provides no create or edit form.
 
-The owner changes the Bot's name in Info. The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
+The owner changes the Bot's name in Info.
+
+The owner also changes its picture there, which offers the eleven die colors and **Roll again** as the create page does.
+
+The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 
 For the owner, Info offers a **Primary Bot** switch. Turning it on keeps this Bot first in the roster and makes its Chat the wide-screen default.
 

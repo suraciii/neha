@@ -905,6 +905,31 @@ fn a_bot_update_reset_is_additive() {
 }
 
 #[test]
+fn a_bot_update_picture_is_additive() {
+    let bot = Id::new();
+    let old = serde_json::json!({"bot": bot, "grants": []});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&old).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.picture, None);
+
+    let picture = serde_json::json!({"shape": "heart", "colour": "cyan", "value": 7});
+    let changed = serde_json::json!({"bot": bot, "picture": picture});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&changed).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(
+        update.picture,
+        Some(crate::surface::BotPicture {
+            shape: crate::surface::BotPictureShape::Heart,
+            colour: crate::surface::BotPictureColour::Cyan,
+            value: Some(7),
+        })
+    );
+    assert_eq!(serde_json::to_value(&update).unwrap(), changed);
+}
+
+#[test]
 fn an_old_bot_create_has_space_management_off() {
     let value = serde_json::json!({
         "bot": Id::new(),

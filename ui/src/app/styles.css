@@ -4134,6 +4134,19 @@ textarea.library__script__content {
   flex-basis: 100%;
 }
 
+.detail-row__picture {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.detail-row__picture-tools {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
 .detail-row .field-row {
   width: 100%;
 }

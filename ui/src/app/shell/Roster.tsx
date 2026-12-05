@@ -15,17 +15,19 @@ import type {
   User,
 } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
-import { type MessageKey, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
 import { rollD20 } from "@/shared/lib/d20";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
+  BOT_PICTURE_COLOURS,
   type BotColour,
   type BotShape,
   type BotState,
   botColour,
+  botColourLabel,
   botShape,
 } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
@@ -126,36 +128,6 @@ interface RosterProps {
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
 }
 
-// The desktop app's create-page colour order; the derivation owns the other
-// eleven-colour order.
-const CREATE_COLOURS: BotColour[] = [
-  "black",
-  "brown",
-  "red",
-  "orange",
-  "yellow",
-  "green",
-  "cyan",
-  "blue",
-  "violet",
-  "magenta",
-  "gray",
-];
-
-const COLOUR_KEYS: Record<BotColour, MessageKey> = {
-  black: "bots.colour.black",
-  blue: "bots.colour.blue",
-  brown: "bots.colour.brown",
-  cyan: "bots.colour.cyan",
-  gray: "bots.colour.gray",
-  green: "bots.colour.green",
-  magenta: "bots.colour.magenta",
-  orange: "bots.colour.orange",
-  red: "bots.colour.red",
-  violet: "bots.colour.violet",
-  yellow: "bots.colour.yellow",
-};
-
 // Naming a Bot and rolling its d20 picture, in the list it is about to join.
 // The form opens on a fresh roll and keeps that result through colour changes;
 // Roll again replaces it. The form owns what it is doing: an empty name sends
@@ -226,8 +198,6 @@ function NewBotForm(props: {
   const previewValue = () => roll();
   const locals = () => props.computers.filter((known) => known.kind === "local");
   const blank = () => name().trim() === "";
-
-  const colourLabel = (colour: BotColour) => t(COLOUR_KEYS[colour]);
 
   function pickColour(colour: BotColour) {
     setChosenColour(colour);
@@ -318,12 +288,12 @@ function NewBotForm(props: {
       </div>
       <fieldset class="create-bot__colours">
         <legend class="create-bot__legend">{t("bots.new.colour")}</legend>
-        <For each={CREATE_COLOURS}>
+        <For each={BOT_PICTURE_COLOURS}>
           {(colour) => (
             <button
               class={`create-bot__colour${colour === previewColour() ? " is-selected" : ""}`}
               type="button"
-              aria-label={colourLabel(colour)}
+              aria-label={botColourLabel(colour)}
               aria-pressed={colour === previewColour() ? "true" : "false"}
               disabled={sending()}
               style={`--swatch: var(--bav-c-${colour})`}

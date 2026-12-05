@@ -2098,7 +2098,10 @@ pub(crate) async fn existing_outcome(
     };
 
     Ok(Outcome {
-        committed: Some(record.last_seq),
+        // `record_command_result` stores zero when a command wrote no event.
+        // Zero is the cursor before the record's first event, never a command's
+        // last event, so it replays as no commit rather than a false cursor.
+        committed: (record.last_seq != Seq::ZERO).then_some(record.last_seq),
         result,
         queued: Vec::new(),
         events: Vec::new(),
@@ -2112,7 +2115,7 @@ async fn replay_owned(
     fingerprint: &str,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
-    let Some(record) = existing(store, command_id, fingerprint).await? else {
+    let Some(record) = store.command(command_id).await.map_err(store_error)? else {
         return Ok(None);
     };
     let Some(user) = record
@@ -2132,6 +2135,13 @@ async fn replay_owned(
         return Err(ApiError::forbidden(
             "a recorded command belongs to another User",
         ));
+    }
+    // Authorize before comparing parameters: a foreign caller must not learn
+    // whether its guess matches a private recorded command.
+    if record.fingerprint != fingerprint {
+        return Err(ApiError::idempotency_conflict(format!(
+            "command {command_id} was reused with different parameters"
+        )));
     }
     Ok(Some(existing_outcome(store, command_id, record).await?))
 }

@@ -3030,6 +3030,10 @@ export class FakeCommands {
           // What else changed travels as the Bot's own update.
           emit("neha.bot.renamed", { bot: known.id, name: asked.name });
         }
+        if (asked.picture !== undefined) {
+          known.picture = asked.picture as Bot["picture"];
+          changed.picture = known.picture;
+        }
         if (Array.isArray(asked.grants)) {
           known.grants = [...(asked.grants as string[])];
           changed.grants = known.grants;

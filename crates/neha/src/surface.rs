@@ -62,6 +62,13 @@ pub const MODEL_METADATA_FIELDS_CAPABILITY: &str = "model_metadata_fields";
 /// field existed: the event's `picture` key is removed for that reader alone.
 /// The recorded event keeps it either way.
 pub const BOT_PICTURE_CAPABILITY: &str = "bot_picture";
+
+/// The capability a caller names to read a Bot's changed picture in an update
+/// event. A caller that does not name it receives the update shape written
+/// before the field existed: the event's `picture` key is removed for that
+/// reader alone. The recorded event keeps it either way.
+pub const BOT_PICTURE_UPDATE_CAPABILITY: &str = "bot_picture_update";
+
 pub const BOT_RESPONSE_CAPABILITY: &str = "bot_response";
 /// The capability a caller names to read a Bot's Space management flag in
 /// Bot event payloads.
@@ -1875,6 +1882,10 @@ pub struct BotUpdate {
     /// unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The Bot's new picture; absent leaves it unchanged. Only the owner changes
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<BotPicture>,
     /// Whether it may write outside its Workspace fence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_access: Option<bool>,

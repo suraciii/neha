@@ -588,6 +588,10 @@ full_access_version?: number | null,
  */
 grants?: Array<string> | null, 
 /**
+ * Its new picture; absent leaves it unchanged.
+ */
+picture?: BotPicture | null, 
+/**
  * The Model it uses; absent leaves it unchanged.
  */
 model?: string | null, 

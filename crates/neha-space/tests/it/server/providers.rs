@@ -1049,6 +1049,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         &mut bot_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot: serde_json::from_value(
                 command(&mut socket, Id::new(), CommandCall::BotList).await[0]["id"].clone(),
             )
@@ -1175,6 +1176,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot: scout,
             name: None,
             reset_model: false,
@@ -2891,6 +2893,7 @@ async fn a_bot_change_answers_with_its_models_name() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name: None,
             reset_model: false,
@@ -2912,6 +2915,7 @@ async fn a_bot_change_answers_with_its_models_name() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name: None,
             reset_model: true,
@@ -3086,6 +3090,7 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot: scout,
             name: None,
             reset_model: false,
@@ -3679,6 +3684,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot: bot_id,
             name: None,
             reset_model: false,
@@ -3700,6 +3706,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot: bot_id,
             name: None,
             reset_model: false,
@@ -3924,6 +3931,7 @@ async fn a_bot_owner_resets_its_model_and_thinking() {
                   model: Option<Id>,
                   thinking: Option<ThinkingLevel>| {
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name: None,
             reset_model,
@@ -4081,6 +4089,7 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
     .await;
     let scout: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let reset = CommandCall::BotUpdate(BotUpdate {
+        picture: None,
         bot: scout,
         name: None,
         reset_model: true,
@@ -4165,6 +4174,7 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let reset = |reset_model: bool, reset_thinking: bool| {
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name: None,
             reset_model,
@@ -4250,6 +4260,7 @@ async fn a_model_reset_checks_the_default_models_thinking_levels() {
     .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let reset_model = CommandCall::BotUpdate(BotUpdate {
+        picture: None,
         bot,
         name: None,
         reset_model: true,

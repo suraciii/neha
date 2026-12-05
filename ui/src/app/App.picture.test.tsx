@@ -1,9 +1,11 @@
 // A Bot's picture: the client draws it from the name, so the same Bot wears
 // the same picture in the Chat list, the Chat header, and its Messages.
+import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { space } from "@/test/fakeSpace";
-import { element, openChat, useView } from "@/test/view";
+import { element, openBotPanel, openBotTab, openChat, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -41,6 +43,110 @@ describe("Bot pictures", () => {
     expect(pictureOf(element(view, ".chat__head .bav"))).toEqual(expected);
     expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual(expected);
     expect(pictureOf(element(view, ".chat__empty-avatar .bav"))).toEqual(expected);
+  });
+
+  it("lets the owner change the picture from Info and keeps it read-only for a member", async () => {
+    space.bot.picture = { shape: "heart", colour: "violet", value: 13 };
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+
+    const swatches = () =>
+      Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>(
+          "#bot-tabpanel-info .create-bot__colour",
+        ),
+      );
+    const roll = () =>
+      Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
+      ).find((known) => known.textContent?.trim() === "Roll again");
+    expect(swatches()).toHaveLength(11);
+    expect(roll()).toBeTruthy();
+    expect(pictureOf(element(view, "#bot-tabpanel-info .bav"))).toEqual({
+      shape: "bav-shape--heart",
+      colour: "bav-c--violet",
+      value: "13",
+    });
+    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toContain("Rolled 13");
+
+    const green = swatches().find((known) => known.getAttribute("aria-label") === "Green");
+    const rollButton = roll();
+    if (!green || !rollButton)
+      throw new Error("the owner's picture row has no Green swatch or Roll again");
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    flush(() => fireEvent.click(green));
+    expect(green.disabled).toBe(true);
+    expect(rollButton.disabled).toBe(true);
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
+        {
+          name: "bot_update",
+          args: { bot: "b1", picture: { shape: "heart", colour: "green", value: 13 } },
+        },
+      ]),
+    );
+    await waitFor(() =>
+      expect(pictureOf(element(view, "#bot-tabpanel-info .bav"))).toEqual({
+        shape: "bav-shape--heart",
+        colour: "bav-c--green",
+        value: "13",
+      }),
+    );
+    await waitFor(() =>
+      expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual({
+        shape: "bav-shape--heart",
+        colour: "bav-c--green",
+        value: "13",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        swatches()
+          .find((known) => known.getAttribute("aria-label") === "Green")
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+    await waitFor(() => expect(rollButton.disabled).toBe(false));
+
+    flush(() => fireEvent.click(rollButton));
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "bot_update").at(-1)?.args).toEqual({
+        bot: "b1",
+        picture: { shape: "heart", colour: "green", value: 11 },
+      }),
+    );
+    await waitFor(() =>
+      expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toContain(
+        "Rolled 11",
+      ),
+    );
+
+    flush(() => fireEvent.click(element(view, ".page__back")));
+    await waitFor(() =>
+      expect(pictureOf(element(view, ".chat__head .bav"))).toEqual({
+        shape: "bav-shape--heart",
+        colour: "bav-c--green",
+        value: "11",
+      }),
+    );
+
+    cleanup();
+    space.bot.owner = "u2";
+    space.bot.access = { kind: "named", users: ["u1"] };
+    try {
+      const reader = await openChat();
+      await openBotPanel(reader);
+      await openBotTab(reader, "info");
+      const info = element(reader, "#bot-tabpanel-info");
+      expect(info.querySelector(".create-bot__colour")).toBeNull();
+      expect(info.textContent).not.toContain("Roll again");
+      expect(info.querySelector(".bav")).toBeTruthy();
+      expect(info.querySelector("[role='status']")?.textContent).toContain("Rolled 11");
+    } finally {
+      space.bot.owner = "u1";
+      space.bot.access = { kind: "owner_only" };
+    }
   });
 
   it("keeps the picture in the header and the author in a hidden label", async () => {

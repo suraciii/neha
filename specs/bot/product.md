@@ -76,20 +76,20 @@ A Bot's picture is chosen when the User creates it: one of its eleven named die 
 
 The twenty-six shape values stay in the catalogue for pictures recorded before the dice engine. A create that names no picture gets a persisted colour and result from the Space; an old picture that names no result derives one from the name.
 
-A User cannot replace the picture after creation. [Client](../client/design-system.md) owns the colours and how the client draws the d20.
+The owner MAY choose another color and roll a new result on the details panel. Other Users read the picture. [Client](../client/design-system.md) owns the colours and how the client draws the d20.
 
 ## The Bot's details panel
 
 A Bot has a details panel that the Chat header opens. The panel has six tabs: Activity, Computer, Info, Rules & memory, Library, and Standing work. The panel shows the Bot's name, picture, Computer, Grant (shown as Access), Model, skills, MCP servers, rules, memory, current work, Standing Work, and Library, and [Client](../client/product.md#bots) owns how the panel shows them.
 
-The owner edits the Bot's name, Computer, Grant, and Model; its picture stays as chosen at creation, and other Users read it. The owner views the Memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
+The owner edits the Bot's name, picture, Computer, Grant, and Model, and other Users read them. The owner views the Memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
 
 The owner also sets or clears the Bot as their Primary Bot there; [Primary Bot](#primary-bot) owns the slot and what it changes.
 
 | Field | What it holds | Who changes it |
 | --- | --- | --- |
 | Name | The Bot's name | The owner, on the panel or with `neha bot rename` |
-| Picture | The Bot's picture: the colour and d20 result chosen at creation, or the name-derived default; the legacy shape stays for old pictures | No one |
+| Picture | The Bot's picture: the color and d20 result chosen at creation or changed later, or the name-derived default; the legacy shape stays for old pictures | The owner, on the panel |
 | Computer | The Hosted or Local Computer it lives on | The owner, on the panel or with `neha bot move` |
 | Access | The Bot's Grant: the owner alone, every User of the Space, or named Users MAY use it | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
@@ -472,3 +472,4 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - Standing Work has no event triggers from webhooks, email, or Slack.
 - Standing Work accepts no cron or RRULE expression.
 - Standing Work has no visual workflow editor.
+- A Bot's picture cannot be an uploaded or a generated image.

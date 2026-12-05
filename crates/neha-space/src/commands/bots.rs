@@ -1021,6 +1021,23 @@ pub(super) async fn bot_update(
     fingerprint: String,
     update: BotUpdate,
 ) -> Result<Outcome, ApiError> {
+    // A recorded answer belongs to the caller even if the Bot has since been
+    // deleted. Replay it before the live ownership check, as the Primary Bot
+    // command does; a foreign caller still cannot read another User's result.
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    // Ownership is checked before field validation so a User who does not own
+    // the Bot cannot learn which fields its would-be update names.
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_bot(update.bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+    }
     // Taking the management capability away waits for a management write that
     // already passed its check, so the two cannot interleave.
     let _management = match update.manage_bots {
@@ -1028,9 +1045,6 @@ pub(super) async fn bot_update(
         _ => None,
     };
     let checked = check_update(&update)?;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(outcome);
-    }
     checked.shape.refuse_empty_or_multiple_grant_changes()?;
     {
         let state = context
@@ -1061,12 +1075,33 @@ pub(super) async fn bot_update(
             .map_err(|_| ApiError::internal("state lock"))?;
         plan_update(context, &state, account.id, &update, &checked)?
     };
+    let drafts = plan.drafts(update.bot, account.id);
+    if drafts.is_empty() {
+        // A repeated picture is already the Bot's picture. Record the answer so
+        // a retry keeps it without writing an unchanged event.
+        context
+            .store
+            .record_command_result(command_id, fingerprint.clone(), plan.result.clone())
+            .await
+            .map_err(store_error)?;
+        if let Some(outcome) =
+            replay_owned(context.store, command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
+        }
+        return Ok(Outcome {
+            committed: None,
+            result: plan.result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
     let appended = append(
         context.store,
         context.state,
         command_id,
         fingerprint,
-        plan.drafts(update.bot, account.id),
+        drafts,
         Some(plan.result.clone()),
         None,
     )
@@ -1096,6 +1131,7 @@ struct CheckedUpdate {
 #[derive(Clone, Copy)]
 struct ChangeShape {
     full_access: bool,
+    picture: bool,
     /// How many of replace, add, and remove the update names; at most one.
     grant_changes: usize,
     /// The Model or thinking level changes, by choice or by reset.
@@ -1110,6 +1146,7 @@ impl ChangeShape {
     /// one grant change at once.
     fn refuse_empty_or_multiple_grant_changes(&self) -> Result<(), ApiError> {
         if !self.full_access
+            && !self.picture
             && self.grant_changes == 0
             && !self.selection
             && !self.management
@@ -1125,22 +1162,23 @@ impl ChangeShape {
         }
         Ok(())
     }
-
-    /// Whether the update changes anything a `BotUpdated` event carries, as
-    /// opposed to the rename, which is its own event.
-    fn updates_the_bot(&self) -> bool {
-        self.full_access
-            || self.grant_changes > 0
-            || self.selection
-            || self.management
-            || self.response_mode
-    }
 }
 
-/// Checks what an update asks for from its fields alone, before the record
-/// is read: the owner's answer to full access, the name, and that a reset and
-/// a choice are not both named.
+/// Checks what an update asks for from its fields alone: the owner's answer to
+/// full access, the name, and that a reset and a choice are not both named.
 fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
+    if let Some(picture) = update.picture {
+        let Some(value) = picture.value else {
+            return Err(ApiError::invalid_argument(
+                "a Bot picture update needs a d20 result from 1 through 20",
+            ));
+        };
+        if !(1..=20).contains(&value) {
+            return Err(ApiError::invalid_argument(
+                "a Bot picture's d20 result is 1 through 20",
+            ));
+        }
+    }
     // Widening access needs the owner's answer at this rule, not just the
     // word "on": a client written before the answer was versioned never sends
     // the version, so it cannot turn full access on. Nothing is recorded.
@@ -1177,6 +1215,7 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
     }
     let shape = ChangeShape {
         full_access: update.full_access.is_some(),
+        picture: update.picture.is_some(),
         grant_changes: usize::from(update.grants.is_some())
             + usize::from(update.grant_add.is_some())
             + usize::from(update.grant_remove.is_some()),
@@ -1379,6 +1418,12 @@ fn plan_update(
         bot.grants = grants.clone();
         data["grants"] = json!(grants);
     }
+    if let Some(picture) = update.picture
+        && Some(picture) != bot.picture
+    {
+        bot.picture = Some(picture);
+        data["picture"] = json!(picture);
+    }
     if update.reset_model {
         bot.model = None;
         bot.model_name = None;
@@ -1459,11 +1504,12 @@ fn plan_update(
     bot.usage = state.bot_usage(bot.id, context.expiry.clock().now());
     let mut result = serde_json::to_value(bot).map_err(json_error)?;
     result["user"] = json!(account);
+    let updated = data.as_object().is_some_and(|data| data.len() > 1);
     Ok(BotPlan {
         renamed,
         data,
         result,
-        updated: checked.shape.updates_the_bot(),
+        updated,
     })
 }
 

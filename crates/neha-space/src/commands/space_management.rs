@@ -75,6 +75,7 @@ async fn serve(
                 command,
                 fingerprint,
                 BotUpdate {
+                    picture: None,
                     bot: arguments.bot,
                     name: arguments.name,
                     full_access: None,

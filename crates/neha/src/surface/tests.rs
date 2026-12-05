@@ -266,6 +266,7 @@ fn provider_connect_names_its_vendor_and_overrides() {
 fn bot_update_carries_a_model_and_thinking() {
     let (bot, model) = (Id::new(), Id::new());
     let update = CommandCall::BotUpdate(BotUpdate {
+        picture: None,
         bot,
         name: None,
         reset_model: false,
@@ -289,6 +290,7 @@ fn bot_update_carries_a_model_and_thinking() {
     assert_eq!(
         old,
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name: None,
             reset_model: false,
@@ -310,6 +312,7 @@ fn bot_update_carries_a_model_and_thinking() {
 fn a_bot_update_can_reset_a_choice() {
     let bot = Id::new();
     let reset = CommandCall::BotUpdate(BotUpdate {
+        picture: None,
         bot,
         name: None,
         reset_model: true,
@@ -347,6 +350,7 @@ fn a_bot_update_can_reset_a_choice() {
 fn a_bot_update_names_its_new_name_when_it_has_one() {
     let bot = Id::new();
     let named = CommandCall::BotUpdate(BotUpdate {
+        picture: None,
         bot,
         name: Some("Scout".to_owned()),
         reset_model: false,
@@ -374,6 +378,7 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
     assert_eq!(
         old,
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name: None,
             reset_model: false,

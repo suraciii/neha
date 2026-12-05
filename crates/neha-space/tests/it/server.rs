@@ -3311,6 +3311,7 @@ fn bot_update(
     grant_remove: Option<&str>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        picture: None,
         bot,
         name: None,
         reset_model: false,

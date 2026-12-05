@@ -8,9 +8,9 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::EventKind;
 use neha::surface::{
-    BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MAX_FRAME_BYTES,
-    MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, ServerFrame, THINKING_CAPABILITY,
-    VAULT_UPDATE_CAPABILITY,
+    BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY, BOT_PICTURE_UPDATE_CAPABILITY,
+    BOT_RESPONSE_CAPABILITY, MAX_FRAME_BYTES, MODEL_METADATA_CAPABILITY,
+    MODEL_METADATA_FIELDS_CAPABILITY, ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
@@ -277,6 +277,9 @@ pub(crate) fn project_event(
     if kind == EventKind::BotCreated && !capabilities.contains(BOT_PICTURE_CAPABILITY) {
         data.remove("picture");
     }
+    if kind == EventKind::BotUpdated && !capabilities.contains(BOT_PICTURE_UPDATE_CAPABILITY) {
+        data.remove("picture");
+    }
     if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
         && !capabilities.contains(BOT_RESPONSE_CAPABILITY)
     {
@@ -386,7 +389,17 @@ pub(crate) fn event_for_account(
     if !visible_to(account, &event, view) || !admits(capabilities, event.kind) {
         return None;
     }
+    // A shared Reader learns that a Bot's picture changed, but none of the
+    // private settings that may share the same update. The owner keeps the
+    // full event; capability projection may still remove the picture from an
+    // older Reader below.
+    let shared_picture_update = event.kind == EventKind::BotUpdated
+        && event.data.get("picture").is_some()
+        && event_bot(&event).is_some_and(|bot| !view.owned_bots.contains(&bot));
     let mut event = project_event(event, capabilities);
+    if shared_picture_update && let Some(data) = event.data.as_object_mut() {
+        data.retain(|key, _| matches!(key.as_str(), "bot" | "picture"));
+    }
     if event.kind == EventKind::BoardDeleted
         && let Some(data) = event.data.as_object_mut()
     {
@@ -1399,6 +1412,9 @@ fn kind_default_visibility(
         // the Space learns a sharing change, so a revoked User drops the Bot
         // and a newly allowed one lists it.
         EventKind::BotAccessChanged => true,
+        EventKind::BotUpdated if event.data.get("picture").is_some() => {
+            event_bot(event).is_some_and(|bot| view.usable_bots.contains(&bot))
+        }
         // A User who may use a Bot needs its current name and Computer.
         EventKind::BotRenamed | EventKind::BotMoved => {
             event_bot(event).is_some_and(|bot| view.usable_bots.contains(&bot))
