@@ -1027,6 +1027,120 @@ pub(super) async fn bot_update(
         Some(false) if !context.management_held => Some(context.management.lock().await),
         _ => None,
     };
+    let checked = check_update(&update)?;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    checked.shape.refuse_empty_or_multiple_grant_changes()?;
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        refuse_hosted_access_change(&state, &update, account.id)?;
+    }
+    // The grant a command adds or removes is applied to the Bot's current
+    // access, so two commands that arrive together never lose each other's
+    // change. The lock is the one an approval's lasting grant takes, so a
+    // decision and an update cannot write the same list twice.
+    let _decisions = context.approvals.lock().await;
+    // A run start snapshots the Bot's access under its admit lock; take the
+    // same lock for the read and the event, so the record's order decides
+    // whether a starting run keeps an access this command is removing.
+    let _admit = context.runs.admit(update.bot).await;
+    // Global lock order: Bot admit, then Computer assignments. A move takes
+    // both in this order, so the final Computer stays stable through the check.
+    let _assignment = context.computer_assignments.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let plan = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        plan_update(context, &state, account.id, &update, &checked)?
+    };
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        plan.drafts(update.bot, account.id),
+        Some(plan.result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result: plan.result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// An update whose fields the Space accepts, with the name it trims and the
+/// shape of the change it asks for.
+struct CheckedUpdate {
+    /// The trimmed new name, when the update renames.
+    name: Option<String>,
+    /// Which parts of the Bot the update changes.
+    shape: ChangeShape,
+}
+
+/// Which parts of a Bot one update changes.
+#[derive(Clone, Copy)]
+struct ChangeShape {
+    full_access: bool,
+    /// How many of replace, add, and remove the update names; at most one.
+    grant_changes: usize,
+    /// The Model or thinking level changes, by choice or by reset.
+    selection: bool,
+    management: bool,
+    response_mode: bool,
+    renamed: bool,
+}
+
+impl ChangeShape {
+    /// Refuses an update that changes nothing, and one that names more than
+    /// one grant change at once.
+    fn refuse_empty_or_multiple_grant_changes(&self) -> Result<(), ApiError> {
+        if !self.full_access
+            && self.grant_changes == 0
+            && !self.selection
+            && !self.management
+            && !self.response_mode
+            && !self.renamed
+        {
+            return Err(ApiError::invalid_argument("a Bot update needs a change"));
+        }
+        if self.grant_changes > 1 {
+            return Err(ApiError::invalid_argument(
+                "a Bot update replaces, adds, or removes grants, not more than one",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the update changes anything a `BotUpdated` event carries, as
+    /// opposed to the rename, which is its own event.
+    fn updates_the_bot(&self) -> bool {
+        self.full_access
+            || self.grant_changes > 0
+            || self.selection
+            || self.management
+            || self.response_mode
+    }
+}
+
+/// Checks what an update asks for from its fields alone, before the record
+/// is read: the owner's answer to full access, the name, and that a reset and
+/// a choice are not both named.
+fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
     // Widening access needs the owner's answer at this rule, not just the
     // word "on": a client written before the answer was versioned never sends
     // the version, so it cannot turn full access on. Nothing is recorded.
@@ -1061,317 +1175,298 @@ pub(super) async fn bot_update(
             "a Bot update resets or chooses its thinking level, not both",
         ));
     }
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(outcome);
-    }
-    let replaced = update.grants.is_some();
-    let added = update.grant_add.is_some();
-    let removed = update.grant_remove.is_some();
-    let grant_changes = usize::from(replaced) + usize::from(added) + usize::from(removed);
-    let selection_change = update.model.is_some()
-        || update.thinking.is_some()
-        || update.reset_model
-        || update.reset_thinking;
-    let management_change = update.manage_bots.is_some();
-    let response_change = update.response_mode.is_some();
-    let name_change = name.is_some();
-    if update.full_access.is_none()
-        && grant_changes == 0
-        && !selection_change
-        && !management_change
-        && !response_change
-        && !name_change
-    {
-        return Err(ApiError::invalid_argument("a Bot update needs a change"));
-    }
-    if grant_changes > 1 {
+    let shape = ChangeShape {
+        full_access: update.full_access.is_some(),
+        grant_changes: usize::from(update.grants.is_some())
+            + usize::from(update.grant_add.is_some())
+            + usize::from(update.grant_remove.is_some()),
+        selection: update.model.is_some()
+            || update.thinking.is_some()
+            || update.reset_model
+            || update.reset_thinking,
+        management: update.manage_bots.is_some(),
+        response_mode: update.response_mode.is_some(),
+        renamed: name.is_some(),
+    };
+
+    Ok(CheckedUpdate { name, shape })
+}
+
+/// Refuses a file access change for a Bot on a Hosted Computer.
+///
+/// A Hosted Computer works only in its Workspace: its owner neither grants it
+/// folders nor turns full access on for it. Refuse the update before anything
+/// is recorded, so a client written for a Local Computer cannot widen access
+/// that does not exist.
+fn refuse_hosted_access_change(
+    state: &State,
+    update: &BotUpdate,
+    account: Id,
+) -> Result<(), ApiError> {
+    let bot = state
+        .owned_bot(update.bot, account)
+        .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+    let access_change = update.full_access.is_some()
+        || update.grants.is_some()
+        || update.grant_add.is_some()
+        || update.grant_remove.is_some();
+    let computer = state
+        .computers
+        .get(&bot.computer)
+        .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+    if computer.kind == "hosted" && access_change {
         return Err(ApiError::invalid_argument(
-            "a Bot update replaces, adds, or removes grants, not more than one",
+            "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace",
         ));
     }
-    // A Hosted Computer works only in its Workspace: its owner neither grants
-    // it folders nor turns full access on for it. Refuse the update before
-    // anything is recorded, so a client written for a Local Computer cannot
-    // widen access that does not exist.
-    {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let bot = state
-            .owned_bot(update.bot, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-        let access_change = update.full_access.is_some() || grant_changes > 0;
-        let computer = state
-            .computers
-            .get(&bot.computer)
-            .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
-        if computer.kind == "hosted" && access_change {
+    Ok(())
+}
+
+/// What one Bot update will record.
+struct BotPlan {
+    /// The rename, recorded as its own event.
+    renamed: Option<String>,
+    /// The `BotUpdated` payload, kept when the update changes more than the
+    /// name.
+    data: Value,
+    /// The Bot as it stands after the update, for the command's result.
+    result: Value,
+    /// Whether a `BotUpdated` event is owed at all.
+    updated: bool,
+}
+
+impl BotPlan {
+    /// The events the update records: the rename first, then the update.
+    fn drafts(&self, bot: Id, account: Id) -> Vec<EventDraft> {
+        let mut drafts = Vec::new();
+        if let Some(name) = &self.renamed {
+            drafts.push(EventDraft::new(
+                EventKind::BotRenamed,
+                Author::User(account),
+                json!({"bot": bot, "name": name}),
+            ));
+        }
+        if self.updated {
+            drafts.push(EventDraft::new(
+                EventKind::BotUpdated,
+                Author::User(account),
+                self.data.clone(),
+            ));
+        }
+        drafts
+    }
+}
+
+/// Plans the update against the Bot as the projection holds it now.
+///
+/// The caller holds the Bot's admit lock and the State lock, so the Computer
+/// read here is the one the Bot will finally be on; capability, path style,
+/// normalization, and the write all use that one declaration.
+fn plan_update(
+    context: &CommandContext<'_>,
+    state: &State,
+    account: Id,
+    update: &BotUpdate,
+    checked: &CheckedUpdate,
+) -> Result<BotPlan, ApiError> {
+    let mut bot = state
+        .owned_bot(update.bot, account)
+        .ok_or_else(|| ApiError::not_found("no such Bot"))?
+        .clone();
+    let computer = state
+        .computers
+        .get(&bot.computer)
+        .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+    let access = context
+        .links
+        .access_capabilities(computer.id)
+        .unwrap_or(AccessCapabilities::UNSUPPORTED);
+    let path_style = access.path_style;
+    let grant_changes = checked.shape.grant_changes;
+    if update.full_access.is_some() || grant_changes > 0 {
+        if computer.kind != "local" {
             return Err(ApiError::invalid_argument(
                 "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace",
             ));
         }
-    }
-    // The grant a command adds or removes is applied to the Bot's current
-    // access, so two commands that arrive together never lose each other's
-    // change. The lock is the one an approval's lasting grant takes, so a
-    // decision and an update cannot write the same list twice.
-    let _decisions = context.approvals.lock().await;
-    // A run start snapshots the Bot's access under its admit lock; take the
-    // same lock for the read and the event, so the record's order decides
-    // whether a starting run keeps an access this command is removing.
-    let _admit = context.runs.admit(update.bot).await;
-    // Global lock order: Bot admit, then Computer assignments. A move takes
-    // both in this order, so the final Computer stays stable through the check.
-    let _assignment = context.computer_assignments.lock().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(outcome);
-    }
-    // A rename is its own event; the update event keeps the access and
-    // selection changes it always carried.
-    let other_changes = update.full_access.is_some()
-        || update.grants.is_some()
-        || update.grant_add.is_some()
-        || update.grant_remove.is_some()
-        || selection_change
-        || management_change
-        || response_change;
-    let (renamed, data, result) = {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let mut bot = state
-            .owned_bot(update.bot, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Bot"))?
-            .clone();
-        // The update holds the Bot's admit lock, so this is the Computer the
-        // Bot will finally be on. Capability, path style, normalization, and
-        // the write all use this one declaration.
-        let computer = state
-            .computers
-            .get(&bot.computer)
-            .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
-        let access = context
-            .links
-            .access_capabilities(computer.id)
-            .unwrap_or(AccessCapabilities::UNSUPPORTED);
-        let path_style = access.path_style;
-        if update.full_access.is_some() || grant_changes > 0 {
-            if computer.kind != "local" {
-                return Err(ApiError::invalid_argument(
-                    "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace",
-                ));
-            }
-            if update.full_access == Some(true) && !access.full_access {
-                return Err(ApiError::invalid_argument(
-                    "this Local Computer does not support full access",
-                ));
-            }
-        }
-        let replacement = update
-            .grants
-            .as_ref()
-            .map(|grants| {
-                grants
-                    .iter()
-                    .map(|grant| checked_grant(grant, path_style))
-                    .collect::<Result<Vec<String>, ApiError>>()
-                    .map(|grants| normalized_grants_for(&grants, path_style))
-            })
-            .transpose()?;
-        let add = update
-            .grant_add
-            .as_deref()
-            .map(|grant| checked_grant(grant, path_style))
-            .transpose()?;
-        let remove = update.grant_remove.clone();
-        let widening = replacement.as_ref().is_some_and(|wanted| {
-            let current = normalized_grants_for(&bot.grants, path_style);
-            wanted.iter().any(|grant| {
-                !current
-                    .iter()
-                    .any(|old| neha::folder::paths_equal(old, grant, path_style))
-            })
-        }) || add.is_some();
-        if widening && !access.grants {
+        if update.full_access == Some(true) && !access.full_access {
             return Err(ApiError::invalid_argument(
-                "this Local Computer does not support granted folders",
+                "this Local Computer does not support full access",
             ));
         }
-        let grants = if let Some(grants) = replacement {
-            Some(grants)
-        } else if let Some(add) = add {
-            let mut grants = normalized_grants_for(&bot.grants, path_style);
-            if grants
+    }
+    let replacement = update
+        .grants
+        .as_ref()
+        .map(|grants| {
+            grants
                 .iter()
-                .any(|grant| neha::folder::paths_equal(grant, &add, path_style))
-            {
-                return Err(ApiError::invalid_argument(format!(
-                    "the Bot already has a grant for {add}"
-                )));
-            }
-            grants.push(add);
-            grants.sort();
-            Some(grants)
-        } else if let Some(remove) = remove {
-            // Revocation first matches the record exactly. It must remain
-            // possible after a Space restart, before the Windows daemon has
-            // declared its path style again.
-            let position = bot
-                .grants
+                .map(|grant| checked_grant(grant, path_style))
+                .collect::<Result<Vec<String>, ApiError>>()
+                .map(|grants| normalized_grants_for(&grants, path_style))
+        })
+        .transpose()?;
+    let add = update
+        .grant_add
+        .as_deref()
+        .map(|grant| checked_grant(grant, path_style))
+        .transpose()?;
+    let remove = update.grant_remove.clone();
+    let widening = replacement.as_ref().is_some_and(|wanted| {
+        let current = normalized_grants_for(&bot.grants, path_style);
+        wanted.iter().any(|grant| {
+            !current
                 .iter()
-                .position(|grant| grant == &remove)
-                .or_else(|| {
-                    let normalized = checked_grant(&remove, path_style).ok()?;
-                    bot.grants.iter().position(|grant| {
-                        neha::folder::normalize_recorded_for(grant, path_style).is_ok_and(|old| {
-                            neha::folder::paths_equal(&old, &normalized, path_style)
-                        })
-                    })
+                .any(|old| neha::folder::paths_equal(old, grant, path_style))
+        })
+    }) || add.is_some();
+    if widening && !access.grants {
+        return Err(ApiError::invalid_argument(
+            "this Local Computer does not support granted folders",
+        ));
+    }
+    let grants = if let Some(grants) = replacement {
+        Some(grants)
+    } else if let Some(add) = add {
+        let mut grants = normalized_grants_for(&bot.grants, path_style);
+        if grants
+            .iter()
+            .any(|grant| neha::folder::paths_equal(grant, &add, path_style))
+        {
+            return Err(ApiError::invalid_argument(format!(
+                "the Bot already has a grant for {add}"
+            )));
+        }
+        grants.push(add);
+        grants.sort();
+        Some(grants)
+    } else if let Some(remove) = remove {
+        // Revocation first matches the record exactly. It must remain
+        // possible after a Space restart, before the Windows daemon has
+        // declared its path style again.
+        let position = bot
+            .grants
+            .iter()
+            .position(|grant| grant == &remove)
+            .or_else(|| {
+                let normalized = checked_grant(&remove, path_style).ok()?;
+                bot.grants.iter().position(|grant| {
+                    neha::folder::normalize_recorded_for(grant, path_style)
+                        .is_ok_and(|old| neha::folder::paths_equal(&old, &normalized, path_style))
                 })
-                .ok_or_else(|| {
-                    ApiError::invalid_argument(format!("the Bot has no grant for {remove}"))
-                })?;
-            let mut grants = bot.grants.clone();
-            grants.remove(position);
-            Some(grants)
-        } else {
-            None
-        };
-        let mut data = json!({"bot": update.bot});
-        if let Some(full_access) = update.full_access {
-            bot.full_access = full_access;
-            data["full_access"] = json!(full_access);
-            if full_access {
-                // Full access takes the machine user's rights; the record
-                // keeps the owner's answer that allowed it, so an older record
-                // can never widen access on replay.
-                data["full_access_version"] = json!(FULL_ACCESS_CONSENT_VERSION);
-            }
+            })
+            .ok_or_else(|| {
+                ApiError::invalid_argument(format!("the Bot has no grant for {remove}"))
+            })?;
+        let mut grants = bot.grants.clone();
+        grants.remove(position);
+        Some(grants)
+    } else {
+        None
+    };
+    let mut data = json!({"bot": update.bot});
+    if let Some(full_access) = update.full_access {
+        bot.full_access = full_access;
+        data["full_access"] = json!(full_access);
+        if full_access {
+            // Full access takes the machine user's rights; the record
+            // keeps the owner's answer that allowed it, so an older record
+            // can never widen access on replay.
+            data["full_access_version"] = json!(FULL_ACCESS_CONSENT_VERSION);
         }
-        if let Some(grants) = grants {
-            bot.grants = grants.clone();
-            data["grants"] = json!(grants);
-        }
-        if update.reset_model {
-            bot.model = None;
-            bot.model_name = None;
-            data["reset_model"] = json!(true);
-        }
-        let mut model = bot.model;
-        if let Some(selected) = update.model {
-            check_model_capability(&state, selected, "the selected Model does not exist")?;
-            bot.model_name = state.models.get(&selected).map(|view| view.name.clone());
-            bot.model = Some(selected);
-            model = Some(selected);
-            data["model"] = json!(selected);
-        }
-        if update.reset_thinking {
-            bot.thinking = None;
-            data["reset_thinking"] = json!(true);
-        } else if let Some(level) = update.thinking {
-            if let Some(selected) = model
-                && let Some(view) = state.models.get(&selected)
-            {
-                check_thinking_capability(view, level)?;
-            }
-            bot.thinking = Some(level);
-            data["thinking"] = json!(level);
-        } else if update.model.is_some()
-            && let Some(level) = bot.thinking
-            && let Some(selected) = model
+    }
+    if let Some(grants) = grants {
+        bot.grants = grants.clone();
+        data["grants"] = json!(grants);
+    }
+    if update.reset_model {
+        bot.model = None;
+        bot.model_name = None;
+        data["reset_model"] = json!(true);
+    }
+    let mut model = bot.model;
+    if let Some(selected) = update.model {
+        check_model_capability(state, selected, "the selected Model does not exist")?;
+        bot.model_name = state.models.get(&selected).map(|view| view.name.clone());
+        bot.model = Some(selected);
+        model = Some(selected);
+        data["model"] = json!(selected);
+    }
+    if update.reset_thinking {
+        bot.thinking = None;
+        data["reset_thinking"] = json!(true);
+    } else if let Some(level) = update.thinking {
+        if let Some(selected) = model
             && let Some(view) = state.models.get(&selected)
         {
-            // Selecting another Model keeps the Bot's own level only when the
-            // new Model accepts it.
             check_thinking_capability(view, level)?;
         }
-        if let Some(response_mode) = update.response_mode {
-            bot.response_mode = response_mode;
-            data["response_mode"] = json!(response_mode);
-        }
-        if let Some(manage_bots) = update.manage_bots {
-            bot.manage_bots = manage_bots;
-            data["manage_bots"] = json!(manage_bots);
-        }
-        let mut renamed = None;
-        if let Some(name) = name {
-            bot.name = name.clone();
-            renamed = Some(name);
-        }
-        // A Bot must leave this command in a combination its next run can
-        // start with. A reset hands it the Space's default Model, which may not
-        // exist, may lose its Provider, or may not call tools; either way the
-        // final Model is checked as a run would use it, then the level the Bot
-        // keeps is checked against that Model.
-        if selection_change {
-            let effective = bot.model.or_else(|| {
-                state
-                    .models
-                    .values()
-                    .find(|model| model.is_default)
-                    .map(|model| model.id)
-            });
-            if let Some(selected) = effective {
-                check_model_capability(&state, selected, "the Bot's Model does not exist")?;
-                if let Some(level) = bot.thinking
-                    && let Some(view) = state.models.get(&selected)
-                {
-                    if !view.thinks {
-                        return Err(ApiError::invalid_argument(
-                            "the Model the Bot would use cannot think, but the Bot keeps its thinking level; reset the thinking level too (--reset-thinking)",
-                        ));
-                    }
-                    if !view.accepted_thinking().contains(&level) {
-                        return Err(ApiError::invalid_argument(
-                            "the Model the Bot would use does not accept its thinking level; reset the thinking level too (--reset-thinking)",
-                        ));
-                    }
+        bot.thinking = Some(level);
+        data["thinking"] = json!(level);
+    } else if update.model.is_some()
+        && let Some(level) = bot.thinking
+        && let Some(selected) = model
+        && let Some(view) = state.models.get(&selected)
+    {
+        // Selecting another Model keeps the Bot's own level only when the
+        // new Model accepts it.
+        check_thinking_capability(view, level)?;
+    }
+    if let Some(response_mode) = update.response_mode {
+        bot.response_mode = response_mode;
+        data["response_mode"] = json!(response_mode);
+    }
+    if let Some(manage_bots) = update.manage_bots {
+        bot.manage_bots = manage_bots;
+        data["manage_bots"] = json!(manage_bots);
+    }
+    let mut renamed = None;
+    if let Some(name) = &checked.name {
+        bot.name = name.clone();
+        renamed = Some(name.clone());
+    }
+    // A Bot must leave this command in a combination its next run can
+    // start with. A reset hands it the Space's default Model, which may not
+    // exist, may lose its Provider, or may not call tools; either way the
+    // final Model is checked as a run would use it, then the level the Bot
+    // keeps is checked against that Model.
+    if checked.shape.selection {
+        let effective = bot.model.or_else(|| {
+            state
+                .models
+                .values()
+                .find(|model| model.is_default)
+                .map(|model| model.id)
+        });
+        if let Some(selected) = effective {
+            check_model_capability(state, selected, "the Bot's Model does not exist")?;
+            if let Some(level) = bot.thinking
+                && let Some(view) = state.models.get(&selected)
+            {
+                if !view.thinks {
+                    return Err(ApiError::invalid_argument(
+                        "the Model the Bot would use cannot think, but the Bot keeps its thinking level; reset the thinking level too (--reset-thinking)",
+                    ));
+                }
+                if !view.accepted_thinking().contains(&level) {
+                    return Err(ApiError::invalid_argument(
+                        "the Model the Bot would use does not accept its thinking level; reset the thinking level too (--reset-thinking)",
+                    ));
                 }
             }
         }
-        bot.usage = state.bot_usage(bot.id, context.expiry.clock().now());
-        let mut result = serde_json::to_value(bot).map_err(json_error)?;
-        result["user"] = json!(account.id);
-        (renamed, data, result)
-    };
-    let mut drafts = Vec::new();
-    if let Some(name) = renamed {
-        drafts.push(EventDraft::new(
-            EventKind::BotRenamed,
-            Author::User(account.id),
-            json!({"bot": update.bot, "name": name}),
-        ));
     }
-    if other_changes {
-        drafts.push(EventDraft::new(
-            EventKind::BotUpdated,
-            Author::User(account.id),
-            data,
-        ));
-    }
-    let appended = append(
-        context.store,
-        context.state,
-        command_id,
-        fingerprint,
-        drafts,
-        Some(result.clone()),
-        None,
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
-
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
+    bot.usage = state.bot_usage(bot.id, context.expiry.clock().now());
+    let mut result = serde_json::to_value(bot).map_err(json_error)?;
+    result["user"] = json!(account);
+    Ok(BotPlan {
+        renamed,
+        data,
         result,
-        queued: Vec::new(),
-        events: appended.events,
+        updated: checked.shape.updates_the_bot(),
     })
 }
+
 /// Lists the Bots the account may use, in projection order.
 pub(super) fn bot_list(
     context: &CommandContext<'_>,
