@@ -15,7 +15,8 @@ clippy:
 # Run the workspace test suite. The integration binaries need the test-support
 # feature for the internals their fixtures reach.
 test:
-    cargo test --locked --workspace --all-features
+    cargo nextest run --locked --workspace --all-features
+    cargo test --locked --workspace --all-features --doc
 
 # Regenerate the client's wire types from the Rust definitions and fail when
 # the committed files differ. The export runs in one process into a fresh

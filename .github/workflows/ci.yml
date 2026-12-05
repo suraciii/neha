@@ -142,6 +142,12 @@ jobs:
         with:
           tool: just
 
+      - name: Install nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          # Pinned: the gate's output and timing are compared across runs.
+          tool: nextest@0.9.152
+
       # Ubuntu 24.04 blocks unprivileged user namespaces, and this bubblewrap is
       # not setuid.
       - name: Prepare the fence sandbox
@@ -170,10 +176,11 @@ jobs:
       - name: Run tests with evidence
         env:
           # The integration suites spend most of their time waiting on local
-          # servers, subprocesses, and S3. On the four-core runner the Space
-          # suite measured 58.3s at eight threads against 102.5s at four. Set
-          # this on the step, not the job: rust-cache includes job env in its
-          # key, and changing it here would miss the cache saved on main.
+          # servers, subprocesses, and S3, so more concurrent tests than cores
+          # pay off. Set this on the step, not the job: rust-cache includes job
+          # env in its key, and changing it here would miss the cache saved on
+          # main.
+          NEXTEST_TEST_THREADS: '8'
           RUST_TEST_THREADS: '8'
         run: just verify "$RUNNER_TEMP/verification" test
 

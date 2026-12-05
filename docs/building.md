@@ -8,7 +8,8 @@
 - Python 3 for the documentation and hygiene checks in `scripts/`.
 - Node 24 and pnpm 11 for the browser client under `ui/`.
 - JDK 21 and Android SDK Platform 36 with Build-Tools 36.0.0, for the Android shell under `apps/android`.
-- Docker, for the local S3 test store.
+- Docker, for the local S3 test store and the PostgreSQL suite.
+- `cargo nextest`, for the tests the gate runs; `just test` also runs the doc tests.
 - `bubblewrap` on Linux, for the sandbox that runs a Computer's shell commands, Local or Hosted.
 - Xcode with the macOS 14 SDK or later for the ScreenCaptureKit Swift bridge. The CLI deployment target is macOS 12.3 on Intel and Apple Silicon. Local Watch requires macOS 14.
 
@@ -18,7 +19,8 @@ SQLite and aws-lc-sys compile C code that ships inside the crates, so a build ne
 
 ```bash
 cargo build --locked --workspace
-cargo test --locked --workspace --all-features
+cargo nextest run --locked --workspace --all-features
+cargo test --locked --workspace --all-features --doc
 pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui build
 ```
