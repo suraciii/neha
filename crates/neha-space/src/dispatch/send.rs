@@ -628,21 +628,43 @@ fn pending_question_candidates(
     candidates
 }
 
+/// The services a Bot's handoff writes through.
+pub(crate) struct HandoffDeps<'a> {
+    pub(crate) store: &'a Store,
+    pub(crate) state: &'a Mutex<State>,
+    pub(crate) groups: &'a GroupLocks,
+    pub(crate) runs: &'a RunQueue,
+}
+
+/// What one Bot hands another: from which Run, to which Bot, and what it says.
+pub(crate) struct HandoffRequest<'a> {
+    pub(crate) token: &'a crate::state::BotToken,
+    pub(crate) chat: Id,
+    pub(crate) to: Id,
+    pub(crate) text: String,
+    pub(crate) file: Option<Id>,
+}
+
 /// Sends an ordinary Bot Message that hands work to another Bot in the same Group.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn bot_handoff_message(
-    store: &Store,
-    state: &Mutex<State>,
-    groups: &GroupLocks,
-    runs: &RunQueue,
-    token: &crate::state::BotToken,
-    chat: Id,
-    to: Id,
-    text: String,
-    file: Option<Id>,
+    deps: HandoffDeps<'_>,
+    request: HandoffRequest<'_>,
     command: Id,
     max_thread_handoffs: u32,
 ) -> Result<Outcome, ApiError> {
+    let HandoffDeps {
+        store,
+        state,
+        groups,
+        runs,
+    } = deps;
+    let HandoffRequest {
+        token,
+        chat,
+        to,
+        text,
+        file,
+    } = request;
     if chat != token.chat {
         return Err(ApiError::forbidden(
             "a Bot's run token is bound to its own Conversation",

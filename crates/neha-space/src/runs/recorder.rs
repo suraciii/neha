@@ -266,15 +266,19 @@ impl RunLog<'_> {
             token
         };
         crate::commands::bot_handoff_message(
-            self.store,
-            self.state,
-            groups,
-            self.runs,
-            &token,
-            self.chat,
-            to,
-            text,
-            None,
+            crate::commands::HandoffDeps {
+                store: self.store,
+                state: self.state,
+                groups,
+                runs: self.runs,
+            },
+            crate::commands::HandoffRequest {
+                token: &token,
+                chat: self.chat,
+                to,
+                text,
+                file: None,
+            },
             Id::new(),
             self.standing.limits.max_thread_handoffs,
         )
