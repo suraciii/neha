@@ -3143,18 +3143,6 @@ button.page-card:active {
   gap: var(--sp-3);
 }
 
-.bot-section__model-line {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--sp-2) var(--sp-4);
-}
-
-.bot-section__model-line > span {
-  overflow-wrap: anywhere;
-}
-
 .bot-section__title {
   font-size: var(--text-lg);
   line-height: 1.3;
@@ -5507,9 +5495,10 @@ button.page-card:active {
     padding-inline: var(--sp-3);
   }
   .bot-panel__tabs {
-    flex-wrap: wrap;
-    overflow: visible;
-    row-gap: 4px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    padding-block: 4px;
   }
   /* The Library's pin keeps a finger's target; the row's own control spans the
      remaining width. */
@@ -5935,7 +5924,6 @@ html[lang="zh-CN"] .select-chat h2 {
   margin: 22px 0 0;
   color: var(--ink-4);
   font-size: var(--text-sm);
-  text-transform: uppercase;
   letter-spacing: 0.08em;
 }
 
@@ -6487,7 +6475,7 @@ html.spaces-page body {
   margin-left: auto;
   padding: 2px 6px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink-2);
   cursor: pointer;
@@ -6543,7 +6531,7 @@ html.spaces-page body {
   text-decoration: none;
   padding: 3px 10px;
   border: 1px solid var(--screen-line);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: var(--screen-control);
   color: inherit;
   font: inherit;
@@ -7328,23 +7316,6 @@ html.spaces-page body {
   line-height: 1.4;
 }
 
-.host__space-admin-action {
-  display: grid;
-  justify-items: end;
-  gap: var(--sp-2);
-  max-width: 280px;
-  margin-inline-start: auto;
-}
-
-.host__restore-hint {
-  max-width: 32ch;
-  margin: 0;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-  text-align: left;
-}
-
 .host__table .host__address {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -7375,7 +7346,7 @@ html.spaces-page body {
   color: var(--ink-3);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 560px) {
   .host__bar-actions {
     width: 100%;
     justify-content: flex-end;
@@ -7562,15 +7533,6 @@ html.spaces-page body {
     width: 100%;
   }
 
-  .host__space-admin-action {
-    width: 100%;
-    max-width: none;
-  }
-
-  .host__restore-hint {
-    max-width: none;
-  }
-
   .host__protected {
     max-width: none;
   }
@@ -7589,5 +7551,45 @@ html.spaces-page body {
 
   .host__send-code {
     width: 100%;
+  }
+}
+
+/* The phone's final touch and field floor. Every interactive control keeps a
+   40px target (44px for the page's own Back circle), and every field keeps
+   16px text so iOS does not zoom the viewport on focus. */
+@media (max-width: 900px) {
+  .page__back {
+    width: 44px;
+    height: 44px;
+  }
+
+  .spaces__add-button {
+    min-height: 40px;
+  }
+
+  .host .input {
+    font-size: 16px;
+  }
+
+  .bot-model__trigger,
+  .bot-model__row {
+    min-height: 40px;
+  }
+
+  .row__remove,
+  .spaces__close,
+  .spacelist__action {
+    width: 40px;
+    height: 40px;
+  }
+
+  .spacelist__rename-input {
+    height: 40px;
+    font-size: 16px;
+  }
+
+  .search__select,
+  .group-members__role-select {
+    font-size: 16px;
   }
 }

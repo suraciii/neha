@@ -353,8 +353,10 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Plugins: Discover is the default, Added shares the page head, and Manual add stays quiet. Discover draws two-column light cards with a shared 40px icon slot; Added uses hairline rows with the same slot, and a row action is a quiet 40px text control.
 - Plugin details: connection and Bot controls precede read-only Tools and Skills. Tools fold per server, a Skill's details fold in place, technical details stay collapsed, and the page head's single Back hides the list tabs.
 - Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, Share and Delete open the standard dialog with Cancel before the action, and a private Card is text-only.
-- Mobile: 40px primary and row-action controls, including the screen's Take control and I'm done and the takeover Card's actions, 44px circles for navigation and attachment, a 44px attachment row, and safe-area padding.
-- Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.
+- Mobile controls: 40px primary and row-action controls, including the screen's Take control and I'm done, the takeover Card's actions, the Group view pills, the Bot model row and trigger, and the Tool fold.
+- Mobile rows: 40px row Remove, Spaces Close, Space-list actions, and field rows. Bot details keeps its tabs on one scrollable row.
+- Mobile navigation: 44px circles for navigation and attachment, a 44px Page Back, a 44px attachment row, and safe-area padding.
+- Mobile fields: form fields use at least 16px text so the browser does not zoom on focus, including the Search select, the Group member role, the Task assignee, the Board attach field, and the Space rename field.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.
 - Phone sign-in: the decoration is hidden from readers, and reduced motion leaves it still.
 - Localization: Chinese uses the product's translated terms. Code, commands, and serialized values stay in English.

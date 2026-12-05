@@ -1317,11 +1317,12 @@
   }
 
   .chat__group-view {
-    height: 36px;
+    height: 44px;
   }
 
   .chat__group-view-button {
-    min-height: 30px;
+    height: 40px;
+    min-height: 40px;
   }
 
   .chat--thread {

@@ -645,9 +645,8 @@ describe("the phone sheets", () => {
     expect(declaration(identity, "border-radius")).toBe("999px");
     expect(declaration(identity, "background")).toBe("var(--raised)");
     const tabs = media(styles, PHONE, ".bot-panel__tabs");
-    expect(declaration(tabs, "flex-wrap")).toBe("wrap");
-    expect(declaration(tabs, "overflow")).toBe("visible");
-    expect(declaration(tabs, "row-gap")).toBe("4px");
+    expect(declaration(tabs, "flex-wrap")).toBe("nowrap");
+    expect(declaration(tabs, "overflow-x")).toBe("auto");
     expect(declaration(media(styles, PHONE, ".bot-panel .page__identity .bav"), "--bav-size")).toBe(
       "32px",
     );

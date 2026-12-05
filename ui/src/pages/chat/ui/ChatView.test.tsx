@@ -443,6 +443,9 @@ describe("ChatView", () => {
     const hint = element<HTMLElement>(screen.container, `#${describedBy}`);
     expect(hint.className).toBe("composer__hint");
     expect(hint.textContent).toBe("Enter to send · Shift+Enter for a new line");
+    // The field states its name explicitly instead of relying on placeholder.
+    expect(input.getAttribute("aria-label")).toBeTruthy();
+    expect(input.getAttribute("aria-label")).toBe(input.getAttribute("placeholder"));
   });
 
   it("keeps the composer's attach, field, and send inside one pill", () => {
