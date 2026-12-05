@@ -819,9 +819,10 @@ pub(super) async fn bot_delete_inner(
     let _groups = context.groups.lock_many(&groups).await;
     let _admit = context.runs.admit(bot).await;
     let _gate = context.runs.gate(bot).await;
-    // Viewer registration and its final ScreenOpen take this lock. The run
-    // guards precede it in the established order, so a watch cannot attach
-    // between deletion's inspection and its commit.
+    // Viewer registration and its final ScreenOpen take this lock. The
+    // per-Bot admit serializes the chains; after it, the gate precedes
+    // assignments as documented on `CommandContext::computer_assignments`,
+    // so a watch cannot attach between deletion's inspection and its commit.
     let _assignment = context.computer_assignments.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
@@ -1133,8 +1134,9 @@ pub(super) async fn bot_update(
     // same lock for the read and the event, so the record's order decides
     // whether a starting run keeps an access this command is removing.
     let _admit = context.runs.admit(update.bot).await;
-    // Global lock order: Bot admit, then Computer assignments. A move takes
-    // both in this order, so the final Computer stays stable through the check.
+    // This update takes no gate; the admit-then-assignments order is the one
+    // `CommandContext::computer_assignments` states, so the final Computer
+    // stays stable through the check.
     let _assignment = context.computer_assignments.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
