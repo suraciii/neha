@@ -357,6 +357,21 @@ impl SpaceServer {
         auth_mode: super::AuthMode,
     ) -> Result<Self, ServerError> {
         let deployment_mode = proxy.deployment();
+        // Cluster policy tests predate the PostgreSQL requirement. Keep an
+        // explicit test-only SQLite hatch; production builds ignore it.
+        let sqlite_cluster_for_test = cfg!(any(test, feature = "test-support"))
+            && std::env::var_os("NEHA_TEST_ALLOW_SQLITE_CLUSTER").is_some();
+        #[cfg(not(feature = "postgres"))]
+        if !sqlite_cluster_for_test
+            && (deployment_mode.is_cluster()
+                || std::env::var("NEHA_DATABASE_URL")
+                    .is_ok_and(|value| value.starts_with("postgres")))
+        {
+            return Err(ServerError::Config(crate::config::ConfigError::Invalid(
+                "this build has no PostgreSQL backend; rebuild with the postgres feature"
+                    .to_owned(),
+            )));
+        }
         // One Space per home. Take the lock before anything under the home is
         // touched: a second server that replayed a stale projection would undo
         // changes the first one appends, and it must not clear the running
@@ -374,6 +389,23 @@ impl SpaceServer {
         let config = Config::load(&home)?;
         let space_config = std::sync::Arc::new(config.runtime());
         let storage = config.storage.clone();
+        #[cfg(feature = "postgres")]
+        let database = if sqlite_cluster_for_test {
+            crate::postgres::Database::Sqlite
+        } else {
+            crate::postgres::startup_database(deployment_mode, Some(&storage))
+                .await
+                .map_err(|error| ServerError::Postgres(error.to_string()))?
+        };
+        #[cfg(not(feature = "postgres"))]
+        if deployment_mode.is_cluster()
+            && !sqlite_cluster_for_test
+            && !matches!(&storage, Storage::S3(_))
+        {
+            return Err(ServerError::Config(crate::config::ConfigError::Invalid(
+                "a Cluster deployment requires an S3 File store".to_owned(),
+            )));
+        }
         let catalog_cache = match deployment_mode {
             DeploymentMode::Local => CatalogCache::local(home.root()),
             DeploymentMode::Standalone | DeploymentMode::Cluster => CatalogCache::Memory,
@@ -381,8 +413,34 @@ impl SpaceServer {
         let catalog = std::sync::Arc::new(CatalogStore::with_cache(&config.catalog, catalog_cache));
         let local = (!worker_backed && !deployment_mode.is_cluster())
             .then(|| LocalSandboxRoot::from_home(&home));
-        let store = Arc::new(Store::open_with_space(&home, auth_mode.space_id()).await?);
-        let identity = Identity::open(&home).await?;
+        #[cfg(feature = "postgres")]
+        let (store, identity) = match database {
+            crate::postgres::Database::Postgres(pools) => {
+                let space_id = crate::postgres::space_id_for_home(&home, auth_mode.space_id())
+                    .map_err(|error| ServerError::Postgres(error.to_string()))?;
+                let store = Arc::new(
+                    Store::open_postgres_with_control(
+                        (*pools.business).clone(),
+                        (*pools.control).clone(),
+                        space_id,
+                    )
+                    .await?,
+                );
+                let identity = Identity::open_postgres((*pools.business).clone(), space_id).await?;
+                (store, identity)
+            }
+            crate::postgres::Database::Sqlite => {
+                let store = Arc::new(Store::open_with_space(&home, auth_mode.space_id()).await?);
+                let identity = Identity::open(&home).await?;
+                (store, identity)
+            }
+        };
+        #[cfg(not(feature = "postgres"))]
+        let (store, identity) = {
+            let store = Arc::new(Store::open_with_space(&home, auth_mode.space_id()).await?);
+            let identity = Identity::open(&home).await?;
+            (store, identity)
+        };
         let blobs = Blobs::open(&home, &storage)?;
         match blobs.check().await {
             Ok(()) => {}
@@ -1279,11 +1337,15 @@ async fn metrics(
         .await
         .map_or(0, |seq| u64::try_from(seq.as_i64()).unwrap_or(0));
     instruments.record_seq.record(seq, &[]);
-    let bytes = server
-        .store
-        .database_file()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .map_or(0, |metadata| metadata.len());
+    let bytes = match server.store.record_bytes().await {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => server
+            .store
+            .database_file()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map_or(0, |metadata| metadata.len()),
+        Err(_) => 0,
+    };
     instruments.record_bytes.record(bytes, &[]);
 
     match instruments.render() {

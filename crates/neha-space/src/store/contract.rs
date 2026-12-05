@@ -22,6 +22,8 @@ use crate::identity::{
 use crate::secrets::{Secrets, SecretsError};
 use crate::store::{AppendRequest, Store, StoreError, StoredPushSubscription, VaultValueWrite};
 
+#[cfg(feature = "postgres")]
+mod postgres_fixture;
 mod sqlite_fixture;
 
 pub(super) struct ContractStores {
@@ -32,8 +34,17 @@ pub(super) struct ContractStores {
     pub(super) host: Arc<HostStore>,
 }
 
+#[cfg(feature = "postgres")]
+static PG_CONTRACT_LOCK: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
+
 pub(super) trait ContractFixture {
     async fn open() -> ContractStores;
+
+    /// Returns why this backend cannot run in the current environment.
+    fn skip_reason() -> Option<&'static str> {
+        None
+    }
 }
 
 fn event() -> EventDraft {
@@ -991,63 +1002,115 @@ macro_rules! contract_tests {
         mod $module {
             use super::*;
 
+            fn skip_reason() -> Option<&'static str> {
+                <$fixture as ContractFixture>::skip_reason()
+            }
+
             #[tokio::test]
             async fn command_idempotency_and_fingerprint_conflicts() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::command_idempotency_and_fingerprint_conflicts::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn claimed_commands_settle_once() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::claimed_commands_settle_once::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn sequence_allocation_is_monotonic_and_unique() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::sequence_allocation_is_monotonic_and_unique::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn vault_and_event_changes_roll_back_together() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::vault_and_event_changes_roll_back_together::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn auxiliary_secrets_bind_space_and_row_names() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::auxiliary_secrets_bind_space_and_row_names::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn push_subscription_replacement_is_atomic() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::push_subscription_replacement_is_atomic::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn sessions_authenticate_and_revoke_idempotently() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::sessions_authenticate_and_revoke_idempotently::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn passkeys_follow_their_sessions() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::passkeys_follow_their_sessions::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn authenticator_codes_complete_once() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::authenticator_codes_complete_once::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn invitations_claim_once_and_replay_commands() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::invitations_claim_once_and_replay_commands::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn pairing_publishes_only_a_final_token() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::pairing_publishes_only_a_final_token::<$fixture>().await;
             }
 
             #[tokio::test]
             async fn hosting_enforces_accounts_memberships_quota_and_retention() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
                 super::hosting_enforces_accounts_memberships_quota_and_retention::<$fixture>()
                     .await;
             }
@@ -1056,3 +1119,5 @@ macro_rules! contract_tests {
 }
 
 contract_tests!(sqlite, sqlite_fixture::SqliteFixture);
+#[cfg(feature = "postgres")]
+contract_tests!(postgres, postgres_fixture::PostgresFixture);

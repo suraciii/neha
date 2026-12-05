@@ -24,7 +24,7 @@ A Space runs in one of three deployment topologies: **Local** (personal computer
 | Topology | Database | File and package store | Single-writer ownership | Worker runtime |
 | --- | --- | --- | --- | --- |
 | Local | SQLite | Local directory (default) or S3 | Local file lock | Process-local (`bubblewrap`) |
-| Standalone | SQLite (default) or PostgreSQL (target) | Local directory or S3 | Local file lock (SQLite) or PostgreSQL lease (PostgreSQL) | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
+| Standalone | SQLite (default) or PostgreSQL | Local directory or S3 | Local file lock (SQLite) or PostgreSQL lease (PostgreSQL) | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
 | Cluster (target) | PostgreSQL (mandatory) | S3 (mandatory) | PostgreSQL lease with fencing | Kubernetes Supervisor (`kube-rs`) |
 
 [Space](../specs/space/product.md) states deployment behavior, [Space design](../specs/space/design.md) states storage, leasing, and Cluster routing contracts, and [Computer design](../specs/computer/design.md) states Worker lifecycle and isolation contracts. Unimplemented Cluster and PostgreSQL pieces are tracked in each specification's `Gaps` section.

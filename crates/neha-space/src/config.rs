@@ -89,6 +89,86 @@ impl DeploymentMode {
     }
 }
 
+/// Validates deployment configuration without opening a database or listener.
+pub fn validate_startup_config(
+    deployment: DeploymentMode,
+    storage: Option<&Storage>,
+) -> Result<(), ConfigError> {
+    let database = std::env::var("NEHA_DATABASE_URL").ok();
+    let database = database.as_deref().map(str::trim);
+    let postgres = match database {
+        None => {
+            if deployment.is_cluster() {
+                return Err(ConfigError::Invalid(
+                    "a Cluster deployment requires NEHA_DATABASE_URL to name PostgreSQL".to_owned(),
+                ));
+            }
+            false
+        }
+        Some(value) if value.is_empty() || value.starts_with("sqlite:") => {
+            if deployment.is_cluster() {
+                return Err(ConfigError::Invalid(
+                    "a Cluster deployment requires PostgreSQL, not SQLite".to_owned(),
+                ));
+            }
+            false
+        }
+        Some(value) => {
+            if deployment == DeploymentMode::Local {
+                return Err(ConfigError::Invalid(
+                    "a Local deployment uses SQLite; PostgreSQL is for Standalone or Cluster"
+                        .to_owned(),
+                ));
+            }
+            if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
+                return Err(ConfigError::Invalid(
+                    "NEHA_DATABASE_URL must be a postgres:// or postgresql:// URL".to_owned(),
+                ));
+            }
+            true
+        }
+    };
+    if postgres {
+        if let Ok(value) = std::env::var("NEHA_PG_MAX_CONNECTIONS") {
+            let max = value.trim().parse::<u32>().map_err(|_| {
+                ConfigError::Invalid(
+                    "NEHA_PG_MAX_CONNECTIONS must be a positive integer".to_owned(),
+                )
+            })?;
+            if max < 2 {
+                return Err(ConfigError::Invalid(
+                    "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
+                ));
+            }
+        }
+        if let Ok(value) = std::env::var("NEHA_PG_INIT_DATABASE_URL") {
+            let value = value.trim();
+            if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
+                return Err(ConfigError::Invalid(
+                    "NEHA_PG_INIT_DATABASE_URL must be a postgres:// or postgresql:// URL"
+                        .to_owned(),
+                ));
+            }
+        }
+    }
+    if deployment.is_cluster() {
+        validate_cluster_storage(storage)?;
+    }
+    Ok(())
+}
+
+/// Validates Cluster storage and key-encryption prerequisites without I/O.
+pub fn validate_cluster_storage(storage: Option<&Storage>) -> Result<(), ConfigError> {
+    if !matches!(storage, Some(Storage::S3(_))) {
+        return Err(ConfigError::Invalid(
+            "a Cluster deployment requires an S3 File store".to_owned(),
+        ));
+    }
+    Err(ConfigError::Invalid(
+        "KEK envelope encryption is not yet available".to_owned(),
+    ))
+}
+
 /// The package sources and indexes a Space may read.
 ///
 /// An empty source list allows no repositories or directories. The built-in

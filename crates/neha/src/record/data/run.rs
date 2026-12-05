@@ -420,7 +420,7 @@ pub struct RunFinished {
 }
 
 /// One tool call the Model asked for in one step.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RecordedCall {
@@ -449,7 +449,7 @@ pub struct RecordedCall {
 }
 
 /// The data of `neha.run.reply`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RunReply {

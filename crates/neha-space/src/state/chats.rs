@@ -16,6 +16,7 @@ use neha::record::{
     PageCardReference, PlanState,
 };
 use neha::seq::Seq;
+use serde::{Deserialize, Serialize};
 
 use super::{
     ChatStatus, ChatView, CompactionView, FileView, GroupRunSummary, MessageView, PlanProgress,
@@ -29,7 +30,7 @@ use super::{
 /// whether the last run event that ended a run ended it in failure. A Space
 /// with a long record therefore keeps one index entry per Chat, not one per
 /// run, and projecting an event reads no earlier run.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct ChatRuns {
     /// The runs that wait for an approval, oldest first.
     pub(super) waiting: BTreeSet<(Seq, Id)>,

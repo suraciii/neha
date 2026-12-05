@@ -19,6 +19,9 @@ use crate::identity::Identity;
 use crate::state::State;
 use crate::store::Store;
 
+#[cfg(feature = "postgres")]
+pub(crate) mod postgres;
+
 /// The offline directory facts the hosting layer reconciles.
 #[derive(Clone, Debug)]
 pub(crate) struct OfflineDirectory {
@@ -64,6 +67,11 @@ pub(crate) trait SpaceBackend: Send + Sync {
 
     /// Clears credentials that must not survive an offline restore.
     fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>>;
+
+    /// Removes persistent Space state before the hosting row is purged.
+    fn purge(&self, _space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// The SQLite implementation of offline Space access.

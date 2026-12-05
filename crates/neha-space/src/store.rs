@@ -17,12 +17,21 @@ use thiserror::Error;
 use crate::home::Home;
 use crate::schema::SchemaError;
 
+#[cfg(feature = "postgres")]
+pub(crate) mod postgres;
 pub(crate) mod sqlite;
 
 /// A projection of the record, rebuilt by replaying events in order.
 pub trait Projection: Send {
     /// Applies one event, or reports why it does not fit.
     fn apply(&mut self, event: &Event) -> Result<(), String>;
+
+    /// Restores a backend snapshot when this projection supports it.
+    ///
+    /// Backends without snapshots keep the default and replay every event.
+    fn restore_snapshot(&mut self, _state: &crate::state::State) -> Result<(), String> {
+        Err("this projection does not accept a snapshot".to_owned())
+    }
 }
 
 /// A request to append the events of one command.
@@ -288,6 +297,10 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn refuse_next_append_before_commit_for_test(&self, prefix: String);
     #[allow(dead_code)]
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Returns the backend's durable byte gauge, when it has one.
+    fn record_bytes(&self) -> BoxFuture<'_, Result<Option<u64>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>>;
 }
 
@@ -337,6 +350,35 @@ impl Store {
         ))
     }
 
+    /// Opens a Space in the process-wide PostgreSQL pool.
+    #[cfg(feature = "postgres")]
+    #[cfg(test)]
+    pub(crate) async fn open_postgres(
+        pool: sqlx::PgPool,
+        space_id: Id,
+    ) -> Result<Self, StoreError> {
+        Ok(Self::from_backend(
+            Arc::new(postgres::PostgresStore::open(pool, space_id).await?),
+            None,
+        ))
+    }
+
+    /// Opens a Space with the process-wide isolated control pool.
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn open_postgres_with_control(
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+        space_id: Id,
+    ) -> Result<Self, StoreError> {
+        Ok(Self::from_backend(
+            Arc::new(
+                postgres::PostgresStore::open_postgres_with_control(pool, control_pool, space_id)
+                    .await?,
+            ),
+            None,
+        ))
+    }
+
     /// Wraps an already opened backend.
     pub(crate) fn from_backend(
         backend: Arc<dyn RecordBackend>,
@@ -352,6 +394,11 @@ impl Store {
     /// keeps one on local disk.
     pub(crate) fn database_file(&self) -> Option<&Path> {
         self.database_path.as_deref()
+    }
+
+    /// Returns the durable byte gauge for the selected backend.
+    pub(crate) async fn record_bytes(&self) -> Result<Option<u64>, StoreError> {
+        self.backend.record_bytes().await
     }
 
     /// Returns a reader that can read the record without the writer.
@@ -563,6 +610,11 @@ impl Store {
     pub async fn close(self) -> Result<(), StoreError> {
         self.backend.close().await
     }
+
+    /// Checkpoints and releases backend resources while keeping the handle.
+    pub(crate) async fn checkpoint(&self) -> Result<(), StoreError> {
+        self.backend.close().await
+    }
 }
 
 /// The record cannot be read or written.
@@ -589,6 +641,9 @@ pub enum StoreError {
     /// The writer task is gone.
     #[error("record writer is gone")]
     WriterGone,
+    /// Another process owns this PostgreSQL Space.
+    #[error("another process owns this Space")]
+    AlreadyOwned,
     /// A command wrote no events.
     #[error("a command must write at least one event")]
     EmptyCommand,

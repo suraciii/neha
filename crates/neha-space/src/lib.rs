@@ -33,6 +33,8 @@ pub mod oauth;
 pub mod package_index;
 pub mod passkey;
 pub mod plugins;
+#[cfg(feature = "postgres")]
+mod postgres;
 mod presence;
 mod proxy;
 mod push;
@@ -60,7 +62,9 @@ pub mod plugin_index {
 }
 
 pub use blobs::{Blobs, BlobsError};
-pub use config::{Config, ConfigError, DeploymentMode, S3Storage, SpaceConfig, Storage};
+pub use config::{
+    Config, ConfigError, DeploymentMode, S3Storage, SpaceConfig, Storage, validate_startup_config,
+};
 pub use deployment::invalidate_restored_credentials;
 pub use home::{
     DATABASE_FILE as SPACE_DATABASE_FILE, Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION,

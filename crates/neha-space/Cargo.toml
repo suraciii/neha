@@ -10,6 +10,8 @@ publish.workspace = true
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
 test-support = []
+# PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
+postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "dep:serde_cbor_2"]
 
 [dependencies]
 ts-rs.workspace = true
@@ -17,6 +19,7 @@ aes-gcm = "0.11"
 argon2 = "0.6"
 axum = { version = "0.8", features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.23"
+serde_cbor_2 = { version = "0.13", optional = true }
 data-encoding = "2"
 hmac = "0.13"
 eventsource-stream = "0.2"
@@ -38,6 +41,7 @@ serde_json.workspace = true
 serde_norway = "0.9.42"
 sha1 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+uuid = { version = "1", optional = true, features = ["v7"] }
 subtle = "2"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }

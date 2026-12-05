@@ -146,7 +146,8 @@ async fn cluster_gateway_policy_is_enforced_at_public_entry() {
             .env(CASE, case)
             .env("NEHA_DEPLOYMENT_MODE", "cluster")
             .env("NEHA_TRUSTED_PROXIES", proxies)
-            .env_remove("NEHA_WORKER_SUPERVISOR_URL");
+            .env_remove("NEHA_WORKER_SUPERVISOR_URL")
+            .env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1");
         if let Some(secret) = secret {
             command.env("NEHA_GATEWAY_SECRET", secret);
         } else {
@@ -212,6 +213,7 @@ async fn catalog_cache_follows_deployment_mode_at_public_entry() {
         }
         if mode == "cluster" {
             command.env("NEHA_GATEWAY_SECRET", "gateway-secret");
+            command.env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1");
         } else {
             command.env_remove("NEHA_GATEWAY_SECRET");
         }

@@ -13,6 +13,8 @@ use neha::id::Id;
 use serde::Serialize;
 use thiserror::Error;
 
+#[cfg(feature = "postgres")]
+pub(crate) mod postgres;
 pub(crate) mod sqlite;
 
 pub(crate) use sqlite::{
@@ -621,6 +623,13 @@ pub trait HostBackend: Send + Sync {
 }
 
 pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
+    /// Takes the cross-process maintenance lease when the backend has one.
+    fn try_maintenance_lock(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<HostMaintenanceLock>, HostError>> {
+        Box::pin(async { Ok(Some(HostMaintenanceLock::Local)) })
+    }
+
     fn reset_password<'a>(
         &'a self,
         account_id: Id,
@@ -630,12 +639,51 @@ pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
     ) -> BoxFuture<'a, Result<Option<Vec<Id>>, HostError>>;
 }
 
+/// A held maintenance lease. PostgreSQL holds a transaction-scoped advisory
+/// lock until this value is dropped.
+pub enum HostMaintenanceLock {
+    /// The local backend has no cross-process coordinator.
+    Local,
+    /// The PostgreSQL singleton lease.
+    #[cfg(feature = "postgres")]
+    Postgres {
+        _lease: sqlx::Transaction<'static, sqlx::Postgres>,
+    },
+}
+
 /// The deployment's accounts, sessions, and Space directory.
 pub struct HostStore {
     backend: Arc<dyn HostBackendInternal>,
 }
 
 impl HostStore {
+    /// Takes the cross-process maintenance lease.
+    pub(crate) async fn try_maintenance_lock(
+        &self,
+    ) -> Result<Option<HostMaintenanceLock>, HostError> {
+        self.backend.try_maintenance_lock().await
+    }
+
+    /// Opens the deployment tables in the process-wide PostgreSQL pool.
+    #[cfg(feature = "postgres")]
+    #[cfg(test)]
+    pub(crate) async fn open_postgres(pool: sqlx::PgPool) -> Result<Self, HostError> {
+        Ok(Self::from_backend(Arc::new(
+            postgres::PostgresHostStore::open_postgres(pool).await?,
+        )))
+    }
+
+    /// Opens the deployment tables with an isolated control pool.
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn open_postgres_with_control(
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+    ) -> Result<Self, HostError> {
+        Ok(Self::from_backend(Arc::new(
+            postgres::PostgresHostStore::open_postgres_with_control(pool, control_pool).await?,
+        )))
+    }
+
     /// Opens the deployment database under `root/host`.
     pub async fn open(root: &Path) -> Result<Self, HostError> {
         Ok(Self::from_backend(Arc::new(

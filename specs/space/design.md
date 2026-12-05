@@ -138,7 +138,7 @@ Any deployment using PostgreSQL (Standalone or Cluster) MUST enforce single-writ
 | --- | --- |
 | `cluster_nodes` | One row per Space Pod (`pod_id`, `pod_addr`, `draining`, `last_heartbeat`) |
 | `space_leases` | One row per Space (`space_id`, nullable `owner_pod_id`, monotonic `fencing_token`) |
-| `space_snapshots` | Periodic serialized projection (`space_id`, `schema_version`, `seq`, `state_blob`) |
+| `space_snapshots` | Periodic serialized projection (`space_id`, `schema_version`, `state_format_version`, `seq`, `state_blob`) |
 | `space_next_wakeups` | Earliest due Standing Work or expiry timestamp per Space (`space_id`, `next_due_at`) |
 
 Liveness tracks Pods rather than individual Spaces so renewals stay proportional to Pod count and never contend with per-Space write transactions. PostgreSQL `now()` is the sole clock for `cluster_nodes.last_heartbeat` and expiry checks.
@@ -151,7 +151,7 @@ Liveness tracks Pods rather than individual Spaces so renewals stay proportional
 
 ### Snapshots, passivation, and cold wakeups
 
-When activating a Space, the owner loads `space_snapshots` if `schema_version` matches and replays only Events after `snapshot.seq`. The owner MUST discard an incompatible snapshot and rebuild from full replay.
+When activating a Space, the owner loads `space_snapshots` if `schema_version` and `state_format_version` match and replays only Events after `snapshot.seq`. The owner MUST discard an incompatible snapshot and rebuild from full replay.
 
 A Space updates `space_next_wakeups` durably inside every transaction that creates, updates, or fires Standing Work, and whenever a waiting Run has a pending Request expiry.
 
@@ -436,5 +436,6 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
-- The PostgreSQL backend, `host_config`, envelope KEK encryption, full Cluster startup refusal checks, `pg_try_advisory_xact_lock` singleton locking, and `neha migrate-db` are not yet implemented; the codebase currently uses SQLite. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- Cluster placement (`cluster_nodes`, `space_leases`, `fencing_token`, Watchdog self-fencing, `space_snapshots`, passivation, `space_next_wakeups`), binary role flags, `SIGTERM` rate-limited draining, `neha-gateway`, cross-Pod administrative control requests, and PostgreSQL expand-and-contract migration rollout are not yet implemented.
+- The optional PostgreSQL backend and its minimal single-writer leases are implemented. `host_config`, envelope KEK encryption, the Cluster KEK refusal check, background singleton locking with `pg_try_advisory_xact_lock`, and `neha migrate-db` are not yet implemented.
+- Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
+- Full Cluster placement (`cluster_nodes`, Pod heartbeats, Watchdog self-fencing, transactional fencing, passivation, and `space_next_wakeups`), binary role flags, `SIGTERM` rate-limited draining, `neha-gateway`, cross-Pod administrative control requests, and PostgreSQL expand-and-contract migration rollout are not yet implemented. Transitional versioned `space_snapshots` exist.

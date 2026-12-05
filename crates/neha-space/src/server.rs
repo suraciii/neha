@@ -435,6 +435,10 @@ pub enum ServerError {
     /// The trusted proxy list cannot be used.
     #[error("trusted proxy error: {0}")]
     TrustedProxies(String),
+    /// PostgreSQL startup failed.
+    #[cfg(feature = "postgres")]
+    #[error("PostgreSQL error: {0}")]
+    Postgres(String),
     /// The startup expiry scan cannot complete.
     #[error("expiry error: {0}")]
     Expiry(String),
