@@ -20,7 +20,7 @@ use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
 use crate::diagnostics::scrub_error;
-use crate::home::Home;
+use crate::local::LocalSandboxRoot;
 #[cfg(test)]
 use crate::runs::PendingRun;
 use crate::runs::RunDeps;
@@ -54,9 +54,9 @@ pub(crate) async fn resume_run(
     let RunDeps {
         store,
         state,
-        home,
+        local,
         blobs,
-        instructions_only,
+        config,
         secrets,
         events,
         links,
@@ -67,9 +67,9 @@ pub(crate) async fn resume_run(
     } = deps;
     let store: &Store = store;
     let state: &Mutex<State> = state;
-    let home: &Home = home;
     let blobs: &Blobs = blobs;
-    let instructions_only: bool = *instructions_only;
+    let local: Option<&LocalSandboxRoot> = local.as_ref();
+    let instructions_only: bool = config.skills.instructions_only;
     let secrets: &Secrets = secrets;
     let events: &tokio::sync::broadcast::Sender<Event> = events;
     let links: &ComputerLinks = links;
@@ -128,7 +128,7 @@ pub(crate) async fn resume_run(
         let screens_for_run = screens_offered(state, &pending, links);
         let offered = offered_tools(
             state,
-            home,
+            local,
             blobs,
             plane.worker_runtime.is_some(),
             secrets,
@@ -196,7 +196,7 @@ pub(crate) async fn resume_run(
         });
     let recovered_offered = offered_tools(
         state,
-        home,
+        local,
         blobs,
         plane.worker_runtime.is_some(),
         secrets,

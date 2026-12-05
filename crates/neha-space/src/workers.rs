@@ -1194,7 +1194,7 @@ fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
 }
 
 /// Returns the Workspace path the Supervisor mounts for one Computer.
-fn workspace_path(space_id: Option<&str>, computer: Id) -> String {
+pub(crate) fn workspace_path(space_id: Option<&str>, computer: Id) -> String {
     match space_id {
         Some(space_id) => format!("spaces/{space_id}/workspaces/{computer}"),
         None => format!("workspaces/{computer}"),

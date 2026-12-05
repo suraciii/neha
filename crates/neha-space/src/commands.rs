@@ -39,12 +39,13 @@ use crate::authenticator::Challenges;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
+use crate::config::SpaceConfig;
 use crate::conversation::drafts::MessageDraft;
 use crate::diagnostics::scrub_error;
 pub(crate) use crate::dispatch::send::bot_handoff_message;
 use crate::dispatch::send::message_send;
-use crate::home::Home;
 use crate::identity::{Account, Identity};
+use crate::local::LocalSandboxRoot;
 pub(crate) use crate::memory::{memory_entry_json, memory_limits_json, memory_used_json};
 #[cfg(test)]
 use crate::model::ModelClient;
@@ -335,8 +336,10 @@ pub struct CommandContext<'a> {
     pub store: &'a Store,
     /// The in-process projection.
     pub state: &'a Mutex<State>,
-    /// The Space's home.
-    pub home: &'a Home,
+    /// The configuration values this running Space uses.
+    pub config: &'a SpaceConfig,
+    /// The path root for a process-local sandbox; absent for Worker-backed Spaces.
+    pub(crate) local: Option<&'a LocalSandboxRoot>,
     /// The File store.
     pub blobs: &'a Blobs,
     /// The Provider keys.
@@ -416,8 +419,6 @@ pub struct CommandContext<'a> {
     pub revocations: &'a tokio::sync::broadcast::Sender<Id>,
     /// The models.dev catalog and its cache.
     pub catalog: &'a CatalogStore,
-    /// Where this Space may install a package from.
-    pub plugins: &'a crate::config::PluginsConfig,
     /// The package indexes this Space has read, with when.
     ///
     /// The field keeps its original public name for source compatibility.

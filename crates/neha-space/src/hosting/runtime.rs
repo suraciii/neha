@@ -2,7 +2,6 @@
 //! and the open/stop path that owns a Space's runtime.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -240,14 +239,7 @@ impl Hosting {
             if self.stop_space_workers(id, true).await.is_err() {
                 return Err(HostingError::RestoreIncomplete);
             }
-            let current = path.join("db/neha.sqlite3");
-            let legacy = path.join("db/neha-1.sqlite3");
-            if !current.is_file() && !legacy.is_file() {
-                return Err(HostingError::RestoreIncomplete);
-            }
-            crate::deployment::invalidate_restored_credentials(&path, Some(&id.to_string()))
-                .await?;
-            Self::remove_worker_tokens(&path).await?;
+            self.space_backend.prepare_restore(id).await?;
             Ok::<(), HostingError>(())
         }
         .await;
@@ -369,44 +361,6 @@ impl Hosting {
         Ok(purged)
     }
 
-    /// Removes Worker tokens only after their Space database credentials are
-    /// gone. Missing Worker state is already in the requested state.
-    async fn remove_worker_tokens(path: &Path) -> Result<(), HostingError> {
-        let state = path.join("state");
-        match tokio::fs::symlink_metadata(&state).await {
-            Ok(metadata) if metadata.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(HostingError::Message(
-                    "the deleted Space Worker state is unavailable".to_owned(),
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
-        }
-        let directory = state.join("workers");
-        let metadata = match tokio::fs::symlink_metadata(&directory).await {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
-        };
-        if !metadata.file_type().is_dir() {
-            return Err(HostingError::Message(
-                "the deleted Space Worker state is unavailable".to_owned(),
-            ));
-        }
-        let mut entries = tokio::fs::read_dir(&directory).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "token")
-            {
-                tokio::fs::remove_file(path).await?;
-            }
-        }
-        Ok(())
-    }
-
     /// Removes one cold Space directory without following a symlink outside the
     /// Spaces root. A missing directory is already in the requested state.
     async fn remove_space_directory(&self, id: Id) -> Result<(), HostingError> {
@@ -503,6 +457,7 @@ impl Hosting {
             self.config.ui.clone(),
             Some(public_url),
             worker_config,
+            self.proxy.for_delegated_space(),
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn DelegatedAuth>,
         )

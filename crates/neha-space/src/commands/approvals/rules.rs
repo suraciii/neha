@@ -157,7 +157,7 @@ pub(crate) async fn rule_add(
                 Some(
                     offered_tools(
                         context.state,
-                        context.home,
+                        context.local,
                         context.blobs,
                         context.workers,
                         context.secrets,
@@ -231,7 +231,7 @@ pub(crate) async fn rule_add(
         }
         let offered = offered_tools(
             context.state,
-            context.home,
+            context.local,
             context.blobs,
             context.workers,
             context.secrets,

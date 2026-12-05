@@ -10,10 +10,10 @@ use crate::authenticator::Challenges;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
-use crate::config::PluginsConfig;
+use crate::config::SpaceConfig;
 use crate::expiry::Expiry;
-use crate::home::Home;
 use crate::identity::{Account, Identity};
+use crate::local::LocalSandboxRoot;
 use crate::oauth::OAuthClient;
 use crate::package_index::PackageIndexCache;
 use crate::presence::Presence;
@@ -79,7 +79,8 @@ pub(crate) struct DepartureImpact {
 pub struct CommandPlane {
     pub(crate) store: Arc<Store>,
     pub(crate) state: Arc<Mutex<State>>,
-    pub(crate) home: Home,
+    pub(crate) config: Arc<SpaceConfig>,
+    pub(crate) local: Option<LocalSandboxRoot>,
     pub(crate) blobs: Arc<Blobs>,
     pub(crate) secrets: Arc<Secrets>,
     pub(crate) identity: Identity,
@@ -105,7 +106,6 @@ pub struct CommandPlane {
     pub(crate) events: broadcast::Sender<neha::record::Event>,
     pub(crate) revocations: broadcast::Sender<Id>,
     pub(crate) catalog: Arc<CatalogStore>,
-    pub(crate) plugins: PluginsConfig,
     pub(crate) package_indexes: PackageIndexCache,
     pub(crate) signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
     pub(crate) signin_start: tokio::sync::Mutex<()>,
@@ -196,7 +196,8 @@ impl CommandPlane {
         CommandContext {
             store: &self.store,
             state: &self.state,
-            home: &self.home,
+            config: &self.config,
+            local: self.local.as_ref(),
             blobs: &self.blobs,
             secrets: &self.secrets,
             identity: &self.identity,
@@ -225,7 +226,6 @@ impl CommandPlane {
             events: &self.events,
             revocations: &self.revocations,
             catalog: &self.catalog,
-            plugins: &self.plugins,
             plugin_indexes: &self.package_indexes,
             signins: &self.signins,
             signin_start: &self.signin_start,

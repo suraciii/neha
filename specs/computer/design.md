@@ -71,6 +71,8 @@ In Local and Standalone deployments, a Hosted Computer's Workspace root derives 
 
 In worker-backed deployments, the Space MUST NOT directly touch Worker disks to create, reset, or delete a Workspace. Those operations MUST flow through the Supervisor protocol so Space Pods never mount Worker storage.
 
+A worker-backed Hosted Computer's recorded Workspace identifier is deployment-relative and contains no Space home path.
+
 ## Moving a Bot
 
 A move is recorded as an Authority Event. A run fixes the Bot's Computer when it starts, so a run already under way ends on the old Computer, and a run that starts after the move uses the new one.

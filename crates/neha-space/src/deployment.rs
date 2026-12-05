@@ -17,10 +17,32 @@ pub async fn invalidate_restored_credentials(
     root: &Path,
     space_id: Option<&str>,
 ) -> Result<(), StoreError> {
+    invalidate_restored_credentials_inner(root, space_id, false).await
+}
+
+/// Restores a Space that Hosting requires to have a database.
+///
+/// The layout and the current or legacy database file are validated before the
+/// one legacy rename runs, so a symlinked `db` directory cannot redirect it.
+pub(crate) async fn prepare_restored_credentials(
+    root: &Path,
+    space_id: Option<&str>,
+) -> Result<(), StoreError> {
+    invalidate_restored_credentials_inner(root, space_id, true).await
+}
+
+async fn invalidate_restored_credentials_inner(
+    root: &Path,
+    space_id: Option<&str>,
+    require_database: bool,
+) -> Result<(), StoreError> {
     let home = Home::resolve(root)?;
     home.validate_layout()?;
     ensure_real_directory(&home.root().join("db"))?;
     ensure_real_directory(&home.root().join("state"))?;
+    if require_database {
+        ensure_database_present(&home)?;
+    }
     crate::home::rename_legacy_database(home.root())?;
     match std::fs::symlink_metadata(home.db_path()) {
         Ok(metadata) if metadata.is_file() => {}
@@ -74,6 +96,31 @@ pub async fn invalidate_restored_credentials(
     invalidated?;
     closed?;
     Ok(())
+}
+
+/// Requires a regular current or legacy database before any legacy rename.
+fn ensure_database_present(home: &Home) -> Result<(), StoreError> {
+    let legacy = home
+        .root()
+        .join("db")
+        .join(crate::home::LEGACY_DATABASE_FILE);
+    for path in [home.db_path(), legacy] {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                return Ok(());
+            }
+            Ok(_) => {
+                return Err(StoreError::Corrupt(
+                    "the restored Space database is not a regular file".to_owned(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(StoreError::Database(sqlx::Error::Io(error))),
+        }
+    }
+    Err(StoreError::Corrupt(
+        "the restored Space has no database".to_owned(),
+    ))
 }
 
 pub(crate) fn ensure_real_directory(path: &Path) -> Result<(), StoreError> {

@@ -22,6 +22,7 @@ pub mod home;
 pub mod hosting;
 pub mod identity;
 mod legacy;
+mod local;
 pub mod mcp;
 mod memory;
 pub mod metrics;
@@ -44,6 +45,7 @@ pub mod secrets;
 pub mod server;
 pub mod skills;
 mod space;
+mod space_backend;
 pub mod standing;
 pub mod state;
 pub mod stdio;
@@ -58,7 +60,7 @@ pub mod plugin_index {
 }
 
 pub use blobs::{Blobs, BlobsError};
-pub use config::{Config, ConfigError, S3Storage, Storage};
+pub use config::{Config, ConfigError, DeploymentMode, S3Storage, SpaceConfig, Storage};
 pub use deployment::invalidate_restored_credentials;
 pub use home::{
     DATABASE_FILE as SPACE_DATABASE_FILE, Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION,

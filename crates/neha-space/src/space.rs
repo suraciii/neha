@@ -10,7 +10,6 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::config::Storage;
-use crate::home::Home;
 use crate::server::{ServerError, SpaceServer};
 
 /// A server listening on a bound address.
@@ -23,7 +22,7 @@ pub struct Running {
     pub local_ticket: Option<PathBuf>,
     /// The per-Space hostname the browser client uses.
     pub browser_host: String,
-    home: Home,
+    pub(crate) home_root: PathBuf,
     storage: Storage,
     pub(crate) server: Arc<SpaceServer>,
     task: Option<JoinHandle<()>>,
@@ -35,6 +34,7 @@ pub struct Running {
 
 impl Running {
     /// Starts the background tasks and the listener for an opened Space.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn spawn(
         server: Arc<SpaceServer>,
         listener: TcpListener,
@@ -43,6 +43,7 @@ impl Running {
         push_cursor: neha::seq::Seq,
         local_ticket: Option<PathBuf>,
         storage: Storage,
+        home_root: PathBuf,
     ) -> Result<Self, ServerError> {
         // Start after recovery so the follower catches up through the ordered store
         // and can notify the runs recovery just failed. `wake_all` runs after this
@@ -79,7 +80,7 @@ impl Running {
             invite,
             local_ticket,
             browser_host: server.browser_host.clone(),
-            home: server.home().clone(),
+            home_root,
             storage,
             server,
             task: Some(task),
@@ -129,7 +130,7 @@ impl Running {
     /// Returns the Space's home.
     #[must_use]
     pub fn server_home(&self) -> PathBuf {
-        self.home.root().to_path_buf()
+        self.home_root.clone()
     }
 
     /// Returns where the bytes of Files are stored.

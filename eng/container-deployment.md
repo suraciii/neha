@@ -9,6 +9,8 @@ This page states how a containerized **Hosted Space** runs. It is an engineering
 - A **Local Computer** remains a process on a machine its User controls. Remote Local Computers are a separate capability.
 - A Standalone deployment uses SQLite by default and targets optional PostgreSQL and S3 backends ([Space gaps](../specs/space/design.md#gaps)). Multi-node Kubernetes high availability is specified in [Architecture](architecture.md), [Space](../specs/space/design.md), and [Computer](../specs/computer/design.md) rather than in this Docker Compose guide.
 
+Compose sets `NEHA_DEPLOYMENT_MODE=standalone` by default. Standalone keeps the model catalog cache in memory; only Local uses a catalog cache file under the Space home.
+
 ## Topology
 
 ```text

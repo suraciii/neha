@@ -52,6 +52,7 @@ Edit `.env`:
 | Setting | What to set |
 | --- | --- |
 | `NEHA_DOMAIN` | The public DNS name, such as `neha.example.com`, with no scheme or path |
+| `NEHA_DEPLOYMENT_MODE` | `standalone` by default in Compose; Standalone keeps the model catalog cache in memory |
 | `NEHA_HOST_DATA_DIR` | The absolute path to `deploy/data` on the Docker host, such as `/srv/neha/data` |
 | `NEHA_SUPERVISOR_TOKEN` | A long random secret shared by the Space and Supervisor |
 | `NEHA_WORKER_IMAGE` | The worker image tag you built, `neha-worker:dev` for a local build |

@@ -4,7 +4,6 @@
 //! assigns sequence numbers; readers use a pool and resume from a cursor.
 
 use std::collections::HashMap;
-#[cfg(feature = "test-support")]
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -296,7 +295,6 @@ pub struct Store {
     writer_task: Option<tokio::task::JoinHandle<()>>,
     /// The stable identity authenticated by every `space_secrets` row.
     space_scope: String,
-    #[cfg(feature = "test-support")]
     database_path: PathBuf,
     /// The append fingerprints a test makes the record refuse, under
     /// `test-support`.
@@ -337,7 +335,6 @@ impl Store {
             reader,
             writer_task: Some(writer_task),
             space_scope,
-            #[cfg(feature = "test-support")]
             database_path: home.db_path(),
             #[cfg(feature = "test-support")]
             refused_appends: std::sync::Mutex::new(Vec::new()),
@@ -348,6 +345,11 @@ impl Store {
     #[must_use]
     pub fn space_scope(&self) -> &str {
         &self.space_scope
+    }
+
+    /// Returns the database file the metrics gauge measures.
+    pub(crate) fn database_file(&self) -> &std::path::Path {
+        &self.database_path
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.

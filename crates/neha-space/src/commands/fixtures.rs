@@ -14,9 +14,10 @@ use crate::authenticator::Challenges;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
-use crate::config::{CatalogConfig, PluginsConfig, Storage};
+use crate::config::{CatalogConfig, SpaceConfig, Storage};
 use crate::home::Home;
 use crate::identity::{Account, Identity};
+use crate::local::LocalSandboxRoot;
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
@@ -30,6 +31,7 @@ use crate::store::{AppendRequest, Store};
 /// dependencies rather than a hand-built `CommandContext`.
 pub(super) struct TestSpace {
     pub(super) home: Home,
+    pub(super) local: LocalSandboxRoot,
     pub(super) store: Arc<Store>,
     pub(super) state: Mutex<State>,
     pub(super) blobs: Blobs,
@@ -56,7 +58,7 @@ pub(super) struct TestSpace {
     pub(super) events: tokio::sync::broadcast::Sender<Event>,
     pub(super) revocations: tokio::sync::broadcast::Sender<Id>,
     pub(super) catalog: CatalogStore,
-    pub(super) plugins: PluginsConfig,
+    pub(super) config: SpaceConfig,
     pub(super) package_indexes: crate::package_index::PackageIndexCache,
     pub(super) signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
     pub(super) signin_start: tokio::sync::Mutex<()>,
@@ -77,11 +79,13 @@ impl TestSpace {
             .unwrap();
         let identity = Identity::open(&home).await.unwrap();
         let catalog = CatalogStore::open(&home, &CatalogConfig::default());
+        let local = LocalSandboxRoot::from_home(&home);
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
 
         Self {
             home,
+            local,
             store,
             state: Mutex::new(State::default()),
             blobs,
@@ -111,7 +115,7 @@ impl TestSpace {
             events,
             revocations,
             catalog,
-            plugins: PluginsConfig::default(),
+            config: SpaceConfig::default(),
             package_indexes: crate::package_index::PackageIndexCache::default(),
             signins: tokio::sync::Mutex::new(HashMap::new()),
             signin_start: tokio::sync::Mutex::new(()),
@@ -163,7 +167,8 @@ impl TestSpace {
         CommandContext {
             store: &self.store,
             state: &self.state,
-            home: &self.home,
+            config: &self.config,
+            local: Some(&self.local),
             blobs: &self.blobs,
             secrets: &self.secrets,
             identity: &self.identity,
@@ -192,7 +197,6 @@ impl TestSpace {
             events: &self.events,
             revocations: &self.revocations,
             catalog: &self.catalog,
-            plugins: &self.plugins,
             plugin_indexes: &self.package_indexes,
             signins: &self.signins,
             signin_start: &self.signin_start,

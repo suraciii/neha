@@ -48,6 +48,7 @@ services:
     environment:
       NEHA_HOME: /data
       NEHA_BIND: 0.0.0.0
+      NEHA_DEPLOYMENT_MODE: ${NEHA_DEPLOYMENT_MODE:-standalone}
       NEHA_MULTI_SPACE: ${NEHA_MULTI_SPACE:-0}
       NEHA_DOMAIN: ${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
       NEHA_MAX_SPACES: ${NEHA_MAX_SPACES:-0}

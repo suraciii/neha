@@ -88,9 +88,10 @@ pub(crate) use runtime::{
 use crate::blobs::Blobs;
 use crate::commands;
 use crate::computer_link::ComputerLinks;
+use crate::config::SpaceConfig;
 use crate::diagnostics::scrub_error;
 use crate::expiry::Expiry;
-use crate::home::Home;
+use crate::local::LocalSandboxRoot;
 use crate::model::ModelClient;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
@@ -111,9 +112,9 @@ pub(crate) struct RunDeps {
     pub(crate) _home_lock: Arc<crate::home::HomeLock>,
     pub(crate) store: Arc<Store>,
     pub(crate) state: Arc<Mutex<crate::state::State>>,
-    pub(crate) home: Home,
+    pub(crate) config: Arc<SpaceConfig>,
+    pub(crate) local: Option<LocalSandboxRoot>,
     pub(crate) blobs: Arc<Blobs>,
-    pub(crate) instructions_only: bool,
     pub(crate) secrets: Arc<Secrets>,
     pub(crate) model: Arc<ModelClient>,
     pub(crate) events: broadcast::Sender<Event>,

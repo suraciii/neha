@@ -5,8 +5,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::{ConnectInfo, Json, Path as PathParams, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{ConnectInfo, Json, OriginalUri, Path as PathParams, State};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -26,8 +26,7 @@ use crate::identity::{Account, IdentityError, Login, SessionClient, normalize_pa
 use crate::store::{AppendRequest, Projection};
 
 use super::{
-    ApiError, Authed, SpaceServer, broadcast, browser_request, identity_error, proxy_config,
-    session_client,
+    ApiError, Authed, SpaceServer, broadcast, browser_request, identity_error, session_client,
 };
 
 pub const LOGIN_ATTEMPTS: usize = 5;
@@ -144,9 +143,11 @@ pub(super) async fn join(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(source): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<JoinRequest>,
 ) -> Result<Response, ApiError> {
-    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
     let display_name = request.display_name.clone();
     {
         // Count the attempt before the asynchronous work: two starts that both
@@ -279,9 +280,11 @@ pub(super) async fn login(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(source): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<LoginRequest>,
 ) -> Result<Response, ApiError> {
-    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
     if !server
         .login
         .lock()
@@ -542,10 +545,12 @@ pub(super) async fn passkey_login_start(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(source): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<PasskeyLoginStart>,
 ) -> Result<Json<PasskeyOptions<webauthn_rs::prelude::RequestChallengeResponse>>, ApiError> {
     let ceremonies = passkeys(&server)?;
-    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
     if !server
         .login
         .lock()
@@ -575,10 +580,12 @@ pub(super) async fn passkey_login_finish(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(source): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<PasskeyLoginFinish>,
 ) -> Result<Response, ApiError> {
     let ceremonies = passkeys(&server)?;
-    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
     // The ceremony names the account, so the budget is charged to that
     // account whichever name the request carries. A challenge nobody issued
     // is refused without charging anything: there is no account to charge.

@@ -80,6 +80,10 @@ proxy_set_header Connection "upgrade";
 
 Overwrite `X-Forwarded-For` with the client address at the proxy. The Space reads the final value only from a proxy it trusts: a loopback peer, or an address named in `NEHA_TRUSTED_PROXIES`. Name a proxy on another machine or in another container there as a comma-separated list of addresses, CIDR ranges, or hostnames; a hostname is resolved once at start, so give the proxy a stable address or restart the Space after replacing it. The forwarded chain is single-hop: the proxy must overwrite `X-Forwarded-For`, or write its final value from the request's TCP peer. The Space cannot tell who wrote a well-formed value, so a proxy that only passes an earlier header through defeats this check. The public origin declares that TLS proxy; keep the Space's own listener on loopback or a private network so nothing reaches it directly.
 
+Set `NEHA_DEPLOYMENT_MODE=cluster` for the Cluster listener policy. That mode rejects proxy hostnames in `NEHA_TRUSTED_PROXIES`; use IP addresses or CIDR ranges.
+
+Set `NEHA_GATEWAY_SECRET` to authenticate an internal Gateway. The Gateway sends `X-Neha-Gateway-Signature: t=<unix-seconds>,v=<hex-hmac-sha256>`. The HMAC-SHA256 input is `<method> <path-and-query>\n<t>\n<host>`, and the Space accepts timestamps within 30 seconds. With this setting, only a correctly signed request from a configured proxy range can supply `X-Forwarded-For` or reach `/internal/*`. Worker Computer channels never use forwarded addresses.
+
 Check the public origin:
 
 ```bash

@@ -23,7 +23,7 @@ use crate::commands::plane::CommandPlane;
 use crate::commands::{append, provider_protocol};
 use crate::computer_link::ComputerLinks;
 use crate::expiry::Expiry;
-use crate::home::Home;
+use crate::local::LocalSandboxRoot;
 use crate::model::ModelClient;
 use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
 use crate::runs::RunDeps;
@@ -53,9 +53,9 @@ pub(crate) async fn finish_quiet_run(
     let RunDeps {
         store,
         state,
-        home,
+        local,
         blobs,
-        instructions_only,
+        config,
         secrets,
         model,
         events,
@@ -72,9 +72,9 @@ pub(crate) async fn finish_quiet_run(
     } = deps;
     let store: &Store = store;
     let state: &Mutex<State> = state;
-    let home: &Home = home;
     let blobs: &Blobs = blobs;
-    let instructions_only: bool = *instructions_only;
+    let local: Option<&LocalSandboxRoot> = local.as_ref();
+    let instructions_only: bool = config.skills.instructions_only;
     let secrets: &Secrets = secrets;
     let model: &ModelClient = model;
     let events: &tokio::sync::broadcast::Sender<Event> = events;
@@ -161,12 +161,14 @@ pub(crate) async fn finish_quiet_run(
             )
         }
         _ => {
-            let workspace = home.workspace_dir(pending.computer);
-            let bot_dir = home.bot_workspace_dir(pending.computer, pending.bot.id);
+            let local =
+                local.ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?;
+            let workspace = local.workspace_dir(pending.computer);
+            let bot_dir = local.bot_workspace_dir(pending.computer, pending.bot.id);
             std::fs::create_dir_all(&bot_dir)
                 .map_err(|error| ApiError::internal(error.to_string()))?;
             let runtime =
-                LocalRuntime::hosted_with_hidden(&workspace, vec![home.root().to_path_buf()])
+                LocalRuntime::hosted_with_hidden(&workspace, vec![local.root().to_path_buf()])
                     .and_then(|runtime| runtime.with_working_dir(&bot_dir.to_string_lossy()))
                     .map_err(|error| ApiError::internal(error.to_string()))?;
             RunRuntime::Managed(
@@ -214,7 +216,7 @@ pub(crate) async fn finish_quiet_run(
         computer: pending.computer,
         state,
         store,
-        home,
+        local,
         blobs,
         bot: pending.bot.id,
         run: pending.run,
@@ -465,9 +467,9 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let RunDeps {
         store,
         state,
-        home,
+        local,
         blobs,
-        instructions_only,
+        config,
         secrets,
         model,
         events,
@@ -481,9 +483,9 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     } = deps;
     let store: &Store = store;
     let state: &Mutex<State> = state;
-    let home: &Home = home;
     let blobs: &Blobs = blobs;
-    let instructions_only: bool = *instructions_only;
+    let local: Option<&LocalSandboxRoot> = local.as_ref();
+    let instructions_only: bool = config.skills.instructions_only;
     let secrets: &Secrets = secrets;
     let model: &ModelClient = model;
     let events: &tokio::sync::broadcast::Sender<Event> = events;
@@ -499,7 +501,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     // the prompt they shape, and the run itself uses the same offer.
     let offered = offered_tools(
         state,
-        home,
+        local,
         blobs,
         plane.worker_runtime.is_some(),
         secrets,
@@ -595,9 +597,9 @@ pub(super) async fn finish_run_with(
     let RunDeps {
         store,
         state,
-        home,
+        local,
         blobs,
-        instructions_only,
+        config,
         secrets,
         model,
         events,
@@ -614,9 +616,9 @@ pub(super) async fn finish_run_with(
     } = deps;
     let store: &Store = store;
     let state: &Mutex<State> = state;
-    let home: &Home = home;
     let blobs: &Blobs = blobs;
-    let instructions_only: bool = *instructions_only;
+    let local: Option<&LocalSandboxRoot> = local.as_ref();
+    let instructions_only: bool = config.skills.instructions_only;
     let secrets: &Secrets = secrets;
     let model: &ModelClient = model;
     let events: &tokio::sync::broadcast::Sender<Event> = events;
@@ -696,13 +698,22 @@ pub(super) async fn finish_run_with(
             // The sandbox sees the whole Computer Workspace at /workspace,
             // so Bots on the same Computer share its files. The run starts in
             // its own Bot's directory inside that tree.
-            let workspace = home.workspace_dir(computer);
-            let bot_dir = home.bot_workspace_dir(computer, pending.bot.id);
+            let Some(local) = local else {
+                let outcome = RunOutcome::Reply {
+                    text: "I could not start my Computer: this Space has no local sandbox root."
+                        .to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    succeeded: false,
+                };
+                return finish_completion(store, state, &pending, outcome, runs).await;
+            };
+            let workspace = local.workspace_dir(computer);
+            let bot_dir = local.bot_workspace_dir(computer, pending.bot.id);
             let bot_path = bot_dir.to_string_lossy().into_owned();
             let prepared = std::fs::create_dir_all(&bot_dir)
                 .map_err(|error| error.to_string())
                 .and_then(|()| {
-                    LocalRuntime::hosted_with_hidden(&workspace, vec![home.root().to_path_buf()])
+                    LocalRuntime::hosted_with_hidden(&workspace, vec![local.root().to_path_buf()])
                         .and_then(|runtime| runtime.with_working_dir(&bot_path))
                         .map_err(|error| error.to_string())
                 });
@@ -758,7 +769,7 @@ pub(super) async fn finish_run_with(
         computer,
         state,
         store,
-        home,
+        local,
         blobs,
         bot: pending.bot.id,
         run: pending.run,
@@ -799,7 +810,7 @@ pub(super) async fn finish_run_with(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn offered_tools(
     state: &Mutex<State>,
-    home: &Home,
+    local: Option<&LocalSandboxRoot>,
     blobs: &Blobs,
     containerized: bool,
     secrets: &Secrets,
@@ -811,7 +822,7 @@ pub(crate) async fn offered_tools(
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
-        home,
+        local,
         secrets,
         bot,
         acting,
@@ -854,7 +865,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
     fn stdio_spec<'a>(
         &'a self,
         state: &'a Mutex<State>,
-        home: &'a Home,
+        local: Option<&'a LocalSandboxRoot>,
         secrets: &'a Secrets,
         bot: Id,
         acting: Id,
@@ -862,7 +873,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
     ) -> StdioSpecFuture<'a> {
         Box::pin(stdio_spec(
             state,
-            home,
+            local,
             self.blobs,
             self.containerized,
             secrets,

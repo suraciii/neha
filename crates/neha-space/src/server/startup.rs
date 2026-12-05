@@ -10,20 +10,24 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, State};
+use axum::http::Request;
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use neha::id::Id;
 use serde_json::json;
 
 use crate::blobs::Blobs;
-use crate::catalog::CatalogStore;
+use crate::catalog::{CatalogCache, CatalogStore};
 use crate::commands;
 use crate::computer_link::ComputerLinks;
-use crate::config::{Config, Storage};
+use crate::config::{Config, DeploymentMode, Storage};
 use crate::conversation::drafts::MessageDraft;
+use crate::local::LocalSandboxRoot;
 use crate::model::ModelClient;
-use crate::proxy::TrustedProxies;
+use crate::proxy::ProxyConfig;
 use crate::runs::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::secrets::Secrets;
 use crate::state::RunStatus;
@@ -49,15 +53,19 @@ pub(super) fn migrate_legacy_hosted_workspaces(
     home: &Home,
     state: &mut SpaceState,
     worker_backed: bool,
+    space_id: Option<&str>,
 ) -> Result<(), ServerError> {
     for computer in state.computers.values_mut() {
         if computer.kind != "hosted" {
             continue;
         }
-        computer.workspace = home
-            .workspace_dir(computer.id)
-            .to_string_lossy()
-            .into_owned();
+        computer.workspace = if worker_backed {
+            crate::workers::workspace_path(space_id, computer.id)
+        } else {
+            home.workspace_dir(computer.id)
+                .to_string_lossy()
+                .into_owned()
+        };
     }
 
     if worker_backed {
@@ -190,13 +198,14 @@ async fn replay_record(
     identity: &Identity,
     delegated: bool,
     worker_backed: bool,
+    space_id: Option<&str>,
 ) -> Result<(SpaceState, Option<Invite>), ServerError> {
     let mut state = SpaceState::default();
     store.replay(&mut state).await?;
     state.reconcile_board_tasks();
     reconcile_identity(identity, &state).await?;
     flush_invitation_notices(store, identity).await?;
-    migrate_legacy_hosted_workspaces(home, &mut state, worker_backed)?;
+    migrate_legacy_hosted_workspaces(home, &mut state, worker_backed, space_id)?;
     let invite = if delegated || identity.has_accounts().await? {
         None
     } else {
@@ -271,12 +280,15 @@ impl SpaceServer {
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
     ) -> Result<Self, ServerError> {
+        let deployment = DeploymentMode::from_env()?;
+        let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
         Self::open_with_ui_workers_with_clock(
             home,
             ui,
             tool_timeout,
             public_url,
             worker_config,
+            proxy,
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Local,
@@ -294,6 +306,7 @@ impl SpaceServer {
         ui: Option<PathBuf>,
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
+        proxy: ProxyConfig,
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
     ) -> Result<Self, ServerError> {
@@ -304,6 +317,7 @@ impl SpaceServer {
             neha_computer::local::DEFAULT_TIMEOUT,
             public_url,
             worker_config,
+            proxy,
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Delegated { space_id, auth },
@@ -337,16 +351,19 @@ impl SpaceServer {
         tool_timeout: Duration,
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
+        proxy: ProxyConfig,
         clock: Arc<dyn crate::expiry::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
         auth_mode: super::AuthMode,
     ) -> Result<Self, ServerError> {
+        let deployment_mode = proxy.deployment();
         // One Space per home. Take the lock before anything under the home is
         // touched: a second server that replayed a stale projection would undo
         // changes the first one appends, and it must not clear the running
         // Space's scratch or rename its database while it is refused.
         let home_lock = HomeLock::acquire(&home)?;
         home.prepare_after_lock(worker_config.is_some())?;
+        let worker_backed = worker_config.is_some();
         let delegated = auth_mode.is_delegated();
         let session_cookie = session_cookie_name_for(&home, &auth_mode, public_url.as_deref());
         let browser_host = public_url
@@ -355,10 +372,15 @@ impl SpaceServer {
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_else(|| browser_host(home.root()));
         let config = Config::load(&home)?;
+        let space_config = std::sync::Arc::new(config.runtime());
         let storage = config.storage.clone();
-        let instructions_only = config.skills.instructions_only;
-        let plugins = config.plugins.clone();
-        let catalog = std::sync::Arc::new(CatalogStore::open(&home, &config.catalog));
+        let catalog_cache = match deployment_mode {
+            DeploymentMode::Local => CatalogCache::local(home.root()),
+            DeploymentMode::Standalone | DeploymentMode::Cluster => CatalogCache::Memory,
+        };
+        let catalog = std::sync::Arc::new(CatalogStore::with_cache(&config.catalog, catalog_cache));
+        let local = (!worker_backed && !deployment_mode.is_cluster())
+            .then(|| LocalSandboxRoot::from_home(&home));
         let store = Arc::new(Store::open_with_space(&home, auth_mode.space_id()).await?);
         let identity = Identity::open(&home).await?;
         let blobs = Blobs::open(&home, &storage)?;
@@ -374,8 +396,15 @@ impl SpaceServer {
                 });
             }
         }
-        let (state, invite) =
-            replay_record(&home, &store, &identity, delegated, worker_config.is_some()).await?;
+        let (state, invite) = replay_record(
+            &home,
+            &store,
+            &identity,
+            delegated,
+            worker_backed,
+            auth_mode.space_id(),
+        )
+        .await?;
         let (secrets, push, model) = open_services(&home, &store, public_url.as_deref()).await?;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
@@ -392,7 +421,8 @@ impl SpaceServer {
         let server = Self {
             _home_lock: Arc::new(home_lock),
             plane: Arc::new(crate::commands::plane::CommandPlane {
-                home,
+                config: space_config.clone(),
+                local,
                 store: Arc::clone(&store),
                 identity,
                 blobs: Arc::new(blobs),
@@ -422,9 +452,13 @@ impl SpaceServer {
                 mcp_tools: crate::commands::McpToolsCache::default(),
                 roles: tokio::sync::Mutex::new(()),
                 runs: Arc::new(RunQueue::new()),
-                expiry: crate::expiry::Expiry::with_clock(clock, config.limits.unattended_expiry),
-                standing: std::sync::Arc::new(crate::standing::StandingControl::new(config.limits)),
-                plugins,
+                expiry: crate::expiry::Expiry::with_clock(
+                    clock,
+                    space_config.limits.unattended_expiry,
+                ),
+                standing: std::sync::Arc::new(crate::standing::StandingControl::new(
+                    space_config.limits,
+                )),
                 package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 signin_start: tokio::sync::Mutex::new(()),
@@ -441,7 +475,6 @@ impl SpaceServer {
             model: Arc::new(model),
             stopping,
             tool_timeout,
-            instructions_only,
             pairs: Mutex::new(PairLimiter::default()),
             device_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
@@ -454,7 +487,7 @@ impl SpaceServer {
             ui,
             session_cookie,
             browser_authority: Mutex::new(None),
-            trusted_proxies: None,
+            proxy,
             push,
             provisioning: tokio::sync::Mutex::new(()),
         };
@@ -494,9 +527,9 @@ impl SpaceServer {
             _home_lock: Arc::clone(&self._home_lock),
             store: Arc::clone(&self.store),
             state: Arc::clone(&self.state),
-            home: self.home.clone(),
+            config: self.config.clone(),
+            local: self.local.clone(),
             blobs: Arc::clone(&self.blobs),
-            instructions_only: self.instructions_only,
             secrets: Arc::clone(&self.secrets),
             model: Arc::clone(&self.model),
             events: self.events.clone(),
@@ -547,12 +580,6 @@ impl SpaceServer {
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         let _ = self.stopping.send(());
-    }
-
-    /// Returns the home.
-    #[must_use]
-    pub fn home(&self) -> &Home {
-        &self.home
     }
 
     /// Returns the router a listener serves.
@@ -640,6 +667,10 @@ impl SpaceServer {
         router
             .route_layer(middleware::from_fn(matched_route))
             .layer(DefaultBodyLimit::max(64 * 1024))
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(self),
+                internal_gateway_guard,
+            ))
             .layer(middleware::from_fn_with_state(Arc::clone(self), guard))
             .layer(middleware::from_fn(trace_request))
             .with_state(Arc::clone(self))
@@ -657,6 +688,29 @@ impl SpaceServer {
     pub(super) fn consume_invite(&self) {
         *self.invite.lock().expect("invite lock") = None;
     }
+}
+
+/// Refuses internal control requests that did not come from an authenticated
+/// Gateway in the configured CIDR. Local and Standalone starts keep their
+/// existing routing because they do not enable Gateway authentication.
+async fn internal_gateway_guard(
+    State(server): State<Arc<SpaceServer>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    if server.proxy.internal_auth_required()
+        && request.uri().path().starts_with("/internal/")
+        && !server.proxy.internal_allowed(
+            peer.ip(),
+            request.method(),
+            request.uri(),
+            request.headers(),
+        )
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
 }
 
 /// Notes old Vault files without importing or deleting them.
@@ -821,7 +875,8 @@ pub(super) async fn prepare_start_with(
     worker_config: Option<crate::workers::WorkerConfig>,
 ) -> Result<Startup, ServerError> {
     let public_url = normalize_public_url(public_url)?;
-    let trusted_proxies = TrustedProxies::from_env().map_err(ServerError::TrustedProxies)?;
+    let deployment = DeploymentMode::from_env()?;
+    let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
     // A containerized Space listens on its private network so Caddy and its
     // workers can reach it; a Local Space keeps the loopback default. A
     // listener beyond this machine needs the TLS proxy its public origin names.
@@ -862,7 +917,7 @@ pub(super) async fn prepare_start_with(
         listener,
         addr,
         public_url,
-        trusted_proxies,
+        proxy,
         worker_config,
     })
 }
@@ -933,21 +988,24 @@ pub(super) async fn start_prepared_with_clock(
         listener,
         addr,
         public_url,
-        trusted_proxies,
+        proxy,
         worker_config,
     } = startup;
+    let home_root = home.root().to_path_buf();
+    let ticket_path = ticket::path(&home);
+    let ticket_configuration = ticket::configuration_directory(&home);
     let mut server = SpaceServer::open_with_ui_workers_with_clock(
         home,
         ui,
         tool_timeout,
         public_url,
         worker_config,
+        proxy,
         clock,
         presence_clock,
         super::AuthMode::Local,
     )
     .await?;
-    server.trusted_proxies = trusted_proxies;
     // A ceremony names the origin the browser loaded, which includes the
     // port a Space on port zero learns only after its listener is bound.
     let browser_origin = match &server.public_url {
@@ -959,7 +1017,7 @@ pub(super) async fn start_prepared_with_clock(
         .ok()
         .and_then(|origin| crate::passkey::Passkeys::new(&origin).ok());
     let server = Arc::new(server);
-    validate_client_directory(&server).await?;
+    validate_client_directory(&server, &home_root, ticket_configuration.as_deref()).await?;
     let browser_authority = match &server.public_url {
         Some(public) => public.strip_prefix("https://").unwrap_or(public).to_owned(),
         None => format!("{}:{}", server.browser_host, addr.port()),
@@ -1002,7 +1060,6 @@ pub(super) async fn start_prepared_with_clock(
     // starting one Space never removes another Space's waiting ticket. When
     // neither XDG_CONFIG_HOME nor HOME names a directory no file ticket is
     // issued; a pairing takes its ticket from the signed-in CLI instead.
-    let ticket_path = ticket::path(&server.home);
     if let Some(path) = &ticket_path {
         ticket::remove_file(path).await?;
     }
@@ -1025,6 +1082,7 @@ pub(super) async fn start_prepared_with_clock(
         push_cursor,
         start_ticket.map(|start| start.path),
         storage,
+        home_root,
     )
     .await?;
 
@@ -1045,7 +1103,11 @@ pub(super) async fn start_prepared_with_clock(
     Ok(running)
 }
 
-async fn validate_client_directory(server: &SpaceServer) -> Result<(), ServerError> {
+async fn validate_client_directory(
+    server: &SpaceServer,
+    home_root: &Path,
+    ticket_configuration: Option<&Path>,
+) -> Result<(), ServerError> {
     let Some(dir) = &server.ui else {
         return Ok(());
     };
@@ -1058,7 +1120,7 @@ async fn validate_client_directory(server: &SpaceServer) -> Result<(), ServerErr
     if !index.starts_with(&root) || !index.is_file() {
         return Err(ServerError::Ui(dir.clone()));
     }
-    let home = tokio::fs::canonicalize(server.home.root())
+    let home = tokio::fs::canonicalize(home_root)
         .await
         .map_err(|_| ServerError::Ui(dir.clone()))?;
     if root.starts_with(&home) || home.starts_with(&root) {
@@ -1069,8 +1131,8 @@ async fn validate_client_directory(server: &SpaceServer) -> Result<(), ServerErr
     // would serve the secret as a File, and the file's 0600 mode would not
     // stop the Space itself from reading it. The check is by path, so it also
     // covers a ticket folder the current start has not created yet.
-    if let Some(config) = crate::ticket::configuration_directory(&server.home) {
-        let config = resolve_path(&config)
+    if let Some(config) = ticket_configuration {
+        let config = resolve_path(config)
             .await
             .map_err(|_| ServerError::Ui(dir.clone()))?;
         if root.starts_with(&config) || config.starts_with(&root) {
@@ -1217,7 +1279,7 @@ async fn metrics(
         .await
         .map_or(0, |seq| u64::try_from(seq.as_i64()).unwrap_or(0));
     instruments.record_seq.record(seq, &[]);
-    let bytes = std::fs::metadata(server.home.db_path())
+    let bytes = std::fs::metadata(server.store.database_file())
         .map(|metadata| metadata.len())
         .unwrap_or(0);
     instruments.record_bytes.record(bytes, &[]);

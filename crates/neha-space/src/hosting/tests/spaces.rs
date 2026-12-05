@@ -1296,7 +1296,10 @@ async fn a_failed_restore_cleanup_leaves_the_space_deleted_and_retryable() {
         .max_connections(1)
         .connect(&format!(
             "sqlite://{}",
-            path.join("db/neha.sqlite3").display()
+            crate::home::Home::resolve(&path)
+                .unwrap()
+                .db_path()
+                .display()
         ))
         .await
         .expect("the Space database after credential cleanup");
@@ -1344,6 +1347,72 @@ async fn a_failed_restore_cleanup_leaves_the_space_deleted_and_retryable() {
         StatusCode::NO_CONTENT,
         "the same restore succeeds after the path is repaired"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_db_directory_is_rejected_before_legacy_rename() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Unsafe Restore").await;
+    let id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_id: Id = id.parse().expect("a Space identifier");
+    fixture.enter_space(&root_cookie, id, address).await;
+    assert_eq!(
+        fixture
+            .delete_space(&root_cookie, id, "Unsafe Restore")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let path = fixture._running.hosting.space_path(space_id);
+    let database = path.join("db");
+    let saved_database = path.join("db.saved");
+    std::fs::rename(&database, &saved_database).expect("move the real database aside");
+    let outside = tempfile::tempdir().expect("an outside database directory");
+    for name in ["neha-1.sqlite3", "neha-1.sqlite3-wal", "neha-1.sqlite3-shm"] {
+        std::fs::write(outside.path().join(name), name.as_bytes()).expect("outside database file");
+    }
+    std::os::unix::fs::symlink(outside.path(), &database).expect("the unsafe db symlink");
+
+    let restore_path = format!("/api/host/admin/spaces/{id}/restore");
+    assert_eq!(
+        fixture
+            .post(&restore_path, DOMAIN, Some(&root_cookie), json!({}))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the Space")
+            .expect("the retained row")
+            .status,
+        "deleted"
+    );
+    for name in ["neha-1.sqlite3", "neha-1.sqlite3-wal", "neha-1.sqlite3-shm"] {
+        assert_eq!(
+            std::fs::read(outside.path().join(name)).unwrap(),
+            name.as_bytes(),
+            "the outside file is unchanged"
+        );
+    }
+    for name in ["neha.sqlite3", "neha.sqlite3-wal", "neha.sqlite3-shm"] {
+        assert!(
+            !outside.path().join(name).exists(),
+            "legacy rename must not touch the symlink target"
+        );
+    }
+
+    std::fs::remove_file(&database).expect("remove the unsafe db symlink");
+    std::fs::rename(&saved_database, &database).expect("restore the real database directory");
 }
 
 #[tokio::test]

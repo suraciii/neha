@@ -37,7 +37,7 @@ pub(crate) use crate::error::identity_error;
 use crate::home::{Home, HomeLock};
 use crate::identity::{Account, Identity, IdentityError};
 use crate::model::{ModelClient, ModelError};
-use crate::proxy::{self as proxy_config, TrustedProxies};
+use crate::proxy::ProxyConfig;
 
 use crate::secrets::SecretsError;
 pub use crate::space::Running;
@@ -152,8 +152,6 @@ pub struct SpaceServer {
     /// ends and the last handle to the server can drop.
     stopping: broadcast::Sender<()>,
     pub(crate) tool_timeout: Duration,
-    /// Whether this Space treats skills as instructions only.
-    pub(crate) instructions_only: bool,
     /// Local-ticket and device-code starts, counted per source address.
     pub(crate) pairs: Mutex<PairLimiter>,
     /// Device-code polls, counted per source address at polling pace.
@@ -182,8 +180,8 @@ pub struct SpaceServer {
     session_cookie: String,
     /// The authority the browser uses: the public origin or the local host and port.
     browser_authority: Mutex<Option<String>>,
-    /// The peers whose forwarded client address this Space reads.
-    trusted_proxies: Option<TrustedProxies>,
+    /// The Gateway authentication and forwarded-address policy.
+    proxy: ProxyConfig,
     /// The installed browser clients' push subscriptions.
     pub(crate) push: std::sync::Arc<crate::push::Push>,
     /// Serializes delegated Membership creation and its join-event repair.
@@ -252,7 +250,7 @@ pub struct Startup {
     listener: TcpListener,
     addr: SocketAddr,
     public_url: Option<String>,
-    trusted_proxies: Option<TrustedProxies>,
+    proxy: ProxyConfig,
     worker_config: Option<crate::workers::WorkerConfig>,
 }
 
@@ -456,12 +454,14 @@ pub enum ServerError {
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
+    use std::net::IpAddr;
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use axum::http::{HeaderMap, Method, Uri};
     use tokio::sync::Notify;
 
-    use super::{PairingAttempts, Running, ServerError, StreamError};
+    use super::{PairingAttempts, Running, ServerError, SpaceServer, StreamError};
     use crate::catalog::CatalogStore;
     use crate::computer_link::ComputerLinks;
     use crate::home::{Home, HomeError};
@@ -481,6 +481,32 @@ pub mod test_support {
         running.server.close();
     }
 
+    /// Returns the client address selected by a publicly constructed server.
+    pub fn client_ip_for_test(
+        server: &SpaceServer,
+        peer: IpAddr,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+    ) -> IpAddr {
+        server.proxy.client_ip(peer, method, uri, headers)
+    }
+
+    /// Returns the catalog cache path selected by the real startup path.
+    pub async fn catalog_cache_path_for_test(server: &SpaceServer) -> String {
+        server
+            .catalog
+            .status()
+            .await
+            .expect("catalog status")
+            .cache_path
+    }
+
+    /// Returns whether the real startup path selected the Worker runtime.
+    pub fn worker_runtime_for_test(server: &SpaceServer) -> bool {
+        server.worker_runtime.is_some()
+    }
+
     /// Why sending a reader's recorded pages stopped, as the socket reports it.
     #[derive(Debug)]
     pub enum CatchUpError {
@@ -494,8 +520,8 @@ pub mod test_support {
 
     /// The private state of a running Space, for tests that inspect it.
     pub struct Fields<'a> {
-        /// The Space's home directory.
-        pub home: &'a Home,
+        /// The Space's home directory, reconstructed for tests that inspect it.
+        pub home: Home,
         /// The record.
         pub store: &'a Store,
         /// The in-process projection.
@@ -544,7 +570,7 @@ pub mod test_support {
             let server = &self.server;
 
             Fields {
-                home: &server.home,
+                home: Home::resolve(&self.home_root).expect("the running Space home"),
                 store: &server.store,
                 state: &server.state,
                 secrets: &server.secrets,
@@ -603,7 +629,7 @@ pub mod test_support {
         state: &mut State,
         worker_backed: bool,
     ) -> Result<(), ServerError> {
-        super::migrate_legacy_hosted_workspaces(home, state, worker_backed)
+        super::migrate_legacy_hosted_workspaces(home, state, worker_backed, None)
     }
 
     /// Stores or updates one browser push subscription.

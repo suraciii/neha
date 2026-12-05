@@ -165,6 +165,14 @@ must mount `data/spaces` at `/spaces` read-only and set
 Supervisor is trusted deployment infrastructure: its read-only mount can see
 each Space home, and it mounts exactly one verified Workspace into a worker.
 
+Hosting reads its pairwise subject key from `host/host.key` by default. Set
+`NEHA_HOST_KEY` to 64 hexadecimal characters to inject the same 32-byte key from
+a Secret instead; Hosting then neither reads nor writes that file.
+
+Set `NEHA_DEPLOYMENT_MODE=standalone` for multi-Space hosting. Standalone keeps
+the model catalog cache in memory; only Local uses a cache file under the Space
+home.
+
 ## Email
 
 Set `NEHA_MAIL_URL` to an HTTPS endpoint that accepts

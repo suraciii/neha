@@ -6,6 +6,8 @@
 //! movement call the same helpers so a Computer is never assembled under
 //! two different rule sets.
 
+use std::path::PathBuf;
+
 use neha::error::ErrorCode;
 use neha::record::ComputerSharing;
 
@@ -266,8 +268,18 @@ fn new_hosted(
     space: bool,
 ) -> Result<ComputerView, ApiError> {
     let computer = Id::new();
-    let workspace = context.home.workspace_dir(computer);
     let worker_backed = context.worker.is_some();
+    let workspace = if worker_backed {
+        PathBuf::from(crate::workers::workspace_path(
+            context.auth_mode.space_id(),
+            computer,
+        ))
+    } else {
+        context
+            .local
+            .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
+            .workspace_dir(computer)
+    };
     if !worker_backed && let Err(error) = std::fs::create_dir_all(&workspace) {
         return Err(ApiError::internal(format!(
             "cannot create the Computer workspace: {error}"
@@ -281,8 +293,11 @@ fn new_hosted(
         // Probe the sandbox in a directory of its own: the Workspace root may
         // already hold another Bot's links, which are not this Computer's test.
         let probe = workspace.join(".probe");
+        let local = context
+            .local
+            .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?;
         let probed = std::fs::create_dir_all(&probe).and_then(|()| {
-            LocalRuntime::hosted_with_hidden(&probe, vec![context.home.root().to_path_buf()])
+            LocalRuntime::hosted_with_hidden(&probe, vec![local.root().to_path_buf()])
                 .map(|_| ())
                 .map_err(|error| {
                     std::io::Error::new(
@@ -778,7 +793,18 @@ pub(super) async fn computer_reset(
         // The runtime and the reset both derive the folder from the Computer,
         // not from a recorded path a stale or edited record could redirect at
         // the Space's own data.
-        (context.home.workspace_dir(computer), bots)
+        let workspace = if context.worker.is_some() {
+            PathBuf::from(crate::workers::workspace_path(
+                context.auth_mode.space_id(),
+                computer,
+            ))
+        } else {
+            context
+                .local
+                .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
+                .workspace_dir(computer)
+        };
+        (workspace, bots)
     };
     let claimed = context.store.claim_command(command_id, &fingerprint).await;
     let claimed = match claimed {
@@ -804,7 +830,11 @@ pub(super) async fn computer_reset(
             )));
         }
     } else {
-        let root = context.home.root().to_path_buf();
+        let root = context
+            .local
+            .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
+            .root()
+            .to_path_buf();
         let expected = Path::new("workspaces").join(computer.to_string());
         let requested = workspace.clone();
         let cleared = tokio::task::spawn_blocking(move || {

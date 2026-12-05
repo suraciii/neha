@@ -1052,8 +1052,11 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .expect("the Hosted Computer id")
             .parse()
             .expect("a Hosted Computer identifier");
-        let hosted_workspace =
-            std::path::PathBuf::from(hosted["workspace"].as_str().expect("the Workspace"));
+        let hosted_workspace = fixture
+            ._running
+            .hosting
+            .root()
+            .join(hosted["workspace"].as_str().expect("the Workspace"));
         std::fs::create_dir_all(&hosted_workspace).expect("the local Workspace sentinel");
         std::fs::write(
             hosted_workspace.join("sentinel.txt"),
@@ -1061,7 +1064,14 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         )
         .expect("the local Workspace sentinel");
         let space_computer = Id::new();
-        let space_workspace = server.home.workspace_dir(space_computer);
+        let space_workspace = fixture
+            ._running
+            .hosting
+            .root()
+            .join(crate::workers::workspace_path(
+                Some(&space_key.to_string()),
+                space_computer,
+            ));
         std::fs::create_dir_all(&space_workspace).expect("the Space Computer Workspace");
         crate::commands::append(
             &server.store,
