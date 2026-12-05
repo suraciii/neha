@@ -285,6 +285,7 @@ fn quote_pg_identifier(identifier: &str) -> String {
 }
 
 async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    grant_gateway_role(connection).await?;
     let Some(role) = std::env::var("NEHA_PG_RUNTIME_ROLE").ok() else {
         return Ok(());
     };
@@ -317,6 +318,51 @@ async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaE
             .await?;
     }
     Ok(())
+}
+
+/// Grants the separate Gateway role only the metadata needed for routing.
+async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let role = std::env::var("NEHA_PG_GATEWAY_ROLE").unwrap_or_else(|_| "neha_gateway".to_owned());
+    if !valid_role(&role) {
+        return Err(SchemaError::Database(sqlx::Error::Configuration(
+            "NEHA_PG_GATEWAY_ROLE must be a simple SQL identifier".into(),
+        )));
+    }
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
+            .bind(&role)
+            .fetch_one(&mut *connection)
+            .await?;
+    if !exists {
+        return Ok(());
+    }
+    let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    for statement in [
+        format!("GRANT USAGE ON SCHEMA {current_schema} TO {role}"),
+        format!("GRANT SELECT ON cluster_nodes, host_spaces, space_leases TO {role}"),
+        "DROP POLICY IF EXISTS neha_gateway_routing ON space_leases".to_owned(),
+        format!(
+            "CREATE POLICY neha_gateway_routing ON space_leases FOR SELECT TO {role} USING (true)"
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+fn valid_role(role: &str) -> bool {
+    !role.is_empty()
+        && role.bytes().enumerate().all(|(index, byte)| {
+            if index == 0 {
+                byte.is_ascii_alphabetic() || byte == b'_'
+            } else {
+                byte.is_ascii_alphanumeric() || byte == b'_'
+            }
+        })
 }
 
 async fn baseline_versions(

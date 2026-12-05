@@ -72,6 +72,16 @@ pub(crate) trait SpaceBackend: Send + Sync {
     fn purge(&self, _space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
         Box::pin(async { Ok(()) })
     }
+
+    /// Creates a cold Space Record and its delegated Owner without a runtime.
+    fn provision_cold(
+        &self,
+        _space_id: Id,
+        _subject: &str,
+        _display_name: &str,
+    ) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
+        Box::pin(async { Err(SpaceBackendError::DirectoryUnavailable) })
+    }
 }
 
 /// The SQLite implementation of offline Space access.

@@ -8,10 +8,13 @@ use neha::id::Id;
 use neha::role::Role;
 use sqlx::PgPool;
 
+use crate::identity::Identity;
 use crate::identity::postgres::PostgresIdentity;
+use crate::postgres::cluster::ClusterNode;
 use crate::postgres::space_query_scalar;
 use crate::store::Store;
 use crate::store::postgres::{purge, read_projection};
+use neha::record::{Author, EventDraft, EventKind};
 
 use super::{OfflineDirectory, SpaceBackend, SpaceBackendError};
 
@@ -33,6 +36,71 @@ impl PgSpaceBackend {
             control_pool,
             cluster_node,
         }
+    }
+}
+
+impl PgSpaceBackend {
+    /// Provisions the cold Record through a temporary, non-routable membership.
+    async fn provision_cold_inner(
+        &self,
+        space_id: Id,
+        subject: &str,
+        display_name: &str,
+    ) -> Result<(), SpaceBackendError> {
+        let node = ClusterNode::start(self.control_pool.clone(), String::new()).await?;
+        let mut store = None;
+        let result = async {
+            let opened = Store::open_postgres_with_node(
+                self.pool.clone(),
+                self.control_pool.clone(),
+                space_id,
+                Some(node.clone()),
+            )
+            .await?;
+            store = Some(opened);
+            let opened = store.as_ref().expect("the opened Store is retained");
+            let token = opened
+                .ownership_guard()
+                .expect("a PostgreSQL Store holds a lease")
+                .fencing_token();
+            let identity =
+                Identity::open_postgres_fenced(self.pool.clone(), space_id, token).await?;
+            let account = identity
+                .create_delegated_account(
+                    crate::server::DELEGATED_ISSUER,
+                    subject,
+                    display_name,
+                    Role::Owner,
+                )
+                .await?;
+            let joined = EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(account.id),
+                serde_json::json!({
+                    "display_name": account.display_name,
+                    "is_admin": account.is_admin,
+                }),
+            );
+            opened
+                .append(crate::store::AppendRequest::new(
+                    Id::new(),
+                    format!("join:{}", account.id),
+                    vec![joined],
+                ))
+                .await?;
+            Ok::<(), SpaceBackendError>(())
+        }
+        .await;
+        if let Some(opened) = store {
+            let _ = opened.close().await;
+        }
+        let _ = node.drain().await;
+        let _ = sqlx::query("DELETE FROM cluster_nodes WHERE pod_id=$1")
+            .bind(node.pod_id())
+            .execute(&self.pool)
+            .await
+            .map_err(crate::store::StoreError::Database);
+        result
     }
 }
 
@@ -96,6 +164,25 @@ impl SpaceBackend for PgSpaceBackend {
         Box::pin(async move {
             purge(&pool, space_id).await?;
             Ok(())
+        })
+    }
+
+    fn provision_cold(
+        &self,
+        space_id: Id,
+        subject: &str,
+        display_name: &str,
+    ) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
+        let subject = subject.to_owned();
+        let display_name = display_name.to_owned();
+        let this = Self {
+            pool: self.pool.clone(),
+            control_pool: self.control_pool.clone(),
+            cluster_node: self.cluster_node.clone(),
+        };
+        Box::pin(async move {
+            this.provision_cold_inner(space_id, &subject, &display_name)
+                .await
         })
     }
 }

@@ -11,7 +11,8 @@ publish.workspace = true
 # turns it on; a production build does not compile it.
 test-support = ["neha-space/test-support"]
 # Server builds can forward this explicitly; desktop builds leave it off.
-postgres = ["neha-space/postgres"]
+postgres = ["neha-space/postgres", "gateway"]
+gateway = ["dep:neha-gateway", "neha-gateway/postgres"]
 
 [[bin]]
 name = "neha"
@@ -31,6 +32,7 @@ jiff = { version = "1.0", default-features = false, features = ["std", "serde"] 
 libc = "0.2"
 neha = { path = "../neha" }
 neha-computer = { path = "../neha-computer" }
+neha-gateway = { path = "../neha-gateway", optional = true }
 neha-space = { path = "../neha-space" }
 rand = "0.10"
 reqwest = { workspace = true, features = ["json", "query", "rustls"] }

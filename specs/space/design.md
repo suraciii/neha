@@ -37,8 +37,6 @@ The signed header is `X-Neha-Gateway-Signature: t=<unix-seconds>,v=<hex-hmac-sha
 
 When `NEHA_GATEWAY_SECRET` is set, forwarded addresses and `/internal/*` routes require both a valid signature and a source in `NEHA_TRUSTED_PROXIES`. Cluster loopback peers have no exception. When the secret is absent, Local and Standalone keep the loopback and configured-proxy behavior.
 
-Cluster Pods use the same secret for direct Owner-Pod control requests when no Gateway sits between them.
-
 A Cluster TLS edge and Gateway MUST configure a WebSocket idle timeout of at least 300 seconds.
 
 It counts sign-in limits for that address; a request from any other peer is counted by its own address.
@@ -170,15 +168,16 @@ A single elected scanner polls `space_next_wakeups WHERE next_due_at <= now()` e
 One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in Cluster deployments. A stateless streaming reverse proxy (`neha-gateway`) fronts all HTTP and WebSocket traffic, including client connections, Computer channels, and Screen streams, without buffering request bodies.
 
 1. In multi-Space Cluster deployments, root-domain requests load-balance across stateless host handlers (`neha-host` or `neha-space`), and `<address>.<domain>` resolves to `space_id`. In single-Space Cluster deployments, the root origin routes directly to that Space's owner Pod.
-2. Subdomain resolution uses a short-TTL cache plus a short-lived negative cache (invalidated on Space creation) and edge rate limit for unknown subdomains.
-3. For a known `space_id`, the Gateway routes to the cached `owner_addr`. On a miss or cold Space, it selects a healthy, non-draining Pod from `cluster_nodes` with Rendezvous Hashing (HRW).
-4. The Gateway refreshes node membership every 1 to 2 seconds (or via `LISTEN/NOTIFY`) and enforces a 500ms to 1s backend connect timeout so dead nodes fail fast.
-5. A Pod that does not own the requested Space answers `421 Misdirected Request` with `X-Neha-Owner-Addr`. The Gateway MUST validate `X-Neha-Owner-Addr` against active `cluster_nodes` before caching it.
-6. On `421`, the Gateway retries once only for replayable requests (WebSocket upgrades, bodyless requests, or requests using `Expect: 100-continue` before body transmission). Once body streaming has started, the Gateway returns `421` to the caller.
+2. Subdomain resolution uses a short-TTL cache plus a short-lived negative cache (invalidated on Space creation) and edge rate limit for unknown subdomains. A subdomain miss triggers one immediate directory refresh before the Gateway returns `404`.
+3. The Gateway routes a known `space_id` to its cached `owner_addr`. For a miss or cold Space, HRW selects a healthy, non-draining Pod by the highest `SHA1(space_id || NUL || pod_addr)` score, with `pod_addr` as the tie-breaker.
+4. The Gateway sends the selected Pod a signed wake request before it forwards the original request.
+5. The Gateway refreshes node membership every 1 to 2 seconds (or via `LISTEN/NOTIFY`) and enforces a 500ms to 1s backend connect timeout so dead nodes fail fast.
+6. A Pod that does not own the requested Space answers `421 Misdirected Request` with `X-Neha-Owner-Addr`. The Gateway MUST validate `X-Neha-Owner-Addr` against active `cluster_nodes` before caching it.
+7. On `421`, the Gateway retries once only for replayable requests (WebSocket upgrades, bodyless requests, or requests using `Expect: 100-continue` before body transmission). Once body streaming has started, the Gateway returns `421` to the caller.
 
-Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, then send a signed internal control request through the Gateway:
+Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, then send a signed internal control request. Hosts send this request directly to the Owner Pod; the Gateway `/internal/*` entry requires a valid signature from a configured trusted-proxy CIDR (`NEHA_GATEWAY_TRUSTED_PROXIES` or `NEHA_TRUSTED_PROXIES`).
 
-- Space freeze, Space delete, and departing Member cleanup MUST NOT activate a cold or disabled Space; the Gateway answers `204` when `owner_pod_id IS NULL`.
+- Space freeze, Space delete, and departing Member cleanup MUST NOT activate a cold or disabled Space; the Gateway answers `204` when `owner_pod_id IS NULL`, and the Host direct path completes without activation.
 - Account freeze and root Session revocation fan out to every owned Space the Account belongs to so open sockets close immediately. Each open Space cancels the Account's queued and running Runs; a Space that fails to finish the fan-out answers the Operator with `503` so disabling can be retried.
 - If a control request fails, bumped `fencing_token` values fence frozen or deleted Spaces immediately, while per-command session checks and background retries converge membership and session revocations.
 
@@ -450,4 +449,4 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
 - The optional PostgreSQL backend, its single-writer leases, and `neha migrate-db` are implemented. `host_config` is not yet implemented.
 - Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- Binary role flags, `neha-gateway`, and PostgreSQL expand-and-contract migration rollout are not yet implemented. Transitional versioned `space_snapshots` exist.
+- PostgreSQL expand-and-contract migration rollout is not yet implemented. Transitional versioned `space_snapshots` exist.

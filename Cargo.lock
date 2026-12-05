@@ -2436,6 +2436,7 @@ dependencies = [
  "libc",
  "neha",
  "neha-computer",
+ "neha-gateway",
  "neha-space",
  "opentelemetry",
  "opentelemetry_sdk",
@@ -2484,6 +2485,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures-util",
+ "hmac",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ipnet",
+ "neha",
+ "reqwest",
+ "sha1 0.11.0",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "neha-loop"
 version = "0.1.0"
 dependencies = [
@@ -2513,6 +2541,7 @@ dependencies = [
  "libc",
  "neha",
  "neha-computer",
+ "neha-gateway",
  "neha-loop",
  "opendal",
  "opentelemetry",

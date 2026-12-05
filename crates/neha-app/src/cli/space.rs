@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use neha_space::Home;
 use tokio::net::TcpListener;
 
@@ -12,6 +12,9 @@ use crate::{diag, signals};
 
 #[derive(Args)]
 pub(super) struct Serve {
+    /// The Cluster component this process runs; all keeps the existing behavior.
+    #[arg(long, value_enum, default_value_t = Role::All)]
+    pub(super) role: Role,
     /// The loopback port; 0 picks a free one.
     #[arg(long, default_value_t = 7337)]
     port: u16,
@@ -29,16 +32,34 @@ pub(super) struct Serve {
     multi_space: bool,
 }
 
+/// The component selected by `neha serve --role`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub(super) enum Role {
+    /// Run the existing combined server.
+    #[default]
+    All,
+    /// Run only the stateless root-domain control plane.
+    Host,
+    /// Run only delegated Space handlers.
+    Space,
+    /// Run only the streaming Cluster Gateway.
+    Gateway,
+}
+
 pub(super) async fn run(command: Serve) -> Result<()> {
     let Serve {
         port,
         ui,
         domain,
         multi_space,
+        role,
     } = command;
     // Register before the home opens or the listener binds: a service manager
     // that reads readiness and stops at once must still reach this handler.
     let mut stop = signals::Stop::install().context("cannot listen for a stop signal")?;
+    if role == Role::Gateway {
+        return run_gateway(port, stop).await;
+    }
     let ui = ui
         .or_else(|| std::env::var_os("NEHA_UI_DIR").map(std::path::PathBuf::from))
         .or_else(|| Some(std::path::PathBuf::from("ui/dist")).filter(|path| path.is_dir()));
@@ -76,19 +97,24 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
         },
     };
-    let multi_space =
-        multi_space || std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1");
+    let multi_space = multi_space
+        || std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1")
+        || matches!(role, Role::Host | Role::Space);
     if multi_space {
         let Some(domain) = domain.clone() else {
             bail!("a multi-Space deployment needs --domain or NEHA_DOMAIN");
         };
-        let root = Home::resolve_from_env()
-            .context("NEHA_HOME is not set; set it to the deployment's data directory")?
-            .root()
-            .to_path_buf();
+        let home = Home::resolve_from_env()
+            .context("NEHA_HOME is not set; set it to the deployment's data directory")?;
         let deployment = neha_space::DeploymentMode::from_env()?;
-        neha_space::validate_startup_config(deployment, None)
+        let storage = if deployment.is_cluster() {
+            Some(neha_space::Config::load(&home)?.storage)
+        } else {
+            None
+        };
+        neha_space::validate_startup_config(deployment, storage.as_ref())
             .context("the multi-Space configuration is invalid")?;
+        let root = home.root().to_path_buf();
         let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
         let listener = TcpListener::bind((bind.as_str(), port))
             .await
@@ -118,7 +144,13 @@ pub(super) async fn run(command: Serve) -> Result<()> {
                     .filter(|from| !from.is_empty())
                     .unwrap_or_else(|| format!("no-reply@{host}")),
             });
-        let running = neha_space::hosting::Hosting::start(
+        let hosting_role = match role {
+            Role::All => neha_space::hosting::Role::All,
+            Role::Host => neha_space::hosting::Role::Host,
+            Role::Space => neha_space::hosting::Role::Space,
+            Role::Gateway => unreachable!("the Gateway role returned above"),
+        };
+        let running = neha_space::hosting::Hosting::start_with_role(
             neha_space::hosting::Config {
                 root,
                 domain: host,
@@ -129,15 +161,21 @@ pub(super) async fn run(command: Serve) -> Result<()> {
                 mailer,
             },
             listener,
+            hosting_role,
         )
         .await
         .context("the multi-Space deployment cannot start")?;
         println!("Neha is listening on http://{addr}");
-        println!(
-            "Root domain: https://{} (spaces at https://<address>.{})",
-            running.domain(),
-            running.domain()
-        );
+        match role {
+            Role::All => println!(
+                "Root domain: https://{} (spaces at https://<address>.{})",
+                running.domain(),
+                running.domain()
+            ),
+            Role::Host => println!("Root domain: https://{}", running.domain()),
+            Role::Space => println!("Spaces: https://<address>.{}", running.domain()),
+            Role::Gateway => unreachable!("the Gateway role returned above"),
+        }
         let reason = stop
             .wait()
             .await
@@ -272,6 +310,45 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     Ok(())
 }
 
+async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
+    #[cfg(feature = "gateway")]
+    {
+        let mut stop = stop;
+        let deployment = neha_space::DeploymentMode::from_env()?;
+        if !deployment.is_cluster() {
+            bail!("--role gateway requires NEHA_DEPLOYMENT_MODE=cluster");
+        }
+        let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
+        let listener = TcpListener::bind((bind.as_str(), port))
+            .await
+            .context("the Gateway listener cannot bind")?;
+        let addr = listener.local_addr()?;
+        let config =
+            neha_gateway::Config::from_env().context("the Gateway configuration is invalid")?;
+        let running = neha_gateway::serve(config, listener)
+            .await
+            .context("the Gateway cannot start")?;
+        println!("Neha Gateway is listening on http://{addr}");
+        let reason = stop
+            .wait()
+            .await
+            .context("cannot listen for a stop signal")?;
+        tracing::info!(
+            target: "neha::gateway",
+            event = "gateway.stop",
+            reason = %reason,
+            "the Gateway is stopping"
+        );
+        running.shutdown().await;
+        Ok(())
+    }
+    #[cfg(not(feature = "gateway"))]
+    {
+        let _ = (port, stop);
+        bail!("--role gateway requires a build with --features gateway or --features postgres")
+    }
+}
+
 /// Records a failed start that may happen before the prepared start opens the
 /// home. When the home is usable the private report is written; otherwise the
 /// event alone carries the typed summary.
@@ -317,5 +394,34 @@ fn report_start_failure(home: &Home, phase: &str, error_kind: &str, message: &st
             write_error = neha_space::diagnostics::scrub_error(&write.to_string()).as_str(),
             "the Space could not start; the report could not be saved"
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Role;
+    use crate::cli::{Cli, Top};
+    use clap::Parser;
+
+    #[test]
+    fn the_role_flag_defaults_to_all_and_accepts_each_component() {
+        let cli = Cli::try_parse_from(["neha", "serve"]).unwrap();
+        let Top::Serve(serve) = cli.command else {
+            panic!("serve parsed");
+        };
+        assert_eq!(serve.role, Role::All);
+        for (name, expected) in [
+            ("all", Role::All),
+            ("host", Role::Host),
+            ("space", Role::Space),
+            ("gateway", Role::Gateway),
+        ] {
+            let cli = Cli::try_parse_from(["neha", "serve", "--role", name]).unwrap();
+            let Top::Serve(serve) = cli.command else {
+                panic!("serve parsed");
+            };
+            assert_eq!(serve.role, expected);
+        }
+        assert!(Cli::try_parse_from(["neha", "serve", "--role", "proxy"]).is_err());
     }
 }

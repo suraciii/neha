@@ -3,6 +3,7 @@
 //! PostgreSQL `now()` decides lease and heartbeat expiry. The monotonic clock
 //! only decides when this Pod must self-fence after failed renewals.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -48,6 +49,7 @@ pub struct ClusterNode {
 impl ClusterNode {
     /// Registers this Pod and starts its reserved-capacity heartbeat.
     pub async fn start(pool: PgPool, pod_addr: String) -> Result<Arc<Self>, StoreError> {
+        let pod_addr = Self::advertised_pod_addr(pod_addr)?;
         Self::start_with(pool, pod_addr, |node| {
             Box::pin(async move { node.renew().await })
         })
@@ -85,6 +87,11 @@ impl ClusterNode {
             watchdog: std::sync::Mutex::new(None),
         });
         Ok(Self::spawn_tasks(node, renewal))
+    }
+
+    /// Returns this Pod's advertised address, preferring the Operator override.
+    fn advertised_pod_addr(fallback: String) -> Result<String, StoreError> {
+        pod_addr_from_override(std::env::var_os("NEHA_POD_ADDR"), fallback)
     }
 
     fn spawn_tasks<F>(node: Arc<Self>, renewal: F) -> Arc<Self>
@@ -212,6 +219,38 @@ impl ClusterNode {
         *self.last_send.lock().expect("Pod heartbeat send clock") = past;
         *self.last_success.lock().expect("Pod heartbeat clock") = past;
         self.check_watchdog();
+    }
+}
+
+/// Resolves the advertised Pod address without trusting an unspecified bind.
+fn pod_addr_from_override(
+    configured: Option<std::ffi::OsString>,
+    fallback: String,
+) -> Result<String, StoreError> {
+    let Some(configured) = configured else {
+        return Ok(fallback);
+    };
+    let configured = configured
+        .into_string()
+        .map_err(|_| StoreError::Corrupt("NEHA_POD_ADDR is not UTF-8".to_owned()))?;
+    let addr = configured
+        .parse::<SocketAddr>()
+        .map_err(|_| StoreError::Corrupt("NEHA_POD_ADDR must be an IP:port address".to_owned()))?;
+    if unspecified_addr(addr) || addr.port() == 0 {
+        return Err(StoreError::Corrupt(
+            "NEHA_POD_ADDR must name a reachable, non-unspecified IP:port address".to_owned(),
+        ));
+    }
+    Ok(addr.to_string())
+}
+
+/// Treats IPv4-mapped wildcard addresses as unspecified too.
+fn unspecified_addr(addr: SocketAddr) -> bool {
+    match addr.ip() {
+        std::net::IpAddr::V4(ip) => ip.is_unspecified(),
+        std::net::IpAddr::V6(ip) => {
+            ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_unspecified())
+        }
     }
 }
 
@@ -362,6 +401,27 @@ pub async fn fencing_token_for_test(pool: &PgPool, space_id: Id) -> Result<u64, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_advertised_pod_address_overrides_the_listener_address() {
+        assert_eq!(
+            pod_addr_from_override(Some("10.42.0.8:7337".into()), "0.0.0.0:7337".into()).unwrap(),
+            "10.42.0.8:7337"
+        );
+        assert_eq!(
+            pod_addr_from_override(None, "127.0.0.1:7337".into()).unwrap(),
+            "127.0.0.1:7337"
+        );
+        for value in [
+            "0.0.0.0:7337",
+            "[::]:7337",
+            "[::ffff:0.0.0.0]:7337",
+            "10.42.0.8:0",
+            "pod.internal",
+        ] {
+            assert!(pod_addr_from_override(Some(value.into()), "127.0.0.1:7337".into()).is_err());
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn the_independent_watchdog_fences_at_eight_seconds_during_a_hung_renewal() {

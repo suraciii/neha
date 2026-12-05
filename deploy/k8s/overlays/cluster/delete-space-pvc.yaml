@@ -1,0 +1,6 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: neha-space-home
+  namespace: neha-system
+$patch: delete
