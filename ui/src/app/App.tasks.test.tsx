@@ -343,7 +343,9 @@ describe("App Tasks and Boards", () => {
     });
     await waitFor(() => expect(view.container.querySelector(".task-card")).toBeTruthy());
     expect(view.container.querySelector(".task-card__actions")).toBeNull();
-    expect(view.container.querySelector(".group-thread-root__task-actions")).toBeNull();
+    // The turn's bar exists, but a read-only reader gets no Task action in it.
+    const turnActions = element(view, '[data-message="m2"] .chat__turn-actions');
+    expect(turnActions.textContent).toBe("Reply");
     flush(() => fireEvent.click(element(view, "#group-view-board")));
     await waitFor(() =>
       expect(element(view, ".group-board").textContent).toContain("This Group has no Board"),

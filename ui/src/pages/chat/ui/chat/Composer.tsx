@@ -91,6 +91,7 @@ export default function Composer(props: ComposerProps) {
             onClick={composer.toggleMode}
           >
             {t(composer.mode() === "queue" ? "settings.sending.queue" : "settings.sending.steer")}
+            <Icon name="chevron-down" size="sm" class="composer__mode-chev" />
           </button>
         </div>
       </Show>

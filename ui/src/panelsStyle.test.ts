@@ -367,6 +367,15 @@ describe("the Plugins page", () => {
   });
 });
 
+describe("the Group members sheet", () => {
+  it("separates members with hairlines and keeps Threads above the list", () => {
+    expect(
+      declaration(rule(styles, ".group-members__row + .group-members__row"), "border-top"),
+    ).toBe("1px solid var(--line)");
+    expect(rule(styles, ".group-members__links")).toContain("justify-content: flex-end");
+  });
+});
+
 describe("both themes", () => {
   it("draws every restyled surface from tokens alone", () => {
     const surfaces = [

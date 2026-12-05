@@ -666,6 +666,13 @@ describe("the phone sheets", () => {
 });
 
 describe("the phone Page viewer", () => {
+  it("keeps a 44px Back circle and 40px row actions", () => {
+    expect(declaration(media(styles, PHONE, ".page-viewer__back"), "width")).toBe("44px");
+    expect(declaration(media(styles, PHONE, ".page-viewer__back"), "border-radius")).toBe("50%");
+    expect(declaration(media(styles, PHONE, ".page-viewer__action"), "min-height")).toBe("40px");
+    expect(declaration(media(styles, PHONE, ".page-viewer__action"), "width")).toBe("40px");
+  });
+
   it("fills the viewport, keeps its safe areas clear, and leaves the Chat mounted", () => {
     const viewer = rule(styles, ".page-viewer");
     expect(declaration(viewer, "position")).toBe("fixed");

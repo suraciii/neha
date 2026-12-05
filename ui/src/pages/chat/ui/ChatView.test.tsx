@@ -275,9 +275,17 @@ describe("ChatView", () => {
       group,
       onGroupAction,
     });
-    const action = element<HTMLButtonElement>(screen.container, ".chat__group-action");
-    expect(action.getAttribute("aria-label")).toBe("Leave Launch");
-    expect(action.className).not.toContain("chat__group-action--danger");
+    const more = element<HTMLButtonElement>(screen.container, ".chat__group-more");
+    expect(more.getAttribute("aria-label")).toBe("More actions for Launch");
+    flush(() => fireEvent.click(more));
+    // The menu takes the keyboard: its first action is focused and the arrow
+    // keys walk the list.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(screen.container, '[data-group-action="mute"]')),
+    );
+    flush(() => fireEvent.keyDown(document, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(element(screen.container, '[data-group-action="leave"]'));
+    let action = element<HTMLButtonElement>(screen.container, '[data-group-action="leave"]');
     action.focus();
     flush(() => fireEvent.click(action));
     expect(element(screen.container, ".group-action").textContent).toContain("Leave Launch?");
@@ -293,7 +301,18 @@ describe("ChatView", () => {
     if (!cancel) throw new Error("no Cancel confirmation");
     flush(() => fireEvent.click(cancel));
     await waitFor(() => expect(screen.container.querySelector(".group-action")).toBeNull());
-    expect(document.activeElement).toBe(action);
+    // The menu item that opened the dialog is gone, so the header's overflow
+    // trigger takes the focus back.
+    expect(document.activeElement).toBe(more);
+    flush(() => fireEvent.click(more));
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(screen.container.querySelector(".roster__menu")).toBeNull());
+    expect(document.activeElement).toBe(more);
+    flush(() => fireEvent.click(more));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(screen.container, '[data-group-action="mute"]')),
+    );
+    action = element<HTMLButtonElement>(screen.container, '[data-group-action="leave"]');
     flush(() => fireEvent.click(action));
     const leave = [
       ...screen.container.querySelectorAll<HTMLButtonElement>(".group-action button"),

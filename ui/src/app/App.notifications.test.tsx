@@ -180,9 +180,12 @@ describe("notification mutes", () => {
 
   it("mutes one Group from its header and follows external events", async () => {
     const view = await openGroup();
-    const control = element<HTMLButtonElement>(view, ".chat__group-mute");
-    expect(control.getAttribute("aria-label")).toBe("Mute notifications for Launch");
-
+    const openMenu = () => {
+      flush(() => fireEvent.click(element(view, ".chat__group-more")));
+    };
+    openMenu();
+    const control = element<HTMLButtonElement>(view, '[data-group-action="mute"]');
+    expect(control.textContent).toBe("Mute notifications for Launch");
     flush(() => fireEvent.click(control));
     await waitFor(() =>
       expect(space.notificationMutes).toContainEqual({
@@ -190,14 +193,25 @@ describe("notification mutes", () => {
         muted: true,
       }),
     );
-    await waitFor(() => expect(control.getAttribute("aria-pressed")).toBe("true"));
+    openMenu();
+    await waitFor(() =>
+      expect(element(view, '[data-group-action="mute"]').textContent).toBe(
+        "Unmute notifications for Launch",
+      ),
+    );
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
 
     record("neha.notification.muted", {
       user: "u1",
       scope: { kind: "group", group: "g1" },
       muted: false,
     });
-    await waitFor(() => expect(control.getAttribute("aria-pressed")).toBe("false"));
+    openMenu();
+    await waitFor(() =>
+      expect(element(view, '[data-group-action="mute"]').textContent).toBe(
+        "Mute notifications for Launch",
+      ),
+    );
   });
 
   it("shows a stored Space mute as unchecked and changes it through the command", async () => {

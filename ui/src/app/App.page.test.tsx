@@ -282,6 +282,41 @@ describe("the owner's Page controls", () => {
     );
     expect(view.container.textContent).not.toContain("Q3 report");
   });
+
+  it("opens Share and Delete as the standard dialog, Cancel before the action", async () => {
+    const view = await openPageViewer();
+    const shareButton = button(view, "Share");
+    shareButton.focus();
+    flush(() => fireEvent.click(shareButton));
+    await waitFor(() => expect(element(view, ".dialog.page-share")).toBeTruthy());
+    const share = element(view, ".dialog.page-share");
+    // Opening the dialog puts the keyboard inside it.
+    await waitFor(() => expect(document.activeElement).toBe(share.querySelector(".dialog__close")));
+    expect(share.querySelector(".dialog__head .dialog__title")?.textContent).toBe(
+      "Who can read this page",
+    );
+    expect(
+      [...share.querySelectorAll<HTMLButtonElement>(".page-share__foot .btn")].map((known) =>
+        known.textContent?.trim(),
+      ),
+    ).toEqual(["Cancel", "Save"]);
+    // Escape closes the dialog and puts focus back on the control that opened it.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".page-share")).toBeNull());
+    expect(document.activeElement).toBe(shareButton);
+
+    flush(() => fireEvent.click(button(view, "Delete")));
+    await waitFor(() => expect(element(view, ".dialog.page-viewer__confirm")).toBeTruthy());
+    const confirm = element(view, ".page-viewer__confirm");
+    expect(confirm.getAttribute("aria-describedby")).toBe(
+      element(view, ".page-viewer__confirm-text").id,
+    );
+    expect(
+      [...confirm.querySelectorAll<HTMLButtonElement>(".page-viewer__confirm-actions .btn")].map(
+        (known) => known.textContent?.trim(),
+      ),
+    ).toEqual(["Cancel", "Delete page"]);
+  });
 });
 
 describe("a Page change from the record", () => {

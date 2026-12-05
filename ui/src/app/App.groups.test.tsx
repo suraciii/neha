@@ -268,7 +268,8 @@ describe("App Groups", () => {
 
   it("confirms before the Group Owner deletes the Group", async () => {
     const view = await openGroup();
-    flush(() => fireEvent.click(element(view, ".chat__group-action--danger")));
+    flush(() => fireEvent.click(element(view, ".chat__group-more")));
+    flush(() => fireEvent.click(element(view, '[data-group-action="delete"]')));
     const dialog = element<HTMLElement>(view, ".group-action");
     expect(dialog.textContent).toContain("Delete Launch?");
     expect(space.groupDeletes).toEqual([]);
@@ -497,6 +498,9 @@ describe("App Groups", () => {
     flush(() => fireEvent.click(trigger));
     const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
     if (!sheet) throw new Error("no Group members sheet");
+    // Threads is a page-level quiet action, not a control wedged into the head.
+    expect(sheet.querySelector(".dialog__head .btn")).toBeNull();
+    expect(sheet.querySelector(".group-members__links .link-btn")?.textContent).toBe("Threads");
     const users = sheet.querySelector("#group-members-users")?.closest(".group-members__section");
     if (!users) throw new Error("no User members section");
     flush(() =>
@@ -553,6 +557,9 @@ describe("App Groups", () => {
     expect(linus?.value).toBe("read");
     expect(row("Scout")?.textContent).toContain("Post");
     expect(row("Scout")?.textContent).not.toContain("Manage");
+    // A role label is the standard Badge, not the roster's 18px inline mark.
+    expect(row("Scout")?.querySelector(".badge")).toBeTruthy();
+    expect(row("Scout")?.querySelector(".roster__badge")).toBeNull();
     const scoutSubscription = row("Scout")?.querySelector<HTMLSelectElement>("select");
     expect(scoutSubscription?.value).toBe("mentions");
     expect([...(scoutSubscription?.options ?? [])].map((option) => option.value)).toEqual([
@@ -1101,9 +1108,7 @@ describe("App Groups", () => {
     await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeTruthy());
     expect(push).toHaveBeenCalledTimes(1);
     const members = element(view, ".group-sheet");
-    const threads = [...members.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")].find(
-      (known) => known.textContent === "Threads",
-    );
+    const threads = members.querySelector<HTMLButtonElement>(".group-members__links .link-btn");
     if (!threads) throw new Error("no Threads control in Members");
     flush(() => fireEvent.click(threads));
     await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
@@ -1501,7 +1506,12 @@ describe("App Groups", () => {
       ],
     };
     const view = await openGroup([], group);
-    expect(view.container.querySelector(".chat__group-action")).toBeNull();
+    // The overflow still offers Mute to every member; a public Group offers
+    // neither Leave nor Delete.
+    flush(() => fireEvent.click(element(view, ".chat__group-more")));
+    expect(view.container.querySelector('[data-group-action="mute"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-group-action="leave"]')).toBeNull();
+    expect(view.container.querySelector('[data-group-action="delete"]')).toBeNull();
   });
 
   it("disables Thread composers for a Read-only Group and enables them for a writer", async () => {
