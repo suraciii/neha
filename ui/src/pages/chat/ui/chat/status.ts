@@ -1,5 +1,5 @@
 import { createMemo } from "solid-js";
-import type { GroupApproval, InFlightMode } from "@/shared/api";
+import type { GroupApproval } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isWaitingApproval } from "../../model/approvals";
 import type { ChatIdentity } from "./identity";
@@ -91,15 +91,15 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     return { run, text: wait.text ?? null, accepted: wait.answer === "take_control" };
   };
 
-  // What the composer says while the Run works or waits: a screen wait names the
-  // screen, a waiting Run can only take a queued Run, and a working Run is
-  // joined at its next step in Steer mode. Nothing here stops the Run.
-  const sendReason = (mode: InFlightMode = "steer") => {
+  // The one notice the composer still needs: a wait changes what sending does,
+  // or the Message answers the Bot's Question. A plain working Run has one
+  // recorded behavior, so it needs no caption.
+  const sendNotice = (): string | null => {
     if (myQuestionWaiting()) return t("chat.composer.question", { name: title() });
     if (waitingReason() === "control") return t("chat.composer.control", { name: title() });
     if (waitingReason() === "takeover") return t("chat.composer.takeover", { name: title() });
-    if (waitingForAnswer() || mode === "queue") return t("chat.composer.queued", { name: title() });
-    return t("chat.composer.steer", { name: title() });
+    if (waitingForAnswer()) return t("chat.composer.queued", { name: title() });
+    return null;
   };
 
   // How many requests a waiting Run has ahead. A running Run shows the Bot
@@ -129,7 +129,7 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     waitingReason,
     attention,
     takeover,
-    sendReason,
+    sendNotice,
     queueLabel,
   };
 }

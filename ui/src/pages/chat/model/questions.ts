@@ -2,6 +2,7 @@
 // this page never starts a timer of its own.
 
 import type { QuestionDecision, QuestionInput, QuestionView, RecordEvent } from "@/shared/api";
+import { compareSeq } from "./seq";
 
 export function questionRequested(event: RecordEvent): QuestionView | null {
   const data = event.data;
@@ -72,8 +73,8 @@ export function mergeQuestions(
     const listedClosed =
       question.closed === true || question.expired === true || question.decision != null;
     if (known && knownClosed && !listedClosed) continue;
-    if (known && known.seq > question.seq && !listedClosed) continue;
-    if (known && listedClosed && known.seq > question.seq) continue;
+    if (known && compareSeq(known.seq, question.seq) > 0 && !listedClosed) continue;
+    if (known && listedClosed && compareSeq(known.seq, question.seq) > 0) continue;
     merged[question.question] = {
       ...question,
       closed: question.closed === true || known?.closed === true,
@@ -95,7 +96,7 @@ export function applyQuestionEvent(
   event: QuestionEvent,
 ): void {
   const known = questions[id];
-  if (!known || event.seq < known.seq) return;
+  if (!known || compareSeq(event.seq, known.seq) < 0) return;
   questions[id] = {
     ...known,
     ...(event.decision ? { decision: event.decision } : {}),

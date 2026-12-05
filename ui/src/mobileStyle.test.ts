@@ -289,28 +289,38 @@ describe("the phone screen", () => {
 });
 
 describe("the phone composer", () => {
-  it("floats the + circle beside the pill field and the ink send circle", () => {
-    const pill = media(chat, PHONE, ".composer__pill");
-    expect(declaration(pill, "border")).toBe("0");
-    expect(declaration(pill, "background")).toBe("transparent");
-    expect(declaration(pill, "gap")).toBe("8px");
+  it("draws one phone pill with the +, field, and send inside", () => {
+    const pill = media(chat, SMALL, ".composer__pill");
+    expect(declaration(pill, "display")).toBe("flex");
+    expect(declaration(pill, "min-height")).toBe("48px");
+    expect(declaration(pill, "padding")).toBe("4px 4px 4px 6px");
+    expect(declaration(pill, "border")).toBe("1px solid var(--control-line)");
+    expect(declaration(pill, "border-radius")).toBe("999px");
+    expect(declaration(pill, "background")).toBe("var(--raised)");
+    // The pill is the field's one edge, so focus moves to the pill.
+    expect(
+      declaration(media(chat, SMALL, ".composer:focus-within .composer__pill"), "border-color"),
+    ).toBe("var(--accent-2)");
 
-    const field = media(chat, PHONE, ".composer__field");
+    const field = media(chat, SMALL, ".composer__field");
     expect(declaration(field, "display")).toBe("flex");
-    expect(declaration(field, "min-height")).toBe("44px");
-    expect(declaration(field, "border-radius")).toBe("999px");
-    // A form field's boundary keeps its 3:1 edge: the pill is still a field.
-    expect(declaration(field, "border")).toBe("1px solid var(--control-line)");
-    expect(declaration(field, "background")).toBe("var(--raised)");
+    expect(declaration(field, "min-height")).toBe("0");
+    expect(declaration(field, "padding")).toBe("0");
+    expect(declaration(field, "border")).toBe("0");
+    expect(declaration(field, "background")).toBe("transparent");
 
-    const attach = media(chat, PHONE, ".composer__attach");
-    expect(declaration(attach, "width")).toBe("44px");
-    expect(declaration(attach, "height")).toBe("44px");
-    expect(declaration(attach, "border-radius")).toBe("50%");
-    expect(declaration(attach, "border")).toBe("1px solid var(--line)");
-    expect(declaration(attach, "background")).toBe("var(--raised)");
+    const attach = media(chat, SMALL, ".composer__attach");
+    expect(declaration(attach, "width")).toBe("40px");
+    expect(declaration(attach, "height")).toBe("40px");
+    expect(declaration(attach, "border")).toBe("0");
+    expect(declaration(attach, "background")).toBe("transparent");
 
-    expect(declaration(media(chat, PHONE, ".btn.composer__send"), "width")).toBe("40px");
+    const send = media(chat, SMALL, ".btn.composer__send");
+    expect(declaration(send, "width")).toBe("40px");
+    expect(declaration(send, "height")).toBe("40px");
+    expect(declaration(send, "padding")).toBe("1px");
+    expect(declaration(send, "background-clip")).toBe("content-box");
+
     // The component stylesheet loads after the global floor, so the composer
     // states its own phone size.
     expect(declaration(media(chat, PHONE, ".composer__input"), "font-size")).toBe("16px");
@@ -322,6 +332,7 @@ describe("the phone composer", () => {
     expect(chatView).toContain('class="composer__pending"');
     expect(chatView).toContain('class="composer__queue"');
     expect(chatView).toContain('class="attachment"');
+    expect(chatView).not.toContain("composer__mode");
   });
 });
 
@@ -347,6 +358,29 @@ describe("the phone conversation geometry", () => {
     // The wide card shell keeps the 14px corner.
     expect(declaration(rule(approval, ".approval"), "border-radius")).toBe("var(--r-xl)");
     expect(declaration(rule(activity, ".activity"), "border-radius")).toBe("var(--r-xl)");
+  });
+
+  it("keeps the 561–900 band's + circle beside the pill field", () => {
+    const pill = media(chat, PHONE, ".composer__pill");
+    expect(declaration(pill, "border")).toBe("0");
+    expect(declaration(pill, "background")).toBe("transparent");
+
+    const field = media(chat, PHONE, ".composer__field");
+    expect(declaration(field, "min-height")).toBe("44px");
+    expect(declaration(field, "border")).toBe("1px solid var(--control-line)");
+    expect(declaration(field, "background")).toBe("var(--raised)");
+
+    const attach = media(chat, PHONE, ".composer__attach");
+    expect(declaration(attach, "width")).toBe("44px");
+    expect(declaration(attach, "height")).toBe("44px");
+    expect(declaration(attach, "border")).toBe("1px solid var(--line)");
+    expect(declaration(media(chat, PHONE, ".btn.composer__send"), "width")).toBe("40px");
+  });
+
+  it("keeps a Question Card on the Bot bubble's measure", () => {
+    expect(declaration(rule(approval, ".question"), "max-width")).toBe("79%");
+    expect(declaration(media(approval, PHONE, ".question"), "max-width")).toBe("84%");
+    expect(declaration(media(approval, SMALL, ".question"), "max-width")).toBe("86%");
   });
 });
 

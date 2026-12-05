@@ -208,6 +208,7 @@
   /* The Card is the Message's own surface: it carries one copy of the question,
      so it sits tighter than an Approval, whose head pairs a picture with an
      action summary. */
+  max-width: 79%;
   padding: 14px 16px;
 }
 
@@ -352,6 +353,7 @@
   /* On a phone the Question keeps the same shell and gives the Message more
      of the column back. */
   .question {
+    max-width: 84%;
     padding: 12px 14px;
   }
 
@@ -359,5 +361,12 @@
   .approval__actions .btn {
     min-width: 40px;
     min-height: 40px;
+  }
+}
+
+@media (max-width: 560px) {
+  /* The Question is a Message, so it takes the phone bubble's measure. */
+  .question {
+    max-width: 86%;
   }
 }

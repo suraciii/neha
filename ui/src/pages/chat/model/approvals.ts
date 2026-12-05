@@ -10,6 +10,7 @@ import type {
   RecordEvent,
 } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
+import { compareSeq } from "./seq";
 
 // Approvals arrive in order of their identifiers, which carry the time.
 export function byApproval(left: Approval, right: Approval): number {
@@ -71,7 +72,7 @@ export function mergeApprovals(listed: Approval[], shown: Approval[]): Approval[
       isWaitingApproval(known) &&
       known.expired !== true &&
       approval.expired === true &&
-      (!known.seq || !approval.seq || approval.seq > known.seq)
+      (!known.seq || !approval.seq || compareSeq(approval.seq, known.seq) > 0)
     )
       merged.set(approval.approval, approval);
   }
@@ -154,6 +155,9 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   card.index = typeof data.index === "number" ? data.index : null;
   if ("expires_at" in data) card.expires_at = text("expires_at");
   card.expired = data.expired === true;
+  // The request cursor. A later decision overwrites the card's own seq for
+  // stale-event arbitration; approvalSeqs keeps this first value for placement.
+  card.seq = event.seq;
 
   return card;
 }

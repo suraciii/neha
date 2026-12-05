@@ -130,6 +130,7 @@ interface Overrides {
   localComputerId?: string | null;
   messages?: Message[];
   approvals?: Approval[] | Accessor<Approval[]>;
+  approvalSeqs?: Record<string, string>;
   status?: ChatStatus | Accessor<ChatStatus>;
   inFlightMode?: "steer" | "queue";
   busy?: boolean;
@@ -176,6 +177,7 @@ function view(overrides: Overrides = {}) {
     messages: overrides.messages ?? [],
     files: {},
     approvals: overrides.approvals ?? [],
+    approvalSeqs: overrides.approvalSeqs ?? {},
     credentials: overrides.credentials ?? [],
     questions: overrides.questions ?? {},
     decidingQuestion: null,
@@ -456,11 +458,8 @@ describe("ChatView", () => {
     expect(pill.querySelector(".composer__attach")).toBeTruthy();
     expect(pill.querySelector(".composer__input")).toBeTruthy();
     expect(pill.querySelector(".composer__send")).toBeTruthy();
-    // The send caption is the pill's neighbour, not a row inside it.
-    expect(pill.querySelector(".composer__pending")).toBeNull();
-    expect(element(screen.container, ".composer__status").parentElement).toBe(
-      element(screen.container, "form.composer"),
-    );
+    // The composer carries no per-Message mode.
+    expect(screen.container.querySelector(".composer__mode")).toBeNull();
     // The attach control names its action and shows the reference's `+`.
     const attach = element<HTMLButtonElement>(screen.container, ".composer__attach");
     expect(attach.getAttribute("aria-label")).toBe("Attach a file");
@@ -514,23 +513,14 @@ describe("ChatView", () => {
     expect(routes[0]).toEqual({ mentions: ["b1"], allBots: false, replyTo: "m1" });
   });
 
-  it("stays live while a Run works and says a Message joins it", () => {
+  it("stays live while a Run works, with no mode control", () => {
     const screen = view({ busy: true, status: "working", canStop: true });
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
 
     expect(input.disabled).toBe(false);
     expect(element<HTMLButtonElement>(screen.container, ".composer__attach").disabled).toBe(false);
-    expect(screen.container.querySelector(".composer__pending")?.textContent).toBe(
-      "Sending a Message joins Scout's current work.",
-    );
-    // The one-shot control names the mode and switches it for this Message.
-    const mode = element<HTMLButtonElement>(screen.container, ".composer__mode");
-    expect(mode.textContent).toBe("Steer");
-    flush(() => fireEvent.click(mode));
-    expect(screen.container.querySelector(".composer__pending")?.textContent).toBe(
-      "Sending a Message queues another request for Scout.",
-    );
-    expect(mode.textContent).toBe("Queue");
+    expect(screen.container.querySelector(".composer__mode")).toBeNull();
+    expect(screen.container.querySelector(".composer__pending")).toBeNull();
     // A working Run offers Stop: the one control that ends it.
     const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");
     expect(stop.textContent).toContain("Stop");
@@ -740,16 +730,6 @@ describe("ChatView", () => {
     expect(screen.container.querySelectorAll(".chat__turn .bav")).toHaveLength(0);
   });
 
-  it("does not mark a Bot's turn that acted for another User", () => {
-    // The turn starts the run, so its author line is the one the marker would
-    // sit on: a marker for another User would show here.
-    const screen = view({
-      messages: [message("one", "bot", "2026-01-01T09:00:00.000Z", "m1", "u2")],
-    });
-
-    expect(screen.container.querySelectorAll(".chat__acting")).toHaveLength(0);
-  });
-
   it("draws a Question Card as the Message, without a second copy in a bubble", () => {
     // The Card renders the Message's own words, so a bubble above it would say
     // the same thing twice.
@@ -825,21 +805,25 @@ describe("ChatView", () => {
     expect(summary().classList.contains("approval__summary--folded")).toBe(true);
   });
 
-  it("marks the Bot's turn that acted for the User", () => {
+  it("keeps an answered approval at its place instead of the foot of the stream", () => {
     const screen = view({
       messages: [
-        message("one", "bot", "2026-01-01T09:00:00.000Z", "m1", null),
-        message("two", "bot", "2026-01-01T09:00:01.000Z", "m2", "u1"),
+        message("one", "user", "2026-01-01T09:00:00.000Z", "8"),
+        message("two", "bot", "2026-01-01T09:00:02.000Z", "10"),
       ],
+      // The card's own seq is its last event; the request cursor in the map
+      // is what places it.
+      approvals: [{ ...firstUse, decided: true, seq: "20" }],
+      approvalSeqs: { a1: "9" },
     });
 
-    // The marker belongs to the author line, so one mark covers the run.
-    expect(screen.container.querySelectorAll(".chat__acting")).toHaveLength(0);
-
-    const acting = view({
-      messages: [message("one", "bot", "2026-01-01T09:00:00.000Z", "m1", "u1")],
-    });
-    expect(element(acting.container, ".chat__acting").textContent).toBe("On your behalf");
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    const order = [...stream.children]
+      .filter((node) => node.classList.contains("chat-row") || node.classList.contains("approval"))
+      .map((node) => (node.classList.contains("approval") ? "approval" : "row"));
+    // The answered Card sits between the Messages that arrived before and
+    // after it; later work cannot push it to the foot.
+    expect(order).toEqual(["row", "approval", "row"]);
   });
 
   it("aligns the User's turns to the end and the Bot's to the start", () => {

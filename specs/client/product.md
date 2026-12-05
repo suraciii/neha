@@ -241,7 +241,9 @@ The Chat header names the Bot and shows its picture. Selecting the name or the p
 
 On a viewport 900 CSS pixels or narrower, the client shows the roster until a User opens a Chat or a surface, then shows that surface alone with a Back action. The Settings dialog is a full-screen sheet there.
 
-On that viewport the Chat floats its controls over the white ground: a Back circle, the Bot's name pill, and its state controls. The composer floats the `+` circle beside the pill field and the ink send circle at its end. The roster is the phone's home surface: a white ground, one search pill, and taller rows.
+On that viewport the Chat floats its controls over the white ground: a Back circle, the Bot's name pill, and its state controls. At a 560px viewport and narrower the composer is one pill with the `+` inside and the ink send circle at its end. The 561–900px band keeps the `+` circle beside the field.
+
+The roster is the phone's home surface: a white ground, one search pill, and taller rows.
 
 When the User has no Bots, the roster shows its empty state. When the roster lists a Bot and none of its Chats is open, the main area asks the User to select one.
 
@@ -436,7 +438,7 @@ A Chat shows its Messages oldest first, under the day they arrived. Each Message
 
 The first span of a day opens under the day's own label; a new time group opens after a five-minute lull between Messages. The stream repeats no per-Message author row or picture: the Chat header carries the Bot's identity, and each Message names its author to assistive technology.
 
-A Bot Message records the User the Bot acted for, and the Chat marks a Bot's run as on the reader's behalf when the Bot acted for them.
+A Bot Message records the User the Bot acted for. The Chat adds no separate acting mark: the Message is the Bot's own.
 
 Every User who reads the Chat sees a marker where a compacted part ends, and it says that earlier Messages were compacted. The marker starts collapsed and shows no summary; choosing it expands the summary that stands in for that part, and choosing it again closes the summary.
 
@@ -453,6 +455,8 @@ A Chat that is no longer available opens no details panel and offers no screen o
 The header shows the Chat's [state](../messaging/product.md#state): working, waiting, or failed. A waiting header names the pending request by its Card kind, including Question. Each waiting Card remains in the stream while its Run waits.
 
 A waiting Card's state comes from the Record. After its Space-recorded expiry, the Card shows Approval expired or Question expired and takes no answer. The client keeps no independent expiry timer.
+
+An answered Card keeps its place in the stream: the Messages that arrive after it render below it.
 
 A waiting Question Card renders the Bot's recorded Question:
 
@@ -484,7 +488,9 @@ A Chat with no Messages shows the Bot's name and starting prompts.
 
 The composer sends one Message. Enter sends; Shift and Enter insert a new line. The composer does not accept an empty Message.
 
-The composer is one pill: an attach control, the field, and the send control. The field grows with the lines the User writes, up to a compact height. On a phone the attach control floats as its own circle beside the pill field, and the send circle sits at the field's end.
+The composer is one pill: an attach control, the field, and the send control. The field grows with the lines the User writes, up to a compact height.
+
+At a 560px viewport and narrower the attach control sits inside the same pill. The 561–900px band keeps it beside the field, with the send circle at the field's end.
 
 At a phone width the field's placeholder asks the Bot, `Ask {name}`. A wider viewport offers to write a Message instead.
 
@@ -494,21 +500,19 @@ A draft is the client's own state, and the Space record holds none. A File picke
 
 A Message the Space refused, or that never left the composer, leaves its draft in the composer. The composer puts the sent text back only while the User has written none since. A Message whose delivery the client cannot confirm is not put back.
 
-While a Run is active, the Chat shows that the Bot is working and its composer stays live. A caption above the composer says what sending now does: it joins the working Run at its next step, or queues behind it in Queue mode or while the Run waits.
+While a Run is active, the Chat shows that the Bot is working and its composer stays live. The composer names no per-Message mode; the User's recorded Sending preference decides how the next Message behaves.
 
 While the Run works and its activity is known, one quiet line above the field names what it is doing now: the plan entry it marks in progress, or the step it holds when the plan has no such entry. The line is a still summary; the Activity row keeps the live statement.
 
 Except when the Run waits for a Question: then the Message answers it.
 
-The caption offers the other mode for the next Message alone. That choice leaves after the send, and the User's recorded choice applies again.
-
-Sending a Message while the Bot works joins the working Run at its next step, unless the User chose Queue. Sending while it waits for an Approval or Credential request queues a new Run behind the active Runs. The existing Run keeps working or waiting, and the Chat follows the new queued Run when it queues one.
+Sending a Message while the Bot works joins the working Run at its next step, unless the User's Sending preference is Queue. Sending while it waits for an Approval or Credential request queues a new Run behind the active Runs. The existing Run keeps working or waiting, and the Chat follows the new queued Run when it queues one.
 
 Sending a Message while the Bot waits for a Question answers that Question instead. The same Run continues.
 
 Sending while earlier requests wait in the queue joins that queue instead, and a caption above the composer shows how many requests are ahead, such as `Waiting behind 2 requests`.
 
-A Chat that follows a queued Run still shows the mode control beside that count, so the next Message can join the working predecessor instead.
+A Chat that follows a queued Run keeps that count above the composer; the Message follows the recorded Sending preference.
 
 A Chat shows a Stop control in its header while the Bot works or waits for the User. Choosing it stops the current request; the control says when the stop is on its way. The Stop control answers no waiting Card for the User.
 
@@ -822,7 +826,7 @@ The Sending subsection chooses how the signed-in User's Messages behave while a 
 
 The choice belongs to the User, applies to every client, and changes no Run already in flight. An open composer takes a change another client records without a reload. [Bot](../bot/product.md#working) covers what the Bot does with each.
 
-While a Run works, the composer says what the next Message does and offers the other mode for that Message alone. The one-shot choice leaves after the send, and the User's recorded choice applies again. A Run that waits queues the Message instead.
+The composer adds no per-Message mode. It shows a notice only when a wait or the followed queue changes what sending does. A Run that waits queues the Message instead.
 
 Sending a Message never stops a Run. The Sending subsection states that only Stop ends one.
 

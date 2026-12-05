@@ -300,9 +300,6 @@ export default function ThreadView(props: ThreadViewProps) {
       get retiring() {
         return props.retiring;
       },
-      get inFlightMode() {
-        return props.inFlightMode;
-      },
       onDraft: setDraft,
       onEdit: (text) => {
         setEdits((count) => count + 1);

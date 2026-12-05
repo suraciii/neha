@@ -434,6 +434,7 @@ export default function ChatPage(props: ChatPageProps) {
                 messages={messages()}
                 files={files()}
                 approvals={approvals()}
+                approvalSeqs={chat.approvalSeqs}
                 credentials={credentials()}
                 questions={questions()}
                 submitting={submitting()}

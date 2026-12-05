@@ -788,20 +788,18 @@ describe("App with a Chat the Space already knows", () => {
     expect(badges(view)).toEqual([]);
   });
 
-  it("keeps the composer live and says a Message queues behind a working Run", async () => {
+  it("keeps the composer live and free of a sending mode while a Run works", async () => {
     space.statuses["h1"] = "working";
     space.activeRuns["h1"] = "r1";
     space.runs["r1"] = { status: "running" };
     space.messages.push(request("m1", "r1", "please work"));
     const view = await openChat();
 
-    // The Run works, so the Stop control is shown, the composer stays live,
-    // and the composer says what a Message sent now does.
-    await waitFor(() =>
-      expect(element(view, ".composer__pending").textContent).toBe(
-        "Sending a Message joins Scout's current work.",
-      ),
-    );
+    // The Run works, so the Stop control is shown and the composer stays live;
+    // no per-Message mode or generic caption sits above it.
+    await waitFor(() => expect(element(view, ".chat__stop")).toBeTruthy());
+    expect(view.container.querySelector(".composer__mode")).toBeNull();
+    expect(view.container.querySelector(".composer__pending")).toBeNull();
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(view.container.querySelector(".composer__queue")).toBeNull();
     expect(element<HTMLButtonElement>(view, ".chat__stop").textContent).toContain("Stop");

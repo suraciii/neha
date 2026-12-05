@@ -180,7 +180,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
 | Group Approval | The standard Approval Card; Post and Manage readers receive Allow once and Deny, while Read-only readers see details without answer controls | Waiting for you, waiting for another, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
 | Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/pages/chat/ui/CredentialCard.tsx) |
-| Composer | Pill, attach control, field, circular send control, status caption, activity line, attachment chip; a Group keeps a separate mention control | Empty, attached, disabled, queued, working | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx), [Composer.tsx](../../ui/src/pages/chat/ui/chat/Composer.tsx) |
+| Composer | Pill, attach control, field, circular send control, activity line, wait or queue notice, attachment chip; a Group keeps a separate mention control | Empty, attached, disabled, queued, working | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx), [Composer.tsx](../../ui/src/pages/chat/ui/chat/Composer.tsx) |
 | Group action | Compact alert dialog, consequence text, Cancel, Leave or Delete | Ready, working, refused | [GroupActionDialog.tsx](../../ui/src/pages/chat/ui/GroupActionDialog.tsx) |
 | Screen | Picture of a Bot's desktop, who holds it, Take control or I'm done, Retry | Starting, live, watching, controlling, failed, closed | [ScreenPanel.tsx](../../ui/src/pages/chat/ui/ScreenPanel.tsx) |
 | Takeover Card | Bot's reason, Take control and Not now | Waiting, answered | [TakeoverCard.tsx](../../ui/src/pages/chat/ui/TakeoverCard.tsx) |
@@ -278,9 +278,8 @@ The reference's conversation values the client applies:
 | Turn actions | One quiet bar floating over the empty end of a Group turn's author line, the start for a User and the end for a Bot: Reply, and Create task and Promote task on an unclaimed root; it turns opacity only, so a pointer never moves a Message; a phone keeps it static under the author line with 40px targets |
 | Chat header | One quiet line: 26px Bot picture, name at the body step, then the state marks, Stop, and a 32px icon-only screen toggle at the right; no rule separates it from the stream |
 | Time group | Centred, 13px, in the quiet time role (`--ink-time`, `#767676` light / `#9a9a9a` dark); a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
-| Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; on a phone, the `+` floats as a 44px circle beside a field that is 44px minimum and 48px empty with a 40px send circle, and its placeholder asks the Bot (`Ask {name}`); a Group adds a separate 44px `@` mention circle |
-| Composer mode | A 28px pressed pill with a fold chevron, raised at rest and `--accent-soft` with ink while Queue is on; 40px on a phone |
-| In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
+| Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; at a 560px viewport and narrower the `+` sits inside the same 48px pill, with a 40px hit area around a 38px visible send circle and 16px text, and its placeholder asks the Bot (`Ask {name}`); a Group puts its `@` mention control inside the pill too |
+| In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title. A Question Card takes the Bot bubble's measure (86% at a 560px viewport and narrower, 84% from 561 to 900px, 79% wide); Approval and Credential cards take the reading column |
 | Task card | The in-chat card shell at the reading column's width; its label column starts at 64px and grows to the label's text |
 | File card | 10px corner; preview, name, size, and download stay inside the Message bubble, with no answers |
 
@@ -328,7 +327,7 @@ The reference's phone composition values the client applies at 900px and narrowe
 | --- | --- |
 | Phone Chat header | No bar: transparent ground and no rule; a white Back circle and a white name pill at the same step, whose button covers the whole pill as one target. A 560px viewport and narrower takes 40px and a 28px picture; the 561–900px band takes 44px and a 32px picture. The name keeps the 16px medium step and truncates inside the pill |
 | Phone header controls | The waiting pill, the working mark, Stop, and a Bot's screen toggle when its Computer declares one as 40px white pills with a hairline edge; a 560px viewport and narrower keeps their glyph alone, with the control's accessible name carrying the words |
-| Phone composer | A 44px white `+` circle beside a pill field that is 44px tall minimum and 48px empty (the shipped, measured height), with a 1px `--control-line` edge; a 40px ink send circle inside the field; 16px text; the placeholder asks the Bot (`Ask {name}`) |
+| Phone composer | At a 560px viewport and narrower, one 48px white pill (50px with its edge) carries the 1px `--control-line` border. A 40px `+` hit area and a 40px hit area around a 38px ink send circle sit inside it, with no second field edge. The 561–900px band keeps the 44px `+` circle beside the 44px pill field and the 40px ink send circle. Both use 16px text; the placeholder asks the Bot (`Ask {name}`) |
 | Phone bubble | 24px corner; 12px 16px padding; 84% of the reading column from 561 to 900px and 86% at a 560px viewport and narrower; 4–5px between same-author turns and about 16–19px where the author changes |
 | Phone inline card | 16px corner on the raised white shell the wide card carries; the takeover Card keeps the Approval Card's shell and its two 40px actions |
 | Phone screen | The Bot's screen as an inline card on the stream's 14px gutter with a 16px corner and a 44px head; its view is capped at 42vh or 360px, its type keeps the 13px floor, and Close and Retry keep 40px targets |
@@ -357,7 +356,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, Share and Delete open the standard dialog with Cancel before the action, and a private Card is text-only.
 - Mobile controls: 40px primary and row-action controls, including the screen's Take control and I'm done, the takeover Card's actions, the Group view pills, the Bot model row and trigger, and the Tool fold.
 - Mobile rows: 40px row Remove, Spaces Close, Space-list actions, and field rows. Bot details keeps its tabs on one scrollable row.
-- Mobile navigation: 44px circles for navigation and attachment, a 44px Page Back, a 44px attachment row, and safe-area padding. The Chat header's Back circle is the one 40px exception at a 560px viewport and narrower.
+- Mobile navigation: 44px circles for navigation and attachment, a 44px Page Back, a 44px attachment row, and safe-area padding. The Chat header's Back circle and the compact composer's `+` are 40px exceptions at a 560px viewport and narrower.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus, including the Search select, the Group member role, the Task assignee, the Board attach field, and the Space rename field.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.
 - Phone sign-in: the decoration is hidden from readers, and reduced motion leaves it still.
@@ -369,7 +368,8 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Focus shows a visible indicator with at least 3:1 contrast.
 - A control answers a press with a pressed state.
 - A row action's accessible name includes its visible action and the row item's name.
-- Primary touch controls meet the 40px target; navigation and attachment circles use 44px, except the Chat header's 40px Back circle at a 560px viewport and narrower, and the compact language switch uses its 36px target.
+- Primary touch controls meet the 40px target.
+- Navigation and attachment circles use 44px, except the Chat header's Back circle and the compact composer's `+` at 560px and narrower. The compact language switch uses its 36px target.
 - A controlled screen takes the keyboard focus, so keys reach the desktop without first clicking it.
 - Reduced motion is honored.
 
@@ -402,7 +402,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
 | Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colours. The create page rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
-| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone, except the Chat header's 40px Back circle at 560px and narrower; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
+| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone, except the Chat header's 40px Back circle and the compact composer's 40px `+` at 560px and narrower; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
 | Link | A link inherits the ink and carries its underline in `--line-strong`; the browser's blue and a visited hue never appear. | the `a` rule in [styles.css](../../ui/src/app/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
 

@@ -1428,6 +1428,8 @@ describe("App Groups", () => {
     expect(thread.querySelector(".approval--group")?.textContent).toContain("Waiting for Grace");
     expect(thread.querySelector(".approval__summary")?.textContent).toContain("printf approved");
     expect(thread.querySelector(".question form")).toBeTruthy();
+    // A Group's composer keeps no Chat-only sending notice.
+    expect(thread.querySelector(".composer__pending")).toBeNull();
     const allow = [...thread.querySelectorAll<HTMLButtonElement>(".approval--group button")].find(
       (known) => known.textContent === "Allow once",
     );

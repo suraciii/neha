@@ -80,8 +80,8 @@ function stopControl(view: ReturnType<typeof render>): HTMLButtonElement | null 
 }
 
 describe("App live composer", () => {
-  // The existing scenarios are Queue-mode Users: Settings holds the mode, and
-  // the composer follows it until a test names a one-shot choice.
+  // The existing scenarios record Queue as the Sending preference; the
+  // composer carries no one-shot mode of its own.
   beforeEach(() => {
     space.inFlightMode = "queue";
   });
@@ -94,11 +94,10 @@ describe("App live composer", () => {
     const view = await openChat();
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
 
-    // The composer stays live and says what a Message now does.
+    // The composer stays live; no per-Message mode or caption sits above it.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
-    expect(element(view, ".composer__pending").textContent).toBe(
-      "Sending a Message queues another request for Scout.",
-    );
+    expect(view.container.querySelector(".composer__mode")).toBeNull();
+    expect(view.container.querySelector(".composer__pending")).toBeNull();
 
     type(view, "use the other file instead");
     submit(view);
@@ -421,7 +420,7 @@ describe("App live composer", () => {
     expect(space.stoppedRuns).toEqual([]);
   });
 
-  it("keeps the mode chip beside a followed queue and switches both ways", async () => {
+  it("applies the Sending setting to the next Message", async () => {
     space.inFlightMode = "steer";
     space.messages.push(request("m1", "r7"));
     space.runs.r7 = { status: "running" };
@@ -429,153 +428,7 @@ describe("App live composer", () => {
     space.activeRuns.h1 = "r7";
     const view = await openChat();
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
-    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
-    expect(element(view, ".composer__pending").textContent).toBe(
-      "Sending a Message joins Scout's current work.",
-    );
-
-    // The one-shot control queues one Message behind the working Run.
-    flush(() => fireEvent.click(element(view, ".composer__mode")));
-    expect(element(view, ".composer__mode").textContent).toBe("Queue");
-    expect(element(view, ".composer__pending").textContent).toBe(
-      "Sending a Message queues another request for Scout.",
-    );
-    type(view, "queue this one");
-    submit(view);
-    await waitFor(() => expect(space.sent).toHaveLength(1));
-    expect(space.sent[0]).toMatchObject({
-      chat: "h1",
-      text: "queue this one",
-      in_flight_mode: "queue",
-    });
-    // The receipt follows the queued Run; the mode must stay usable beside the
-    // count, not disappear with the caption it replaced.
-    await waitFor(() =>
-      expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request"),
-    );
-    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
-
-    // A Message in the recorded mode steers A while B waits.
-    type(view, "steer this one");
-    submit(view);
-    await waitFor(() => expect(space.sent).toHaveLength(2));
-    expect(space.sent[1]).not.toHaveProperty("in_flight_mode");
-    expect(space.messages.at(-1)?.text).toBe("steer this one");
-    expect(space.messages.at(-1)?.run).toBeNull();
-    expect(space.runs.r7?.status).toBe("running");
-    expect(space.runs.r1).toMatchObject({ status: "queued", position: 2 });
-    expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request");
-    // The send has settled, so the chip is live again.
-    await waitFor(() => expect(space.sendsDone).toBe(2));
-    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
-
-    // The chip still queues a Message while B is followed.
-    flush(() => fireEvent.click(element(view, ".composer__mode")));
-    expect(element(view, ".composer__mode").textContent).toBe("Queue");
-    type(view, "queue the next one");
-    submit(view);
-    await waitFor(() => expect(space.sent).toHaveLength(3));
-    expect(space.sent[2]).toMatchObject({
-      text: "queue the next one",
-      in_flight_mode: "queue",
-    });
-    expect(space.messages.at(-1)?.run).toBe("r3");
-    expect(space.runs.r3).toMatchObject({ status: "queued", position: 3 });
-    expect(space.runs.r7?.status).toBe("running");
-    expect(space.runs.r1?.status).toBe("queued");
-  });
-
-  it("keeps a newer streamed mode over delayed startup and Settings answers", async () => {
-    space.inFlightMode = "steer";
-    let releaseStartup!: () => void;
-    space.holds.preference_list = [
-      new Promise<void>((resolve) => {
-        releaseStartup = resolve;
-      }),
-    ];
-    space.messages.push(request("m1", "r7"));
-    space.runs.r7 = { status: "running" };
-    space.statuses.h1 = "working";
-    space.activeRuns.h1 = "r7";
-    const view = await openChat();
-    await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
-    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
-
-    // Another device records Queue while this page's first read is in flight.
-    record("neha.user.in_flight_mode", { user: "u1", in_flight_mode: "queue" });
-    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Queue"));
-    expect(element(view, ".composer__pending").textContent).toBe(
-      "Sending a Message queues another request for Scout.",
-    );
-
-    // The delayed startup answer still says Steer; the newer event wins.
-    releaseStartup();
-    await drain();
-    expect(element(view, ".composer__mode").textContent).toBe("Queue");
-    expect(space.asked.filter((name) => name === "preference_list")).toHaveLength(1);
-
-    // The Sending section's own read uses the same arbitration: its held answer
-    // is Queue, a newer Steer event lands, and the held answer must not win.
-    space.inFlightMode = "queue";
-    let releaseSettings!: () => void;
-    space.holds.preference_list = [
-      new Promise<void>((resolve) => {
-        releaseSettings = resolve;
-      }),
-    ];
-    const radio = (mode: "steer" | "queue") =>
-      view.container.querySelector<HTMLInputElement>(
-        `input[name="in_flight_mode"][value="${mode}"]`,
-      );
-    await openSettingsSurface(view);
-    // The hold is consumed when the section's read starts; the command waits
-    // behind it, so `asked` does not name it yet.
-    await waitFor(() => expect(space.holds.preference_list ?? []).toHaveLength(0));
-    await waitFor(() => expect(radio("queue")?.checked).toBe(true));
-    record("neha.user.in_flight_mode", { user: "u1", in_flight_mode: "steer" });
-    await waitFor(() => expect(radio("steer")?.checked).toBe(true));
-    releaseSettings();
-    await drain();
-    expect(space.asked.filter((name) => name === "preference_list")).toHaveLength(2);
-    expect(radio("steer")?.checked).toBe(true);
-
-    // A write's answer is arbitrated too: the held Queue write is older than a
-    // Steer event that lands while it runs, so the answer must not restore it.
-    let releaseWrite!: () => void;
-    space.holds.preference_set = [
-      new Promise<void>((resolve) => {
-        releaseWrite = resolve;
-      }),
-    ];
-    flush(() => fireEvent.click(radio("queue")!));
-    await waitFor(() => expect(space.holds.preference_set ?? []).toHaveLength(0));
-    record("neha.user.in_flight_mode", { user: "u1", in_flight_mode: "steer" });
-    releaseWrite();
-    await drain();
-    expect(space.asked.filter((name) => name === "preference_set")).toHaveLength(1);
-    expect(radio("steer")?.checked).toBe(true);
-
-    flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
-    expect(element(view, ".composer__pending").textContent).toBe(
-      "Sending a Message joins Scout's current work.",
-    );
-
-    type(view, "follow the newer event");
-    submit(view);
-    await waitFor(() => expect(space.sent).toHaveLength(1));
-    expect(space.sent[0]).not.toHaveProperty("in_flight_mode");
-  });
-
-  it("takes a Settings change into the composer's default mode", async () => {
-    space.inFlightMode = "steer";
-    space.messages.push(request("m1", "r7"));
-    space.runs.r7 = { status: "running" };
-    space.statuses.h1 = "working";
-    space.activeRuns.h1 = "r7";
-    const view = await openChat();
-    await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
-    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
+    expect(view.container.querySelector(".composer__mode")).toBeNull();
 
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Preferences")));
@@ -590,11 +443,10 @@ describe("App live composer", () => {
     await waitFor(() => expect(space.inFlightMode).toBe("queue"));
     flush(() => fireEvent.click(element(view, ".dialog__close")));
 
-    // The composer reads the saved preference without another visit.
-    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Queue"));
-    expect(element(view, ".composer__pending").textContent).toBe(
-      "Sending a Message queues another request for Scout.",
-    );
+    // The next Message carries the saved preference; the composer adds no
+    // one-shot mode of its own.
+    expect(view.container.querySelector(".composer__mode")).toBeNull();
+    expect(view.container.querySelector(".composer__pending")).toBeNull();
     type(view, "follow the setting");
     submit(view);
     await waitFor(() => expect(space.sent).toHaveLength(1));

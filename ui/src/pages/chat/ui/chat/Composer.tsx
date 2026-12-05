@@ -55,6 +55,9 @@ export default function Composer(props: ComposerProps) {
   // A Group's Runs name their own Bot; a Chat's Run is the Chat's Bot.
   const focusBot = () =>
     (props.activity?.bot ? identity.botOf(props.activity.bot) : undefined) ?? props.bot;
+  // A Group's header names the wait and its Question wording names the Group,
+  // not the Bot, so the Chat-only notice stays out of a Group composer.
+  const notice = () => (props.group || status.queueLabel() ? null : status.sendNotice());
 
   return (
     <form class="composer" onSubmit={(event) => void composer.send(event)}>
@@ -116,7 +119,7 @@ export default function Composer(props: ComposerProps) {
           </div>
         )}
       </Show>
-      <Show when={props.busy}>
+      <Show when={props.busy && (status.queueLabel() || notice())}>
         <div class="composer__status">
           <Show when={status.queueLabel()}>
             {(label) => (
@@ -125,29 +128,13 @@ export default function Composer(props: ComposerProps) {
               </p>
             )}
           </Show>
-          <Show when={!props.group && !status.queueLabel()}>
-            <p class="composer__pending" role="status">
-              {status.sendReason(composer.mode())}
-            </p>
+          <Show when={notice()}>
+            {(notice) => (
+              <p class="composer__pending" role="status">
+                {notice()}
+              </p>
+            )}
           </Show>
-          {/* The mode stays available while the Chat follows a queued sibling:
-              the next Message can still join the working predecessor. */}
-          <button
-            class="composer__mode"
-            type="button"
-            title={t("chat.composer.mode.hint")}
-            aria-label={t("chat.composer.mode", {
-              mode: t(
-                composer.mode() === "queue" ? "settings.sending.queue" : "settings.sending.steer",
-              ),
-            })}
-            aria-pressed={composer.mode() === "queue" ? "true" : "false"}
-            disabled={props.submitting}
-            onClick={composer.toggleMode}
-          >
-            {t(composer.mode() === "queue" ? "settings.sending.queue" : "settings.sending.steer")}
-            <Icon name="chevron-down" size="sm" class="composer__mode-chev" />
-          </button>
         </div>
       </Show>
       <div class="composer__pill">
@@ -181,9 +168,9 @@ export default function Composer(props: ComposerProps) {
             <Icon name="at" size="sm" />
           </button>
         </Show>
-        {/* On a phone the field is the pill and the `+` floats beside it,
-            as the reference draws them; the wide composer keeps one pill
-            around both, so the wrapper generates no box there. */}
+        {/* On a phone the field and the `+` share one pill, as the reference
+            draws them; the wide composer keeps the same one pill, so the
+            wrapper generates no box there. */}
         <div class="composer__field">
           <textarea
             ref={composer.setComposer}

@@ -28,6 +28,7 @@ import { byApproval } from "./approvals";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
 import type { ChatRuns, RunStep } from "./runs";
+import { compareSeq } from "./seq";
 import { emptyStandingWork, type StandingWorkState } from "./standing";
 
 // The chat slice's store setter, so the helpers below write the page's own state
@@ -54,6 +55,9 @@ export interface ChatState {
   // The active Chat's approval cards, oldest first: those still waiting and
   // the ones answered on this page.
   approvals: Approval[];
+  // Each Approval's request cursor, kept apart from the card's last event
+  // cursor so the stream can place the card where it was asked.
+  approvalSeqs: Record<string, string>;
   // Question Cards, by Question, with the record's answer or expiry.
   questions: Record<string, QuestionView>;
   // Every Group Approval this page knows, including the bounded projections
@@ -134,6 +138,7 @@ export function emptyChatState(): ChatState {
     conversationLoaded: false,
     files: {},
     approvals: [],
+    approvalSeqs: {},
     questions: {},
     groupApprovals: {},
     credentials: [],
@@ -303,9 +308,21 @@ export function forgetRunAttention(setChat: ChatSetter, run: string) {
 // Puts a new approval card in the Chat, in the order the approvals arrived.
 export function showApproval(setChat: ChatSetter, approval: Approval) {
   setChat((draft) => {
+    if (approval.seq) draft.approvalSeqs[approval.approval] ??= approval.seq;
     if (draft.approvals.some((known) => known.approval === approval.approval)) return;
     draft.approvals.push(approval);
     draft.approvals.sort(byApproval);
+  });
+}
+
+// Keeps the cursor of `approval.requested` for the cards a read lists. The
+// card's own `seq` moves to the latest event for stale-event arbitration, so
+// the stream reads the request place from this map instead.
+export function rememberApprovalSeqs(setChat: ChatSetter, cards: readonly Approval[]) {
+  setChat((draft) => {
+    for (const card of cards) {
+      if (card.seq) draft.approvalSeqs[card.approval] ??= card.seq;
+    }
   });
 }
 
@@ -339,7 +356,7 @@ export function showQuestion(setChat: ChatSetter, question: QuestionView) {
       if (known.call === "") known.call = question.call;
       if (known.acting === "") known.acting = question.acting;
       if (known.expires_at === null) known.expires_at = question.expires_at;
-      if (known.seq < question.seq) known.seq = question.seq;
+      if (compareSeq(known.seq, question.seq) < 0) known.seq = question.seq;
     }
   });
 }

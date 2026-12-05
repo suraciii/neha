@@ -19,6 +19,7 @@ import { isAudienceApproval } from "../../model/approvals";
 import { cardFile } from "../../model/cards";
 import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
+import { compareSeq } from "../../model/seq";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import ApprovalCard from "../ApprovalCard";
@@ -49,6 +50,7 @@ type MessageTimelineProps = Pick<
   | "commands"
   | "pageEvents"
   | "files"
+  | "approvalSeqs"
   | "credentials"
   | "questions"
   | "decidingQuestion"
@@ -120,6 +122,43 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       />
     );
   }
+
+  // An answered Card keeps its place in the conversation. Each one is placed
+  // before the first Message that arrived after it, so later work renders
+  // below the Card instead of the Card sinking to the foot of the stream.
+  const endedPlacement = createMemo(() => {
+    const rows = timeline.rows();
+    const before = new Map<number, GroupApproval[]>();
+    const trailing: GroupApproval[] = [];
+    const seqOf = (card: GroupApproval) =>
+      isAudienceApproval(card) ? undefined : (props.approvalSeqs?.[card.approval] ?? card.seq);
+    const ordered: { card: GroupApproval; seq: string }[] = [];
+    for (const card of status.ended()) {
+      const seq = seqOf(card);
+      if (seq === undefined || seq === "") {
+        trailing.push(card);
+        continue;
+      }
+      ordered.push({ card, seq });
+    }
+    ordered.sort((left, right) => compareSeq(left.seq, right.seq));
+    for (const { card, seq } of ordered) {
+      const at = rows.findIndex((row) => {
+        const rowSeq = row.message.seq;
+        return rowSeq !== undefined && rowSeq !== "" && compareSeq(rowSeq, seq) > 0;
+      });
+      if (at < 0) {
+        trailing.push(card);
+        continue;
+      }
+      const known = before.get(at);
+      if (known) known.push(card);
+      else before.set(at, [card]);
+    }
+    return { before, trailing };
+  });
+  const endedBefore = (index: number) => endedPlacement().before.get(index) ?? [];
+  const endedTrailing = () => endedPlacement().trailing;
 
   function currentApproval(approval: Accessor<GroupApproval>) {
     const bot = () => identity.botOf(approval().bot);
@@ -316,256 +355,257 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               return parts.join(" ");
             };
             return (
-              <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
-                <Show when={newDay()}>
-                  <div class="chat__day">
-                    <time datetime={message.at}>
-                      {dayLabel(message.at, locale())}
-                      {" · "}
-                      {timeOfDay(message.at)}
-                    </time>
-                  </div>
-                </Show>
-                <Show when={!newDay() && newGroup()}>
-                  <div class="chat__time">
-                    <time datetime={message.at}>{timeOfDay(message.at)}</time>
-                  </div>
-                </Show>
-                <article
-                  class={`chat__turn ${isBot() || !isOwnUser() ? "chat__turn--bot" : "chat__turn--user"}`}
-                  data-message={message.id}
-                  tabindex={-1}
-                >
-                  <span class="chat__author-sr">{author()}</span>
-                  <Show when={props.group}>
-                    <div class="chat__author-line">
-                      <Show when={isBot()}>
-                        <BotAvatar
-                          name={author()}
-                          shape={identity.botOf(message.author.id)?.picture?.shape}
-                          colour={identity.botOf(message.author.id)?.picture?.colour}
-                          value={identity.botOf(message.author.id)?.picture?.value ?? undefined}
-                          size="sm"
-                        />
-                      </Show>
-                      <span class="chat__author" aria-hidden="true">
-                        {author()}
-                      </span>
+              <>
+                <For each={endedBefore(index())}>{endedApproval}</For>
+                <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
+                  <Show when={newDay()}>
+                    <div class="chat__day">
+                      <time datetime={message.at}>
+                        {dayLabel(message.at, locale())}
+                        {" · "}
+                        {timeOfDay(message.at)}
+                      </time>
                     </div>
                   </Show>
-                  <Show when={props.group}>
-                    {/* The bar floats over the empty end of the author line, so
-                        it never changes the row's width or moves the name. */}
-                    <div class="chat__turn-actions">
-                      <button
-                        class="chat__turn-action chat__reply"
-                        type="button"
-                        aria-label={t("group.reply.to", { name: author() })}
-                        onClick={() => props.onReply(message)}
-                      >
-                        {t("group.reply")}
-                      </button>
-                      <Show
-                        when={
-                          isRoot() &&
-                          rootTask() === undefined &&
-                          canPostGroup(props.group!, props.account)
-                        }
-                      >
-                        <button
-                          class="chat__turn-action"
-                          type="button"
-                          onClick={() => props.onCreateTask?.(message)}
-                        >
-                          {t("task.create")}
-                        </button>
-                        <button
-                          class="chat__turn-action"
-                          type="button"
-                          onClick={() => props.onPromoteTask?.(message)}
-                        >
-                          {t("task.promote")}
-                        </button>
-                      </Show>
+                  <Show when={!newDay() && newGroup()}>
+                    <div class="chat__time">
+                      <time datetime={message.at}>{timeOfDay(message.at)}</time>
                     </div>
                   </Show>
-                  <Show when={props.group ? message.handoff : null}>
-                    {(handoff) => (
-                      <span class="chat__handoff" role="note">
-                        <span class="chat__handoff-main">
-                          <Icon name="arrow-right" size="sm" />
-                          <span>
-                            {t("group.handoff", {
-                              source: handoffSource(),
-                              target: handoffTarget(),
-                              hop: handoff().hop,
-                            })}
-                          </span>
-                        </span>
-                        <span class="chat__handoff-path">
-                          {t("group.handoff.chain", { path: handoffPath() })}
-                        </span>
-                      </span>
-                    )}
-                  </Show>
-                  <div class="chat__body">
-                    <Show when={message.file || (message.text && !questionCard())}>
-                      <div
-                        class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
-                      >
-                        <Show when={message.text && !questionCard()}>
-                          <p class="chat__text">{message.text}</p>
+                  <article
+                    class={`chat__turn ${isBot() || !isOwnUser() ? "chat__turn--bot" : "chat__turn--user"}`}
+                    data-message={message.id}
+                    tabindex={-1}
+                  >
+                    <span class="chat__author-sr">{author()}</span>
+                    <Show when={props.group}>
+                      <div class="chat__author-line">
+                        <Show when={isBot()}>
+                          <BotAvatar
+                            name={author()}
+                            shape={identity.botOf(message.author.id)?.picture?.shape}
+                            colour={identity.botOf(message.author.id)?.picture?.colour}
+                            value={identity.botOf(message.author.id)?.picture?.value ?? undefined}
+                            size="sm"
+                          />
                         </Show>
-                        <Show when={message.file}>
-                          {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
+                        <span class="chat__author" aria-hidden="true">
+                          {author()}
+                        </span>
+                      </div>
+                    </Show>
+                    <Show when={props.group}>
+                      {/* The bar floats over the empty end of the author line, so
+                        it never changes the row's width or moves the name. */}
+                      <div class="chat__turn-actions">
+                        <button
+                          class="chat__turn-action chat__reply"
+                          type="button"
+                          aria-label={t("group.reply.to", { name: author() })}
+                          onClick={() => props.onReply(message)}
+                        >
+                          {t("group.reply")}
+                        </button>
+                        <Show
+                          when={
+                            isRoot() &&
+                            rootTask() === undefined &&
+                            canPostGroup(props.group!, props.account)
+                          }
+                        >
+                          <button
+                            class="chat__turn-action"
+                            type="button"
+                            onClick={() => props.onCreateTask?.(message)}
+                          >
+                            {t("task.create")}
+                          </button>
+                          <button
+                            class="chat__turn-action"
+                            type="button"
+                            onClick={() => props.onPromoteTask?.(message)}
+                          >
+                            {t("task.promote")}
+                          </button>
                         </Show>
                       </div>
                     </Show>
-                    {/* A Message shows its Card beside its text; neither is
+                    <Show when={props.group ? message.handoff : null}>
+                      {(handoff) => (
+                        <span class="chat__handoff" role="note">
+                          <span class="chat__handoff-main">
+                            <Icon name="arrow-right" size="sm" />
+                            <span>
+                              {t("group.handoff", {
+                                source: handoffSource(),
+                                target: handoffTarget(),
+                                hop: handoff().hop,
+                              })}
+                            </span>
+                          </span>
+                          <span class="chat__handoff-path">
+                            {t("group.handoff.chain", { path: handoffPath() })}
+                          </span>
+                        </span>
+                      )}
+                    </Show>
+                    <div class="chat__body">
+                      <Show when={message.file || (message.text && !questionCard())}>
+                        <div
+                          class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
+                        >
+                          <Show when={message.text && !questionCard()}>
+                            <p class="chat__text">{message.text}</p>
+                          </Show>
+                          <Show when={message.file}>
+                            {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
+                          </Show>
+                        </div>
+                      </Show>
+                      {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:
                         it renders the Message's own words, so no bubble
                         repeats them. */}
-                    <Show when={message.card}>
-                      {(card) => (
-                        <Switch fallback={<CardPlaceholder kind={card().kind} />}>
-                          <Match when={card().kind === "app"}>
-                            <AppCard
-                              card={card()}
-                              file={cardFile(props.files, card().file)}
-                              onSend={(text) => props.onSend(text, null)}
-                              closing={hidden()}
-                              onClosed={() => timeline.removeRow(row)}
-                            />
-                          </Match>
-                          <Match when={card().kind === "page"}>
-                            <PageCard
-                              card={card()}
-                              commands={props.commands}
-                              pageEvents={props.pageEvents}
-                              onOpen={props.onOpenPage}
-                            />
-                          </Match>
-                          <Match when={card().kind === "task"}>{null}</Match>
-                          <Match
-                            when={card().kind === "question" ? (card().question ?? null) : null}
-                          >
-                            {(id) => {
-                              const question = () =>
-                                props.questions[id()] ?? {
-                                  question: id(),
-                                  answer: null,
-                                  message: message.id,
-                                  run: message.run ?? "",
-                                  chat: message.chat,
-                                  bot: message.author.kind === "bot" ? message.author.id : "",
-                                  acting: message.acting ?? "",
-                                  step: 0,
-                                  index: 0,
-                                  call: "",
-                                  input: (card().input ?? {
-                                    text: message.text,
-                                  }) as QuestionView["input"],
-                                  decision: null,
-                                  expired: false,
-                                  expires_at: null,
-                                  closed: false,
-                                  seq: message.seq,
-                                };
-                              return (
-                                <QuestionCard
-                                  question={question()}
-                                  text={message.text}
-                                  viewer={props.account.id}
-                                  canAnswer={
-                                    props.group
-                                      ? canPostGroup(props.group, props.account)
-                                      : question().acting === props.account.id
-                                  }
-                                  actingName={identity.userNameOf(question().acting)}
-                                  pending={props.decidingQuestion === question().question}
-                                  closed={question().closed === true}
-                                  readOnly={unavailable()}
-                                  onDecide={props.onDecideQuestion}
-                                />
-                              );
-                            }}
-                          </Match>
-                        </Switch>
+                      <Show when={message.card}>
+                        {(card) => (
+                          <Switch fallback={<CardPlaceholder kind={card().kind} />}>
+                            <Match when={card().kind === "app"}>
+                              <AppCard
+                                card={card()}
+                                file={cardFile(props.files, card().file)}
+                                onSend={(text) => props.onSend(text, null)}
+                                closing={hidden()}
+                                onClosed={() => timeline.removeRow(row)}
+                              />
+                            </Match>
+                            <Match when={card().kind === "page"}>
+                              <PageCard
+                                card={card()}
+                                commands={props.commands}
+                                pageEvents={props.pageEvents}
+                                onOpen={props.onOpenPage}
+                              />
+                            </Match>
+                            <Match when={card().kind === "task"}>{null}</Match>
+                            <Match
+                              when={card().kind === "question" ? (card().question ?? null) : null}
+                            >
+                              {(id) => {
+                                const question = () =>
+                                  props.questions[id()] ?? {
+                                    question: id(),
+                                    answer: null,
+                                    message: message.id,
+                                    run: message.run ?? "",
+                                    chat: message.chat,
+                                    bot: message.author.kind === "bot" ? message.author.id : "",
+                                    acting: message.acting ?? "",
+                                    step: 0,
+                                    index: 0,
+                                    call: "",
+                                    input: (card().input ?? {
+                                      text: message.text,
+                                    }) as QuestionView["input"],
+                                    decision: null,
+                                    expired: false,
+                                    expires_at: null,
+                                    closed: false,
+                                    seq: message.seq,
+                                  };
+                                return (
+                                  <QuestionCard
+                                    question={question()}
+                                    text={message.text}
+                                    viewer={props.account.id}
+                                    canAnswer={
+                                      props.group
+                                        ? canPostGroup(props.group, props.account)
+                                        : question().acting === props.account.id
+                                    }
+                                    actingName={identity.userNameOf(question().acting)}
+                                    pending={props.decidingQuestion === question().question}
+                                    closed={question().closed === true}
+                                    readOnly={unavailable()}
+                                    onDecide={props.onDecideQuestion}
+                                  />
+                                );
+                              }}
+                            </Match>
+                          </Switch>
+                        )}
+                      </Show>
+                    </div>
+                    <Show when={rootTask()}>
+                      {(task) => (
+                        <TaskCard
+                          task={task()}
+                          group={props.group!}
+                          account={props.account}
+                          users={props.users ?? []}
+                          bots={props.bots ?? []}
+                          tasks={props.tasks ?? []}
+                          titles={props.titles}
+                          commands={props.commands}
+                          onEdit={(changed) => props.onEditTask?.(changed)}
+                          onChanged={() => props.onTaskChanged?.()}
+                          onOpen={
+                            props.onOpenThread
+                              ? (opened) => props.onOpenThread?.(opened.thread)
+                              : undefined
+                          }
+                        />
                       )}
                     </Show>
-                  </div>
-                  <Show when={rootTask()}>
-                    {(task) => (
-                      <TaskCard
-                        task={task()}
-                        group={props.group!}
-                        account={props.account}
-                        users={props.users ?? []}
-                        bots={props.bots ?? []}
-                        tasks={props.tasks ?? []}
-                        titles={props.titles}
-                        commands={props.commands}
-                        onEdit={(changed) => props.onEditTask?.(changed)}
-                        onChanged={() => props.onTaskChanged?.()}
-                        onOpen={
-                          props.onOpenThread
-                            ? (opened) => props.onOpenThread?.(opened.thread)
-                            : undefined
-                        }
-                      />
-                    )}
-                  </Show>
-                  <Show when={props.group ? summaries().get(message.id) : null}>
-                    {(summary) => (
-                      <button
-                        class="group-thread-root"
-                        type="button"
-                        aria-label={t("group.threads.openRow", {
-                          preview: summary().thread.preview,
-                        })}
-                        onClick={() => props.onOpenThread?.(message.id)}
-                      >
-                        <Show when={summary().thread.latest}>
-                          {(latest) => (
-                            <span class="group-thread-root__latest">
-                              <span class="group-thread-root__author">
-                                {latest().author.kind === "bot"
-                                  ? identity.botNameOf(latest().author.id)
-                                  : identity.userNameOf(latest().author.id)}
+                    <Show when={props.group ? summaries().get(message.id) : null}>
+                      {(summary) => (
+                        <button
+                          class="group-thread-root"
+                          type="button"
+                          aria-label={t("group.threads.openRow", {
+                            preview: summary().thread.preview,
+                          })}
+                          onClick={() => props.onOpenThread?.(message.id)}
+                        >
+                          <Show when={summary().thread.latest}>
+                            {(latest) => (
+                              <span class="group-thread-root__latest">
+                                <span class="group-thread-root__author">
+                                  {latest().author.kind === "bot"
+                                    ? identity.botNameOf(latest().author.id)
+                                    : identity.userNameOf(latest().author.id)}
+                                </span>
+                                <span>{latest().preview}</span>
                               </span>
-                              <span>{latest().preview}</span>
-                            </span>
-                          )}
-                        </Show>
-                        <span class="group-thread-root__count">
-                          {t(
-                            summary().thread.reply_count === 1
-                              ? "group.threads.reply.one"
-                              : "group.threads.reply.other",
-                            { count: summary().thread.reply_count },
-                          )}
-                        </span>
-                      </button>
-                    )}
-                  </Show>
-                  <Show when={isBot() && startsRun() && message.acting === props.account.id}>
-                    <span class="chat__acting">{t("chat.acting")}</span>
-                  </Show>
-                </article>
-                {/* The boundary the Chat's compaction left. The stream
+                            )}
+                          </Show>
+                          <span class="group-thread-root__count">
+                            {t(
+                              summary().thread.reply_count === 1
+                                ? "group.threads.reply.one"
+                                : "group.threads.reply.other",
+                              { count: summary().thread.reply_count },
+                            )}
+                          </span>
+                        </button>
+                      )}
+                    </Show>
+                  </article>
+                  {/* The boundary the Chat's compaction left. The stream
                     still shows every Message above it, and choosing the
                     mark opens the summary that stands in for that span. */}
-                <Show when={message.compacted}>
-                  <CompactionMarker summary={message.compacted_summary ?? null} />
-                </Show>
-              </div>
+                  <Show when={message.compacted}>
+                    <CompactionMarker summary={message.compacted_summary ?? null} />
+                  </Show>
+                </div>
+              </>
             );
           }}
         </For>
 
-        {/* The cards the User answered and the offers that ended keep their
-            outcome in the stream, in the order they arrived. */}
-        <For each={status.ended()}>{endedApproval}</For>
+        {/* A Card with no recorded cursor has no place among the Messages, so
+            it finishes the stream with the cards that arrived after the last
+            Message. */}
+        <For each={endedTrailing()}>{endedApproval}</For>
 
         <Show when={status.takeover()}>
           {(card) => (

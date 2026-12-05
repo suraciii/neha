@@ -1,20 +1,11 @@
 import { createEffect, createSignal, createUniqueId } from "solid-js";
-import type { InFlightMode, Message, MessageRoute } from "@/shared/api";
+import type { Message, MessageRoute } from "@/shared/api";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 
 type ComposerProps = Pick<
   ChatViewProps,
-  | "group"
-  | "bot"
-  | "submitting"
-  | "draft"
-  | "edits"
-  | "retiring"
-  | "inFlightMode"
-  | "onDraft"
-  | "onEdit"
-  | "onSend"
+  "group" | "bot" | "submitting" | "draft" | "edits" | "retiring" | "onDraft" | "onEdit" | "onSend"
 >;
 
 // One mounted Chat's composer state. The page owns the draft and its edit
@@ -31,9 +22,6 @@ export function createComposer(
   const [mentions, setMentions] = createSignal<string[]>([]);
   const [allBots, setAllBots] = createSignal(false);
   const [reply, setReply] = createSignal<Message | null>(null);
-  // The mode this one Message names, or null to use the User's recorded
-  // preference. It resets after every send, so the choice never sticks.
-  const [sendMode, setSendMode] = createSignal<InFlightMode | null>(null);
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
   const setComposer = (element: HTMLTextAreaElement | undefined) => {
@@ -62,7 +50,6 @@ export function createComposer(
       setAttachment(null);
       setMentionOpen(false);
       setReply(null);
-      setSendMode(null);
     },
   );
 
@@ -147,14 +134,6 @@ export function createComposer(
     picker?.click();
   }
 
-  // How the Message the composer holds now behaves: the one-shot choice, or
-  // the User's recorded preference.
-  const mode = (): InFlightMode => sendMode() ?? props.inFlightMode;
-
-  function toggleMode() {
-    setSendMode(mode() === "steer" ? "queue" : "steer");
-  }
-
   const canSend = () =>
     !props.submitting &&
     (!!props.bot || !!props.group) &&
@@ -169,9 +148,7 @@ export function createComposer(
     // on, so neither is put back over what the composer holds now.
     const started = visit();
     const edits = props.edits;
-    const inFlightMode = sendMode();
     if (!canSend()) return;
-    setSendMode(null);
     // The reader joins the conversation at the foot again.
     onJoinFoot();
     props.onDraft("");
@@ -183,7 +160,9 @@ export function createComposer(
           replyTo: reply()?.id ?? null,
         }
       : undefined;
-    const outcome = await sendMessage(text.trim(), file, route, inFlightMode ?? undefined);
+    // The recorded Sending preference decides how a Message behaves while the
+    // Run works; the composer names no per-Message mode.
+    const outcome = await sendMessage(text.trim(), file, route);
     // Nothing left the composer, so it takes its text back: the text it was
     // given, and only while the User has written nothing since.
     if (outcome === "failed" && props.edits === edits) {
@@ -257,8 +236,6 @@ export function createComposer(
     focus,
     attach,
     replyTo,
-    mode,
-    toggleMode,
     canSend,
     send,
     onKeyDown,
