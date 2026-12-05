@@ -137,7 +137,9 @@ The CLI signing in shows a code.
 
 On a Local or Standalone Space, the terminal runs `neha login --device-code`, prints the code and a link, and waits. The link opens the terminal sign-in page, which names the Account the terminal would become. A signed-in User allows the sign-in there, and the CLI then acts as that User.
 
-The terminal prints that the code works once and lasts fifteen minutes. The page asks the User to match the code with the one the terminal shows. Allowing lets the terminal act as the User until the User signs that Session out, and a signed-out browser signs in first and returns to the page with its code intact.
+The page names that terminal by the name it gave the Space, and asks the User to match the code with the one it shows. The terminal prints that the code works once and lasts fifteen minutes.
+
+Allowing lets the terminal act as the User until the User signs that Session out. A signed-out browser signs in first and returns to the page with its code intact.
 
 The page also accepts a typed code, and `neha device approve <code>` allows one from another signed-in terminal.
 

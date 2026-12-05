@@ -29,7 +29,7 @@ pub(crate) mod pairing;
 pub(crate) mod sessions;
 
 pub(crate) use account::{AuthenticatorChange, AuthenticatorStarted, Login};
-pub(crate) use device_login::{DeviceLoginStart, DeviceLoginState};
+pub(crate) use device_login::{DeviceLoginPreview, DeviceLoginStart, DeviceLoginState};
 pub(crate) use invitations::{Invitation, InvitationCreated, InvitationRevoked};
 pub(crate) use pairing::{
     MAX_CODE_TRIES, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE, PAIRING_TTL_SECS, PairingClaim,
@@ -876,6 +876,12 @@ impl IdentityBackend for PostgresIdentity {
         poll_secret: &'a str,
     ) -> BoxFuture<'a, Result<Option<DeviceLoginState>, IdentityError>> {
         Box::pin(self.device_login(device, poll_secret))
+    }
+    fn device_login_preview<'a>(
+        &'a self,
+        code: &'a str,
+    ) -> BoxFuture<'a, Result<Option<DeviceLoginPreview>, IdentityError>> {
+        Box::pin(self.device_login_preview(code))
     }
     fn approve_device_login<'a>(
         &'a self,

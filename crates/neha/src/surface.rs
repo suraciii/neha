@@ -384,6 +384,11 @@ pub enum CommandCall {
         /// The device code the CLI showed.
         code: String,
     },
+    /// Describes the terminal a device code belongs to, before a User decides.
+    DevicePreview {
+        /// The device code the CLI showed, or the one the User typed.
+        code: String,
+    },
     /// Creates a Bot with its Computer and Chat.
     BotCreate(BotCreate),
     /// Changes a Bot's file access.

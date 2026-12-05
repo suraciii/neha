@@ -1583,6 +1583,61 @@ async fn a_device_login_becomes_the_approvers_session_once() {
 }
 
 #[tokio::test]
+async fn a_device_login_preview_names_the_terminal_until_the_code_is_used() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, _session) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let started =
+        start_device_login(&identity, "", "pluto · pts-2", "cli-token", "poll-secret").await;
+
+    let preview = identity
+        .device_login_preview(&started.code)
+        .await
+        .unwrap()
+        .expect("a usable code describes its terminal");
+    assert_eq!(preview.client, "pluto · pts-2");
+    assert!(
+        preview.expires_in <= PAIRING_TTL_SECS as u64
+            && preview.expires_in + 5 >= PAIRING_TTL_SECS as u64,
+        "the answer states the code's lifetime: {}",
+        preview.expires_in
+    );
+
+    // Reading changes nothing: the code survives being described, however the
+    // User types it, and a wrong guess only gets the same empty answer.
+    assert!(
+        identity
+            .device_login_preview(&started.code.to_lowercase())
+            .await
+            .unwrap()
+            .is_some(),
+        "the code is read the way it was printed"
+    );
+    assert!(
+        identity
+            .device_login_preview("ZZZZ-ZZZZ")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    identity
+        .approve_device_login(&started.code, owner.id, Id::new())
+        .await
+        .unwrap();
+    assert!(
+        identity
+            .device_login_preview(&started.code)
+            .await
+            .unwrap()
+            .is_none(),
+        "a claimed code describes nothing"
+    );
+}
+
+#[tokio::test]
 async fn a_device_login_token_already_in_use_does_not_claim_its_code() {
     let (_dir, _home, identity) = identity().await;
     let (owner, _session) = identity

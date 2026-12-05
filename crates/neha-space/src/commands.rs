@@ -154,7 +154,7 @@ use chats::{
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
     computer_delete, computer_rename, computer_reset, computer_revoke, computer_stop,
-    computer_update, computer_wake, desktop_usage, device_approve, list_computers,
+    computer_update, computer_wake, desktop_usage, device_approve, device_preview, list_computers,
 };
 #[cfg(test)]
 use mcp::mcp_view;
@@ -667,6 +667,7 @@ pub async fn execute(
         CommandCall::DeviceApprove { code } => {
             device_approve(context, account, command_id, fingerprint, code).await
         }
+        CommandCall::DevicePreview { code } => device_preview(context, account, code).await,
         CommandCall::BotCreate(arguments) => {
             bot_create(context, account, command_id, fingerprint, arguments).await
         }

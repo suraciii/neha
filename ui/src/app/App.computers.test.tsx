@@ -887,7 +887,7 @@ describe("App computer management", () => {
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Access revoked"));
   });
 
-  it("teaches the terminal command from Account and holds no code field", async () => {
+  it("opens terminal sign-in from Account in place and holds no code field", async () => {
     const view = await openSettings("Account");
 
     expect(element(view, ".settings-section__title").textContent).toBe("Account");
@@ -896,30 +896,63 @@ describe("App computer management", () => {
     expect(view.container.textContent).toContain(
       "Run this command in a terminal that is not signed in.",
     );
-    const enter = view.container.querySelector<HTMLAnchorElement>('a[href="/device"]');
-    expect(enter?.textContent).toBe("Enter a code");
+    expect(view.container.querySelector('a[href="/device"]')).toBeNull();
+    flush(() => fireEvent.click(button(view, "Enter a code")));
+    await waitFor(() => expect(view.container.querySelector(".terminal-approval")).toBeTruthy());
+    expect(view.container.querySelector(".settings")).toBeNull();
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("");
     expect(space.deviceApprovals).toEqual([]);
   });
 
-  it("approves a terminal on one press from the page its link opens", async () => {
+  it("opens terminal approval before the workspace and loads it before Sessions", async () => {
     history.replaceState(null, "", "/device?code=ABCD-2345");
     const view = renderApp();
 
     await waitFor(() =>
       expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345"),
     );
+    await waitFor(() => {
+      expect(space.asked).toContain("space_settings");
+      expect(space.asked).toContain("device_preview");
+    });
     // The link lands on the approval page, not on the workspace or a dialog.
     expect(view.container.querySelector("form.composer")).toBeNull();
     expect(view.container.querySelector(".settings")).toBeNull();
+    expect(space.asked).not.toContain("bot_list");
+    expect(space.asked).not.toContain("chat_list");
+    expect(space.asked).not.toContain("computer_list");
     expect(location.pathname).toBe("/device");
     expect(location.search).toBe("?code=ABCD-2345");
 
+    await waitFor(() => expect(button(view, "Allow").disabled).toBe(false));
     flush(() => fireEvent.click(button(view, "Allow")));
     await waitFor(() => expect(space.deviceApprovals).toEqual(["ABCD-2345"]));
     await waitFor(() =>
       expect(element(view, ".terminal-approval__title").textContent).toBe("Terminal signed in"),
     );
     expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("");
+
+    const release = space.holdCommand("bot_list");
+    try {
+      flush(() => fireEvent.click(button(view, "Manage in Sessions")));
+      await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
+      // Leaving loads the workspace first; Settings must not render against
+      // lists that have never been read.
+      expect(view.container.querySelector(".boot")).toBeTruthy();
+      expect(view.container.querySelector(".settings")).toBeNull();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    await waitFor(() => expect(space.asked).toContain("session_list"));
+    expect(element(view, ".settings-section__title").textContent).toBe("Account");
+    expect(view.container.querySelector(".terminal-approval")).toBeNull();
+    expect(space.asked).toContain("bot_list");
+    expect(space.asked).toContain("chat_list");
+    expect(space.asked).toContain("computer_list");
+    expect(location.pathname).toBe("/");
     expect(location.search).toBe("");
   });
 });

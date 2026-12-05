@@ -74,6 +74,7 @@ const en = {
   "auth.fine": "Your session stays in this client.",
 
   "device.approval.title": "A terminal wants to sign in as {name} ({role})",
+  "device.approval.titleNamed": 'Terminal "{client}" wants to sign in as {name} ({role})',
   "device.approval.sub": "Match the code shown on your terminal.",
   "device.approval.note":
     "Once allowed, it acts as you until you sign it out from Sessions. If you didn't start this, cancel.",
@@ -2164,6 +2165,7 @@ const zh: Record<MessageKey, string> = {
   "auth.fine": "你的会话保存在这个客户端里。",
 
   "device.approval.title": "一台终端请求以 {name}（{role}）身份登录",
+  "device.approval.titleNamed": "终端「{client}」请求以 {name}（{role}）身份登录",
   "device.approval.sub": "先确认终端上显示的码，再同意。",
   "device.approval.note":
     "同意后它能以你的身份操作，直到你在「会话」中登出。不是你发起的，请取消。",

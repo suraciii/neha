@@ -1,7 +1,7 @@
 import { t } from "@/shared/i18n";
 import CommandSnippet from "../CommandSnippet";
 
-export default function TerminalLoginSection() {
+export default function TerminalLoginSection(props: { onEnter: () => void }) {
   return (
     <section class="panel__form">
       <h3 class="panel__subtitle">{t("settings.devices.title")}</h3>
@@ -10,9 +10,9 @@ export default function TerminalLoginSection() {
         description="settings.devices.commandHint"
       />
       <div class="panel__foot panel__foot--end">
-        <a class="btn btn--quiet" href="/device">
+        <button type="button" class="btn btn--quiet" onClick={props.onEnter}>
           {t("settings.devices.enter")}
-        </a>
+        </button>
       </div>
     </section>
   );

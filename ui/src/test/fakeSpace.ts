@@ -1652,6 +1652,7 @@ export const space = {
   resets: [] as string[],
   revoked: [] as string[],
   deviceApprovals: [] as string[],
+  deviceClient: "pluto · pts-2",
   hosted: false,
   yourSpacesUrl: null as string | null,
   // The Hosted Computers the Space was asked to create, and the sharing
@@ -1876,6 +1877,7 @@ export const space = {
     space.resets = [];
     space.revoked = [];
     space.deviceApprovals = [];
+    space.deviceClient = "pluto · pts-2";
     space.hosted = false;
     space.yourSpacesUrl = null;
     space.computerCreates = [];
@@ -3156,6 +3158,8 @@ export class FakeCommands {
         space.resets.push(asked.computer);
         return { computer: asked.computer } as T;
       }
+      case "device_preview":
+        return { client: space.deviceClient, expires_in: 900 } as T;
       case "device_approve": {
         const asked = args as { code: string };
         space.deviceApprovals.push(asked.code);

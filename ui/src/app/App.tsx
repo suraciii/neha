@@ -351,6 +351,7 @@ export default function App() {
     isMobile,
     restoreScreen,
     resetRoute: () => route.reset(),
+    deviceRouteOwnsScreen: () => readDeviceRoute() !== undefined,
   });
   const {
     ready,
@@ -361,6 +362,7 @@ export default function App() {
     setAuthMode,
     setAuthSecret,
     boot,
+    enterDevice,
     enter,
     leaveSession,
     update,
@@ -430,15 +432,23 @@ export default function App() {
   function leaveDevice(): void {
     history.pushState({}, "", "/");
     setPendingDeviceCode(undefined);
+    if (shellState.account) void enter(shellState.account);
   }
 
-  function openDeviceSessions(): void {
+  async function openDeviceSessions(): Promise<void> {
     history.pushState({}, "", "/");
     setPendingDeviceCode(undefined);
+    if (shellState.account) await enter(shellState.account);
     untrack(() => {
       openSettings();
       chooseSettingsSection("account");
     });
+  }
+
+  function openDeviceEntry(): void {
+    closeSettings();
+    history.pushState({}, "", "/device");
+    setPendingDeviceCode(null);
   }
 
   async function signOutEverywhere(): Promise<boolean> {
@@ -561,7 +571,7 @@ export default function App() {
             mode="login"
             secret={authSecret()}
             deviceCode={untrack(() => pendingDeviceCode() ?? null)}
-            onAuthed={(account) => void enter(account)}
+            onAuthed={(account) => void enterDevice(account)}
           />
         }
       >
@@ -905,6 +915,7 @@ export default function App() {
                         onClose={closeSettings}
                         onOpenDesktop={(bot) => void openDesktop(bot)}
                         onSessionExpired={leaveSession}
+                        onEnterDeviceCode={openDeviceEntry}
                         signOut={signOut}
                         signOutEverywhere={signOutEverywhere}
                         spaceMuted={notificationMuted({ kind: "space" })}

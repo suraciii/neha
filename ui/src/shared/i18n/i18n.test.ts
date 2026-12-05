@@ -444,6 +444,13 @@ describe("i18n", () => {
         role: "Owner",
       }),
     ).toBe("A terminal wants to sign in as Nova (Owner)");
+    expect(
+      t("device.approval.titleNamed", {
+        client: "pluto · pts-2",
+        name: "Nova",
+        role: "Owner",
+      }),
+    ).toBe('Terminal "pluto · pts-2" wants to sign in as Nova (Owner)');
     expect(t("device.approval.allow")).toBe("Allow");
     expect(t("device.approval.cancel")).toBe("Cancel");
     expect(t("device.approval.allowing")).toBe("Allowing…");
@@ -468,6 +475,13 @@ describe("i18n", () => {
         role: "所有者",
       }),
     ).toBe("一台终端请求以 Nova（所有者）身份登录");
+    expect(
+      t("device.approval.titleNamed", {
+        client: "pluto · pts-2",
+        name: "Nova",
+        role: "所有者",
+      }),
+    ).toBe("终端「pluto · pts-2」请求以 Nova（所有者）身份登录");
     expect(t("device.approval.allow")).toBe("同意登录");
     expect(t("device.approval.cancel")).toBe("取消");
     expect(t("device.approval.allowing")).toBe("正在同意…");

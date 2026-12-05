@@ -867,7 +867,11 @@ approval, or password form.
 
 Terminal sign-in has its own page at `/device`, one centred column without the
 workspace shell. Arrived at by the link the terminal prints, its heading names
-the request: a terminal signing in as the Account's display name and role.
+the terminal that asks by the name it gave the Space, signing in as the
+Account's display name and role. A terminal that cannot be named leaves the
+heading naming the request alone.
+
+The page reads nothing from the workspace and appears before it loads.
 
 One line asks the User to match the code the terminal shows, and the code is the
 page's largest text. One line states what allowing grants and tells the User to
@@ -885,6 +889,9 @@ Without a code, the page is an entry form: a heading that names the action, one
 code field, **Continue**, a one-line caution about untrusted codes, and a
 collapsed command for getting a code. The page keeps `/device?code=` in the
 address bar until a decision, then replaces it with `/device`.
+
+The Account section's quiet action opens that page in place: the dialog closes,
+no reload happens, and leaving the page returns to the workspace.
 
 A signed-out browser shows the sign-in form with one line naming the pending code
 and returns to the approval page after sign-in. The Account section keeps the

@@ -119,6 +119,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "computer_stop",
   "computer_admin_stop",
   "computer_delete",
+  "device_preview",
   "device_approve",
   "computer_update",
   "bot_create",
