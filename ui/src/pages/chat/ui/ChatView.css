@@ -1013,6 +1013,49 @@
   margin: 0;
 }
 
+/* While a Run works, the line directly above the field names what the Bot is
+   doing now: the plan entry it is on, or the step it holds. The picture is a
+   still, so the stream keeps its one animated working indicator. */
+.composer__focus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 6px 8px;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.composer__focus .bav {
+  --bav-size: 20px;
+}
+
+.composer__focus-bot {
+  /* A Group's Bot name yields to the Run's step instead of pushing it out of
+     the line; a Chat keeps no name here, because its header holds one. */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer__focus-sep {
+  flex: none;
+  color: var(--ink-4);
+}
+
+.composer__focus-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The one-shot mode the next Message carries, beside what it will do. */
 .composer__mode {
   display: inline-flex;
@@ -1645,7 +1688,8 @@
 
   .composer__queue,
   .composer__pending,
-  .composer__status {
+  .composer__status,
+  .composer__focus {
     margin: 0 8px 6px;
   }
 
@@ -1682,6 +1726,36 @@
 }
 
 @media (max-width: 560px) {
+  /* The phone's header keeps the reference's floating shapes, but on the
+     phone band they sit at the 40px touch floor instead of the tablet's 44px:
+     three 44px circles were the loudest thing above the stream. The picture
+     steps down with them, and the title keeps the same type. */
+  .chat__head {
+    gap: 6px;
+    padding: 6px var(--chat-gutter) 4px;
+  }
+
+  .chat__back {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+
+  .chat__identity {
+    height: 40px;
+  }
+
+  .chat__avatar .bav {
+    --bav-size: 28px;
+  }
+
+  .chat__name {
+    min-height: 40px;
+    gap: 6px;
+    padding: 0 12px 0 5px;
+  }
+
   .chat__head--group .chat__identity {
     flex: 1 1 120px;
   }

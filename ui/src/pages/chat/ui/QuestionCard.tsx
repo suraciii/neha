@@ -1,15 +1,12 @@
 import { createSignal, For, Show } from "solid-js";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import "./ApprovalCard.css";
 
 interface QuestionCardProps {
   question: QuestionView;
   text: string;
-  botName: string;
-  botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
   viewer: string;
   // Group Post/Manage readers may answer another member's Question. Chats keep
   // the acting User as the only answerer.
@@ -62,16 +59,11 @@ export default function QuestionCard(props: QuestionCardProps) {
       tabindex={-1}
     >
       <header class="approval__head">
-        <BotAvatar
-          name={props.botName}
-          shape={props.botPicture?.shape}
-          colour={props.botPicture?.colour}
-          value={props.botPicture?.value ?? undefined}
-          size="sm"
-        />
         <div class="approval__head-text">
           <h3>{props.text}</h3>
-          <Show when={props.question.input.detail}>
+          {/* The supporting text explains how to answer; once the Question is
+              answered, skipped, or closed it is no longer an instruction. */}
+          <Show when={waiting() && props.question.input.detail}>
             {(detail) => <p class="question__detail">{detail()}</p>}
           </Show>
         </div>

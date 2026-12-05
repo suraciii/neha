@@ -204,6 +204,13 @@
 
 /* A Question uses the same raised shell as an Approval. Its text and choices
    stay in the Message's reading measure, with one quiet status for its outcome. */
+.question {
+  /* The Card is the Message's own surface: it carries one copy of the question,
+     so it sits tighter than an Approval, whose head pairs a picture with an
+     action summary. */
+  padding: 14px 16px;
+}
+
 .question__detail,
 .question__waiting,
 .question__time,
@@ -213,6 +220,12 @@
   font-size: var(--text-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+/* The supporting text is an instruction for answering, so it keeps a smaller
+   step above the form than the question's own line. */
+.question__detail {
+  margin-top: 6px;
 }
 
 .question__waiting,
@@ -226,10 +239,16 @@
 
 .question__form {
   display: grid;
-  gap: 12px;
-  margin-top: 14px;
-  padding-top: 14px;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
+}
+
+/* The recorded answer closes the Card on the same quiet rule as the form. */
+.question .approval__outcome {
+  margin-top: 10px;
+  padding-top: 10px;
 }
 
 .question__options {
@@ -328,6 +347,12 @@
   /* The phone's inline cards take the reference's 16px corner. */
   .approval {
     border-radius: 16px;
+  }
+
+  /* On a phone the Question keeps the same shell and gives the Message more
+     of the column back. */
+  .question {
+    padding: 12px 14px;
   }
 
   /* A card's answers meet the touch floor on a phone. */
