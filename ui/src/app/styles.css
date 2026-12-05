@@ -3474,6 +3474,9 @@ textarea.library__script__content {
   display: -webkit-box;
   max-width: 72ch;
   overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.45;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
