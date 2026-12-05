@@ -57,7 +57,6 @@ import ComputerTab, {
 } from "./botPanel/ComputerTab";
 import Row from "./botPanel/Row";
 import RulesTab from "./botPanel/RulesTab";
-import DeleteBotDialog from "./DeleteBotDialog";
 import PageViewer from "./PageViewer";
 
 // The sections of the Bot's details, in the order the tabs show them.
@@ -106,7 +105,7 @@ interface BotPanelProps {
   onAccess: (access: BotAccess) => void | Promise<unknown>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
   onManagePlugins: () => void;
-  onDelete: () => Promise<string | null>;
+  onRequestDelete: () => void;
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
@@ -164,7 +163,6 @@ export default function BotPanel(props: BotPanelProps) {
   // The Page the Library opened, shown full screen over the panel. Closing the
   // viewer returns to the Library it came from; the tab and its pins stay.
   const [openPage, setOpenPage] = createSignal<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [settingsError, setSettingsError] = createSignal<"primary" | "manage" | null>(null);
   const [pictureError, setPictureError] = createSignal<string | null>(null);
   const [pictureSaving, setPictureSaving] = createSignal(false);
@@ -1120,7 +1118,7 @@ export default function BotPanel(props: BotPanelProps) {
                       class="btn btn--danger"
                       type="button"
                       disabled={props.busy}
-                      onClick={() => setConfirmDelete(true)}
+                      onClick={props.onRequestDelete}
                     >
                       {t("bot.delete.action")}
                     </button>
@@ -1214,15 +1212,6 @@ export default function BotPanel(props: BotPanelProps) {
             users={props.users}
             pageEvents={props.pageEvents}
             onClose={closeLibraryPage}
-          />
-        )}
-      </Show>
-      <Show when={confirmDelete() && props.bot}>
-        {(known) => (
-          <DeleteBotDialog
-            botName={known().name}
-            onConfirm={props.onDelete}
-            onClose={() => setConfirmDelete(false)}
           />
         )}
       </Show>

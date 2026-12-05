@@ -92,7 +92,7 @@ describe("App management", () => {
     flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--danger")!));
     await waitFor(() => expect(space.botDeletes).toEqual(["b1"]));
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
-    expect(view.container.querySelector(".chat")).toBeNull();
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     expect(
       [...view.container.querySelectorAll<HTMLElement>(".roster__row")].some(
         (row) => row.querySelector(".roster__name")?.textContent === "Scout",

@@ -124,7 +124,7 @@ function waitingChat() {
 }
 
 async function openWaitingChat(view: ReturnType<typeof render>) {
-  fireEvent.click(element<HTMLButtonElement>(view, ".roster__row:nth-of-type(2)"));
+  fireEvent.click(element<HTMLButtonElement>(view, ".roster__item:nth-of-type(2) .roster__row"));
   await waitFor(() => expect(queueText(view)).toBe("Waiting behind 2 requests"));
 }
 

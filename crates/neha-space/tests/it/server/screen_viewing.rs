@@ -363,8 +363,147 @@ async fn a_reconnected_computer_is_told_which_screens_a_user_holds() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-// A Bot that moves to another Computer cannot be watched on the old one: the
-// Space ends the session itself, so a client that misses the move still stops.
+// A deleted Bot cannot be watched: the Space ends the session and its control,
+// so a client that misses the delete still stops.
+#[tokio::test]
+async fn deleting_a_bot_ends_the_watch_on_its_computer() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, _admin_token) = admin(&running, &invite).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let token = sign_in(&running, "Ada").await;
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    let claim_generation = match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: held,
+            controlled,
+            held: lease,
+            generation,
+            ..
+        } => {
+            assert_eq!(held, session);
+            assert!(controlled);
+            assert!(lease);
+            generation
+        }
+        other => panic!("expected the control state, got {other:?}"),
+    };
+    expect_control_state(&mut viewer, true).await;
+
+    command(&mut socket, Id::new(), CommandCall::BotDelete { bot }).await;
+
+    let mut screen_closed = false;
+    let mut control_ended = false;
+    while !screen_closed || !control_ended {
+        match next_host_frame(&mut device).await {
+            HostFrame::ScreenClose {
+                session: closed_session,
+            } => {
+                assert_eq!(closed_session, session);
+                screen_closed = true;
+            }
+            HostFrame::ControlMode {
+                session: ended_session,
+                controlled,
+                held,
+                generation: release_generation,
+                ..
+            } => {
+                assert_eq!(ended_session, session);
+                assert!(!controlled, "the delete ends live control");
+                assert!(!held, "the delete ends the desktop lease");
+                assert!(release_generation > claim_generation);
+                control_ended = true;
+            }
+            other => panic!("expected the delete's screen notices, got {other:?}"),
+        }
+    }
+    let mut closed = false;
+    for _ in 0..40 {
+        match tokio::time::timeout(std::time::Duration::from_millis(250), viewer.next()).await {
+            Ok(None) | Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) => {
+                closed = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+            Err(_) => {}
+        }
+    }
+    assert!(closed, "the watch ends with the deleted Bot");
+    let changes = await_screen_control_events(&running, 2).await;
+    assert_eq!(changes[0]["action"], "claimed");
+    assert_eq!(changes[1]["action"], "released");
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+#[tokio::test]
+async fn deleting_a_bot_releases_a_control_held_only_through_grace() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    neha_space::test_support::server::set_control_grace(&running, Duration::from_secs(30));
+    let (mut socket, _admin_token) = admin(&running, &invite).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let token = sign_in(&running, "Ada").await;
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    let claim_generation = match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: held,
+            controlled,
+            held: lease,
+            generation,
+            ..
+        } => {
+            assert_eq!(held, session);
+            assert!(controlled);
+            assert!(lease);
+            generation
+        }
+        other => panic!("expected the control state, got {other:?}"),
+    };
+    viewer.close(None).await.unwrap();
+    expect_held_through_grace(&mut device, &session).await;
+
+    command(&mut socket, Id::new(), CommandCall::BotDelete { bot }).await;
+
+    match next_host_frame(&mut device).await {
+        HostFrame::ControlMode {
+            session: ended_session,
+            controlled,
+            held,
+            generation: release_generation,
+            ..
+        } => {
+            assert_eq!(ended_session, session);
+            assert!(!controlled, "the grace held no live input");
+            assert!(!held, "the delete ends the grace lease");
+            assert!(release_generation > claim_generation);
+        }
+        other => panic!("expected the delete's grace release, got {other:?}"),
+    }
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
 #[tokio::test]
 async fn moving_a_bot_ends_the_watch_on_its_old_computer() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;

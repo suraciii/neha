@@ -967,6 +967,10 @@ code,
 /* One Bot: its picture carries the Chat's state, and the line under its name
    carries either the latest Message or the one state that applies. The row is
    a soft filled pill when it is the Chat on screen; no rule divides rows. */
+.roster__item {
+  position: relative;
+}
+
 .roster__row {
   display: flex;
   align-items: center;
@@ -977,15 +981,65 @@ code,
   border-radius: var(--r-md);
   text-align: left;
   cursor: pointer;
+  user-select: none;
+  -webkit-touch-callout: none;
   transition:
     background-color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
+}
+
+/* The quiet row action is a sibling of the row button, never a nested
+   control. It takes the time's place while hover or keyboard focus reveals
+   it, so the row keeps its geometry. */
+.roster__row-more {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition:
+    opacity 140ms var(--ease-soft),
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
+}
+
+@media (min-width: 901px) {
+  .roster__item:hover .roster__row-more,
+  .roster__item:focus-within .roster__row-more {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .roster__item:hover .roster__time,
+  .roster__item:focus-within .roster__time {
+    visibility: hidden;
+  }
+}
+
+@media (max-width: 900px) {
+  .roster__row-more {
+    display: none;
+  }
+}
+
+.roster__row-more:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
 }
 
 .roster__row-menu-panel {
   position: fixed;
   z-index: 30;
   width: min(240px, calc(100vw - var(--sp-8)));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 6px;
   border-radius: var(--r-sm);
   background: var(--raised);
@@ -1231,7 +1285,7 @@ code,
   align-items: center;
   gap: 9px;
   width: 100%;
-  min-height: 38px;
+  min-height: 40px;
   padding: 6px 10px;
   border-radius: var(--r-sm);
   color: var(--ink);
@@ -1244,6 +1298,17 @@ code,
 
 .roster__menu-item:hover {
   background: var(--ink-hover-soft);
+}
+
+.roster__menu-item--danger {
+  color: var(--danger);
+}
+
+.roster__menu-sep {
+  height: 1px;
+  margin: 5px 10px;
+  background: var(--line-soft);
+  border: 0;
 }
 
 /* Naming a Bot opens a compact sheet over the list: the raised surface and the

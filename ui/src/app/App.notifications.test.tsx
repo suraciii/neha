@@ -58,7 +58,7 @@ describe("notification mutes", () => {
     await waitFor(() => expect(space.asked).toContain("notification_list"));
     flush(() => fireEvent.contextMenu(rosterRow(first, "Scout"), { button: 2 }));
     await waitFor(() =>
-      expect(element(first, ".roster__row-menu-panel [role='menuitem']").textContent).toContain(
+      expect(element(first, "[data-mute-action]").textContent).toContain(
         "Unmute notifications for Scout",
       ),
     );
@@ -69,7 +69,7 @@ describe("notification mutes", () => {
     await waitFor(() => expect(space.asked).toContain("notification_list"));
     flush(() => fireEvent.contextMenu(rosterRow(restored, "Scout"), { button: 2 }));
     await waitFor(() =>
-      expect(element(restored, ".roster__row-menu-panel [role='menuitem']").textContent).toContain(
+      expect(element(restored, "[data-mute-action]").textContent).toContain(
         "Unmute notifications for Scout",
       ),
     );
@@ -117,7 +117,7 @@ describe("notification mutes", () => {
     flush(() => fireEvent.click(toggle));
     await waitFor(() => expect(toggle.disabled).toBe(true));
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
-    const item = element<HTMLButtonElement>(view, ".roster__row-menu-panel [role='menuitem']");
+    const item = element<HTMLButtonElement>(view, "[data-mute-action]");
     expect(item.disabled).toBe(true);
 
     releaseFirst();
@@ -138,8 +138,8 @@ describe("notification mutes", () => {
     const view = await openChat();
     const row = rosterRow(view, "Scout");
     flush(() => fireEvent.contextMenu(row, { button: 2 }));
-    const item = element<HTMLButtonElement>(view, ".roster__row-menu-panel [role='menuitem']");
-    expect(element(view, ".roster__row-menu-panel [role='menuitem']").textContent).toContain(
+    const item = element<HTMLButtonElement>(view, "[data-mute-action]");
+    expect(element(view, "[data-mute-action]").textContent).toContain(
       "Mute notifications for Scout",
     );
 
@@ -158,7 +158,7 @@ describe("notification mutes", () => {
       muted: false,
     });
     flush(() => fireEvent.contextMenu(row, { button: 2 }));
-    expect(element(view, ".roster__row-menu-panel [role='menuitem']").textContent).toContain(
+    expect(element(view, "[data-mute-action]").textContent).toContain(
       "Mute notifications for Scout",
     );
   });
@@ -167,7 +167,7 @@ describe("notification mutes", () => {
     space.refuse.notification_mute = new Error("the Space said no");
     const view = await openChat();
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
-    flush(() => fireEvent.click(element(view, ".roster__row-menu-panel [role='menuitem']")));
+    flush(() => fireEvent.click(element(view, "[data-mute-action]")));
 
     await waitFor(() =>
       expect(element(view, ".roster__row-menu-panel [role='alert']")).toBeTruthy(),

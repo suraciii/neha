@@ -22,7 +22,9 @@ import {
   BotPanel,
   ChatPage,
   type ChatState,
+  computerLabel,
   createChatRuntime,
+  DeleteBotDialog,
   emptyChatState,
   WorkspaceFailure,
 } from "@/pages/chat";
@@ -39,6 +41,7 @@ import { SetupPage } from "@/pages/setup";
 import {
   ApiError,
   api,
+  type Bot,
   Commands,
   type Computer,
   computerOffersScreen,
@@ -139,6 +142,7 @@ export default function App() {
   const [pendingDeviceCode, setPendingDeviceCode] = createSignal<string | null | undefined>(
     undefined,
   );
+  const [pendingDeleteBot, setPendingDeleteBot] = createSignal<Bot | null>(null);
 
   // The device route owns the address bar until a decision. Reading it from the
   // URL on every history change keeps Back, Forward and a refresh on the page
@@ -490,6 +494,33 @@ export default function App() {
     }
   }
 
+  // The row's Details item uses the same two steps as the Chat header: open
+  // the Bot's Chat first, then put its details over that Chat.
+  async function openBotDetails(bot: Bot): Promise<void> {
+    setView("chats");
+    await openBotChat(bot);
+    if (chatState.activeChat?.bot === bot.id) openBotPanel(chatState.activeBot ?? bot);
+  }
+
+  function requestDelete(bot: Bot): void {
+    setPendingDeleteBot(bot);
+  }
+
+  function deleteComputerName(bot: Bot): string | null {
+    const known =
+      chatState.computers.find((computer) => computer.id === bot.computer) ??
+      (chatState.pageComputer?.id === bot.computer ? chatState.pageComputer : null) ??
+      (chatState.activeComputer?.id === bot.computer ? chatState.activeComputer : null);
+    if (!known) return null;
+    return known.name?.trim() || computerLabel(known);
+  }
+
+  function nextPrimaryAfter(bot: Bot): Bot | null {
+    const owner = shellState.account;
+    if (!owner) return null;
+    return chatState.bots.find((known) => known.owner === owner.id && known.id !== bot.id) ?? null;
+  }
+
   // What a failed management command says, in the User's words.
   const manageErrorText = () =>
     settingsState.manageError ? messageFor(settingsState.manageError) : null;
@@ -599,6 +630,8 @@ export default function App() {
                           createBot(name, computer, picture)
                         }
                         onPrimaryBot={(bot) => setPrimaryBot(bot)}
+                        onDetails={(bot) => void openBotDetails(bot)}
+                        onDelete={requestDelete}
                         onChat={(chat) => {
                           setView("chats");
                           // Choosing a Chat is a step of its own: the phone's history gets
@@ -706,7 +739,10 @@ export default function App() {
                             onManageBots={(on) => setManageBots(on)}
                             onResponseMode={(mode) => setResponseMode(mode)}
                             onManagePlugins={() => openPluginsTab("added")}
-                            onDelete={() => deleteBot()}
+                            onRequestDelete={() => {
+                              const bot = chatState.pageBot;
+                              if (bot) requestDelete(bot);
+                            }}
                             onModel={(model, thinking) => saveBotModel(model, thinking)}
                             onGrantAdd={(path) => grantFolder(path)}
                             onGrantRemove={(path) => dropGrant(path)}
@@ -878,6 +914,18 @@ export default function App() {
                         writeInFlightMode={writeInFlightMode}
                       />
                     </div>
+                    <Show when={pendingDeleteBot()}>
+                      {(bot) => (
+                        <DeleteBotDialog
+                          bot={bot()}
+                          status={chatStates()[bot().chat] ?? "idle"}
+                          computerName={deleteComputerName(bot())}
+                          nextPrimary={nextPrimaryAfter(bot())}
+                          onConfirm={() => deleteBot(bot().id)}
+                          onClose={() => setPendingDeleteBot(null)}
+                        />
+                      )}
+                    </Show>
                     <Show when={updatePromptOpen()}>
                       <UpdatePrompt onDismiss={dismissUpdate} />
                     </Show>

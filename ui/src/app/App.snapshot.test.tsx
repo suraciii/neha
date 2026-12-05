@@ -112,7 +112,7 @@ describe("App with a Chat the Space already knows", () => {
     expect(badges(view)).toEqual([]);
 
     // Opening it again keeps the mark: the Space still says so.
-    fireEvent.click(element(view, ".roster__row:nth-of-type(1)"));
+    fireEvent.click(element(view, ".roster__item:nth-of-type(1) .roster__row"));
     await waitFor(() => expect(element(view, ".chat__state--failed").textContent).toBe("Failed"));
   });
 
@@ -140,7 +140,7 @@ describe("App with a Chat the Space already knows", () => {
     const view = await openChat();
 
     // The page opens h2 and asks about r1, never about the running r2.
-    fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
+    fireEvent.click(element(view, ".roster__item:nth-of-type(2) .roster__row"));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     await waitFor(() => expect(space.runShows).toContain("r1"));
     expect(space.runShows).not.toContain("r2");
@@ -756,7 +756,7 @@ describe("App with a Chat the Space already knows", () => {
     // r1 was answered while the page sat, and the Chat now waits on r2.
     space.activeRuns["h1"] = "r2";
     const read = space.runShows.length;
-    fireEvent.click(element(view, ".roster__row:nth-of-type(1)"));
+    fireEvent.click(element(view, ".roster__item:nth-of-type(1) .roster__row"));
     await waitFor(() => expect(space.runShows.length).toBeGreaterThan(read));
 
     // The page reads the record about the Run the Bot names, not the older one
@@ -778,7 +778,7 @@ describe("App with a Chat the Space already knows", () => {
 
     // The Run ended while the page sat, and the Bot's own answer knows it.
     space.statuses["h1"] = "idle";
-    fireEvent.click(element(view, ".roster__row:nth-of-type(1)"));
+    fireEvent.click(element(view, ".roster__item:nth-of-type(1) .roster__row"));
     await drain();
 
     // The Bot's word is the newest one the page has, so the Chat is idle.

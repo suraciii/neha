@@ -1,22 +1,34 @@
-import { createSignal, onCleanup, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import type { Bot, ChatStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
+import { deleteConsequences } from "./deleteConsequences";
 
 interface DeleteBotDialogProps {
-  botName: string;
+  bot: Bot;
+  status: ChatStatus;
+  computerName: string | null;
+  nextPrimary: Bot | null;
   onConfirm: () => Promise<string | null>;
   onClose: () => void;
 }
 
-// Deleting a Bot ends its private Chats and Pages, so the confirmation names
-// those consequences before the owner sends the command.
+// The App owns the one deletion dialog, so either entry point asks with the
+// same consequences before the owner sends the command.
 export default function DeleteBotDialog(props: DeleteBotDialogProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let panel: HTMLDivElement | undefined;
   let cancel: HTMLButtonElement | undefined;
+  const consequences = () =>
+    deleteConsequences({
+      bot: props.bot,
+      status: props.status,
+      computerName: props.computerName,
+      nextPrimary: props.nextPrimary,
+    });
 
   function close() {
     if (!busy()) props.onClose();
@@ -46,10 +58,10 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
         ref={panel}
         role="dialog"
         aria-modal="true"
-        aria-label={t("bot.delete.title", { name: props.botName })}
+        aria-label={t("bot.delete.title", { name: props.bot.name })}
       >
         <header class="dialog__head">
-          <h2 class="dialog__title">{t("bot.delete.title", { name: props.botName })}</h2>
+          <h2 class="dialog__title">{t("bot.delete.title", { name: props.bot.name })}</h2>
           <button
             class="dialog__close"
             type="button"
@@ -61,7 +73,13 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
           </button>
         </header>
         <div class="confirm-dialog__body">
-          <p class="confirm-dialog__text">{t("bot.delete.confirm", { name: props.botName })}</p>
+          <For each={consequences()}>
+            {(line, index) => (
+              <p class="confirm-dialog__text" data-delete-consequence={index()}>
+                {t(line.key, line.values)}
+              </p>
+            )}
+          </For>
           <Show when={error()}>
             {(said) => (
               <p class="roster__form-error" role="alert">
@@ -85,7 +103,7 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
               disabled={busy()}
               onClick={() => void confirm()}
             >
-              {busy() ? t("bot.delete.working") : t("bot.delete.action")}
+              {busy() ? t("bot.delete.deleting") : t("bot.delete.action")}
             </button>
           </div>
         </div>

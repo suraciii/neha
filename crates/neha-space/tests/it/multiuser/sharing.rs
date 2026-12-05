@@ -1195,3 +1195,168 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
     restarted.shutdown().await;
     drop(dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_groups() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Call(
+                "standing_work_create".to_owned(),
+                json!({
+                    "name": "Secret Group Work",
+                    "when": {"kind": "schedule", "every_seconds": 300},
+                    "prompt": "check the Group"
+                }),
+            ),
+            GroupReply::Text("Group work created".to_owned()),
+            GroupReply::Call(
+                "standing_work_create".to_owned(),
+                json!({
+                    "name": "Secret Chat Work",
+                    "when": {"kind": "schedule", "every_seconds": 300},
+                    "prompt": "check the Chat"
+                }),
+            ),
+            GroupReply::Text("Chat work created".to_owned()),
+        ],
+    )
+    .await;
+    let bot = fixture.bots[0];
+    let mut member = super::open_socket_with_capabilities(
+        &fixture.running,
+        &fixture.member_token,
+        vec![neha::surface::STANDING_WORK_CAPABILITY.to_owned()],
+    )
+    .await;
+
+    let mut addressed = group_message(fixture.group, "create Group Standing Work");
+    addressed.mentions.push(bot);
+    group_send(&mut member, addressed).await;
+    let opened = command(&mut member, CommandCall::ChatOpen { bot }).await;
+    let private_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+    command(
+        &mut member,
+        CommandCall::MessageSend(MessageSend {
+            chat: private_chat,
+            text: "create private Standing Work".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let ready = {
+                let state = fixture.running.test_fields().state.lock().unwrap();
+                state.standing_work.len() == 2
+                    && !state.runs.values().any(|run| {
+                        run.bot == bot
+                            && matches!(
+                                run.status,
+                                neha_space::state::RunStatus::Queued
+                                    | neha_space::state::RunStatus::Running
+                                    | neha_space::state::RunStatus::Waiting
+                            )
+                    })
+            };
+            if ready {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both Standing Work creations finish");
+    let work = {
+        let state = fixture.running.test_fields().state.lock().unwrap();
+        state
+            .standing_work
+            .values()
+            .map(|work| (work.work, work.conversation))
+            .collect::<Vec<_>>()
+    };
+    let group_work = work
+        .iter()
+        .find_map(|(id, conversation)| (*conversation == fixture.group).then_some(*id))
+        .expect("the Group has Standing Work");
+    command(
+        &mut member,
+        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+            work: group_work,
+            name: None,
+            trigger: None,
+            prompt: None,
+            paused: Some(true),
+        }),
+    )
+    .await;
+
+    let authenticated = fixture
+        .running
+        .test_fields()
+        .identity
+        .authenticate_session(&fixture.owner_token)
+        .await
+        .unwrap()
+        .unwrap();
+    let outcome = neha_space::commands::execute(
+        &fixture.running.command_context(),
+        &authenticated.account,
+        &authenticated.session,
+        Id::new(),
+        CommandCall::BotDelete { bot },
+    )
+    .await
+    .unwrap();
+    let events = outcome.events;
+    let deleted = events
+        .iter()
+        .position(|event| event.kind == EventKind::BotDeleted)
+        .expect("the command deletes the Bot");
+    for (id, conversation) in work {
+        assert!(events.iter().enumerate().any(|(at, event)| {
+            at > deleted
+                && event.kind == EventKind::StandingWorkStopped
+                && event.data["work"] == id.to_string()
+                && event.data["creator"] == fixture.member_id.to_string()
+                && event.data["conversation"] == conversation.to_string()
+        }));
+    }
+    assert_eq!(
+        outcome.committed,
+        events.last().map(|event| event.seq),
+        "the delete and its notices share one committed append"
+    );
+    let history = group_history(&mut fixture).await;
+    let notices = history
+        .iter()
+        .filter(|message| {
+            message["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("A Standing Work you created stopped"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        notices.len(),
+        1,
+        "only the surviving Group gets a Bot Message"
+    );
+    assert_eq!(
+        notices[0]["text"],
+        "A Standing Work you created stopped because its Bot was deleted."
+    );
+    assert!(!history.iter().any(|message| {
+        message["text"].as_str().is_some_and(|text| {
+            text.contains("Secret Group Work") || text.contains("Secret Chat Work")
+        })
+    }));
+
+    member.close(None).await.unwrap();
+    fixture.close().await;
+}

@@ -73,13 +73,13 @@ function shownTitle(view: View): string {
 
 // Opens the sidebar's second Chat, the way a reader switches Chats.
 function openOtherChat(view: View) {
-  fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
+  fireEvent.click(element(view, ".roster__item:nth-of-type(2) .roster__row"));
   return waitFor(() => expect(shownTitle(view)).toBe("Quill"));
 }
 
 // Comes back to the first Chat, and waits until it is the one on screen.
 function reopenFirstChat(view: View) {
-  fireEvent.click(element(view, ".roster__row:nth-of-type(1)"));
+  fireEvent.click(element(view, ".roster__item:nth-of-type(1) .roster__row"));
   return waitFor(() => expect(shownTitle(view)).toBe("Scout"));
 }
 

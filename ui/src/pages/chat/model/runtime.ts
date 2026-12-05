@@ -409,6 +409,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     callback?.();
   }
   let runGeneration = 0;
+  let navigationGeneration = 0;
+  let shellSurface = `${view()}|${settingsOpen()}|${searchOpen()}`;
+  createEffect(
+    () => `${view()}|${settingsOpen()}|${searchOpen()}`,
+    (next) => {
+      if (next === shellSurface) return;
+      shellSurface = next;
+      navigationGeneration += 1;
+    },
+  );
   let computerChangeGeneration = 0;
   let following = false;
   let refreshTimer: number | null = null;
@@ -2994,7 +3004,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     try {
+      const navigation = navigationGeneration;
       const opened = await commands.command<ChatOpenResult>("chat_open", { bot: bot.id });
+      if (
+        navigation !== navigationGeneration ||
+        !chatState.bots.some((known) => known.id === bot.id)
+      ) {
+        return;
+      }
       const chat = opened.chat;
       if (!chatState.chats.some((held) => held.id === chat.id)) {
         updateChat({
@@ -3029,6 +3046,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // The Chat on screen keeps its view (and its apps' frames) until they close.
     paneHandoff.handOffChat(conversation.id);
     const generation = ++runGeneration;
+    navigationGeneration += 1;
     const computerGeneration = computerChangeGeneration;
     followed = null;
     reset();
@@ -3820,9 +3838,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  function backToList() {
-    // Leaving to the list is a switch too: the Chat's apps close before its view
-    // leaves, exactly as when another Chat takes the screen.
+  function retireActiveChat() {
+    // The deleted Bot's Chat stops being readable even when another shell
+    // surface stays open. This retires the Conversation without changing the
+    // shell view or counting as the reader's navigation.
     paneHandoff.handOffChat(null);
     runGeneration += 1;
     followed = null;
@@ -3842,6 +3861,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       deciding: null,
       answering: null,
     });
+  }
+
+  function backToList() {
+    // Leaving to the list is a switch too: the Chat's apps close before its view
+    // leaves, exactly as when another Chat takes the screen.
+    navigationGeneration += 1;
+    retireActiveChat();
     updateShell({ error: null });
   }
 
@@ -3855,7 +3881,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   // Reads the Bot list again, so a rename or a move shows in the roster.
-  async function refreshBots() {
+  async function refreshBots(options: { retireMissing?: boolean } = {}) {
     try {
       const bots = await commands.command<Bot[]>("bot_list");
       const listed = orderBots(bots);
@@ -3867,7 +3893,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ...(refreshedPage === page ? {} : { pageBot: refreshedPage }),
       });
       const reading = chatState.activeChat;
-      if (reading !== null && !bots.some((bot) => bot.id === reading.bot)) {
+      if (
+        reading !== null &&
+        !bots.some((bot) => bot.id === reading.bot) &&
+        options.retireMissing !== false
+      ) {
         // The Bot left this User's view, so its Chat goes with it: a User whose
         // access was taken away stops reading and sending at once, rather than
         // pressing a Chat whose every read the Space now refuses.
@@ -3892,43 +3922,94 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // A deleted Bot leaves no details or private Chat. Its Group Messages stay;
   // the refreshed Group projection carries the name tombstone that renders them.
-  async function applyBotDeleted(bot: string) {
-    const chats = chatState.chats.filter((chat) => chat.bot === bot).map((chat) => chat.id);
-    updateChat({
-      bots: chatState.bots.filter((known) => known.id !== bot),
-      chats: chatState.chats.filter((chat) => chat.bot !== bot),
-      ...(chatState.activeBot?.id === bot ? { activeBot: null, activeComputer: null } : {}),
-    });
-    setChatState((draft) => {
-      for (const id of chats) {
-        delete draft.previews[id];
-        delete draft.unread[id];
-        delete draft.drafts[id];
-        delete draft.draftEdits[id];
+  let deletedBotCleanup: { bot: string; promise: Promise<void> } | null = null;
+  const deletedBotLandings = new Map<string, Promise<void>>();
+  const landedDeletedBots = new Set<string>();
+  async function cleanupBotDeleted(bot: string): Promise<void> {
+    if (deletedBotCleanup?.bot === bot) return deletedBotCleanup.promise;
+    const promise = (async () => {
+      const chats = chatState.chats.filter((chat) => chat.bot === bot).map((chat) => chat.id);
+      updateChat({
+        bots: chatState.bots.filter((known) => known.id !== bot),
+        chats: chatState.chats.filter((chat) => chat.bot !== bot),
+        ...(chatState.activeBot?.id === bot ? { activeBot: null, activeComputer: null } : {}),
+      });
+      setChatState((draft) => {
+        for (const id of chats) {
+          delete draft.previews[id];
+          delete draft.unread[id];
+          delete draft.drafts[id];
+          delete draft.draftEdits[id];
+        }
+        for (const [id, approval] of Object.entries(draft.pending)) {
+          if (approval.bot === bot) delete draft.pending[id];
+        }
+        for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
+          draft.groupApprovals[conversation] = cards.filter(
+            (card) => card.bot !== bot || !isWaitingApproval(card),
+          );
+        }
+      });
+      if (pageBotId() === bot || chatState.pageBot?.id === bot) {
+        closeBotPage();
       }
-      for (const [id, approval] of Object.entries(draft.pending)) {
-        if (approval.bot === bot) delete draft.pending[id];
+      if (chatState.activeChat?.bot === bot) {
+        setScreenOpen(false);
+        retireActiveChat();
       }
-      for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
-        draft.groupApprovals[conversation] = cards.filter(
-          (card) => card.bot !== bot || !isWaitingApproval(card),
-        );
-      }
-    });
-    if (pageBotId() === bot || chatState.pageBot?.id === bot) {
-      setView("chats");
-      closeBotPage();
+      // Pages authored by the Bot are gone. Every open Card and viewer re-reads
+      // through its access-checked route and settles on the private/closed state.
+      setPageEvents((count) => count + 1);
+      // A surviving page may still be reading its Bot. Start its guarded reload
+      // now so an older answer cannot publish a stale Primary flag after the list.
+      const opened = pageBotId() ?? chatState.pageBot?.id ?? null;
+      const reloadedPage =
+        opened === null || opened === bot ? Promise.resolve() : botPage.reloadPageBot(opened);
+      await Promise.all([refreshBots({ retireMissing: false }), refreshGroups(), reloadedPage]);
+    })();
+    deletedBotCleanup = { bot, promise };
+    try {
+      await promise;
+    } finally {
+      if (deletedBotCleanup?.promise === promise) deletedBotCleanup = null;
     }
-    if (chatState.activeChat?.bot === bot) backToList();
-    // Pages authored by the Bot are gone. Every open Card and viewer re-reads
-    // through its access-checked route and settles on the private/closed state.
-    setPageEvents((count) => count + 1);
-    // A surviving page may still be reading its Bot. Start its guarded reload
-    // now so an older answer cannot publish a stale Primary flag after the list.
-    const opened = pageBotId() ?? chatState.pageBot?.id ?? null;
-    const reloadedPage =
-      opened === null || opened === bot ? Promise.resolve() : botPage.reloadPageBot(opened);
-    await Promise.all([refreshBots(), refreshGroups(), reloadedPage]);
+  }
+
+  async function landBotDeleted(bot: string): Promise<void> {
+    if (landedDeletedBots.has(bot)) return;
+    const landed = deletedBotLandings.get(bot);
+    if (landed) return landed;
+    const promise = (async () => {
+      setView("chats");
+      if (isMobile()) {
+        backToList();
+        return;
+      }
+      const next = chatState.bots.find((known) => known.primary === true) ?? chatState.bots[0];
+      if (next) await openBotChat(next);
+      else backToList();
+    })();
+    deletedBotLandings.set(bot, promise);
+    try {
+      await promise;
+      landedDeletedBots.add(bot);
+    } finally {
+      if (deletedBotLandings.get(bot) === promise) deletedBotLandings.delete(bot);
+    }
+  }
+
+  async function applyBotDeleted(bot: string, confirmed = false): Promise<void> {
+    const chatOpen = chatState.activeChat?.bot === bot;
+    const panelOpen = pageBotId() === bot || chatState.pageBot?.id === bot;
+    const navigation = navigationGeneration;
+    await cleanupBotDeleted(bot);
+    const chatsVisible = view() === "chats" && !settingsOpen() && !searchOpen();
+    if (
+      confirmed ||
+      ((chatOpen || panelOpen) && navigation === navigationGeneration && chatsVisible)
+    ) {
+      await landBotDeleted(bot);
+    }
   }
 
   // Edit is a Chat request, never a form in the panel. The draft names the
@@ -3968,13 +4049,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return botPage.updateBot({ picture });
   }
 
-  async function deleteBot(): Promise<string | null> {
-    const bot = chatState.pageBot;
-    if (!bot || bot.owner !== account()?.id) return t("error.generic");
+  async function deleteBot(bot: string): Promise<string | null> {
+    const known =
+      chatState.bots.find((candidate) => candidate.id === bot) ??
+      (pageBotId() === bot ? chatState.pageBot : null) ??
+      (chatState.activeBot?.id === bot ? chatState.activeBot : null);
+    if (!known || known.owner !== account()?.id) return t("error.generic");
     updateShell({ error: null });
     try {
-      await commands.command("bot_delete", { bot: bot.id });
-      await applyBotDeleted(bot.id);
+      await commands.command("bot_delete", { bot: known.id });
+      await applyBotDeleted(known.id, true);
       return null;
     } catch (reason) {
       return messageFor(reason);
