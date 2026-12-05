@@ -570,7 +570,7 @@ async fn a_v32_home_imports_legacy_state_and_reimport_keeps_database_rows() {
         .fetch_one(&database)
         .await
         .unwrap();
-    assert_eq!(version, 33);
+    assert_eq!(version, neha_space::SCHEMA_VERSION);
     let names: Vec<String> = sqlx::query_scalar("SELECT name FROM space_secrets ORDER BY name")
         .fetch_all(&database)
         .await

@@ -11,7 +11,7 @@ use sqlx::{Connection, PgConnection};
 use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
 use crate::schema::{SCHEMA_VERSION, SchemaError};
 
-const SPACE_TABLES: [&str; 22] = [
+const SPACE_TABLES: [&str; 23] = [
     "meta",
     "events",
     "commands",
@@ -31,10 +31,13 @@ const SPACE_TABLES: [&str; 22] = [
     "account_identities",
     "push_subscriptions",
     "space_secrets",
+    "space_master_keys",
     "space_cursors",
     "space_snapshots",
     "space_leases",
 ];
+
+const CREATE_SPACE_MASTER_KEYS: &str = "CREATE TABLE IF NOT EXISTS space_master_keys (space_id UUID PRIMARY KEY, ciphertext BYTEA NOT NULL, created_at BIGINT NOT NULL, kek_version BIGINT NOT NULL DEFAULT 1 CHECK(kek_version = 1))";
 
 const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS neha_schema (version BIGINT PRIMARY KEY)",
@@ -68,6 +71,7 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE UNIQUE INDEX IF NOT EXISTS account_identities_subject ON account_identities(space_id, issuer, subject)",
     "CREATE TABLE IF NOT EXISTS push_subscriptions (space_id UUID NOT NULL, endpoint TEXT NOT NULL, account_id TEXT NOT NULL, session_id TEXT, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, endpoint))",
     "CREATE TABLE IF NOT EXISTS space_secrets (space_id UUID NOT NULL, name TEXT NOT NULL, ciphertext BYTEA NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, name))",
+    CREATE_SPACE_MASTER_KEYS,
     "CREATE TABLE IF NOT EXISTS space_cursors (space_id UUID PRIMARY KEY, last_seq BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_snapshots (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_leases (space_id UUID PRIMARY KEY, owner_id UUID, fencing_token BIGINT NOT NULL DEFAULT 0, heartbeat_at TIMESTAMPTZ)",
@@ -100,7 +104,29 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     sqlx::query("SELECT pg_advisory_xact_lock(734_220_001)")
         .execute(&mut *transaction)
         .await?;
-    if baselines_current(&mut transaction, "neha_schema", "host_schema").await? {
+    let (space_version, host_version) =
+        baseline_versions(&mut transaction, "neha_schema", "host_schema").await?;
+    if space_version == Some(SCHEMA_VERSION) && host_version == Some(HOST_SCHEMA_VERSION) {
+        enable_space_security(&mut transaction).await?;
+        grant_runtime_role(&mut transaction).await?;
+        transaction.commit().await?;
+        return Ok(());
+    }
+    if SCHEMA_VERSION == 34
+        && space_version == Some(33)
+        && host_version == Some(HOST_SCHEMA_VERSION)
+    {
+        if !space_tables_present(&mut transaction).await? {
+            return Err(SchemaError::Database(sqlx::Error::Configuration(
+                "the PostgreSQL schema 33 baseline is incomplete".into(),
+            )));
+        }
+        sqlx::query(CREATE_SPACE_MASTER_KEYS)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("UPDATE neha_schema SET version = 34")
+            .execute(&mut *transaction)
+            .await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
         transaction.commit().await?;
@@ -155,15 +181,13 @@ async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaE
     Ok(())
 }
 
-async fn baselines_current(
+async fn baseline_versions(
     connection: &mut PgConnection,
     space_table: &str,
     host_table: &str,
-) -> Result<bool, SchemaError> {
-    for (table, supported) in [
-        (space_table, SCHEMA_VERSION),
-        (host_table, HOST_SCHEMA_VERSION),
-    ] {
+) -> Result<(Option<i64>, Option<i64>), SchemaError> {
+    let mut versions = [None, None];
+    for table in [space_table, host_table] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = current_schema() AND table_name = $1)",
@@ -172,13 +196,31 @@ async fn baselines_current(
         .fetch_one(&mut *connection)
         .await?;
         if !exists {
-            return Ok(false);
+            continue;
         }
         let version: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
                 .fetch_one(&mut *connection)
                 .await?;
-        if version != supported {
+        let slot = if table == space_table { 0 } else { 1 };
+        versions[slot] = Some(version);
+    }
+    Ok((versions[0], versions[1]))
+}
+
+async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    for table in SPACE_TABLES
+        .into_iter()
+        .filter(|table| *table != "space_master_keys")
+    {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_name = $1)",
+        )
+        .bind(table)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !exists {
             return Ok(false);
         }
     }

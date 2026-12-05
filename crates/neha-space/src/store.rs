@@ -237,6 +237,15 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
+    fn master_key<'a>(
+        &'a self,
+        space_scope: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
+    fn get_or_create_master_key(
+        &self,
+        space_scope: String,
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>>;
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
     fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
     fn get_or_create_secret(
@@ -501,6 +510,28 @@ impl Store {
     /// Returns the stored ciphertext for one auxiliary secret.
     pub(crate) async fn secret(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
         self.backend.secret(name).await
+    }
+
+    /// Returns the KEK-sealed master key, when this Space already has one.
+    pub(crate) async fn master_key(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        self.backend.master_key(self.space_scope()).await
+    }
+
+    /// Inserts a sealed master key only when this Space has none, then returns
+    /// the winning ciphertext.
+    pub(crate) async fn get_or_create_master_key(
+        &self,
+        space_scope: String,
+        ciphertext: Vec<u8>,
+    ) -> Result<Vec<u8>, StoreError> {
+        if space_scope != self.space_scope() {
+            return Err(StoreError::Corrupt(
+                "the master-key scope does not belong to this Space".to_owned(),
+            ));
+        }
+        self.backend
+            .get_or_create_master_key(space_scope, ciphertext)
+            .await
     }
 
     /// Returns whether any master-key-encrypted table holds a row.

@@ -187,6 +187,53 @@ impl PostgresStore {
         .await?)
     }
 
+    /// Returns the stored master-key ciphertext for this Space.
+    pub(crate) async fn master_key(
+        &self,
+        space_scope: &str,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        if space_scope != self.space_scope() {
+            return Err(corrupt(
+                "the master-key scope does not belong to this Space",
+            ));
+        }
+        Ok(
+            space_query_scalar(self.space_id, "SELECT ciphertext FROM space_master_keys")
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Inserts a sealed master key only when this Space has none.
+    pub(crate) async fn get_or_create_master_key(
+        &self,
+        space_scope: String,
+        ciphertext: Vec<u8>,
+    ) -> Result<Vec<u8>, StoreError> {
+        if space_scope != self.space_scope() {
+            return Err(corrupt(
+                "the master-key scope does not belong to this Space",
+            ));
+        }
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        space_query(
+            self.space_id,
+            "INSERT INTO space_master_keys (ciphertext, created_at, kek_version) \
+             VALUES (?, ?, 1) ON CONFLICT(space_id) DO NOTHING",
+        )
+        .bind(ciphertext)
+        .bind(Timestamp::now().as_microseconds())
+        .execute(&mut *transaction)
+        .await?;
+        let stored: Vec<u8> =
+            space_query_scalar(self.space_id, "SELECT ciphertext FROM space_master_keys")
+                .fetch_one(&mut *transaction)
+                .await?;
+        transaction.commit().await?;
+        Ok(stored)
+    }
+
     /// Returns whether any master-key-encrypted table holds a row.
     pub(crate) async fn has_encrypted_rows(&self) -> Result<bool, StoreError> {
         for table in ["space_secrets", "vault_values", "authenticators"] {
@@ -1157,6 +1204,7 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
         "account_identities",
         "push_subscriptions",
         "space_secrets",
+        "space_master_keys",
         "space_cursors",
         "space_snapshots",
         "space_leases",
@@ -1370,6 +1418,21 @@ impl RecordBackend for PostgresStore {
 
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
         Box::pin(self.secret(name))
+    }
+
+    fn master_key<'a>(
+        &'a self,
+        space_scope: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
+        Box::pin(self.master_key(space_scope))
+    }
+
+    fn get_or_create_master_key(
+        &self,
+        space_scope: String,
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>> {
+        Box::pin(self.get_or_create_master_key(space_scope, ciphertext))
     }
 
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
@@ -1913,6 +1976,7 @@ mod tests {
             "commands",
             "accounts",
             "space_secrets",
+            "space_master_keys",
             "space_cursors",
             "space_snapshots",
             "space_leases",
@@ -2174,13 +2238,30 @@ mod tests {
     #[tokio::test]
     #[ignore = "manual PostgreSQL cold-start benchmark"]
     async fn one_hundred_thousand_events_cold_start_benchmark() {
+        use std::sync::Arc;
+
+        use crate::kek::{EnvKek, open_master_key};
+        use crate::secrets::Secrets;
+        use crate::store::Store;
+
         let url = std::env::var("NEHA_TEST_DATABASE_URL").unwrap();
         let (pool, schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
         if let Ok(output) = std::env::var("NEHA_BENCHMARK_OUTPUT") {
             std::fs::write(output, format!("{schema}\n{space}\n")).unwrap();
         }
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let record: Arc<dyn RecordBackend> =
+            Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let store = Arc::new(Store::from_backend(record, None));
+        let home_directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(home_directory.path()).unwrap();
+        let scope = store.space_scope().to_owned();
+        let kek = Arc::new(EnvKek::from_bytes([0x42_u8; 32]));
+        let secrets =
+            Secrets::load_with_kek(&home, store.clone(), scope.clone(), Some(kek.clone()))
+                .await
+                .unwrap();
+        let sealed_master_key = store.master_key().await.unwrap().unwrap();
         let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
             .await
             .unwrap();
@@ -2213,21 +2294,59 @@ mod tests {
             .append(AppendRequest::new(Id::new(), "benchmark:events", events))
             .await
             .unwrap();
-        store.close().await.unwrap();
-        let mut samples = Vec::new();
+        drop(secrets);
+        Arc::try_unwrap(store)
+            .unwrap_or_else(|_| panic!("the benchmark still holds its Store"))
+            .close()
+            .await
+            .unwrap();
+
+        let expected_master_key =
+            open_master_key(&[0x42_u8; 32], &scope, &sealed_master_key).unwrap();
+        let mut unseal_samples = Vec::new();
         for _ in 0..5 {
             let started = std::time::Instant::now();
-            let reopened = PostgresStore::open((*pool).clone(), space).await.unwrap();
+            let opened = open_master_key(&[0x42_u8; 32], &scope, &sealed_master_key).unwrap();
+            unseal_samples.push(started.elapsed());
+            assert_eq!(opened, expected_master_key);
+        }
+
+        let mut samples = Vec::new();
+        let mut secrets_samples = Vec::new();
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            let record: Arc<dyn RecordBackend> =
+                Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+            let reopened = Arc::new(Store::from_backend(record, None));
+            let secrets_started = std::time::Instant::now();
+            let secrets =
+                Secrets::load_with_kek(&home, reopened.clone(), scope.clone(), Some(kek.clone()))
+                    .await
+                    .unwrap();
+            secrets_samples.push(secrets_started.elapsed());
             let mut state = State::default();
             reopened.replay(&mut state).await.unwrap();
             samples.push(started.elapsed());
-            reopened.close().await.unwrap();
+            drop(secrets);
+            Arc::try_unwrap(reopened)
+                .unwrap_or_else(|_| panic!("the benchmark still holds its reopened Store"))
+                .close()
+                .await
+                .unwrap();
         }
+
+        let record: Arc<dyn RecordBackend> =
+            Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let replay_store = Arc::new(Store::from_backend(record, None));
+        let _replay_secrets =
+            Secrets::load_with_kek(&home, replay_store.clone(), scope.clone(), Some(kek))
+                .await
+                .unwrap();
         let replay_started = std::time::Instant::now();
         let mut replayed = State::default();
         let mut cursor = Seq::ZERO;
         loop {
-            let page = read_events(&pool, space, cursor, PAGE_SIZE).await.unwrap();
+            let page = replay_store.events_from(cursor, PAGE_SIZE).await.unwrap();
             for event in &page.events {
                 replayed.apply(event).unwrap();
             }
@@ -2236,11 +2355,27 @@ mod tests {
             }
             cursor = page.next;
         }
+        drop(_replay_secrets);
+        Arc::try_unwrap(replay_store)
+            .unwrap_or_else(|_| panic!("the benchmark still holds its replay Store"))
+            .close()
+            .await
+            .unwrap();
         eprintln!(
-            "PostgreSQL 100k-event full replay: {:?}",
+            "PostgreSQL 100k-event full replay after KEK load: {:?}",
             replay_started.elapsed()
         );
+        unseal_samples.sort();
+        secrets_samples.sort();
         samples.sort();
+        eprintln!(
+            "PostgreSQL 100k-event KEK unseal samples: {unseal_samples:?}; median: {:?}",
+            unseal_samples[2]
+        );
+        eprintln!(
+            "PostgreSQL 100k-event Secrets load samples: {secrets_samples:?}; median: {:?}",
+            secrets_samples[2]
+        );
         eprintln!(
             "PostgreSQL 100k-event cold-start samples: {samples:?}; median: {:?}",
             samples[2]

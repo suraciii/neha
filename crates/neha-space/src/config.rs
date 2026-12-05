@@ -15,6 +15,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::home::Home;
+use crate::kek;
 
 /// The file a Space reads its configuration from.
 const CONFIG_FILE: &str = "config.toml";
@@ -151,22 +152,48 @@ pub fn validate_startup_config(
             }
         }
     }
-    if deployment.is_cluster() {
-        validate_cluster_storage(storage)?;
+    match deployment {
+        DeploymentMode::Local => {}
+        DeploymentMode::Standalone => validate_kek(deployment)?,
+        DeploymentMode::Cluster => validate_cluster_storage(storage)?,
     }
     Ok(())
 }
 
-/// Validates Cluster storage and key-encryption prerequisites without I/O.
+/// Validates Cluster storage and key-encryption prerequisites before startup.
 pub fn validate_cluster_storage(storage: Option<&Storage>) -> Result<(), ConfigError> {
     if !matches!(storage, Some(Storage::S3(_))) {
         return Err(ConfigError::Invalid(
             "a Cluster deployment requires an S3 File store".to_owned(),
         ));
     }
-    Err(ConfigError::Invalid(
-        "KEK envelope encryption is not yet available".to_owned(),
-    ))
+    validate_kek(DeploymentMode::Cluster)
+}
+
+/// Validates a configured KEK before a listener or database opens.
+fn validate_kek(deployment: DeploymentMode) -> Result<(), ConfigError> {
+    match kek::from_env() {
+        Ok(Some(provider)) => {
+            provider
+                .load()
+                .map_err(|error| ConfigError::Invalid(error.to_string()))?;
+        }
+        Ok(None) if deployment.is_cluster() && !sqlite_cluster_test_hatch() => {
+            return Err(ConfigError::Invalid(
+                "a Cluster deployment requires NEHA_KEK or NEHA_KEK_FILE".to_owned(),
+            ));
+        }
+        Ok(None) => {}
+        Err(error) => return Err(ConfigError::Invalid(error.to_string())),
+    }
+    Ok(())
+}
+
+/// Lets in-process Cluster policy tests keep using their SQLite fixture. A
+/// production build does not compile this hatch.
+fn sqlite_cluster_test_hatch() -> bool {
+    cfg!(any(test, feature = "test-support"))
+        && std::env::var("NEHA_TEST_ALLOW_SQLITE_CLUSTER").is_ok_and(|value| value == "1")
 }
 
 /// The package sources and indexes a Space may read.

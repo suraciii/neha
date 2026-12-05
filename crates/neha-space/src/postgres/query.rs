@@ -11,7 +11,7 @@ use sqlx::{Acquire, Arguments, Encode, Type};
 use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
-const SPACE_TABLES: [&str; 22] = [
+const SPACE_TABLES: [&str; 23] = [
     "meta",
     "events",
     "commands",
@@ -31,6 +31,7 @@ const SPACE_TABLES: [&str; 22] = [
     "account_identities",
     "push_subscriptions",
     "space_secrets",
+    "space_master_keys",
     "space_cursors",
     "space_snapshots",
     "space_leases",

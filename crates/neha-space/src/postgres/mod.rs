@@ -463,7 +463,7 @@ mod tests {
     use crate::store::{AppendRequest, Store};
 
     #[test]
-    fn cluster_requires_s3_and_the_kek_build() {
+    fn cluster_requires_s3_and_a_kek() {
         let error = super::validate_cluster_config(None).unwrap_err();
         assert!(error.to_string().contains("S3"));
         let storage = crate::config::S3Storage {
@@ -477,7 +477,7 @@ mod tests {
         };
         let error =
             super::validate_cluster_config(Some(&crate::config::Storage::S3(storage))).unwrap_err();
-        assert!(error.to_string().contains("KEK envelope encryption"));
+        assert!(error.to_string().contains("NEHA_KEK"));
     }
 
     #[tokio::test]

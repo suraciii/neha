@@ -84,6 +84,10 @@ Set `NEHA_DEPLOYMENT_MODE=cluster` for the Cluster listener policy. That mode re
 
 Set `NEHA_GATEWAY_SECRET` to authenticate an internal Gateway. The Gateway sends `X-Neha-Gateway-Signature: t=<unix-seconds>,v=<hex-hmac-sha256>`. The HMAC-SHA256 input is `<method> <path-and-query>\n<t>\n<host>`, and the Space accepts timestamps within 30 seconds. With this setting, only a correctly signed request from a configured proxy range can supply `X-Forwarded-For` or reach `/internal/*`. Worker Computer channels never use forwarded addresses.
 
+A Cluster deployment also requires a PostgreSQL `NEHA_DATABASE_URL`, an S3 File store in `config.toml`, and a KEK. Set `NEHA_KEK` to 32-byte base64url or hex, or set `NEHA_KEK_FILE` to a raw 32-byte owner-only file. A missing or invalid KEK refuses the start before the listener opens. A Standalone deployment can use the same envelope; a Local deployment keeps using `NEHA_MASTER_KEY` or `secrets/master.key`. See [Seal the Space master key](storage.md#seal-the-space-master-key).
+
+A Kubernetes deployment supplies `NEHA_KEK` through a Secret `envRef`. Do not point `NEHA_KEK_FILE` at a projected Secret volume, because its file paths are symlinks.
+
 Check the public origin:
 
 ```bash
@@ -129,7 +133,7 @@ Notifications are available in an installed browser client on the public HTTPS o
 - **Address.** One Space serves one public origin. `--domain` takes the host only, such as `neha.example.com` or `neha.example.com:8443`; `NEHA_PUBLIC_URL` takes the full `https://` origin. A scheme or path passed to `--domain` is refused.
 - **Health.** `GET /healthz` answers `ok` on the public origin.
 - **Upgrade.** Replace the binary and the built client, then restart the Space. [Upgrade a Space](upgrading.md) covers the backup, the schema migration, and the version check. Open clients load the new build on their next open.
-- **Backup.** Back up the Space's home directory, and keep the Vault's master key with it; [Storage](storage.md) covers the File store. The same home holds sealed notification keys and device subscriptions, so a backup restores notifications too.
+- **Backup.** Back up the Space's home directory and keep the Vault's master key or deployment KEK with it; [Storage](storage.md) covers the File store. A KEK-enabled Standalone or Cluster restore needs the same KEK. The same home holds sealed notification keys and device subscriptions, so a backup restores notifications too.
 - **Notifications.** The Space reaches each browser's push service directly over outbound HTTPS; it does not use HTTP proxy environment variables. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Home Screen. See [Notifications](notifications.md).
 - **Logs.** The Space writes JSON diagnostics to stderr; read them from the service manager, for example `journalctl -u neha -o cat | jq .`. [Diagnostics](diagnostics.md) covers `NEHA_LOG`, the fields, and the report a failed start leaves.
 
