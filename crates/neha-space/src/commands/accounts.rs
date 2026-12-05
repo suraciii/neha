@@ -192,7 +192,7 @@ pub(super) async fn authenticator_start(
         .map_err(identity_error)?
     {
         crate::identity::AuthenticatorStarted::Made => {
-            context.authenticators.clear_confirmation(account.id);
+            context.authenticators.clear_confirmation(account.id).await;
             let secret = authenticator::base32(&seed);
             (
                 json!({
@@ -310,7 +310,11 @@ pub(super) async fn authenticator_confirm(
     if let Some(replay) = replayed(context, account, command_id, fingerprint).await? {
         return Ok(replay);
     }
-    if !context.authenticators.reserve_confirmation(account.id) {
+    if !context
+        .authenticators
+        .reserve_confirmation(account.id)
+        .await
+    {
         return Err(too_many_codes());
     }
     let (sealed, seed) = open_seed(context, account, false).await?;
@@ -322,7 +326,7 @@ pub(super) async fn authenticator_confirm(
         .map_err(identity_error)?
     {
         crate::identity::AuthenticatorChange::Changed { answer } => {
-            context.authenticators.clear_confirmation(account.id);
+            context.authenticators.clear_confirmation(account.id).await;
             tracing::info!(
                 target: "neha::security",
                 event = "security.authenticator.enabled",
@@ -362,7 +366,11 @@ pub(super) async fn authenticator_remove(
     if let Some(replay) = replayed(context, account, command_id, fingerprint).await? {
         return Ok(replay);
     }
-    if !context.authenticators.reserve_confirmation(account.id) {
+    if !context
+        .authenticators
+        .reserve_confirmation(account.id)
+        .await
+    {
         return Err(too_many_codes());
     }
     let (sealed, seed) = open_seed(context, account, true).await?;
@@ -381,7 +389,7 @@ pub(super) async fn authenticator_remove(
         .map_err(identity_error)?
     {
         crate::identity::AuthenticatorChange::Changed { answer } => {
-            context.authenticators.clear_confirmation(account.id);
+            context.authenticators.clear_confirmation(account.id).await;
             tracing::info!(
                 target: "neha::security",
                 event = "security.authenticator.removed",
@@ -434,7 +442,7 @@ pub(super) async fn authenticator_reset(
         .map_err(identity_error)?
     {
         crate::identity::AuthenticatorChange::Changed { answer } => {
-            context.authenticators.clear_confirmation(user);
+            context.authenticators.clear_confirmation(user).await;
             tracing::info!(
                 target: "neha::security",
                 event = "security.authenticator.reset",

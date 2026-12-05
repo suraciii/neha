@@ -187,15 +187,20 @@ impl SpaceServer {
                 "the handoff is not usable",
             ));
         };
-        let Some(account) = self
+        let account = match self
             .identity
             .delegated_account(DELEGATED_ISSUER, &sign_in.identity.subject)
             .await
             .map_err(identity_error)?
-        else {
-            return Err(ApiError::forbidden(
-                "this Account is not a member of this Space",
-            ));
+        {
+            Some(account) => account,
+            None => {
+                self.provision_delegated_member(
+                    &sign_in.identity.subject,
+                    &sign_in.identity.display_name,
+                )
+                .await?
+            }
         };
         let active = auth
             .space_session_active(

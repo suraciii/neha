@@ -98,6 +98,8 @@ Each Space keeps its Record in one database behind a storage seam: SQLite by def
 
 Durable auxiliary state (Web Push subscriptions, sealed Provider/MCP/VAPID secrets, and Worker tokens) lives in the database so Cluster Space Pods hold zero persistent local volumes. Each Hosted Computer keeps one Workspace root, either under `workspaces/<computer-id>` in Local and Standalone deployments or on a dedicated Per-Worker PVC in Cluster deployments. Several Bots may share one Hosted Computer, each in its own `<bot-id>` directory.
 
+Stateless Cluster Host replicas keep sign-in budgets, email codes, and Space handoffs in PostgreSQL. Passkey, Authenticator, and OAuth bind ceremonies belong to one Space Owner and may end when that Owner migrates.
+
 [Space](../specs/space/design.md#storage) states storage, secret sealing, leasing, and snapshot invariants. [Computer](../specs/computer/design.md#the-workspace) states Workspace boundaries and [Container deployment](container-deployment.md) states the Standalone Docker mount layout.
 
 ## Plugin kernel

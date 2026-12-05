@@ -9,21 +9,21 @@
 //! account and one purpose. A ceremony settles once: two responses carrying
 //! one challenge earn one result, and the second finds nothing.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use rand::Rng as _;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use webauthn_rs::prelude::{
     CreationChallengeResponse, Passkey, PasskeyAuthentication, PasskeyRegistration,
     PublicKeyCredential, RegisterPublicKeyCredential, RequestChallengeResponse, Url, Webauthn,
     WebauthnBuilder,
 };
 
+use crate::auth_state::{self, AuthStateBackend, unix_micros_now};
 use crate::identity::{Account, SessionClient};
 
 /// The origin a browser performs a ceremony on: the Space's public HTTPS
@@ -84,7 +84,7 @@ pub fn ceremony_origin(origin: &Url) -> bool {
 }
 
 /// What one pending ceremony will do when it is answered.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Purpose {
     /// Add a credential to the signed-in account.
     Register,
@@ -93,23 +93,26 @@ enum Purpose {
 }
 
 /// The state one ceremony answers with.
+#[derive(Clone, Serialize, Deserialize)]
 enum Step {
     Register(Box<PasskeyRegistration>),
     SignIn(Box<PasskeyAuthentication>),
 }
 
+#[derive(Serialize, Deserialize)]
 struct Ceremony {
     purpose: Purpose,
     account: Account,
     client: SessionClient,
     step: Step,
-    expires: Instant,
+    expires_at: i64,
 }
 
 /// The live ceremonies, and the browser-facing ceremonies they belong to.
 pub struct Passkeys {
     webauthn: Webauthn,
-    ceremonies: Mutex<HashMap<String, Ceremony>>,
+    state: Arc<dyn AuthStateBackend>,
+    scope: String,
 }
 
 /// One passkey as the client lists it.
@@ -137,6 +140,15 @@ impl Passkeys {
     /// public HTTPS origin, or the loopback `.localhost` one a Local Space
     /// serves, which browsers accept as secure too.
     pub fn new(origin: &Url) -> Result<Self, PasskeyError> {
+        Self::with_backend(origin, auth_state::local(), "space")
+    }
+
+    /// Builds ceremonies over one authentication state backend.
+    pub(crate) fn with_backend(
+        origin: &Url,
+        state: Arc<dyn AuthStateBackend>,
+        scope: impl Into<String>,
+    ) -> Result<Self, PasskeyError> {
         if !ceremony_origin(origin) {
             return Err(PasskeyError::Unavailable);
         }
@@ -149,12 +161,13 @@ impl Passkeys {
 
         Ok(Self {
             webauthn,
-            ceremonies: Mutex::new(HashMap::new()),
+            state,
+            scope: scope.into(),
         })
     }
 
     /// Starts adding a credential to the signed-in account.
-    pub fn start_registration(
+    pub async fn start_registration(
         &self,
         account: &Account,
         client: &SessionClient,
@@ -173,25 +186,29 @@ impl Passkeys {
                 exclude,
             )
             .map_err(|error| PasskeyError::Record(error.to_string()))?;
-        let challenge = self.hold(
-            Purpose::Register,
-            account,
-            client,
-            Step::Register(Box::new(state)),
-        )?;
+        let challenge = self
+            .hold(
+                Purpose::Register,
+                account,
+                client,
+                Step::Register(Box::new(state)),
+            )
+            .await?;
 
         Ok((challenge, options))
     }
 
     /// Answers a registration with the credential the authenticator made.
-    pub fn finish_registration(
+    pub async fn finish_registration(
         &self,
         challenge: &str,
         account: Id,
         client: &SessionClient,
         credential: &RegisterPublicKeyCredential,
     ) -> Result<Passkey, PasskeyError> {
-        let Some(Step::Register(state)) = self.take(challenge, Purpose::Register, account, client)
+        let Some(Step::Register(state)) = self
+            .take(challenge, Purpose::Register, account, client)
+            .await
         else {
             return Err(PasskeyError::Mismatch);
         };
@@ -204,7 +221,7 @@ impl Passkeys {
     }
 
     /// Starts signing an account in with one of its credentials.
-    pub fn start_authentication(
+    pub async fn start_authentication(
         &self,
         account: &Account,
         passkeys: &[Passkey],
@@ -217,12 +234,14 @@ impl Passkeys {
             .webauthn
             .start_passkey_authentication(passkeys)
             .map_err(|error| PasskeyError::Record(error.to_string()))?;
-        let challenge = self.hold(
-            Purpose::SignIn,
-            account,
-            client,
-            Step::SignIn(Box::new(state)),
-        )?;
+        let challenge = self
+            .hold(
+                Purpose::SignIn,
+                account,
+                client,
+                Step::SignIn(Box::new(state)),
+            )
+            .await?;
 
         Ok((challenge, options))
     }
@@ -231,14 +250,15 @@ impl Passkeys {
     ///
     /// The returned credential names which of the account's passkeys signed,
     /// so the record can keep its counter up to date.
-    pub fn finish_authentication(
+    pub async fn finish_authentication(
         &self,
         challenge: &str,
         account: Id,
         client: &SessionClient,
         credential: &PublicKeyCredential,
     ) -> Result<webauthn_rs::prelude::AuthenticationResult, PasskeyError> {
-        let Some(Step::SignIn(state)) = self.take(challenge, Purpose::SignIn, account, client)
+        let Some(Step::SignIn(state)) =
+            self.take(challenge, Purpose::SignIn, account, client).await
         else {
             return Err(PasskeyError::Mismatch);
         };
@@ -252,21 +272,14 @@ impl Passkeys {
 
     /// Returns the account one live ceremony belongs to, without spending
     /// it: the finishing step charges its budget before it verifies.
-    pub fn peek(&self, challenge: &str) -> Option<Account> {
-        let ceremonies = self
-            .ceremonies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let held = ceremonies.get(challenge)?;
-        if held.expires <= Instant::now() {
-            return None;
-        }
-
-        Some(held.account.clone())
+    pub async fn peek(&self, challenge: &str) -> Option<Account> {
+        let bytes = self.state.get(&self.kind(), challenge).await.ok()?;
+        let held: Ceremony = serde_json::from_slice(&bytes?).ok()?;
+        (held.expires_at > unix_micros_now()).then_some(held.account)
     }
 
     /// Holds one ceremony and returns what the browser names it by.
-    fn hold(
+    async fn hold(
         &self,
         purpose: Purpose,
         account: &Account,
@@ -281,60 +294,66 @@ impl Passkeys {
             account: account.clone(),
             client: client.clone(),
             step,
-            expires: Instant::now() + CEREMONY_TTL,
+            expires_at: unix_micros_now()
+                + i64::try_from(CEREMONY_TTL.as_micros()).unwrap_or(i64::MAX),
         };
-        let mut ceremonies = self
-            .ceremonies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        ceremonies.retain(|_, held| held.expires > now);
+        let kind = self.kind();
+        let held = self
+            .state
+            .entries(&kind)
+            .await
+            .map_err(|error| PasskeyError::Record(error.to_string()))?;
         // The table holds only live work. A start past the global bound is
         // refused instead of evicting someone else's ceremony.
-        if ceremonies.len() >= MAX_CEREMONIES {
+        if held.len() >= MAX_CEREMONIES {
             return Err(PasskeyError::Busy);
         }
         // One account's own registration gives way to its next, because the
         // caller is signed in and a retry is that User's own choice. A
         // sign-in start is anonymous, so at capacity it is refused instead:
         // it never displaces a challenge the named User already holds.
-        let held_by_account = ceremonies
-            .iter()
-            .filter(|(_, held)| held.purpose == purpose && held.account.id == account.id)
-            .count();
+        let mut own = held
+            .into_iter()
+            .filter(|(_, stored)| {
+                serde_json::from_slice::<Ceremony>(&stored.value)
+                    .is_ok_and(|held| held.purpose == purpose && held.account.id == account.id)
+            })
+            .collect::<Vec<_>>();
+        let held_by_account = own.len();
         if held_by_account >= MAX_CEREMONIES_PER_ACCOUNT {
             if purpose == Purpose::SignIn {
                 return Err(PasskeyError::Busy);
             }
-            if let Some(own) = ceremonies
-                .iter()
-                .filter(|(_, held)| held.purpose == purpose && held.account.id == account.id)
-                .min_by_key(|(_, held)| held.expires)
-                .map(|(id, _)| id.clone())
-            {
-                ceremonies.remove(&own);
+            own.sort_by_key(|(_, stored)| stored.expires_at);
+            if let Some((oldest, _)) = own.first() {
+                self.state
+                    .remove(&kind, oldest)
+                    .await
+                    .map_err(|error| PasskeyError::Record(error.to_string()))?;
             }
         }
-        ceremonies.insert(id.clone(), ceremony);
+        let bytes = serde_json::to_vec(&ceremony)
+            .map_err(|error| PasskeyError::Record(error.to_string()))?;
+        self.state
+            .put(&kind, &id, bytes, ceremony.expires_at)
+            .await
+            .map_err(|error| PasskeyError::Record(error.to_string()))?;
 
         Ok(id)
     }
 
     /// Settles one ceremony, once: the state leaves the table as it is read,
     /// so a second answer finds nothing.
-    fn take(
+    async fn take(
         &self,
         challenge: &str,
         purpose: Purpose,
         account: Id,
         client: &SessionClient,
     ) -> Option<Step> {
-        let mut ceremonies = self
-            .ceremonies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let held = ceremonies.remove(challenge)?;
-        if held.expires <= Instant::now() {
+        let bytes = self.state.consume(&self.kind(), challenge).await.ok()?;
+        let held: Ceremony = serde_json::from_slice(&bytes?).ok()?;
+        if held.expires_at <= unix_micros_now() {
             return None;
         }
         if held.purpose != purpose
@@ -346,6 +365,10 @@ impl Passkeys {
         }
 
         Some(held.step)
+    }
+
+    fn kind(&self) -> String {
+        format!("passkey:{}", self.scope)
     }
 }
 
@@ -369,8 +392,8 @@ mod tests {
         assert!(!ceremony_origin(&origin("http://space.example.org")));
     }
 
-    #[test]
-    fn a_full_account_drops_its_own_oldest_ceremony_only() {
+    #[tokio::test]
+    async fn a_full_account_drops_its_own_oldest_ceremony_only() {
         let ceremonies =
             super::Passkeys::new(&Url::parse("http://neha-abc.localhost:7351").unwrap()).unwrap();
         let client = SessionClient::new("browser", "Chrome");
@@ -386,12 +409,16 @@ mod tests {
             is_admin: false,
             role: neha::role::Role::Member,
         };
-        let (other_challenge, _) = ceremonies.start_registration(&other, &client, &[]).unwrap();
+        let (other_challenge, _) = ceremonies
+            .start_registration(&other, &client, &[])
+            .await
+            .unwrap();
         let mut held = Vec::new();
         for _ in 0..MAX_CEREMONIES_PER_ACCOUNT {
             held.push(
                 ceremonies
                     .start_registration(&account, &client, &[])
+                    .await
                     .unwrap()
                     .0,
             );
@@ -400,10 +427,11 @@ mod tests {
         // other account's work is untouched.
         let (fresh, _) = ceremonies
             .start_registration(&account, &client, &[])
+            .await
             .unwrap();
-        assert!(ceremonies.peek(&held[0]).is_none());
-        assert!(ceremonies.peek(&held[1]).is_some());
-        assert!(ceremonies.peek(&fresh).is_some());
-        assert!(ceremonies.peek(&other_challenge).is_some());
+        assert!(ceremonies.peek(&held[0]).await.is_none());
+        assert!(ceremonies.peek(&held[1]).await.is_some());
+        assert!(ceremonies.peek(&fresh).await.is_some());
+        assert!(ceremonies.peek(&other_challenge).await.is_some());
     }
 }

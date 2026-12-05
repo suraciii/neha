@@ -355,6 +355,47 @@ impl SpaceServer {
         Ok(server)
     }
 
+    /// Opens a delegated PostgreSQL Space without process-wide startup settings.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn open_delegated_with_cluster_for_test(
+        home: Home,
+        ui: Option<PathBuf>,
+        public_url: Option<String>,
+        worker_config: Option<crate::workers::WorkerConfig>,
+        proxy: ProxyConfig,
+        space_id: String,
+        auth: Arc<dyn super::DelegatedAuth>,
+        cluster_node: Option<ClusterNodeHandle>,
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+    ) -> Result<Self, ServerError> {
+        let space = space_id.parse::<Id>().map_err(|_| {
+            ServerError::Config(crate::config::ConfigError::Invalid(
+                "invalid Space id".to_owned(),
+            ))
+        })?;
+        let pools = Arc::new(crate::postgres::PgPools {
+            business: Arc::new(pool),
+            control: Arc::new(control_pool),
+        });
+        Self::open_with_ui_workers_with_clock_and_cluster(
+            home,
+            ui,
+            neha_computer::local::DEFAULT_TIMEOUT,
+            public_url,
+            worker_config,
+            proxy,
+            Arc::new(crate::expiry::SystemClock),
+            Box::new(crate::presence::SystemClock),
+            super::AuthMode::Delegated { space_id, auth },
+            cluster_node,
+            Some(crate::postgres::Database::Postgres(pools)),
+            Some(space),
+        )
+        .await
+    }
+
     /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
     #[cfg(all(feature = "postgres", feature = "test-support"))]
     pub(crate) fn fail_next_open_for_test(space_id: Id) {
@@ -624,6 +665,11 @@ impl SpaceServer {
             None => None,
         };
 
+        let auth_state = crate::auth_state::local();
+        let authenticators = crate::authenticator::Challenges::with_backend(
+            Arc::clone(&auth_state),
+            auth_mode.space_id().unwrap_or("space"),
+        );
         let state = Arc::new(Mutex::new(state));
         crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
         let server = Self {
@@ -635,7 +681,7 @@ impl SpaceServer {
                 store: Arc::clone(&store),
                 identity,
                 blobs: Arc::new(blobs),
-                authenticators: crate::authenticator::Challenges::default(),
+                authenticators,
                 state: Arc::clone(&state),
                 secrets: Arc::new(secrets),
                 catalog,
@@ -681,6 +727,7 @@ impl SpaceServer {
             login: Mutex::new(LoginLimiter::default()),
             joins: Mutex::new(LoginLimiter::default()),
             passkeys: None,
+            auth_state,
             model: Arc::new(model),
             stopping,
             tool_timeout,
@@ -1315,7 +1362,9 @@ pub(super) async fn start_prepared_with_clock(
     server.passkeys = browser_origin
         .parse::<crate::passkey::Origin>()
         .ok()
-        .and_then(|origin| crate::passkey::Passkeys::new(&origin).ok());
+        .and_then(|origin| {
+            crate::passkey::Passkeys::with_backend(&origin, server.auth_state.clone(), "space").ok()
+        });
     let server = Arc::new(server);
     validate_client_directory(&server, &home_root, ticket_configuration.as_deref()).await?;
     let browser_authority = match &server.public_url {

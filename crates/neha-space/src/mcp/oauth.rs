@@ -150,14 +150,17 @@ impl std::fmt::Debug for SignInPlan {
 /// An OAuth 2.1 client for the MCP servers a Space reaches.
 ///
 /// The client holds one connection pool and the public clients it registered,
-/// so one OAuth client may serve many sign-ins. The registrations are the only
-/// state kept: [`OAuthClient::begin`] starts a flow and hands every value the
-/// callback needs back to the caller in the [`SignInPlan`].
+/// so one OAuth client may serve many sign-ins. [`OAuthClient::begin`] starts a
+/// flow and hands every value the callback needs back to the caller in the
+/// [`SignInPlan`]; short-lived browser bindings live in the authentication state
+/// backend.
 pub struct OAuthClient {
     /// The one connection pool every request of a sign-in shares.
     http: reqwest::Client,
     /// The public clients registered for one issuer and redirect URI.
     registrations: Mutex<RegistrationCache>,
+    /// The short-lived browser bindings for pending sign-ins.
+    nonces: std::sync::Arc<dyn crate::auth_state::AuthStateBackend>,
 }
 
 /// The public clients one [`OAuthClient`] remembers, oldest first.
@@ -235,7 +238,50 @@ impl OAuthClient {
         Self {
             http,
             registrations: Mutex::new(RegistrationCache::new()),
+            nonces: crate::auth_state::local(),
         }
+    }
+
+    /// Remembers the browser binding for one pending sign-in.
+    pub(crate) async fn remember_nonce(
+        &self,
+        scope: &str,
+        sign_in: neha::id::Id,
+        nonce: &str,
+        ttl: Duration,
+    ) -> Result<(), String> {
+        self.nonces
+            .sweep()
+            .await
+            .map_err(|error| error.to_string())?;
+        self.nonces
+            .put(
+                &format!("oauth-nonce:{scope}"),
+                &sign_in.to_string(),
+                nonce.as_bytes().to_vec(),
+                crate::auth_state::unix_micros_now()
+                    + i64::try_from(ttl.as_micros()).unwrap_or(i64::MAX),
+            )
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Returns one live browser binding.
+    pub(crate) async fn nonce(&self, scope: &str, sign_in: neha::id::Id) -> Option<String> {
+        let bytes = self
+            .nonces
+            .get(&format!("oauth-nonce:{scope}"), &sign_in.to_string())
+            .await
+            .ok()?;
+        String::from_utf8(bytes?).ok()
+    }
+
+    /// Forgets one browser binding after its flow settles.
+    pub(crate) async fn forget_nonce(&self, scope: &str, sign_in: neha::id::Id) {
+        let _ = self
+            .nonces
+            .remove(&format!("oauth-nonce:{scope}"), &sign_in.to_string())
+            .await;
     }
 
     /// Starts one sign-in and returns the parameters the browser flow needs.

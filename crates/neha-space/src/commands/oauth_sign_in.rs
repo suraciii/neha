@@ -69,8 +69,6 @@ pub(crate) struct PendingSignIn {
     pub scope: McpScope,
     /// The browser flow the OAuth client planned.
     pub plan: SignInPlan,
-    /// The random value the initiating browser's cookie must return.
-    pub nonce: String,
     /// Whether a command line owns the redirect instead of the browser
     /// callback.
     pub cli: bool,
@@ -701,6 +699,15 @@ pub(super) async fn mcp_sign_in_start(
         context.browser_origin.trim_end_matches('/')
     );
     let nonce = random_nonce();
+    if let Err(error) = context
+        .oauth
+        .remember_nonce(&context.browser_origin, sign_in, &nonce, SIGN_IN_TTL)
+        .await
+    {
+        return Err(ApiError::internal(format!(
+            "the sign-in browser binding could not be stored: {error}"
+        )));
+    }
     {
         let mut signins = context.signins.lock().await;
         sweep_sign_ins(&mut signins);
@@ -755,7 +762,6 @@ pub(super) async fn mcp_sign_in_start(
                 url,
                 scope,
                 plan,
-                nonce,
                 cli,
                 created_at: Instant::now(),
                 status: SignInStatus::Pending,
@@ -776,6 +782,10 @@ pub(super) async fn mcp_sign_in_start(
         .record_command_result(command_id, &fingerprint, stored)
         .await
     {
+        context
+            .oauth
+            .forget_nonce(&context.browser_origin, sign_in)
+            .await;
         context.signins.lock().await.remove(&sign_in);
         return Err(store_error(error));
     }
@@ -784,6 +794,10 @@ pub(super) async fn mcp_sign_in_start(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await?
         && outcome.result.get("sign_in") != answer.get("sign_in")
     {
+        context
+            .oauth
+            .forget_nonce(&context.browser_origin, sign_in)
+            .await;
         context.signins.lock().await.remove(&sign_in);
         return Ok(start_replay(outcome));
     }

@@ -342,7 +342,8 @@ pub(super) async fn login(
         }) => {
             let challenge = server
                 .authenticators
-                .issue(account, client, password_hash, sealed);
+                .issue(account, client, password_hash, sealed)
+                .await;
             Ok(Json(json!({ "mfa_required": true, "challenge": challenge })).into_response())
         }
         Err(IdentityError::InvalidCredentials) => {
@@ -481,6 +482,7 @@ pub(super) async fn passkey_register_start(
     let existing: Vec<Vec<u8>> = rows.into_iter().map(|(id, _, _)| id).collect();
     let (challenge, options) = ceremonies
         .start_registration(&account, &browser_session_client(&session), &existing)
+        .await
         .map_err(passkey_error)?;
 
     Ok(Json(PasskeyOptions { challenge, options }))
@@ -501,6 +503,7 @@ pub(super) async fn passkey_register_finish(
             &browser_session_client(&session),
             &request.credential,
         )
+        .await
         .map_err(passkey_error)?;
     let credential_id = passkey.cred_id().to_vec();
     let state = serde_json::to_string(&passkey)
@@ -565,6 +568,7 @@ pub(super) async fn passkey_login_start(
     };
     let (challenge, options) = ceremonies
         .start_authentication(&account, &passkeys, &client)
+        .await
         .map_err(|error| match error {
             // A full table is capacity, not a wrong password: it spends no
             // sign-in budget and says when to retry.
@@ -589,7 +593,7 @@ pub(super) async fn passkey_login_finish(
     // The ceremony names the account, so the budget is charged to that
     // account whichever name the request carries. A challenge nobody issued
     // is refused without charging anything: there is no account to charge.
-    let Some(account) = ceremonies.peek(&request.challenge) else {
+    let Some(account) = ceremonies.peek(&request.challenge).await else {
         return Err(challenge_not_usable());
     };
     // An assertion started before the budget ran out is still refused here:
@@ -605,6 +609,7 @@ pub(super) async fn passkey_login_finish(
     let client = session_client(browser_request(&server, &headers), &headers, None, None);
     let result = ceremonies
         .finish_authentication(&request.challenge, account.id, &client, &request.credential)
+        .await
         .map_err(|_| sign_in_failed(&server, &account.display_name, source))?;
     // The assertion was checked against the credential the ceremony started
     // with, so the record is re-read inside the transaction that issues the
@@ -832,7 +837,8 @@ async fn finish_login(
     code: Option<&str>,
     source: IpAddr,
 ) -> Result<Response, ApiError> {
-    let Some((account, client, _password_hash, sealed)) = server.authenticators.peek(challenge)
+    let Some((account, client, _password_hash, sealed)) =
+        server.authenticators.peek(challenge).await
     else {
         return Err(challenge_not_usable());
     };
@@ -868,21 +874,22 @@ async fn finish_login(
         Ok(seed) => seed,
         Err(_) => return Err(ApiError::internal("cannot open the seed")),
     };
-    let step = std::cell::Cell::new(None);
-    let settled = server.authenticators.complete(challenge, || {
-        step.set(crate::authenticator::matches(
-            &seed,
-            code,
-            crate::authenticator::unix_now(),
-        ));
-        step.get().is_some()
-    });
+    let step = std::sync::Mutex::new(None);
+    let settled = server
+        .authenticators
+        .complete(challenge, || {
+            let matched =
+                crate::authenticator::matches(&seed, code, crate::authenticator::unix_now());
+            *step.lock().expect("Authenticator step") = matched;
+            matched.is_some()
+        })
+        .await;
     let Some((account, client, password_hash, sealed)) = settled else {
         crate::authenticator::log_refusal("sign-in", account.id);
         return Err(sign_in_failed(server, &account.display_name, source));
     };
-    let Some(step) = step.get() else {
-        server.authenticators.remove(challenge);
+    let Some(step) = step.into_inner().expect("Authenticator step") else {
+        server.authenticators.remove(challenge).await;
         return Err(ApiError::internal("a settled challenge names its step"));
     };
     let token = match server
@@ -892,19 +899,19 @@ async fn finish_login(
     {
         Ok(token) => token,
         Err(IdentityError::SignInChanged) => {
-            server.authenticators.remove(challenge);
+            server.authenticators.remove(challenge).await;
             return Err(challenge_not_usable());
         }
         Err(IdentityError::CodeUsed) => {
             // The code was real but already taken: it counts against the
             // challenge, which still takes a fresh code.
-            server.authenticators.spend(challenge);
+            server.authenticators.spend(challenge).await;
             crate::authenticator::log_refusal("sign-in", account.id);
             return Err(sign_in_failed(server, &account.display_name, source));
         }
         Err(error) => return Err(identity_error(error)),
     };
-    server.authenticators.remove(challenge);
+    server.authenticators.remove(challenge).await;
     tracing::info!(
         target: "neha::security",
         event = "security.authenticator.signed_in",

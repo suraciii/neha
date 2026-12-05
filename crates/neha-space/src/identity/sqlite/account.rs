@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::role::Role;
 use neha::time::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::Row;
 use ts_rs::TS;
@@ -33,7 +33,7 @@ pub const MAX_PASSKEYS: usize = 10;
 pub const MAX_PASSKEY_NAME_CHARS: usize = 64;
 
 /// A person who can sign in to the Space.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "identity.ts")]
 pub struct Account {
     /// The account identifier.
