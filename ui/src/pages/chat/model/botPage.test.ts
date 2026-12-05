@@ -184,7 +184,7 @@ describe("Bot page reads and writes", () => {
     expect(state.memories.used.note).toBe(2);
   });
 
-  it("rejects a write whose post-write read belongs to an older opening", async () => {
+  it("reports an acknowledged write whose post-write read belongs to an older opening", async () => {
     const written = deferred<unknown>();
     const oldRead = deferred<BotPageRead>();
     const commands = {
@@ -204,11 +204,43 @@ describe("Bot page reads and writes", () => {
     expect(commands.read).toHaveBeenCalledTimes(2);
     await page.selectPageBot({ ...bot, id: "b2" });
     oldRead.resolve(read("b1", 2));
-    await expect(updating).resolves.toBe(false);
+    await expect(updating).resolves.toBe(true);
 
     expect(state.pageBot?.id).toBe("b2");
     expect(state.memories.used.note).toBe(0);
     expect(refreshBots).not.toHaveBeenCalled();
+  });
+
+  it("reports an accepted write when an event refresh overtakes its own read", async () => {
+    const written = deferred<unknown>();
+    const ownRead = deferred<BotPageRead>();
+    const eventRead = deferred<BotPageRead>();
+    const commands = {
+      read: vi
+        .fn()
+        .mockResolvedValueOnce(read("b1"))
+        .mockReturnValueOnce(ownRead.promise)
+        .mockReturnValueOnce(eventRead.promise),
+      write: vi.fn(() => written.promise),
+    };
+    const { page, state } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const updating = page.updateBot({ name: "New name" });
+    written.resolve({});
+    await Promise.resolve();
+    const refreshing = page.reloadPageBot("b1");
+    const latest = read("b1", 2);
+    latest.page.pageBot.name = "Event name";
+    eventRead.resolve(latest);
+    await refreshing;
+    const stale = read("b1", 1);
+    stale.page.pageBot.name = "Stale name";
+    ownRead.resolve(stale);
+
+    await expect(updating).resolves.toBe(true);
+    expect(state.pageBot?.name).toBe("Event name");
+    expect(state.memories.used.note).toBe(2);
   });
 
   it("keeps the newer memory answer when an event read overtakes the opening read", async () => {

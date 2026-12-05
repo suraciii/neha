@@ -1464,6 +1464,9 @@ pub struct BotUpdated {
     /// `Some(empty)` removes every grant; `None` leaves them unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants: Option<Vec<String>>,
+    /// Its new picture; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<crate::surface::BotPicture>,
     /// The Model it uses; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Id>,

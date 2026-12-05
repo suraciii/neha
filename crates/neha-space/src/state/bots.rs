@@ -110,6 +110,9 @@ pub(super) fn apply_updated(state: &mut State, data: BotUpdated) -> Result<(), S
     if let Some(grants) = data.grants {
         bot.grants = grants;
     }
+    if let Some(picture) = data.picture {
+        bot.picture = Some(picture);
+    }
     if data.reset_model {
         bot.model = None;
         bot.model_name = None;

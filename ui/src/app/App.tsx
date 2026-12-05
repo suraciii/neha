@@ -301,6 +301,7 @@ export default function App() {
     removeMemory,
     removeRule,
     renameBot,
+    saveBotPicture,
     updateBotAccess,
     resetSession,
     resetWorkspace,
@@ -699,6 +700,7 @@ export default function App() {
                             error={manageErrorText()}
                             onClose={closeBotPanel}
                             onRename={(name) => renameBot(name)}
+                            onPicture={saveBotPicture}
                             onAccess={(access) => updateBotAccess(access)}
                             onPrimaryBot={(bot) => setPrimaryBot(bot)}
                             onManageBots={(on) => setManageBots(on)}

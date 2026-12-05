@@ -869,6 +869,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name: None,
             reset_model: false,
@@ -1022,6 +1023,126 @@ async fn event_payloads_follow_the_readers_capabilities() {
     current.close(None).await.unwrap();
     late_legacy.close(None).await.unwrap();
     late_current.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_update_reaches_shared_readers_without_private_fields() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, token) = admin(&running, &invite).await;
+    let created = command(
+        &mut owner,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut owner,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot,
+            access: neha::record::BotAccess::Everyone,
+        }),
+    )
+    .await;
+    let member = add_joined_account(&running, "Eve").await;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let mut legacy = open_socket(&running, &member).await;
+    let mut current = open_socket_with(
+        &running,
+        &member,
+        &[
+            neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
+            neha::surface::BOT_RESPONSE_CAPABILITY,
+        ],
+    )
+    .await;
+    let mut owner_events = open_socket_with(
+        &running,
+        &token,
+        &[
+            neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
+            neha::surface::BOT_RESPONSE_CAPABILITY,
+        ],
+    )
+    .await;
+    assert!(subscribe_events(&mut legacy, before).await.is_empty());
+    assert!(subscribe_events(&mut current, before).await.is_empty());
+    assert!(subscribe_events(&mut owner_events, before).await.is_empty());
+
+    let update = |value, response_mode| {
+        CommandCall::BotUpdate(BotUpdate {
+            bot,
+            picture: Some(neha::surface::BotPicture {
+                shape: neha::surface::BotPictureShape::Heart,
+                colour: neha::surface::BotPictureColour::Cyan,
+                value: Some(value),
+            }),
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode,
+            manage_bots: None,
+        })
+    };
+    command(&mut owner, Id::new(), update(8, None)).await;
+
+    let event = next_live_event(&mut legacy, EventKind::BotUpdated).await;
+    let _: LegacyBotUpdated = legacy_data(&event);
+    assert_eq!(event.data, json!({"bot": bot}));
+    let event = next_live_event(&mut current, EventKind::BotUpdated).await;
+    assert_eq!(
+        event.data,
+        json!({"bot": bot, "picture": {"shape": "heart", "colour": "cyan", "value": 8}})
+    );
+    let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
+    assert_eq!(
+        event.data,
+        json!({"bot": bot, "picture": {"shape": "heart", "colour": "cyan", "value": 8}})
+    );
+
+    command(
+        &mut owner,
+        Id::new(),
+        update(9, Some(neha::surface::BotResponseMode::All)),
+    )
+    .await;
+    let event = next_live_event(&mut legacy, EventKind::BotUpdated).await;
+    let _: LegacyBotUpdated = legacy_data(&event);
+    assert_eq!(event.data, json!({"bot": bot}));
+    let event = next_live_event(&mut current, EventKind::BotUpdated).await;
+    assert_eq!(
+        event.data,
+        json!({"bot": bot, "picture": {"shape": "heart", "colour": "cyan", "value": 9}})
+    );
+    let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
+    assert_eq!(
+        event.data,
+        json!({
+            "bot": bot,
+            "picture": {"shape": "heart", "colour": "cyan", "value": 9},
+            "response_mode": "all",
+        })
+    );
+
+    owner.close(None).await.unwrap();
+    legacy.close(None).await.unwrap();
+    current.close(None).await.unwrap();
+    owner_events.close(None).await.unwrap();
     running.shutdown().await;
 }
 

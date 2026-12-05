@@ -2230,8 +2230,8 @@ async fn a_foreign_caller_cannot_tell_a_recorded_vault_value_from_a_guess() {
     );
 
     // A second User of the Space reuses the recorded command id. Whether
-    // their payload matches the recorded value or guesses wrong, the keyed
-    // fingerprint differs from the owner's and the answer is the same.
+    // their payload matches the recorded value or guesses wrong, the owner
+    // refusal is the same and reveals no fingerprint match.
     let foreign = Account {
         id: Id::new(),
         display_name: "Eve".to_owned(),
@@ -2276,7 +2276,7 @@ async fn a_foreign_caller_cannot_tell_a_recorded_vault_value_from_a_guess() {
         )
         .await,
     );
-    assert_eq!(matching.code(), ErrorCode::IdempotencyConflict);
+    assert_eq!(matching.code(), ErrorCode::Forbidden);
     assert_eq!(
         matching.code(),
         guessing.code(),

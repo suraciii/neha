@@ -1,4 +1,5 @@
 import {
+  type Accessor,
   createEffect,
   createMemo,
   createSignal,
@@ -13,6 +14,7 @@ import type {
   Account,
   Bot,
   BotAccess,
+  BotPicture,
   ChatStatus,
   Commands,
   Computer,
@@ -31,7 +33,14 @@ import type {
   User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import BotAvatar from "@/shared/ui/BotAvatar";
+import { rollD20 } from "@/shared/lib/d20";
+import BotAvatar, {
+  BOT_PICTURE_COLOURS,
+  botColour,
+  botColourLabel,
+  botShape,
+  botValue,
+} from "@/shared/ui/BotAvatar";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
@@ -90,6 +99,7 @@ interface BotPanelProps {
   error: string | null;
   onClose: () => void;
   onRename: (name: string) => void | Promise<void>;
+  onPicture: (picture: BotPicture) => Promise<boolean>;
   onPrimaryBot: (bot: string | null) => Promise<boolean>;
   onManageBots: (on: boolean) => Promise<boolean>;
   // Changes who else may use the Bot. Only the owner's page offers it.
@@ -125,6 +135,26 @@ interface BotPanelProps {
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
 }
 
+function PictureColour(props: {
+  colour: BotPicture["colour"];
+  picture: Accessor<BotPicture | null>;
+  disabled: Accessor<boolean>;
+  onPick: (colour: BotPicture["colour"]) => void;
+}) {
+  const selected = () => props.colour === props.picture()?.colour;
+  return (
+    <button
+      class={`create-bot__colour${selected() ? " is-selected" : ""}`}
+      type="button"
+      aria-label={botColourLabel(props.colour)}
+      aria-pressed={selected() ? "true" : "false"}
+      disabled={props.disabled()}
+      style={`--swatch: var(--bav-c-${props.colour})`}
+      onClick={() => props.onPick(props.colour)}
+    />
+  );
+}
+
 export default function BotPanel(props: BotPanelProps) {
   const tabs = () => (props.standing.supported ? [...BASE_TABS, "standing" as const] : BASE_TABS);
   // The panel opens on what the Space says about this Bot. Reading it untracked
@@ -136,6 +166,8 @@ export default function BotPanel(props: BotPanelProps) {
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [settingsError, setSettingsError] = createSignal<"primary" | "manage" | null>(null);
+  const [pictureError, setPictureError] = createSignal<string | null>(null);
+  const [pictureSaving, setPictureSaving] = createSignal(false);
   // The switch shows the User's answer until the Space's projection answers,
   // so a refused write returns to the value the Bot really has.
   const [pendingPrimary, setPendingPrimary] = createSignal<boolean | null>(null);
@@ -153,6 +185,7 @@ export default function BotPanel(props: BotPanelProps) {
   // The Library row that opened the Page, so closing the viewer gives the
   // keyboard back to it.
   let pageTrigger: HTMLElement | null = null;
+  let pictureRequest = 0;
   // Another Bot was opened, so the panel starts from what the Space says. Only
   // the Bot's own id moves the draft and the tab: a Bot the Space read again
   // keeps what the User has typed since.
@@ -165,6 +198,9 @@ export default function BotPanel(props: BotPanelProps) {
     setTab("activity");
     setOpenPage(null);
     setSettingsError(null);
+    setPictureError(null);
+    setPictureSaving(false);
+    pictureRequest += 1;
     setPendingPrimary(null);
     setPendingManage(null);
     if (!props.standing.supported) setTab("activity");
@@ -258,6 +294,31 @@ export default function BotPanel(props: BotPanelProps) {
   // Whether the reader owns the Bot. Only the owner changes it; another User
   // the Bot is shared with reads the same panel read-only.
   const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
+  const picture = () => (props.bot ? pictureOf(props.bot) : null);
+  const pictureBusy = () => props.busy || pictureSaving();
+
+  function pictureOf(bot: Bot): BotPicture {
+    return {
+      shape: bot.picture?.shape ?? botShape(bot.name),
+      colour: bot.picture?.colour ?? botColour(bot.name),
+      value: bot.picture?.value ?? botValue(bot.name),
+    };
+  }
+
+  async function savePicture(colour?: BotPicture["colour"]) {
+    const known = props.bot;
+    if (!known || !isOwner() || props.busy || pictureSaving()) return;
+    const request = ++pictureRequest;
+    const current = pictureOf(known);
+    const picture =
+      colour === undefined ? { ...current, value: rollD20() } : { ...current, colour };
+    setPictureError(null);
+    setPictureSaving(true);
+    const saved = await props.onPicture(picture);
+    if (request !== pictureRequest) return;
+    setPictureSaving(false);
+    if (!saved) setPictureError(t("bot.info.picture.error"));
+  }
 
   async function setPrimary(on: boolean) {
     const known = props.bot;
@@ -709,14 +770,65 @@ export default function BotPanel(props: BotPanelProps) {
                         </form>
                       </Show>
                     </Row>
-                    <Row label={t("bot.info.picture")} note={t("bot.info.picture.note")}>
-                      <BotAvatar
-                        name={bot().name}
-                        size="sm"
-                        shape={bot().picture?.shape}
-                        colour={bot().picture?.colour}
-                        value={bot().picture?.value ?? undefined}
-                      />
+                    <Row label={t("bot.info.picture")}>
+                      <Show
+                        when={isOwner()}
+                        fallback={
+                          <BotAvatar
+                            name={bot().name}
+                            size="sm"
+                            shape={bot().picture?.shape}
+                            colour={bot().picture?.colour}
+                            value={bot().picture?.value ?? undefined}
+                            resultLabel={t("bots.new.rolled", {
+                              value: picture()?.value ?? botValue(bot().name),
+                            })}
+                          />
+                        }
+                      >
+                        <div class="detail-row__picture">
+                          <BotAvatar
+                            name={bot().name}
+                            size="sm"
+                            shape={picture()?.shape}
+                            colour={picture()?.colour}
+                            value={picture()?.value ?? undefined}
+                            resultLabel={t("bots.new.rolled", {
+                              value: picture()?.value ?? botValue(bot().name),
+                            })}
+                          />
+                          <div class="detail-row__picture-tools">
+                            <fieldset class="create-bot__colours">
+                              <legend class="create-bot__legend">{t("bots.new.colour")}</legend>
+                              <For each={BOT_PICTURE_COLOURS}>
+                                {(colour) => (
+                                  <PictureColour
+                                    colour={colour}
+                                    picture={picture}
+                                    disabled={pictureBusy}
+                                    onPick={(picked) => void savePicture(picked)}
+                                  />
+                                )}
+                              </For>
+                            </fieldset>
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              disabled={pictureBusy()}
+                              onClick={() => void savePicture()}
+                            >
+                              {t("bots.new.roll")}
+                            </button>
+                          </div>
+                        </div>
+                        <Show when={pictureError()}>
+                          {(message) => (
+                            <p class="field__error" role="alert">
+                              {message()}
+                            </p>
+                          )}
+                        </Show>
+                      </Show>
                     </Row>
                     <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
                       <span>{ownerName()}</span>

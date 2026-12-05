@@ -1,5 +1,7 @@
 import { Show } from "solid-js";
 
+import { type MessageKey, t } from "@/shared/i18n";
+
 import DiceAvatar from "./DiceAvatar";
 
 import "./BotAvatar.css";
@@ -27,6 +29,8 @@ export interface BotAvatarProps {
   value?: number;
   /** The exact still by default; `front` runs the live engine on the create page. */
   pose?: "still" | "front";
+  /** The localized current result, when the surrounding surface needs it. */
+  resultLabel?: string;
   class?: string;
 }
 
@@ -82,6 +86,40 @@ export const BOT_COLOURS = [
 
 export type BotShape = (typeof BOT_SHAPES)[number];
 export type BotColour = (typeof BOT_COLOURS)[number];
+
+// The create page's colour order, shared with the Info tab's picture editor.
+// The catalogue above keeps the derivation order.
+export const BOT_PICTURE_COLOURS = [
+  "black",
+  "brown",
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "cyan",
+  "blue",
+  "violet",
+  "magenta",
+  "gray",
+] as const satisfies readonly BotColour[];
+
+const COLOUR_KEYS: Record<BotColour, MessageKey> = {
+  black: "bots.colour.black",
+  blue: "bots.colour.blue",
+  brown: "bots.colour.brown",
+  cyan: "bots.colour.cyan",
+  gray: "bots.colour.gray",
+  green: "bots.colour.green",
+  magenta: "bots.colour.magenta",
+  orange: "bots.colour.orange",
+  red: "bots.colour.red",
+  violet: "bots.colour.violet",
+  yellow: "bots.colour.yellow",
+};
+
+export function botColourLabel(colour: BotColour): string {
+  return t(COLOUR_KEYS[colour]);
+}
 
 // FNV-1a over the name, then the SplitMix32 finalizer. The finalizer pulls
 // the high bits down, so two names that differ in one letter do not land on
@@ -147,11 +185,18 @@ export default function BotAvatar(props: BotAvatarProps) {
       .join(" ");
 
   return (
-    <div class={classes()} aria-hidden="true">
-      <DiceAvatar value={die()} state={state()} name={props.name} live={props.pose === "front"} />
-      <Show when={state() === "waiting" || state() === "unread" || state() === "blocked"}>
-        <span class="bav__dot" />
+    <>
+      <div class={classes()} aria-hidden="true">
+        <DiceAvatar value={die()} state={state()} name={props.name} live={props.pose === "front"} />
+        <Show when={state() === "waiting" || state() === "unread" || state() === "blocked"}>
+          <span class="bav__dot" />
+        </Show>
+      </div>
+      <Show when={props.resultLabel}>
+        <span class="bav__result" role="status" aria-live="polite">
+          {props.resultLabel}
+        </span>
       </Show>
-    </div>
+    </>
   );
 }

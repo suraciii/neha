@@ -1500,6 +1500,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let command_id = Id::new();
     let update = CommandCall::BotUpdate(neha::surface::BotUpdate {
+        picture: None,
         bot,
         name: None,
         reset_model: false,
@@ -1549,6 +1550,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            picture: None,
             bot,
             name: None,
             reset_model: false,
@@ -1610,6 +1612,7 @@ async fn turning_full_access_on_needs_the_current_answer() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let request = |consent: Option<u16>| {
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            picture: None,
             bot,
             name: None,
             reset_model: false,
@@ -1702,6 +1705,7 @@ async fn a_bot_owner_renames_its_bot() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let update = |name: Option<String>| {
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name,
             reset_model: false,
@@ -1780,6 +1784,7 @@ async fn a_bot_owner_renames_its_bot() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name: Some("Pathfinder II".to_owned()),
             reset_model: false,
@@ -1858,6 +1863,7 @@ async fn only_a_bots_owner_renames_it() {
         &mut grace_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot,
             name: Some("Hijacked".to_owned()),
             reset_model: false,
@@ -1892,6 +1898,7 @@ async fn only_a_bots_owner_renames_it() {
         &mut grace_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            picture: None,
             bot: helper,
             name: Some("Reader".to_owned()),
             reset_model: false,

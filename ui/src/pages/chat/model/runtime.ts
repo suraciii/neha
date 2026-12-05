@@ -1599,11 +1599,23 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const opened = pageBotId();
       if (opened) void botPage.reloadPageBot(opened);
       // A rename renames the Chat on screen too: its header names the Bot, so
-      // it shows the new name without waiting for a read.
+      // it shows the new name without waiting for a read. A picture updates
+      // the header, empty state, open details, and roster the same way.
       const name = typeof data.name === "string" ? data.name : null;
       const bot = typeof data.bot === "string" ? data.bot : null;
-      if (bot !== null && name !== null && chatState.activeBot?.id === bot) {
-        updateChat({ activeBot: { ...chatState.activeBot, name } });
+      const patch: Partial<Bot> = {};
+      if (name !== null) patch.name = name;
+      if (event.kind === "neha.bot.updated" && data.picture !== undefined) {
+        patch.picture = data.picture as BotPicture;
+      }
+      if (bot !== null && Object.keys(patch).length > 0) {
+        updateChat({
+          bots: chatState.bots.map((known) => (known.id === bot ? { ...known, ...patch } : known)),
+          ...(chatState.activeBot?.id === bot
+            ? { activeBot: { ...chatState.activeBot, ...patch } }
+            : {}),
+          ...(chatState.pageBot?.id === bot ? { pageBot: { ...chatState.pageBot, ...patch } } : {}),
+        });
       }
       return;
     }
@@ -3940,6 +3952,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     await botPage.updateBot({ name });
   }
 
+  async function saveBotPicture(picture: BotPicture): Promise<boolean> {
+    return botPage.updateBot({ picture });
+  }
+
   async function deleteBot(): Promise<string | null> {
     const bot = chatState.pageBot;
     if (!bot || bot.owner !== account()?.id) return t("error.generic");
@@ -4317,6 +4333,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     removeRule: botPage.removeRule,
     removeStandingWork: standingWork.remove,
     renameBot,
+    saveBotPicture,
     resetSession,
     resetWorkspace,
     saveBotModel,

@@ -219,6 +219,7 @@ pub(super) enum BotMcpCommand {
 /// A Bot update that changes nothing yet, for a caller to name its one change.
 fn access_update(bot: Id) -> BotUpdate {
     BotUpdate {
+        picture: None,
         bot,
         name: None,
         reset_model: false,

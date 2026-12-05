@@ -105,6 +105,11 @@ bot: string,
  */
 name?: string | null, 
 /**
+ * The Bot's new picture; absent leaves it unchanged. Only the owner changes
+ * it.
+ */
+picture?: BotPicture | null, 
+/**
  * Whether it may write outside its Workspace fence.
  */
 full_access?: boolean | null, 

@@ -915,6 +915,7 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
         &mut local.socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            picture: None,
             bot: local.bot,
             name: None,
             reset_model: false,
@@ -1767,6 +1768,7 @@ async fn an_always_allow_of_a_bare_relative_file_covers_relative_paths() {
         &mut local.socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            picture: None,
             bot: local.bot,
             name: None,
             reset_model: false,

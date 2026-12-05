@@ -491,6 +491,7 @@ export class Commands {
             "plan",
             "thinking",
             "bot_picture",
+            "bot_picture_update",
             "bot_response",
             "bot_management",
             "vault",
