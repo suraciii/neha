@@ -117,9 +117,9 @@ The panel keeps the shell's surface, border, and type, and it scrolls on its own
 
 The conversation keeps one reading column of at most 720 CSS pixels, centred with growing side gutters. The stream's bubbles and the composer share that column.
 
-Management surfaces share two measures: a reading column of at most 720 CSS pixels for a form, a details page, or a settings section, and a wider 960-pixel measure for a list or a master-detail view. Each measure sits centred inside a 24-pixel page gutter that narrows to 14 pixels on a phone.
+The client states two content measures as tokens: a 720px reading column for prose, forms, and details, and a 960px measure for a list or a master-detail view. Each sits inside a 24px page gutter that narrows to 14px on a phone.
 
-A page head, its body, and its empty state use the same measure, so switching views never moves the column.
+The in-chat banner and the Group Board and Task List columns draw the reading measure.
 
 The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/app/styles.css), [ComputerPanel.css](../../ui/src/pages/chat/ui/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
@@ -143,7 +143,8 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot details panel | Compact head with Back, Bot picture and name; six quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing Work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
-| Badge | One pill label at the 24px step: a state, an owner, a count, or a tag | Default, success (the success dot), attention (the attention-soft fill with its own edge), failed (danger), idle | [styles.css](../../ui/src/app/styles.css) |
+| Badge | One pill label at the 24px step: an owner, a count, or a tag | Default, warning | [styles.css](../../ui/src/app/styles.css) |
+| State pill | A 24px pill with a dot: connected spends `--success`, attention its soft fill with its own edge, failed `--danger`, and idle the quiet ink | Done, attention, failed, idle | [styles.css](../../ui/src/app/styles.css) |
 | Filter chip | A pill toggle at the 32px step (40px on a phone): resting surface, hairline edge, label | Resting, hover, chosen (`--accent-soft` fill, `--line-strong` edge, ink, medium), pressed | [styles.css](../../ui/src/app/styles.css) |
 | Tab pill | A page's own view switch: an 8px-corner transparent pill at the 34px step (40px on a phone), `--ink-3` at rest | Resting, hover, chosen (`--accent-soft` fill, ink); a count inside flips to `--raised` when chosen | [styles.css](../../ui/src/app/styles.css) |
 | Settings dialog | Small semibold title, quiet flat section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
@@ -195,16 +196,10 @@ The client draws four control shapes and no fifth variant:
 | --- | --- | --- |
 | Badge | A pill at 24px with an optional dot; a success mark spends `--success`, an attention mark spends `--attention` over `--attention-soft` with a `--attention-line` edge, and a failed mark spends `--danger` over `--danger-soft` | A state, an owner, a count, or a tag that is not a control |
 | Filter chip | A pill at the 32px step, raised at rest, `--line-strong` on hover, and `--accent-soft` with ink and medium weight when chosen; a phone keeps 40px and a 14px inline padding | A narrowing that can be on or off |
-| Tab pill | An 8px-corner pill at the 34px step, transparent with `--ink-3` at rest, `--accent-soft` with ink when chosen, and 40px on a phone | A page's own navigation: a Bot details tab, Discover and Added, hosting administration |
+| Tab pill | An 8px-corner pill at the 34px step, transparent with `--ink-3` at rest, `--accent-soft` with ink when chosen, and 40px on a phone | A page's own navigation between views |
 | Segmented control | A sunken track with a raised chosen item, one line of 13px medium labels | A compact switch between the views of one stream |
 
-The chosen state is written once, on the primitive, and a surface never re-declares its own chosen fill. A chip that makes a choice carries `aria-pressed`; a tab that switches a view carries `aria-selected` where its role asks for it.
-
-#### Management page head
-
-A management surface (Bot details, Plugins, Boards, the Page viewer) opens with one head spanning the main area: at least 56px tall, a hairline bottom rule, and a 16px semibold title. The Back control is a 32px square with no frame at rest on a wide viewport; a phone turns it into a floating 44px circle.
-
-The head's content aligns to the surface's measure, not to the viewport.
+A chip that makes a choice carries `aria-pressed`; a tab that switches a view carries `aria-selected` where its role asks for it.
 
 #### Default Model picker
 

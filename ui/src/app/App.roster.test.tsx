@@ -655,6 +655,7 @@ describe("App roster", () => {
 
   it("keeps one selected row when Plugins, Boards, or All Tasks replaces the Chat", async () => {
     space.chats = [space.chat, space.otherChat];
+    space.groups = [groupFixture()];
     const view = await openChat();
     const selected = () =>
       Array.from(view.container.querySelectorAll<HTMLElement>('[aria-current="page"]'));
@@ -669,6 +670,7 @@ describe("App roster", () => {
     expect(element(view, ".roster__plugins").getAttribute("aria-current")).toBe("page");
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
     expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(false);
+    expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBeNull();
 
     // Choosing the Chat again restores its row, then Boards takes the mark.
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
@@ -677,6 +679,7 @@ describe("App roster", () => {
     flush(() => fireEvent.click(button(view, "Boards")));
     await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
     expect(selected()).toHaveLength(1);
+    expect(element(view, ".roster__work.is-active").textContent).toContain("Boards");
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
 
     // All Tasks follows the same rule.
@@ -685,6 +688,7 @@ describe("App roster", () => {
     flush(() => fireEvent.click(button(view, "All Tasks")));
     await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
     expect(selected()).toHaveLength(1);
+    expect(element(view, ".roster__work.is-active").textContent).toContain("All Tasks");
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
     await drain();
   });

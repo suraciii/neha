@@ -115,6 +115,11 @@ describe("the shared primitives", () => {
     expect(declaration(chosen, "font-weight")).toBe("500");
     // The pressed form of a chip carries the same state.
     expect(styles).toContain('.chip--button[aria-pressed="true"]');
+    // The chosen rule follows hover, or the pointer that chose it would win.
+    expect(styles.indexOf(".chip--button:hover")).toBeGreaterThan(-1);
+    expect(styles.indexOf(".chip--button.is-active,")).toBeGreaterThan(
+      styles.indexOf(".chip--button:hover"),
+    );
     // One authoritative rule: no surface re-declares its own chosen fill.
     expect(styles).not.toContain(".plugin-filters .chip--button.is-active");
     expect(styles).not.toMatch(/\.bot-library__filter\s*\{/);

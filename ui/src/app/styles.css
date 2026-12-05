@@ -7542,8 +7542,18 @@ html.spaces-page body {
 .host__section h1,
 .host__card h2 {
   margin: 0;
-  font-size: var(--text-title);
   letter-spacing: -0.02em;
+}
+
+/* A Host page's title carries the display step; a card's section heading stays
+   at the small title step. */
+.host__card h1,
+.host__section h1 {
+  font-size: var(--text-display);
+}
+
+.host__card h2 {
+  font-size: var(--text-title);
 }
 
 .host__card form,
@@ -8129,6 +8139,12 @@ html.spaces-page body {
   font-size: var(--text-title);
   font-weight: 600;
   letter-spacing: -0.01em;
+}
+
+/* The Administration page's own title keeps the display step. */
+.host__admin-head h1 {
+  font-size: var(--text-display);
+  letter-spacing: -0.02em;
 }
 
 .host__admin-head p {
