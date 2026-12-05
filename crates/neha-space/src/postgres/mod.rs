@@ -485,6 +485,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn postgres_upgrades_a_baseline_older_than_the_denial_column() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL upgrade: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+
+        // Take the record back to the baseline before the column, the way a
+        // Space that started on the older build still is.
+        for statement in [
+            "DROP INDEX IF EXISTS device_logins_unclaimed_code_live",
+            "ALTER TABLE device_logins DROP COLUMN denied_at",
+            "CREATE UNIQUE INDEX device_logins_unclaimed_code \
+             ON device_logins(space_id, code_hash) WHERE owner IS NULL",
+            "UPDATE neha_schema SET version = 34",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&*pool)
+                .await
+                .unwrap();
+        }
+
+        super::schema::initialize(&pool).await.unwrap();
+
+        let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(version, crate::schema::SCHEMA_VERSION);
+        let adapted: Option<String> = sqlx::query_scalar(
+            "SELECT sql FROM pg_indexes WHERE tablename = 'device_logins' \
+             AND indexname = 'device_logins_unclaimed_code_live'",
+        )
+        .fetch_optional(&*pool)
+        .await
+        .unwrap();
+        assert!(
+            adapted
+                .as_deref()
+                .is_some_and(|sql| sql.contains("denied_at IS NULL")),
+            "the replacement index ignores declined rows: {adapted:?}"
+        );
+        let old: Option<String> = sqlx::query_scalar(
+            "SELECT indexname FROM pg_indexes WHERE tablename = 'device_logins' \
+             AND indexname = 'device_logins_unclaimed_code'",
+        )
+        .fetch_optional(&*pool)
+        .await
+        .unwrap();
+        assert!(old.is_none(), "the old index is gone: {old:?}");
+    }
+
+    #[tokio::test]
     async fn postgres_declines_a_device_login_the_way_sqlite_does() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             eprintln!("skipping PostgreSQL denial: NEHA_TEST_DATABASE_URL is not set");
