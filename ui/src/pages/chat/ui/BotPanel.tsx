@@ -43,6 +43,7 @@ import BotAvatar, {
 } from "@/shared/ui/BotAvatar";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
+import type { MemorySave } from "../model/botPage";
 import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
 import { createNotificationMuteToggle } from "../model/notifications";
 import type { StandingWorkState } from "../model/standing";
@@ -121,6 +122,8 @@ interface BotPanelProps {
   }) => void | Promise<void>;
   onRuleRemove: (rule: string) => void | Promise<void>;
   onMemoryRemove: (memory: string) => void | Promise<void>;
+  // Saves one memory entry, and answers whether the Space accepted it.
+  onMemorySave: (write: MemorySave) => Promise<boolean>;
   // The Standing work tab reads and changes the record through the runtime.
   standing: StandingWorkState;
   onStandingLoad: () => void;
@@ -1209,6 +1212,7 @@ export default function BotPanel(props: BotPanelProps) {
                   patch={patch}
                   addRule={addRule}
                   onRuleRemove={props.onRuleRemove}
+                  onMemorySave={props.onMemorySave}
                   onMemoryRemove={props.onMemoryRemove}
                 />
               </div>

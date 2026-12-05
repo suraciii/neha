@@ -461,7 +461,11 @@ The Bot's owner and a User allowed to use the Bot read its memory from the CLI. 
 
 The command prints the current scope's used size and each kind's limit. With no entry, it says to ask the Bot in a Chat to remember something.
 
-`neha bot memory remove <bot> <entry>` removes the entry with that id when the User can clear it, and refuses one the User cannot clear. The memory commands read and remove entries; a User adds and changes memory in a Chat.
+`neha bot memory add <bot> --kind rule|note [--group <group>] <text>` saves an entry. Without `--group` the owner writes an `owner` entry and another User writes a `user` entry for their Chat with the Bot; `--group` writes a Group entry when the User MAY post there and the Bot is a member.
+
+`neha bot memory edit <bot> <entry> <text>` replaces one entry the User can clear, keeping its kind and scope. A new entry uses `add`; `edit` takes the id the listing prints.
+
+`neha bot memory remove <bot> <entry>` removes the entry with that id when the User can clear it, and refuses one the User cannot clear.
 
 ## Vault
 

@@ -9,6 +9,7 @@ use ts_rs::TS;
 
 use crate::error::ErrorCode;
 use crate::id::Id;
+use crate::memory::{MemoryKind, MemoryScope};
 use crate::record::{
     Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef,
     GroupPrincipal, GroupRole, InFlightMode, PageAccess, QuestionDecision, RuleEffect,
@@ -960,6 +961,23 @@ pub enum CommandCall {
     MemoryList {
         /// The Bot.
         bot: Id,
+    },
+    /// Saves one memory entry of a Bot from the client.
+    MemorySave {
+        /// The Bot whose memory holds the entry.
+        bot: Id,
+        /// Its kind.
+        kind: MemoryKind,
+        /// Where it applies.
+        scope: MemoryScope,
+        /// The Chat or Group it applies in; absent for an owner entry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope_id: Option<Id>,
+        /// Its text.
+        text: String,
+        /// The entry this write replaces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<Id>,
     },
     /// Removes one memory entry of a Bot.
     MemoryRemove {

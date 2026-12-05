@@ -5,17 +5,18 @@
 //! Model read the same entry representation and text-visibility check.
 
 use neha::id::Id;
-use neha::memory::MemoryScope;
+use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{Author, EventDraft, EventKind};
 use serde_json::{Value, json};
 
 use crate::identity::Account;
+use crate::memory::{MemorySaveRefusal, MemorySaveWrite, plan_memory_save};
 use crate::server::ApiError;
 use crate::state::{BotView, State};
 
 use super::{
     CommandContext, Outcome, append, memory_entry_json, memory_limits_json, memory_used_json,
-    recorded_outcome, replay_owned,
+    recorded_outcome, replay_owned, store_error,
 };
 
 /// Lists the memory entries of a Bot its owner reads, and the room each kind
@@ -41,6 +42,160 @@ pub(super) fn memory_list(state: &State, bot: &BotView, viewer: Id) -> Result<Va
         "used": memory_used_json(state, bot.id, scope, scope_id),
         "limits": memory_limits_json(),
     }))
+}
+
+/// Saves one memory entry from the client.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn memory_save(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+    kind: MemoryKind,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+    text: String,
+    replaces: Option<Id>,
+) -> Result<Outcome, ApiError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(ApiError::invalid_argument("memory text is empty"));
+    }
+    let replaces: Vec<Id> = replaces.into_iter().collect();
+    let _decisions = context.approvals.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let (bot_view, scope, scope_id) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let bot_view = state
+            .can_use_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        match scope {
+            MemoryScope::Owner => {
+                if account.id != bot_view.owner {
+                    return Err(ApiError::forbidden(
+                        "only the Bot's owner writes owner memory",
+                    ));
+                }
+                if scope_id.is_some() {
+                    return Err(ApiError::invalid_argument(
+                        "an owner entry names no Chat or Group",
+                    ));
+                }
+                (bot_view.clone(), MemoryScope::Owner, None)
+            }
+            MemoryScope::User => {
+                if account.id == bot_view.owner {
+                    return Err(ApiError::invalid_argument(
+                        "the owner writes an owner entry",
+                    ));
+                }
+                let chat = state
+                    .chat_with(bot, account.id)
+                    .ok_or_else(|| ApiError::not_found("no Chat with this Bot"))?;
+                if scope_id.is_some_and(|named| named != chat.id) {
+                    return Err(ApiError::invalid_argument(
+                        "a User entry belongs to this User's Chat with the Bot",
+                    ));
+                }
+                (bot_view.clone(), MemoryScope::User, Some(chat.id))
+            }
+            MemoryScope::Group => {
+                let group = scope_id
+                    .ok_or_else(|| ApiError::invalid_argument("a Group entry names its Group"))?;
+                if !state.groups.contains_key(&group) {
+                    return Err(ApiError::not_found("no such Group"));
+                }
+                if !state
+                    .group_role(group, account.id)
+                    .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                {
+                    return Err(ApiError::forbidden("this User cannot post in the Group"));
+                }
+                if state.bot_role(group, bot).is_none() {
+                    return Err(ApiError::invalid_argument(
+                        "the Bot is not a member of the Group",
+                    ));
+                }
+                (bot_view.clone(), MemoryScope::Group, Some(group))
+            }
+        }
+    };
+    let write = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        plan_memory_save(
+            &state,
+            bot,
+            bot_view.owner,
+            account.id,
+            scope,
+            scope_id,
+            kind,
+            text,
+            &replaces,
+            command_id,
+        )
+    };
+    let (entry, output) = match write {
+        MemorySaveWrite::Add { entry, output } => (entry, output),
+        MemorySaveWrite::Unchanged { output } => {
+            let mut result: Value = serde_json::from_str(&output)
+                .map_err(|_| ApiError::internal("a memory result is not JSON"))?;
+            result["user"] = json!(account.id);
+            context
+                .store
+                .record_command_result(command_id, fingerprint.clone(), result.clone())
+                .await
+                .map_err(store_error)?;
+            return Ok(Outcome {
+                committed: None,
+                result,
+                queued: Vec::new(),
+                events: Vec::new(),
+            });
+        }
+        MemorySaveWrite::Refused(refusal) => {
+            return Err(match refusal {
+                MemorySaveRefusal::NotFound(message) => ApiError::not_found(message),
+                MemorySaveRefusal::Forbidden(message) => ApiError::forbidden(message),
+                MemorySaveRefusal::InvalidArgument(message) => ApiError::invalid_argument(message),
+            });
+        }
+    };
+    let mut result: Value = serde_json::from_str(&output)
+        .map_err(|_| ApiError::internal("a memory result is not JSON"))?;
+    result["user"] = json!(account.id);
+    let data = serde_json::to_value(&entry)
+        .map_err(|_| ApiError::internal("a memory entry is not JSON"))?;
+    let draft = EventDraft::new(EventKind::MemoryAdded, Author::Bot(bot), data).acting(account.id);
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
 }
 
 /// Removes one memory entry the caller may clear.

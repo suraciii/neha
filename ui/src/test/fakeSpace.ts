@@ -28,6 +28,7 @@ import type {
   MemoryEntry,
   MemoryKind,
   MemoryList,
+  MemoryScope,
   Message,
   NotificationList,
   NotificationScope,
@@ -1683,6 +1684,16 @@ export const space = {
   // The memory removals the Space was asked for, in order: the Bot the entry
   // must belong to, and the entry.
   memoryRemoves: [] as { bot: string; memory: string }[],
+  // The memory saves the Space was asked for, with the whole payload, so a test
+  // reads which scope the client wrote and which entry it replaced.
+  memorySaves: [] as {
+    bot: string;
+    kind: MemoryKind;
+    scope: MemoryScope;
+    scope_id?: string | null;
+    text: string;
+    replaces?: string;
+  }[],
   // The memory reads the Space is holding, oldest first. A test lets one answer
   // with `releaseMemoryRead`, so two reads can land out of the order they were
   // asked for.
@@ -1904,6 +1915,7 @@ export const space = {
     space.computerUpdates = [];
     space.ruleAdds = [];
     space.ruleRemoves = [];
+    space.memorySaves = [];
     space.memoryRemoves = [];
     space.account.is_admin = true;
     space.account.role = "owner";
@@ -3280,6 +3292,43 @@ export class FakeCommands {
           await gate;
         }
         return answer as T;
+      }
+      case "memory_save": {
+        const asked = args as {
+          bot: string;
+          kind: MemoryKind;
+          scope: MemoryScope;
+          scope_id?: string | null;
+          text: string;
+          replaces?: string;
+        };
+        space.memorySaves.push(asked);
+        // One write replaces the entries it names and records the new one, the
+        // way the Space's MemoryAdded event holds both in one step.
+        const replaced = new Set(asked.replaces ? [asked.replaces] : []);
+        const kept = (space.memories[asked.bot] ?? []).filter(
+          (entry) => !replaced.has(entry.memory),
+        );
+        const memory = `mem${space.seq + 1}`;
+        const entry: MemoryEntry = {
+          memory,
+          kind: asked.kind,
+          scope: asked.scope,
+          scope_id: asked.scope_id ?? null,
+          author: account.id,
+          author_bot: false,
+          source: "c1",
+          source_kind: "command",
+          size: new TextEncoder().encode(asked.text).length,
+          readable: true,
+          removable: true,
+          text: asked.text,
+        };
+        space.memories[asked.bot] = [...kept, entry];
+        // The Space writes the entry to the record, so the page hears about its
+        // own answer the way it hears about another client's.
+        emit("neha.memory.added", { memory, bot: asked.bot });
+        return { memory, user: account.id } as T;
       }
       case "memory_remove": {
         const asked = args as { bot: string; memory: string };

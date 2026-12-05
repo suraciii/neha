@@ -343,6 +343,7 @@ export default function App() {
     panes,
     refreshComputers,
     refreshVault,
+    saveMemory,
     removeMemory,
     removeRule,
     renameBot,
@@ -831,6 +832,7 @@ export default function App() {
                             onReset={() => resetWorkspace()}
                             onRuleAdd={(rule) => addRule(rule)}
                             onRuleRemove={(rule) => removeRule(rule)}
+                            onMemorySave={(write) => saveMemory(write)}
                             onMemoryRemove={(memory) => removeMemory(memory)}
                             standing={chatState.standing}
                             onStandingLoad={() => {

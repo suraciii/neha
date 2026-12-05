@@ -684,6 +684,10 @@ describe("App management", () => {
     const retained = memoryRow(view, "The owner may not clear this.");
     expect(removable.querySelector(".row__remove")).toBeTruthy();
     expect(retained.querySelector(".row__remove")).toBeNull();
+    // Editing follows the same rule: an entry the User may not clear keeps no
+    // editor either.
+    expect(removable.querySelector(".row__edit")).toBeTruthy();
+    expect(retained.querySelector(".row__edit")).toBeNull();
     // The entry stays readable even when the User may not clear it.
     expect(retained.querySelector(".memory__text")?.textContent).toBe(
       "The owner may not clear this.",
@@ -711,16 +715,20 @@ describe("App management", () => {
     expect(row.querySelector(".row__name")).toBeNull();
     expect(row.textContent).toContain("User");
     expect(row.textContent).toContain("From a message m1");
+    // Without the text there is no draft to edit, so the owner only audits and
+    // clears it.
+    expect(row.querySelector(".row__edit")).toBeNull();
     // The owner still clears it.
     flush(() => fireEvent.click(row.querySelector(".row__remove")!));
     await waitFor(() => expect(space.memoryRemoves).toEqual([{ bot: "b1", memory: "mem3" }]));
   });
 
-  it("says how to add the first memory entry and what each kind may hold", async () => {
+  it("offers the add form with no entry and names what each kind may hold", async () => {
     const view = await openBots();
+    await openBotTab(view, "rules");
 
-    // With no entry, the page points the User at a Chat. It offers no control
-    // that adds or changes one: a User does that in a Chat.
+    // With no entry, the page still offers the form that adds one, and says
+    // what each kind may hold.
     const memory = memoryPanel(view).textContent ?? "";
     expect(memory).toContain("Ask the Bot in a Chat to remember something.");
     expect(memory).toContain("Memory rules");
@@ -728,8 +736,157 @@ describe("App management", () => {
     // An empty memory still names the room each kind has left.
     expect(memory).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.rule)}`);
     expect(memory).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.note)}`);
-    expect(memoryPanel(view).querySelector("form")).toBeNull();
-    expect(memoryPanel(view).querySelector("input")).toBeNull();
+    // The form takes a kind and the text, and names the two kinds the Space
+    // keeps; its Save waits for text.
+    expect(field<HTMLSelectElement>(view, "memory_kind").value).toBe("rule");
+    expect(field<HTMLTextAreaElement>(view, "memory_text").value).toBe("");
+    expect(button(view, "Add memory").disabled).toBe(true);
+  });
+
+  it("adds an owner memory entry and reads the list again", async () => {
+    const view = await openBots();
+    await openBotTab(view, "rules");
+
+    type(view, "memory_text", "Always answer briefly.");
+    flush(() => fireEvent.click(button(view, "Add memory")));
+
+    // The owner writes an owner entry: the scope follows the reader, and the
+    // form names no Chat because the Space derives the owner's.
+    await waitFor(() =>
+      expect(space.memorySaves).toEqual([
+        {
+          bot: "b1",
+          kind: "rule",
+          scope: "owner",
+          scope_id: null,
+          text: "Always answer briefly.",
+        },
+      ]),
+    );
+    // The list reads again, so the new entry shows, and the form is empty for
+    // the next one.
+    await waitFor(() => expect(memoryPanel(view).textContent).toContain("Always answer briefly."));
+    await waitFor(() => expect(field<HTMLTextAreaElement>(view, "memory_text").value).toBe(""));
+  });
+
+  it("sends no memory write for text that is only space", async () => {
+    const view = await openBots();
+    await openBotTab(view, "rules");
+
+    type(view, "memory_text", "   \n  ");
+    const add = button(view, "Add memory");
+    expect(add.disabled).toBe(true);
+    flush(() => fireEvent.click(add));
+    await drain();
+
+    expect(space.memorySaves).toEqual([]);
+  });
+
+  it("adds a user entry for a User who does not own the Bot", async () => {
+    // The other User shares the Bot with this account by name.
+    space.bot.owner = "u2";
+    space.bot.access = { kind: "named", users: ["u1"] };
+    try {
+      const view = await openBots();
+      await openBotTab(view, "rules");
+
+      type(view, "memory_text", "Keep replies short.");
+      flush(() => fireEvent.click(button(view, "Add memory")));
+
+      // A User who does not own the Bot writes that User's entry, and the Space
+      // derives the Chat from the caller.
+      await waitFor(() =>
+        expect(space.memorySaves).toEqual([
+          {
+            bot: "b1",
+            kind: "rule",
+            scope: "user",
+            scope_id: null,
+            text: "Keep replies short.",
+          },
+        ]),
+      );
+    } finally {
+      space.bot.owner = "u1";
+      space.bot.access = { kind: "owner_only" };
+    }
+  });
+
+  it("edits a memory entry with its own kind, scope, and replacement", async () => {
+    space.memories = {
+      b1: [
+        memoryOf({
+          memory: "mem5",
+          scope: "owner",
+          scope_id: null,
+          text: "Keep replies short.",
+        }),
+      ],
+    };
+    const view = await openBots();
+    await openBotTab(view, "rules");
+
+    const row = memoryRow(view, "Keep replies short.");
+    flush(() => fireEvent.click(row.querySelector(".row__edit")!));
+    const editor = field<HTMLTextAreaElement>(view, "memory_edit_text");
+    // The editor starts from the entry's own text.
+    expect(editor.value).toBe("Keep replies short.");
+    type(view, "memory_edit_text", "Keep replies brief.");
+    flush(() => fireEvent.click(memoryPanel(view).querySelector(".row__editor .btn--primary")!));
+
+    // The save keeps the entry's kind and scope, and replaces the entry itself.
+    await waitFor(() =>
+      expect(space.memorySaves).toEqual([
+        {
+          bot: "b1",
+          kind: "rule",
+          scope: "owner",
+          scope_id: null,
+          text: "Keep replies brief.",
+          replaces: "mem5",
+        },
+      ]),
+    );
+    // The replaced entry leaves, the new text shows, and the editor closes.
+    await waitFor(() => expect(memoryPanel(view).textContent).toContain("Keep replies brief."));
+    expect(memoryPanel(view).textContent).not.toContain("Keep replies short.");
+    expect(memoryPanel(view).querySelector('[name="memory_edit_text"]')).toBeNull();
+  });
+
+  it("keeps the edit draft when the Space refuses the save", async () => {
+    space.memories = {
+      b1: [memoryOf({ memory: "mem5", text: "Keep replies short." })],
+    };
+    const view = await openBots();
+    await openBotTab(view, "rules");
+    flush(() =>
+      fireEvent.click(memoryRow(view, "Keep replies short.").querySelector(".row__edit")!),
+    );
+    type(view, "memory_edit_text", "Keep replies brief.");
+    space.refuse.memory_save = new ProtocolError("forbidden", "The Space does not allow that.");
+    flush(() => fireEvent.click(memoryPanel(view).querySelector(".row__editor .btn--primary")!));
+
+    // The banner says why, in the User's words, and the draft keeps what the
+    // User typed.
+    await waitFor(() =>
+      expect(element(view, ".banner--error").textContent).toContain(
+        "This Space does not allow that change.",
+      ),
+    );
+    expect(field<HTMLTextAreaElement>(view, "memory_edit_text").value).toBe("Keep replies brief.");
+  });
+
+  it("clears an accepted add draft when the follow-up read fails", async () => {
+    const view = await openBots();
+    await openBotTab(view, "rules");
+    type(view, "memory_text", "Always answer briefly.");
+    space.refuse.memory_list = new ProtocolError("internal", "The list is unavailable.");
+    flush(() => fireEvent.click(button(view, "Add memory")));
+
+    await waitFor(() => expect(space.memorySaves).toHaveLength(1));
+    // The write committed, so the editor clears even though the list could
+    // not read it back.
+    await waitFor(() => expect(field<HTMLTextAreaElement>(view, "memory_text").value).toBe(""));
   });
 
   it("shows a memory entry another client wrote", async () => {

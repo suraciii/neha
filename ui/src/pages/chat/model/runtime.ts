@@ -4523,6 +4523,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     panes: paneHandoff.panes,
     refreshComputers,
     refreshVault,
+    saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,
     removeRule: botPage.removeRule,
     removeStandingWork: standingWork.remove,

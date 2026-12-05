@@ -2672,6 +2672,26 @@ button.page-card:active {
   color: var(--danger);
 }
 
+/* A row's edit control beside its removal: the same quiet target, but the ink
+   stays neutral because changing an entry is not a destructive act. */
+.row__edit {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  transition:
+    background 140ms var(--ease-soft),
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+.row__edit:hover:not(:disabled) {
+  background: var(--sunken);
+  color: var(--ink);
+}
+
 .rows__empty {
   color: var(--ink-4);
   font-size: var(--text-sm);
@@ -7927,6 +7947,7 @@ form.host__join-form {
     min-height: 40px;
   }
 
+  .row__edit,
   .row__remove,
   .spaces__close,
   .spacelist__action {

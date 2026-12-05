@@ -194,6 +194,46 @@ pub(crate) enum MemoryWrite {
     Nothing(String),
 }
 
+/// Why a client memory save wrote nothing.
+#[derive(Clone, Debug)]
+pub(crate) enum MemorySaveRefusal {
+    /// The Bot, entry, or Group named does not exist.
+    NotFound(String),
+    /// The User may not write or replace the entry.
+    Forbidden(String),
+    /// The write passes a limit or names an impossible change.
+    InvalidArgument(String),
+}
+
+impl MemorySaveRefusal {
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::NotFound(message) | Self::Forbidden(message) | Self::InvalidArgument(message) => {
+                message
+            }
+        }
+    }
+}
+
+/// What a client memory save asks the command handler to do.
+pub(crate) enum MemorySaveWrite {
+    Add {
+        entry: MemoryAdded,
+        output: String,
+    },
+    /// The same text already applies; the output names the existing entry.
+    Unchanged {
+        output: String,
+    },
+    Refused(MemorySaveRefusal),
+}
+
+/// What one write plans against the projection.
+enum PlannedMemoryWrite {
+    Add { entry: MemoryAdded, output: String },
+    Unchanged { output: String },
+}
+
 /// Plans one memory tool call against the record's projection.
 ///
 /// The plan holds every entry the call writes, so the caller appends them in
@@ -294,6 +334,76 @@ pub(crate) fn plan_remember(
     } else {
         Some(chat)
     };
+    match plan_memory_write(
+        state,
+        bot,
+        acting,
+        scope,
+        scope_id,
+        kind,
+        text,
+        replaces,
+        run,
+        MemorySourceKind::Run,
+        |entry| may_touch_memory(entry, state, acting, chat, owner),
+        |entry| state.may_remove_memory(entry, acting),
+    ) {
+        Ok(PlannedMemoryWrite::Add { entry, output }) => MemoryWrite::Add { entry, output },
+        Ok(PlannedMemoryWrite::Unchanged { output }) => MemoryWrite::Nothing(output),
+        Err(refusal) => MemoryWrite::Nothing(refusal.message()),
+    }
+}
+
+/// Plans one memory entry a client command asked to save.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_memory_save(
+    state: &State,
+    bot: Id,
+    owner: Id,
+    acting: Id,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+    kind: MemoryKind,
+    text: &str,
+    replaces: &[Id],
+    command: Id,
+) -> MemorySaveWrite {
+    match plan_memory_write(
+        state,
+        bot,
+        acting,
+        scope,
+        scope_id,
+        kind,
+        text,
+        replaces,
+        command,
+        MemorySourceKind::Command,
+        |entry| entry.scope == scope && entry.scope_id == scope_id,
+        |entry| entry.removable_by(acting, owner),
+    ) {
+        Ok(PlannedMemoryWrite::Add { entry, output }) => MemorySaveWrite::Add { entry, output },
+        Ok(PlannedMemoryWrite::Unchanged { output }) => MemorySaveWrite::Unchanged { output },
+        Err(refusal) => MemorySaveWrite::Refused(refusal),
+    }
+}
+
+/// Plans one memory write against the projection.
+#[allow(clippy::too_many_arguments)]
+fn plan_memory_write(
+    state: &State,
+    bot: Id,
+    acting: Id,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+    kind: MemoryKind,
+    text: &str,
+    replaces: &[Id],
+    source: Id,
+    source_kind: MemorySourceKind,
+    target_in_scope: impl Fn(&MemoryView) -> bool,
+    target_removable: impl Fn(&MemoryView) -> bool,
+) -> Result<PlannedMemoryWrite, MemorySaveRefusal> {
     // The same text, in the same Bot, kind, scope, and acting User, changes
     // nothing: a replay writes no second entry.
     let same = |entry: &&MemoryView| {
@@ -304,15 +414,9 @@ pub(crate) fn plan_remember(
             && entry.text == text
     };
     if let Some(existing) = state.active_memories_of(bot).into_iter().find(same) {
-        return MemoryWrite::Nothing(remember_output(
-            state,
-            bot,
-            existing.memory,
-            kind,
-            scope,
-            scope_id,
-            &[],
-        ));
+        return Ok(PlannedMemoryWrite::Unchanged {
+            output: remember_output(state, bot, existing.memory, kind, scope, scope_id, &[]),
+        });
     }
 
     // Every entry the write replaces must still apply and must be one the
@@ -329,24 +433,24 @@ pub(crate) fn plan_remember(
             .into_iter()
             .find(|entry| entry.memory == *replaced)
         else {
-            return MemoryWrite::Nothing(format!(
+            return Err(MemorySaveRefusal::NotFound(format!(
                 "the memory write changed nothing: no entry {replaced} belongs to this Bot"
-            ));
+            )));
         };
         if entry.superseded {
-            return MemoryWrite::Nothing(format!(
+            return Err(MemorySaveRefusal::NotFound(format!(
                 "the memory write changed nothing: the entry {replaced} no longer applies"
-            ));
+            )));
         }
-        if !may_touch_memory(entry, state, acting, chat, owner) {
-            return MemoryWrite::Nothing(format!(
+        if !target_in_scope(entry) {
+            return Err(MemorySaveRefusal::Forbidden(format!(
                 "the memory write changed nothing: the entry {replaced} is not in this conversation's scope"
-            ));
+            )));
         }
-        if !state.may_remove_memory(entry, acting) {
-            return MemoryWrite::Nothing(format!(
+        if !target_removable(entry) {
+            return Err(MemorySaveRefusal::Forbidden(format!(
                 "the memory write changed nothing: the entry {replaced} is not one the acting User can replace"
-            ));
+            )));
         }
         targets.push(entry);
     }
@@ -375,11 +479,11 @@ pub(crate) fn plan_remember(
     let used = state.memory_used_in(bot, scope, scope_id, kind);
     let used_after_kind = used_after[index];
     if used_after_kind > kind.limit() {
-        return MemoryWrite::Nothing(format!(
+        return Err(MemorySaveRefusal::InvalidArgument(format!(
             "I cannot remember that: my {} memory uses {used} of {} bytes, and this write would make it {used_after_kind}",
             kind.as_str(),
             kind.limit()
-        ));
+        )));
     }
 
     let (author, author_bot) = match kind {
@@ -397,8 +501,8 @@ pub(crate) fn plan_remember(
         author,
         author_bot,
         acting,
-        source: run,
-        source_kind: MemorySourceKind::Run,
+        source,
+        source_kind,
         text: text.to_owned(),
         replaces: replaced.clone(),
     };
@@ -412,7 +516,7 @@ pub(crate) fn plan_remember(
     })
     .to_string();
 
-    MemoryWrite::Add { entry, output }
+    Ok(PlannedMemoryWrite::Add { entry, output })
 }
 
 /// Plans one `forget` call.

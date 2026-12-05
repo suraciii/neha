@@ -165,7 +165,7 @@ use mcp::{StdioDeadline, selected_mcp_credential, stdio_spec};
 use mcp::{bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_reader_reachable, mcp_remove};
 pub(crate) use mcp_tools::McpToolsCache;
 use mcp_tools::mcp_tools;
-use memory::{memory_list, memory_remove};
+use memory::{memory_list, memory_remove, memory_save};
 #[cfg(test)]
 use neha_loop::RunOutcome;
 #[cfg(test)]
@@ -1174,6 +1174,28 @@ pub async fn execute(
                 .ok_or_else(|| ApiError::not_found("no such Bot"))?;
             memory_list(state, bot, account.id)
         }),
+        CommandCall::MemorySave {
+            bot,
+            kind,
+            scope,
+            scope_id,
+            text,
+            replaces,
+        } => {
+            memory_save(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                bot,
+                kind,
+                scope,
+                scope_id,
+                text,
+                replaces,
+            )
+            .await
+        }
         CommandCall::MemoryRemove { bot, memory } => {
             memory_remove(context, account, command_id, fingerprint, bot, memory).await
         }
