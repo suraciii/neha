@@ -617,6 +617,47 @@ struct QueuedSweep {
     unresolved: bool,
 }
 
+/// The work one Bot's pump takes next, in the order the record decides.
+///
+/// An allowed run that can run now resumes first. One whose Computer is away
+/// is skipped instead of holding the Bot: a later move, a new run, or another
+/// run's denial must still make progress. It resumes when its Computer
+/// reconnects, because the run keeps the Computer it began with.
+fn next_work(
+    state: &crate::state::State,
+    links: &crate::computer_link::ComputerLinks,
+    bot: Id,
+) -> Option<Work> {
+    if let Some(run) = next_resumable(state, links, bot) {
+        return Some(Work::Resume(run));
+    }
+    if let Some(run) = state.denied_run(bot) {
+        return Some(Work::Deny(run.clone()));
+    }
+    next_queued(state, bot, links).map(Work::Queued)
+}
+
+/// Why a Run cannot work in the directory it names, or `None` when it can.
+///
+/// The Computer decides whether it supports a run working directory at all;
+/// the directory itself is checked in the Computer's path style.
+fn working_directory_refusal(
+    links: &crate::computer_link::ComputerLinks,
+    computer: Id,
+    cwd: Option<&str>,
+) -> Option<String> {
+    let cwd = cwd?;
+    let access = links
+        .access_capabilities(computer)
+        .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+    if !access.supports_cwd {
+        return Some("this Computer does not support a run working directory".to_owned());
+    }
+    crate::run::admission::working_directory(cwd, access.path_style)
+        .err()
+        .map(|error| error.to_string())
+}
+
 /// Works the runs of one Bot, one at a time.
 async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiver<bool>) {
     loop {
@@ -640,25 +681,11 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
             // any wait and before the run itself, so commands and the run never
             // block each other.
             let admit = deps.runs.admit(bot).await;
-            let work = {
-                let state = deps.state.lock().ok();
-                state.and_then(|state| {
-                    // An allowed run that can run now resumes first. One whose
-                    // Computer is away is skipped instead of holding the Bot:
-                    // a later move, a new run, or another run's denial must
-                    // still make progress. It resumes when its Computer
-                    // reconnects, because the run keeps the Computer it began
-                    // with.
-
-                    if let Some(run) = next_resumable(&state, &deps.links, bot) {
-                        return Some(Work::Resume(run));
-                    }
-                    if let Some(run) = state.denied_run(bot) {
-                        return Some(Work::Deny(run.clone()));
-                    }
-                    next_queued(&state, bot, &deps.links).map(Work::Queued)
-                })
-            };
+            let work = deps
+                .state
+                .lock()
+                .ok()
+                .and_then(|state| next_work(&state, &deps.links, bot));
             let Some(work) = work else {
                 drop(admit);
                 // Nothing here can start: `next_queued` skips a Run whose
@@ -990,21 +1017,11 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         }
                         continue;
                     }
-                    let directory_refusal = pending.cwd.as_deref().and_then(|cwd| {
-                        let access = deps
-                            .links
-                            .access_capabilities(pending.computer)
-                            .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
-                        if !access.supports_cwd {
-                            Some(
-                                "this Computer does not support a run working directory".to_owned(),
-                            )
-                        } else {
-                            crate::run::admission::working_directory(cwd, access.path_style)
-                                .err()
-                                .map(|error| error.to_string())
-                        }
-                    });
+                    let directory_refusal = working_directory_refusal(
+                        &deps.links,
+                        pending.computer,
+                        pending.cwd.as_deref(),
+                    );
                     if let Some(reason) = directory_refusal {
                         drop(commit);
                         drop(revoking);
