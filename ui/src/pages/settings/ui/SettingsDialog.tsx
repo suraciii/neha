@@ -412,9 +412,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               <Icon name="chevron-left" size="sm" />
             </button>
           </Show>
-          <h1 class="dialog__title" id="settings-title">
+          <h2 class="dialog__title" id="settings-title">
             {props.mobile && props.section !== null ? titleOf(shown()) : t("settings.title")}
-          </h1>
+          </h2>
           <button
             class="dialog__close"
             type="button"

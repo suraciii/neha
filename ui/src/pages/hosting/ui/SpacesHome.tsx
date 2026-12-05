@@ -3,6 +3,7 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import type { Account, CreatedSpaceInvitation, Space } from "../model/hostTypes";
 
 export interface SpacesHomeState {
@@ -108,6 +109,56 @@ export interface SpacesHomeProps {
 }
 
 export default function SpacesHome(props: SpacesHomeProps) {
+  const menuTriggers = new Map<string, HTMLButtonElement>();
+
+  // A Member has no administration action; the row then shows only Open and
+  // Leave rather than an ellipsis that opens an empty menu.
+  function spaceMenuItems(space: Space): ActionMenuItem[] {
+    const items: ActionMenuItem[] = [];
+    if (props.actions.managesSpace(space)) {
+      items.push(
+        {
+          label: t("host.space_members.action"),
+          ariaLabel: t("host.space_members.aria", { name: space.name }),
+          disabled: props.state.busy,
+          onSelect: () => {
+            const trigger = menuTriggers.get(space.id);
+            if (trigger) props.actions.requestSpaceMembers(space, trigger);
+          },
+        },
+        {
+          label: t("host.space_invitations.action"),
+          ariaLabel: t("host.space_invitations.aria", { name: space.name }),
+          disabled: props.state.busy,
+          onSelect: () => {
+            const trigger = menuTriggers.get(space.id);
+            if (trigger) props.actions.requestSpaceInvitations(space, trigger);
+          },
+        },
+      );
+    }
+    if (props.actions.ownsSpace(space)) {
+      items.push(
+        {
+          label: t("host.spaces.rename"),
+          disabled: props.state.busy || space.status !== "active",
+          onSelect: () => props.actions.rename(space),
+        },
+        {
+          label: t("host.space_delete.action"),
+          ariaLabel: t("host.space_delete.aria", { name: space.name }),
+          danger: true,
+          disabled: props.state.busy,
+          onSelect: () => {
+            const trigger = menuTriggers.get(space.id);
+            if (trigger) props.actions.requestDeleteSpace(space, trigger);
+          },
+        },
+      );
+    }
+    return items;
+  }
+
   return (
     <>
       <section class="host__section">
@@ -264,30 +315,6 @@ export default function SpacesHome(props: SpacesHomeProps) {
                           <button
                             class="btn btn--quiet"
                             type="button"
-                            onClick={(event) =>
-                              props.actions.requestSpaceMembers(space, event.currentTarget)
-                            }
-                            disabled={props.state.busy}
-                            aria-label={t("host.space_members.aria", { name: space.name })}
-                          >
-                            {t("host.space_members.action")}
-                          </button>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            onClick={(event) =>
-                              props.actions.requestSpaceInvitations(space, event.currentTarget)
-                            }
-                            disabled={props.state.busy}
-                            aria-label={t("host.space_invitations.aria", {
-                              name: space.name,
-                            })}
-                          >
-                            {t("host.space_invitations.action")}
-                          </button>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
                             onClick={(event) => props.actions.generateSpaceInvitation(space, event)}
                             disabled={props.state.busy || space.status !== "active"}
                             aria-label={t("host.space_invite.invite_aria", {
@@ -299,26 +326,13 @@ export default function SpacesHome(props: SpacesHomeProps) {
                               : t("host.space_invite.invite")}
                           </button>
                         </Show>
-                        <Show when={props.actions.ownsSpace(space)}>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            onClick={() => props.actions.rename(space)}
-                            disabled={props.state.busy || space.status !== "active"}
-                          >
-                            {t("host.spaces.rename")}
-                          </button>
-                          <button
-                            class="btn btn--danger"
-                            type="button"
-                            onClick={(event) =>
-                              props.actions.requestDeleteSpace(space, event.currentTarget)
-                            }
+                        <Show when={spaceMenuItems(space).length > 0}>
+                          <ActionMenu
+                            label={t("notify.rowMenu", { name: space.name })}
                             disabled={props.state.busy}
-                            aria-label={t("host.space_delete.aria", { name: space.name })}
-                          >
-                            {t("host.space_delete.action")}
-                          </button>
+                            onTrigger={(element) => menuTriggers.set(space.id, element)}
+                            items={spaceMenuItems(space)}
+                          />
                         </Show>
                         <button
                           class="btn btn--primary"

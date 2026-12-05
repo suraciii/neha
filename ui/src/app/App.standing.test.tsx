@@ -38,6 +38,26 @@ function action(view: View, text: string, work = "sw1"): HTMLButtonElement {
   return found;
 }
 
+function requiredMenuTrigger(view: View, work = "sw1"): HTMLButtonElement {
+  const trigger = row(view, work).querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+  if (!trigger) throw new Error(`no actions menu for ${work}`);
+  return trigger;
+}
+
+function menuAction(view: View, text: string, work = "sw1"): HTMLButtonElement {
+  const trigger = row(view, work).querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+  if (!trigger) throw new Error(`no actions menu for ${work}`);
+  if (trigger.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(trigger);
+    flush();
+  }
+  const found = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(".action-menu [role='menuitem']"),
+  ).find((known) => known.textContent?.trim() === text);
+  if (!found) throw new Error(`no ${text} menu action for ${work}`);
+  return found;
+}
+
 function addedData(work: ReturnType<typeof standingWorkOf>) {
   return {
     work: work.work,
@@ -128,12 +148,13 @@ describe("Standing work", () => {
 
     flush(() => fireEvent.click(action(view, "Run now")));
     await waitFor(() => expect(space.standingRuns).toEqual(["sw1"]));
+    await waitFor(() => expect(action(view, "Run now").disabled).toBe(false));
 
     expect(space.standingHistoryReads).toContainEqual({ work: "sw1", limit: 20 });
-    flush(() => fireEvent.click(action(view, "History")));
+    flush(() => fireEvent.click(menuAction(view, "History")));
     await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
 
-    flush(() => fireEvent.click(action(view, "Delete")));
+    flush(() => fireEvent.click(menuAction(view, "Delete")));
     expect(space.standingRemoves).toEqual([]);
     expect(row(view).textContent).toContain("Delete Weekly report? This cannot be undone.");
     flush(() => fireEvent.click(action(view, "Confirm delete")));
@@ -154,7 +175,7 @@ describe("Standing work", () => {
     const releaseDelete = space.holdCommand("standing_work_remove");
     const releasePause = space.holdCommand("standing_work_update");
     try {
-      flush(() => fireEvent.click(action(view, "Delete")));
+      flush(() => fireEvent.click(menuAction(view, "Delete")));
       flush(() => fireEvent.click(action(view, "Confirm delete")));
       await waitFor(() =>
         expect(view.container.querySelector("[data-standing-work='sw1']")).toBeNull(),
@@ -237,14 +258,39 @@ describe("Standing work", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     await openStanding(view);
 
-    expect(action(view, "History").disabled).toBe(false);
+    expect(menuAction(view, "History").disabled).toBe(false);
     expect(action(view, "Pause").disabled).toBe(true);
-    flush(() => fireEvent.click(action(view, "History")));
+    flush(() => fireEvent.click(menuAction(view, "History")));
     await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
     const history = element(view, "[data-standing-history='sw1']");
     expect(history.textContent).toContain("Started");
     expect(history.textContent).not.toContain("Run succeeded");
     expect(history.textContent).not.toContain("Run failed");
+  });
+
+  it("puts the keyboard on the first enabled menu action for a Watcher", async () => {
+    space.account.role = "member";
+    space.account.is_admin = false;
+    space.users = [
+      { id: "u1", display_name: "Ada", role: "member", authenticator: false },
+      { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
+    ];
+    space.sharedBot.access = { kind: "named", users: ["u1"] };
+    space.extraBots = [space.sharedBot];
+    space.chats = [space.chat, { id: "h4", owner: "u1", bot: "b4" } as unknown as Chat];
+    space.standingWork = [standingWorkOf({ bot: "b4", conversation: "h4", creator: "u2" })];
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Aria")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
+    await openStanding(view);
+
+    const trigger = requiredMenuTrigger(view);
+    flush(() => fireEvent.click(trigger));
+    const history = menuAction(view, "History");
+    await waitFor(() => expect(document.activeElement).toBe(history));
+    flush(() => fireEvent.keyDown(history, { key: "Escape" }));
+    await waitFor(() => expect(document.querySelector(".action-menu")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
   });
 
   it("keeps a history read failure inside the history view", async () => {
@@ -256,7 +302,7 @@ describe("Standing work", () => {
     await waitFor(() => expect(row(view).textContent).toContain("Recent result unavailable"));
     expect(row(view).textContent).not.toContain("The Space cannot complete this request.");
     expect(element(view, ".standing-work").querySelector(".banner--error")).toBeNull();
-    flush(() => fireEvent.click(action(view, "History")));
+    flush(() => fireEvent.click(menuAction(view, "History")));
     await waitFor(() =>
       expect(element(view, "[data-standing-history='sw1']").textContent).toContain(
         "The Space cannot complete this request.",
@@ -306,7 +352,7 @@ describe("Standing work", () => {
     ];
     const view = await openChat();
     await openStanding(view);
-    flush(() => fireEvent.click(action(view, "History")));
+    flush(() => fireEvent.click(menuAction(view, "History")));
     await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
 
     const history = element(view, "[data-standing-history='sw1']");
@@ -416,7 +462,7 @@ describe("Standing work", () => {
     ];
     const view = await openChat();
     await openStanding(view);
-    flush(() => fireEvent.click(action(view, "History")));
+    flush(() => fireEvent.click(menuAction(view, "History")));
     await waitFor(() =>
       expect(element(view, "[data-standing-history='sw1']").textContent).toContain(
         "Run in progress",
@@ -512,7 +558,7 @@ describe("Standing work", () => {
     const view = await openChat();
     await openStanding(view);
 
-    flush(() => fireEvent.click(action(view, "Edit")));
+    flush(() => fireEvent.click(menuAction(view, "Edit time")));
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe(
@@ -522,7 +568,7 @@ describe("Standing work", () => {
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".composer__input")));
 
     await openStanding(view);
-    flush(() => fireEvent.click(action(view, "Edit prompt")));
+    flush(() => fireEvent.click(menuAction(view, "Edit prompt")));
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe(
         "修改 Weekly report 的说明",

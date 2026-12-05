@@ -404,6 +404,9 @@ describe("App Tasks and Boards", () => {
         target: { value: "g1" },
       }),
     );
+    expect(space.groupBoardSets).toEqual([]);
+    expect(button(view, "Attach").disabled).toBe(false);
+    flush(() => fireEvent.click(button(view, "Attach")));
     await waitFor(() =>
       expect(space.groupBoardSets).toContainEqual({ group: "g1", board: "board1" }),
     );
@@ -434,7 +437,11 @@ describe("App Tasks and Boards", () => {
     );
 
     flush(() => fireEvent.click(button(view, "Delete Board")));
-    flush(() => fireEvent.click(element(view, ".boards-page__confirm .btn--danger")));
+    expect(space.boardDeletes).toEqual([]);
+    flush(() => fireEvent.keyDown(element(view, ".inline-confirm"), { key: "Escape" }));
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Edit Board")));
+    flush(() => fireEvent.click(button(view, "Delete Board")));
+    flush(() => fireEvent.click(element(view, ".inline-confirm .btn--danger")));
     await waitFor(() => expect(space.boardDeletes).toEqual(["board1"]));
     await waitFor(() =>
       expect(element(view, ".boards-page").textContent).toContain("No Boards yet"),

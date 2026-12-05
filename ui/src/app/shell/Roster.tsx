@@ -31,14 +31,13 @@ import { timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
-  BOT_PICTURE_COLOURS,
   type BotColour,
   type BotShape,
   type BotState,
   botColour,
-  botColourLabel,
   botShape,
 } from "@/shared/ui/BotAvatar";
+import BotColourPicker from "@/shared/ui/BotColourPicker";
 import Icon from "@/shared/ui/Icon";
 import { GroupRow, NewGroupSheet } from "./Groups";
 
@@ -144,19 +143,17 @@ interface RosterProps {
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
 }
 
-// Naming a Bot and rolling its d20 picture, in the list it is about to join.
+// Naming a Bot and rolling its d20 picture in the standard dialog.
 // The form opens on a fresh roll and keeps that result through colour changes;
 // Roll again replaces it. The form owns what it is doing: an empty name sends
 // nothing, a refusal is the form's own to say, and a create that is on its way
 // cannot be taken back.
 //
-// On a wide viewport the form is the raised card inside the roster's list. On a
-// phone the roster's list is too short to hold it above the keyboard, so the
-// same fields rise from the bottom as a sheet: the fields scroll on their own,
-// and Cancel and Create stay in reach under them.
+// The wide viewport centres the dialog over the client. On a phone the same
+// dialog rises from the bottom as a sheet: the fields scroll on their own, and
+// Cancel and Create stay in reach under them.
 function NewBotForm(props: {
   computers: Computer[];
-  mobile: boolean;
   onCreate: (
     name: string,
     computer?: string,
@@ -176,15 +173,10 @@ function NewBotForm(props: {
   const [sending, setSending] = createSignal(false);
   const [refused, setRefused] = createSignal<string | null>(null);
 
-  // The sheet holds the keyboard the way the New Group sheet does: Escape and
-  // a focus that strays come back to it, and a create on its way cannot be
-  // left. The wide card stays in the roster's own tab order and takes no trap.
-  // The viewport may cross the breakpoint while the form is open, so the trap
-  // follows the sheet rather than the form's first render.
+  // The dialog holds the keyboard on every viewport. Escape and a focus that
+  // strays come back to it, and a create on its way cannot be left.
   createTrackedEffect(() => {
-    const mobile = props.mobile;
     queueMicrotask(() => nameInput?.focus());
-    if (!mobile) return;
     // Escape is refused while a create is on its way, as Cancel and Close are.
     // The keyboard layer is spent when it answers, so a refusal registers it
     // again, and the cleanup removes whichever registration is current.
@@ -302,22 +294,7 @@ function NewBotForm(props: {
           {t("bots.new.roll")}
         </button>
       </div>
-      <fieldset class="create-bot__colours">
-        <legend class="create-bot__legend">{t("bots.new.colour")}</legend>
-        <For each={BOT_PICTURE_COLOURS}>
-          {(colour) => (
-            <button
-              class={`create-bot__colour${colour === previewColour() ? " is-selected" : ""}`}
-              type="button"
-              aria-label={botColourLabel(colour)}
-              aria-pressed={colour === previewColour() ? "true" : "false"}
-              disabled={sending()}
-              style={`--swatch: var(--bav-c-${colour})`}
-              onClick={() => pickColour(colour)}
-            />
-          )}
-        </For>
-      </fieldset>
+      <BotColourPicker colour={previewColour()} disabled={sending()} onPick={pickColour} />
       <Show when={locals().length > 0}>
         <label class="field">
           <span class="field__label">{t("bots.new.computer")}</span>
@@ -358,48 +335,38 @@ function NewBotForm(props: {
   );
 
   return (
-    <>
-      <Show when={props.mobile}>
-        <Portal>
-          <div class="dialog-layer">
-            <form
-              class="dialog roster-create"
-              ref={panel}
-              role="dialog"
-              aria-modal="true"
-              aria-label={t("bots.new.title")}
-              onSubmit={submit}
+    <Portal>
+      <div class="dialog-layer">
+        <form
+          class="dialog roster-create"
+          ref={panel}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="roster-create-title"
+          onSubmit={submit}
+        >
+          <header class="dialog__head">
+            <h2 class="dialog__title" id="roster-create-title">
+              {t("bots.new.title")}
+            </h2>
+            <button
+              class="dialog__close"
+              type="button"
+              aria-label={t("bots.new.close")}
+              disabled={sending()}
+              onClick={cancel}
             >
-              <header class="dialog__head">
-                <h2 class="dialog__title">{t("bots.new.title")}</h2>
-                <button
-                  class="dialog__close"
-                  type="button"
-                  aria-label={t("bots.new.close")}
-                  disabled={sending()}
-                  onClick={cancel}
-                >
-                  <Icon name="x" size="sm" />
-                </button>
-              </header>
-              <div class="roster-create__body">{fields()}</div>
-              <div class="roster-create__foot">
-                {actions()}
-                {refusedNote()}
-              </div>
-            </form>
+              <Icon name="x" size="sm" />
+            </button>
+          </header>
+          <div class="roster-create__body">{fields()}</div>
+          <div class="roster-create__foot">
+            {actions()}
+            {refusedNote()}
           </div>
-        </Portal>
-      </Show>
-      <Show when={!props.mobile}>
-        <form class="roster__form roster__form--create" onSubmit={submit}>
-          <h2 class="create-bot__title">{t("bots.new.title")}</h2>
-          {fields()}
-          {actions()}
-          {refusedNote()}
         </form>
-      </Show>
-    </>
+      </div>
+    </Portal>
   );
 }
 
@@ -672,6 +639,19 @@ export default function Roster(props: RosterProps) {
   function nameBot() {
     props.onNameBot();
     setNaming(true);
+  }
+
+  function focusNewBotTrigger() {
+    queueMicrotask(() => {
+      // A shortcut can open the dialog over a Chat on a phone, where the
+      // roster's plus is not visible. Return focus to the surface that opened
+      // it instead of leaving the keyboard on the body.
+      if (newButton?.checkVisibility && !newButton.checkVisibility()) {
+        document.querySelector<HTMLElement>(".chat__name, .page__back")?.focus();
+      } else {
+        newButton?.focus();
+      }
+    });
   }
 
   function openNewGroup() {
@@ -1010,21 +990,18 @@ export default function Roster(props: RosterProps) {
               </button>
             </div>
           </Show>
-          <Show
-            when={!naming()}
-            fallback={
-              <NewBotForm
-                computers={props.computers}
-                mobile={props.mobile}
-                onCreate={(name, computer, picture) => props.onCreateBot(name, computer, picture)}
-                onCancel={() => {
-                  setNaming(false);
-                  queueMicrotask(() => newButton?.focus());
-                }}
-                onCreated={() => setNaming(false)}
-              />
-            }
-          >
+          <Show when={naming()}>
+            <NewBotForm
+              computers={props.computers}
+              onCreate={(name, computer, picture) => props.onCreateBot(name, computer, picture)}
+              onCancel={() => {
+                setNaming(false);
+                focusNewBotTrigger();
+              }}
+              onCreated={() => setNaming(false)}
+            />
+          </Show>
+          <div class="roster__entries">
             <Show
               when={props.bots.length > 0}
               fallback={
@@ -1363,6 +1340,9 @@ export default function Roster(props: RosterProps) {
               }}
             </For>
             <Show when={(props.groups ?? []).length > 0}>
+              <Show when={props.bots.length > 0 && (props.groups ?? []).length > 0}>
+                <h2 class="roster__group-heading">{t("roster.groups")}</h2>
+              </Show>
               <For each={props.groups ?? []}>
                 {(group) => (
                   <GroupRow
@@ -1381,7 +1361,7 @@ export default function Roster(props: RosterProps) {
                 )}
               </For>
             </Show>
-          </Show>
+          </div>
         </div>
       </nav>
 

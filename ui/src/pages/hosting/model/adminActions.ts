@@ -41,20 +41,20 @@ export function createAdminActions(deps: AdminActionsDeps) {
     return value.is_operator || value.id === deps.account()?.id;
   }
 
-  function toggleAccount(value: AdminAccount) {
+  async function toggleAccount(value: AdminAccount): Promise<void> {
     if (deps.busy() || protectedAccount(value)) return;
     if (armedAccount() !== value.id) {
       setArmedAccount(value.id);
       return;
     }
     const disabled = value.status !== "disabled";
-    void deps.withBusy(async () => {
-      setArmedAccount(null);
+    await deps.withBusy(async () => {
       const updated = await call<AdminAccount>(
         "PATCH",
         `/api/host/admin/accounts/${encodeURIComponent(value.id)}`,
         { disabled },
       );
+      setArmedAccount(null);
       setAdminAccounts((current) =>
         current.map((entry) => (entry.id === updated.id ? updated : entry)),
       );
@@ -66,20 +66,20 @@ export function createAdminActions(deps: AdminActionsDeps) {
     });
   }
 
-  function toggleSpace(value: AdminSpace) {
+  async function toggleSpace(value: AdminSpace): Promise<void> {
     if (deps.busy() || (value.status !== "active" && value.status !== "disabled")) return;
     if (armedSpace() !== value.id) {
       setArmedSpace(value.id);
       return;
     }
     const disabled = value.status !== "disabled";
-    void deps.withBusy(async () => {
-      setArmedSpace(null);
+    await deps.withBusy(async () => {
       const updated = await call<AdminSpace>(
         "PATCH",
         `/api/host/admin/spaces/${encodeURIComponent(value.id)}`,
         { disabled },
       );
+      setArmedSpace(null);
       setAdminSpaces((current) =>
         current.map((entry) => (entry.id === updated.id ? updated : entry)),
       );
@@ -96,16 +96,16 @@ export function createAdminActions(deps: AdminActionsDeps) {
     });
   }
 
-  function restoreSpace(value: AdminSpace) {
+  async function restoreSpace(value: AdminSpace): Promise<void> {
     if (deps.busy() || value.status !== "deleted") return;
     if (armedSpace() !== value.id) {
       setArmedSpace(value.id);
       return;
     }
-    void deps.withBusy(async () => {
-      setArmedSpace(null);
+    await deps.withBusy(async () => {
       try {
         await call("POST", `/api/host/admin/spaces/${encodeURIComponent(value.id)}/restore`);
+        setArmedSpace(null);
       } catch (reason) {
         if (reason instanceof HostError && reason.status === 404) {
           deps.setError(t("host.admin.spaces.restore_expired"));

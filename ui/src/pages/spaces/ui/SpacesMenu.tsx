@@ -361,19 +361,19 @@ export default function SpacesMenu() {
               </label>
               <div class="spaces__add-actions">
                 <button
-                  class="btn btn--primary"
-                  type="submit"
-                  disabled={connecting() || url().trim() === ""}
-                >
-                  {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
-                </button>
-                <button
                   class="btn btn--quiet"
                   type="button"
                   disabled={connecting()}
                   onClick={cancelAdd}
                 >
                   {t("common.cancel")}
+                </button>
+                <button
+                  class="btn btn--primary"
+                  type="submit"
+                  disabled={connecting() || url().trim() === ""}
+                >
+                  {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
                 </button>
               </div>
               <Show when={addError()}>

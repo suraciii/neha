@@ -126,7 +126,7 @@ interface BotPanelProps {
   onStandingHistory: (work: string) => void;
   onStandingPause: (work: string, paused: boolean) => void;
   onStandingRun: (work: string) => void;
-  onStandingRemove: (work: string) => void;
+  onStandingRemove: (work: string) => Promise<void>;
   onStandingEdit: (work: StandingWorkView, field: "schedule" | "prompt") => void;
   // The signed-in User's per-Bot notification mute, shared with every entry.
   notificationBusy: (scope: NotificationScope) => boolean;
@@ -658,7 +658,7 @@ export default function BotPanel(props: BotPanelProps) {
                 <For each={tabs()}>
                   {(name, index) => (
                     <button
-                      class={`bot-panel__tab${tab() === name ? " is-active" : ""}`}
+                      class="tab-pill"
                       type="button"
                       role="tab"
                       id={`bot-tab-${name}`}
@@ -901,22 +901,23 @@ export default function BotPanel(props: BotPanelProps) {
                 </section>
 
                 <section class="bot-section" aria-label={t("bot.section.model")}>
-                  <div class="bot-section__model-line">
-                    <h2 class="bot-section__title">{t("bot.section.model")}</h2>
-                    <Show when={isOwner()} fallback={<span>{modelName(bot())}</span>}>
-                      <BotModelPicker
-                        models={props.models}
-                        providers={props.providers}
-                        model={draft().model}
-                        modelName={props.bot?.model_name ?? undefined}
-                        thinking={draft().thinking}
-                        defaultThinking={effectiveThinkingFor(draft().model)}
-                        levels={levels()}
-                        busy={props.busy}
-                        onModel={(model) => void pickModel(model)}
-                        onThinking={(thinking) => void pickThinking(thinking)}
-                      />
-                    </Show>
+                  <div class="detail-list">
+                    <Row label={t("bot.section.model")}>
+                      <Show when={isOwner()} fallback={<span>{modelName(bot())}</span>}>
+                        <BotModelPicker
+                          models={props.models}
+                          providers={props.providers}
+                          model={draft().model}
+                          modelName={props.bot?.model_name ?? undefined}
+                          thinking={draft().thinking}
+                          defaultThinking={effectiveThinkingFor(draft().model)}
+                          levels={levels()}
+                          busy={props.busy}
+                          onModel={(model) => void pickModel(model)}
+                          onThinking={(thinking) => void pickThinking(thinking)}
+                        />
+                      </Show>
+                    </Row>
                   </div>
                   <Show when={isOwner() && props.models.length === 0}>
                     <p class="field__hint field__hint--warn">{t("bot.model.empty")}</p>
@@ -975,13 +976,19 @@ export default function BotPanel(props: BotPanelProps) {
                   <div class="detail-list">
                     {/* The owner edits who may use the Bot; another User the
                           Bot is shared with reads the same answer as text. */}
-                    <Show when={isOwner()} fallback={<span>{accessLabel(bot().access)}</span>}>
+                    <Show
+                      when={isOwner()}
+                      fallback={
+                        <Row label={t("bot.access.mode")}>
+                          <span>{accessLabel(bot().access)}</span>
+                        </Row>
+                      }
+                    >
                       <div class="bot-form">
                         <Show when={draft().access.kind !== "owner_only"}>
                           <p class="detail-row__note">{t("bot.access.note")}</p>
                         </Show>
-                        <label class="field">
-                          <span class="field__label">{t("bot.access.mode")}</span>
+                        <Row label={t("bot.access.mode")}>
                           <select
                             class="input"
                             name="bot_access"
@@ -996,7 +1003,7 @@ export default function BotPanel(props: BotPanelProps) {
                             <option value="everyone">{t("bot.access.everyone")}</option>
                             <option value="named">{t("bot.access.named")}</option>
                           </select>
-                        </label>
+                        </Row>
                         <Show when={draft().access.kind === "named"}>
                           <div class="detail-list">
                             <span class="field__label">{t("bot.access.named.pick")}</span>
@@ -1112,16 +1119,18 @@ export default function BotPanel(props: BotPanelProps) {
                     class="bot-section bot-section--danger"
                     aria-label={t("bot.delete.section")}
                   >
-                    <h2 class="bot-section__title">{t("bot.delete.section")}</h2>
-                    <p class="bot-section__note">{t("bot.delete.note")}</p>
-                    <button
-                      class="btn btn--danger"
-                      type="button"
-                      disabled={props.busy}
-                      onClick={props.onRequestDelete}
-                    >
-                      {t("bot.delete.action")}
-                    </button>
+                    <div class="detail-list">
+                      <Row label={t("bot.delete.section")} note={t("bot.delete.note")}>
+                        <button
+                          class="btn btn--danger"
+                          type="button"
+                          disabled={props.busy}
+                          onClick={props.onRequestDelete}
+                        >
+                          {t("bot.delete.action")}
+                        </button>
+                      </Row>
+                    </div>
                   </section>
                 </Show>
               </div>

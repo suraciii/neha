@@ -441,7 +441,7 @@ export default function ModelSection(props: ModelSectionProps) {
       </p>
 
       <Show when={note()}>
-        <p class="dialog__note" role="status">
+        <p class="panel__note settings-models__note" role="status">
           {note()}
         </p>
       </Show>

@@ -298,6 +298,7 @@ const en = {
   "roster.accountFor": "Account menu for {name}",
   "roster.new": "New",
   "roster.nav": "Primary navigation",
+  "roster.groups": "Groups",
   "roster.startChat": "Start a Chat with {name}",
   "roster.start": "Start a Chat",
   "roster.shared": "Shared",
@@ -841,6 +842,10 @@ const en = {
   "boards.tagsPlaceholder": "e.g. frontend, important",
   "boards.attached": "Attached Groups",
   "boards.attach": "Attach a Group",
+  "boards.attach.group": "Group",
+  "boards.attach.choose": "Choose a Group",
+  "boards.attach.action": "Attach",
+  "boards.choose": "Board",
   "boards.detach": "Detach",
   "boards.manage": "Manage Board",
   "boards.edit": "Edit Board",
@@ -1163,6 +1168,8 @@ const en = {
   "bot.computer.move.hint":
     "Moving does not carry files: the old Computer keeps them, and the Bot starts in a fresh directory on the new one.",
   "bot.computer.move.armed": "Press again to move",
+  "bot.computer.move.confirm": "Move {name} to {target}? Its Computer changes at once.",
+  "bot.computer.move.action": "Move",
   "bot.computer.move.choose": "Choose a Computer",
   "bot.computer.move.none": "No other Computer is available.",
   "bot.computer.hostedNote":
@@ -1293,6 +1300,7 @@ const en = {
   "bot.standing.action.resume": "Resume",
   "bot.standing.action.run": "Run now",
   "bot.standing.action.edit": "Edit",
+  "bot.standing.action.editTime": "Edit time",
   "bot.standing.action.editPrompt": "Edit prompt",
   "bot.standing.action.history": "History",
   "bot.standing.action.hideHistory": "Hide history",
@@ -1921,6 +1929,9 @@ const en = {
   "host.admin.accounts.resume_armed": "Confirm resume",
   "host.admin.accounts.resume_aria": "Resume Account {email}",
   "host.admin.accounts.resume_confirm_aria": "Confirm resuming Account {email}",
+  "host.admin.accounts.disable_hint":
+    "Disable {email}? Its runs stop and Standing Work skips until it resumes.",
+  "host.admin.accounts.resume_hint": "Resume {email}? It can sign in and work again.",
   "host.admin.accounts.protected_self":
     "This is your Account. Operator Accounts cannot be disabled.",
   "host.admin.accounts.protected": "Operator Accounts cannot be disabled.",
@@ -1953,6 +1964,8 @@ const en = {
   "host.admin.spaces.restore_hint":
     "Restoring invalidates old sessions, invitations, and Worker credentials. Everyone must sign in again, and every Local Computer must pair again.",
   "host.admin.spaces.restore_confirm_aria": "Confirm restoring Space {name}",
+  "host.admin.spaces.disable_hint": "Disable {name}? It stops serving its Users until it resumes.",
+  "host.admin.spaces.resume_hint": "Resume {name}? It can serve its Users again.",
   "host.admin.spaces.restored": "{name} was restored.",
   "host.admin.spaces.restore_expired":
     "The retention period has passed or this Space has been cleared.",
@@ -2391,6 +2404,7 @@ const zh: Record<MessageKey, string> = {
   "roster.accountFor": "{name} 的账户",
   "roster.new": "新建",
   "roster.nav": "主导航",
+  "roster.groups": "群组",
   "roster.startChat": "和 {name} 打个招呼",
   "roster.start": "开始聊天",
   "roster.shared": "共享",
@@ -2925,6 +2939,10 @@ const zh: Record<MessageKey, string> = {
   "boards.tagsPlaceholder": "例如：前端, 重要",
   "boards.attached": "已附加群组",
   "boards.attach": "附加群组",
+  "boards.attach.group": "群组",
+  "boards.attach.choose": "选择群组",
+  "boards.attach.action": "关联",
+  "boards.choose": "Board",
   "boards.detach": "脱离",
   "boards.manage": "管理 Board",
   "boards.edit": "编辑 Board",
@@ -3240,6 +3258,8 @@ const zh: Record<MessageKey, string> = {
   "bot.computer.move.hint":
     "移动不会迁移文件：原来的计算机保留文件，Bot 在新的计算机上从新目录开始。",
   "bot.computer.move.armed": "再按一次确认移动",
+  "bot.computer.move.confirm": "将 {name} 移动到 {target}？计算机会立即变更。",
+  "bot.computer.move.action": "移动",
   "bot.computer.move.choose": "选择计算机",
   "bot.computer.move.none": "没有其他可用的计算机。",
   "bot.computer.hostedNote":
@@ -3365,6 +3385,7 @@ const zh: Record<MessageKey, string> = {
   "bot.standing.action.resume": "恢复",
   "bot.standing.action.run": "立即运行",
   "bot.standing.action.edit": "修改",
+  "bot.standing.action.editTime": "修改时间",
   "bot.standing.action.editPrompt": "修改说明",
   "bot.standing.action.history": "历史",
   "bot.standing.action.hideHistory": "收起历史",
@@ -3963,6 +3984,8 @@ const zh: Record<MessageKey, string> = {
   "host.admin.accounts.resume_armed": "确认恢复",
   "host.admin.accounts.resume_aria": "恢复账号 {email}",
   "host.admin.accounts.resume_confirm_aria": "确认恢复账号 {email}",
+  "host.admin.accounts.disable_hint": "停用 {email}？其运行将停止，常设工作将跳过，直到恢复。",
+  "host.admin.accounts.resume_hint": "恢复 {email}？它可以重新登录和工作。",
   "host.admin.accounts.protected_self": "这是你的账号。Operator 账号不能被停用。",
   "host.admin.accounts.protected": "Operator 账号不能被停用。",
   "host.admin.accounts.disabled": "已停用 {email}；其运行已取消，常设工作会跳过，直到恢复。",
@@ -3992,6 +4015,8 @@ const zh: Record<MessageKey, string> = {
   "host.admin.spaces.restore_hint":
     "还原后，原有会话、邀请和 Worker 凭据将失效，所有用户需重新登录，所有 Local Computer 需重新配对。",
   "host.admin.spaces.restore_confirm_aria": "确认还原 Space {name}",
+  "host.admin.spaces.disable_hint": "停用 {name}？它将停止为用户服务，直到恢复。",
+  "host.admin.spaces.resume_hint": "恢复 {name}？它可以重新为用户服务。",
   "host.admin.spaces.restored": "已还原 {name}。",
   "host.admin.spaces.restore_expired": "保留期已过或已被清除。",
   "host.admin.spaces.delete_time": "删除于 {time}",

@@ -304,6 +304,16 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
             >
               <div class="terminal-approval__actions">
                 <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={busy()}
+                  onClick={() => void decline()}
+                >
+                  {state() === "declining"
+                    ? t("device.approval.declining")
+                    : t("device.approval.decline")}
+                </button>
+                <button
                   ref={allowButton}
                   class="btn btn--primary"
                   type="button"
@@ -313,16 +323,6 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                   {state() === "approving"
                     ? t("device.approval.allowing")
                     : t("device.approval.allow")}
-                </button>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={busy()}
-                  onClick={() => void decline()}
-                >
-                  {state() === "declining"
-                    ? t("device.approval.declining")
-                    : t("device.approval.decline")}
                 </button>
               </div>
             </Show>

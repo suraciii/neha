@@ -260,8 +260,8 @@ describe("retained Chat rows", () => {
   });
 });
 
-// The plus opens the New menu, and the New Bot item opens the form: in the
-// roster's list on a wide viewport, as a sheet on a phone.
+// The plus opens the New menu, and New Bot opens the same centred dialog on a
+// wide viewport and the same dialog as a bottom sheet on a phone.
 describe("the New menu", () => {
   const creating = { canCreateBot: true };
 
@@ -291,15 +291,16 @@ describe("the New menu", () => {
     expect(view.container.querySelector(".roster__new-group")).toBeNull();
   });
 
-  it("keeps the New Bot form in the roster's list on a wide viewport", () => {
+  it("opens New Bot in a centred dialog without replacing the roster list", () => {
     const view = render(() => <Roster {...base} {...creating} />);
     chooseNewBot(view);
-    const form = view.container.querySelector<HTMLFormElement>(
-      ".roster__list .roster__form--create",
-    );
+    const form = document.querySelector<HTMLFormElement>(".dialog.roster-create");
     expect(form).not.toBeNull();
-    expect(form?.getAttribute("role")).toBeNull();
-    expect(document.querySelector(".dialog-layer")).toBeNull();
+    expect(form?.getAttribute("role")).toBe("dialog");
+    expect(form?.getAttribute("aria-modal")).toBe("true");
+    expect(document.querySelector(".dialog-layer")).not.toBeNull();
+    expect(view.container.querySelector(".roster__list")).not.toBeNull();
+    expect(view.container.querySelector(".roster-create")).toBeNull();
   });
 
   it("raises the New Bot form as a modal sheet on a phone", async () => {
@@ -314,12 +315,28 @@ describe("the New menu", () => {
     );
     expect(sheet?.querySelectorAll(".create-bot__colour")).toHaveLength(11);
     // The roster's own list holds no form while the sheet covers it.
-    expect(view.container.querySelector(".roster__form--create")).toBeNull();
+    expect(view.container.querySelector(".roster-create")).toBeNull();
+    expect(view.container.querySelector(".roster__list")).not.toBeNull();
     // Cancel closes the sheet and gives the focus back to the plus.
     const cancel = sheet?.querySelector<HTMLButtonElement>(".roster-create__foot .btn--quiet");
     if (!cancel) throw new Error("no Cancel");
     flush(() => fireEvent.click(cancel));
     expect(document.querySelector(".roster-create")).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
+    );
+  });
+
+  it("holds focus in the desktop dialog and returns it to the plus on Cancel", async () => {
+    const view = render(() => <Roster {...base} {...creating} />);
+    chooseNewBot(view);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector('[name="bot_name"]')),
+    );
+    const cancel = document.querySelector<HTMLButtonElement>(".roster-create__foot .btn--quiet");
+    if (!cancel) throw new Error("no Cancel");
+    fireEvent.click(cancel);
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
     await waitFor(() =>
       expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
     );

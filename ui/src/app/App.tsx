@@ -783,7 +783,7 @@ export default function App() {
                               void chatRuntime.setStandingPaused(work, paused)
                             }
                             onStandingRun={(work) => void chatRuntime.runStandingWork(work)}
-                            onStandingRemove={(work) => void chatRuntime.removeStandingWork(work)}
+                            onStandingRemove={chatRuntime.removeStandingWork}
                             onStandingEdit={(work, field) =>
                               void chatRuntime.editStandingWork(work, field)
                             }

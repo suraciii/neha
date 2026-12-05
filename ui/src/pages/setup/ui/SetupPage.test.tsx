@@ -42,6 +42,23 @@ afterEach(() => {
 });
 
 describe("the first Bot", () => {
+  it("keeps the roll while choosing a colour and renaming", () => {
+    const calls: { name: string; picture: Picture }[] = [];
+    const view = page((name, picture) => calls.push({ name, picture }));
+    const blue = view.container.querySelector<HTMLButtonElement>('button[aria-label="Blue"]');
+    if (!blue) throw new Error("the first Bot form has no Blue swatch");
+    const input = view.container.querySelector<HTMLInputElement>('[name="bot_name"]');
+    const form = view.container.querySelector("form");
+    if (!input || !form) throw new Error("the first Bot form did not render");
+    fireEvent.click(blue);
+    flush();
+    fireEvent.input(input, { target: { value: "Nova" } });
+    flush();
+    fireEvent.submit(form);
+    expect(calls[0]?.picture).toEqual({ shape: botShape("Nova"), colour: "blue", value: 1 });
+    expect(view.container.querySelectorAll(".create-bot__colour")).toHaveLength(11);
+  });
+
   it("rolls a d20, rerolls, and sends the rerolled result with the name", async () => {
     const calls: { name: string; picture: Picture }[] = [];
     const view = page((name, picture) => calls.push({ name, picture }));

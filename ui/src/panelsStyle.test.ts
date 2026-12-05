@@ -140,20 +140,22 @@ describe("the Bot details panel", () => {
     expect(declaration(name, "font-weight")).toBe("600");
   });
 
-  it("draws the five tabs as the reference's quiet filled pills", () => {
+  it("draws the five or six tabs with the shared quiet pill", () => {
     // No underline: the chosen tab is the selected pill V3's roster uses.
     expect(rule(styles, ".bot-panel__tabs")).not.toMatch(/border-bottom/);
-    const tab = rule(styles, ".bot-panel__tab");
+    const tab = rule(styles, ".tab-pill");
     expect(declaration(tab, "border-radius")).toBe("var(--r-sm)");
     expect(declaration(tab, "font-size")).toBe("var(--text-md)");
     expect(tab).not.toMatch(/border-bottom/);
-    const chosen = rule(styles, ".bot-panel__tab.is-active");
-    expect(declaration(chosen, "background")).toBe("var(--accent-soft)");
-    expect(declaration(chosen, "color")).toBe("var(--ink)");
+    expect(styles).toMatch(
+      /\.tab-pill\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--accent-soft\)/,
+    );
+    expect(styles).toMatch(/\.tab-pill\[aria-selected="true"\]\s*\{[^}]*color:\s*var\(--ink\)/);
     // The tablist is the panel's own; its buttons keep the role the arrow keys
     // move along.
     expect(botPanel).toContain('role="tablist"');
     expect(botPanel).toContain('role="tab"');
+    expect(botPanel).toContain('class="tab-pill"');
     expect(botPanel).toContain("onTabKey(event, index())");
   });
 
@@ -173,6 +175,10 @@ describe("the Bot details panel", () => {
     expect(declaration(note, "font-size")).toBe("var(--text-sm)");
     expect(declaration(note, "color")).toBe("var(--ink-4)");
     expect(declaration(rule(styles, ".detail-row__value"), "font-size")).toBe("var(--text-md)");
+    expect(declaration(rule(styles, ".detail-row"), "grid-template-columns")).toBe(
+      "minmax(120px, 42%) minmax(0, 1fr)",
+    );
+    expect(declaration(rule(styles, ".detail-row__value"), "justify-self")).toBe("end");
   });
 });
 
@@ -238,7 +244,7 @@ describe("the Settings dialog", () => {
     expect(declaration(invite, "background")).toBe("transparent");
     expect(invite).not.toMatch(/box-shadow/);
     // The class stays as a test hook even though it no longer draws a card.
-    expect(authenticator).toContain('class="invite"');
+    expect(authenticator).toContain('class="invite settings-account__block"');
     expect(invitations).toContain('class="invite"');
   });
 
@@ -277,11 +283,13 @@ describe("the Search surface", () => {
   });
 });
 
-describe("the New Bot sheet and the account popover", () => {
-  it("raises the New Bot form as a compact sheet with the ink primary", () => {
-    const form = rule(styles, ".roster__form");
-    expect(declaration(form, "border-radius")).toBe("var(--r-md)");
-    expect(declaration(form, "box-shadow")).toBe("var(--shadow-pop)");
+describe("the New Bot dialog and the account popover", () => {
+  it("centres the New Bot dialog with the ink primary", () => {
+    const form = rule(styles, ".dialog.roster-create");
+    expect(declaration(form, "width")).toBe("min(100%, 480px)");
+    expect(declaration(form, "align-self")).toBe("center");
+    expect(declaration(rule(styles, ".dialog"), "border-radius")).toBe("var(--r-xl)");
+    expect(declaration(rule(styles, ".dialog"), "box-shadow")).toBe("var(--dialog-shadow)");
     expect(form).not.toMatch(/(?:^|;)\s*border:/);
     // The sheet opens over the list: one soft shadow, no second edge.
     expect(declaration(rule(styles, ".btn--primary"), "background")).toBe("var(--ink)");
@@ -376,11 +384,20 @@ describe("the Group members sheet", () => {
   });
 });
 
+describe("the details rows", () => {
+  it("caps the label column, not the label, so a long word never breaks", () => {
+    expect(declaration(rule(styles, ".detail-row"), "grid-template-columns")).toBe(
+      "minmax(120px, 42%) minmax(0, 1fr)",
+    );
+    expect(rule(styles, ".detail-row__head")).not.toContain("max-width");
+  });
+});
+
 describe("both themes", () => {
   it("draws every restyled surface from tokens alone", () => {
     const surfaces = [
       ["Computer panel", computerCss, [".computer", ".computer__screen", ".computer__note"]],
-      ["Bot details panel", styles, [".detail-row", ".bot-panel__tab.is-active"]],
+      ["Bot details panel", styles, [".detail-row", ".tab-pill"]],
       [
         "Settings",
         styles,
@@ -394,7 +411,7 @@ describe("both themes", () => {
         ],
       ],
       ["Search", styles, [".search__row", ".search__row-meta"]],
-      ["New Bot", styles, [".roster__form"]],
+      ["New Bot", styles, [".dialog.roster-create"]],
       ["Account menu", styles, [".roster__menu"]],
       ["App Card", styles, [".app-card", ".card-placeholder"]],
     ] as const;
@@ -402,5 +419,25 @@ describe("both themes", () => {
       for (const selector of selectors)
         expectTokensOnly(rule(css, selector), `${name} ${selector}`);
     }
+  });
+});
+
+describe("management contract details", () => {
+  it("keeps labels sentence-case and Settings blocks flat", () => {
+    expect(rule(styles, ".page-card__kind")).not.toMatch(/text-transform:\s*uppercase/);
+    expect(rule(styles, ".fact__label")).not.toMatch(/text-transform:\s*uppercase/);
+    expect(rule(styles, ".model-metadata__editor")).not.toMatch(/border-radius|background/);
+    expect(declaration(rule(styles, ".model-metadata__editor"), "border-top")).toBe(
+      "1px solid var(--line)",
+    );
+    expect(rule(styles, ".access-row")).not.toMatch(/border-radius|background/);
+    expect(declaration(rule(styles, ".access-row"), "border-top")).toBe("1px solid var(--line)");
+  });
+
+  it("uses the shared measures and compact controls", () => {
+    expect(declaration(rule(styles, ".settings__pane"), "max-width")).toBe("var(--measure-read)");
+    expect(declaration(rule(styles, ".search__select"), "height")).toBe("32px");
+    expect(declaration(rule(styles, ".inline-confirm__actions .btn"), "min-height")).toBe("40px");
+    expect(rule(styles, ".inline-confirm--neutral")).toContain("var(--line)");
   });
 });

@@ -14,6 +14,7 @@ import { canManageGroup, taskTags } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import TaskList from "@/shared/ui/TaskList";
 import "./BoardsPage.css";
 
@@ -190,6 +191,7 @@ export default function BoardsPage(props: BoardsPageProps) {
   const [actionBusy, setActionBusy] = createSignal(false);
   const [form, setForm] = createSignal<{ board?: BoardView } | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal<string | null>(null);
+  const [attachGroup, setAttachGroup] = createSignal("");
   const [editFocus, setEditFocus] = createSignal<string | null>(null);
   let boardGeneration = 0;
   let taskGeneration = 0;
@@ -286,6 +288,7 @@ export default function BoardsPage(props: BoardsPageProps) {
     ([section]) => {
       setActionError(null);
       setConfirmDelete(null);
+      setAttachGroup("");
       if (section === "all-tasks") void loadTasks({});
       else if (section === "boards") void loadBoards();
     },
@@ -326,6 +329,7 @@ export default function BoardsPage(props: BoardsPageProps) {
     setActionError(null);
     try {
       await props.commands.command("group_board_set", { group, board });
+      setAttachGroup("");
     } catch (reason) {
       setActionError(messageFor(reason));
     } finally {
@@ -455,6 +459,24 @@ export default function BoardsPage(props: BoardsPageProps) {
               }
             >
               <div class="boards-page__layout">
+                <Show when={boards().length > 1}>
+                  <label class="boards-page__mobile-board">
+                    <span class="field__label">{t("boards.choose")}</span>
+                    <select
+                      class="input"
+                      aria-label={t("boards.choose")}
+                      value={selectedBoard() ?? ""}
+                      onChange={(event) => {
+                        setAttachGroup("");
+                        setSelectedBoard(event.currentTarget.value);
+                      }}
+                    >
+                      <For each={boards()}>
+                        {(board) => <option value={board.board}>{board.name}</option>}
+                      </For>
+                    </select>
+                  </label>
+                </Show>
                 <nav class="boards-page__list" aria-label={t("boards.title")}>
                   <For each={boards()}>
                     {(board) => (
@@ -462,7 +484,10 @@ export default function BoardsPage(props: BoardsPageProps) {
                         class={`boards-page__board-row${selectedBoard() === board.board ? " is-active" : ""}`}
                         type="button"
                         aria-pressed={selectedBoard() === board.board ? "true" : "false"}
-                        onClick={() => setSelectedBoard(board.board)}
+                        onClick={() => {
+                          setAttachGroup("");
+                          setSelectedBoard(board.board);
+                        }}
                       >
                         <span>{board.name}</span>
                         <small>
@@ -495,37 +520,24 @@ export default function BoardsPage(props: BoardsPageProps) {
                             >
                               {t("boards.edit")}
                             </button>
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
-                              onClick={() => setConfirmDelete(board().board)}
-                            >
-                              {t("boards.delete")}
-                            </button>
+                            <InlineConfirm
+                              armed={confirmDelete() === board().board}
+                              label={t("boards.delete")}
+                              confirmLabel={t("boards.delete")}
+                              hint={t("boards.deleteConfirm", { name: board().name })}
+                              disabled={actionBusy()}
+                              fallback={() =>
+                                page?.querySelector<HTMLButtonElement>(
+                                  `[data-board-edit="${board().board}"]`,
+                                )
+                              }
+                              onArm={() => setConfirmDelete(board().board)}
+                              onCancel={() => setConfirmDelete(null)}
+                              onConfirm={() => removeBoard(board().board)}
+                            />
                           </div>
                         </Show>
                       </header>
-                      <Show when={confirmDelete() === board().board}>
-                        <div class="boards-page__confirm" role="alert">
-                          <span>{t("boards.deleteConfirm", { name: board().name })}</span>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            disabled={actionBusy()}
-                            onClick={() => setConfirmDelete(null)}
-                          >
-                            {t("common.cancel")}
-                          </button>
-                          <button
-                            class="btn btn--danger"
-                            type="button"
-                            disabled={actionBusy()}
-                            onClick={() => void removeBoard(board().board)}
-                          >
-                            {t("boards.delete")}
-                          </button>
-                        </div>
-                      </Show>
                       <Show when={actionError()}>
                         {(said) => (
                           <p class="field__error" role="alert">
@@ -556,23 +568,31 @@ export default function BoardsPage(props: BoardsPageProps) {
                           )}
                         </For>
                         <Show when={attachableGroups().length > 0}>
-                          <label class="boards-page__attach">
+                          <div class="boards-page__attach">
                             <span>{t("boards.attach")}</span>
-                            <select
-                              class="input"
-                              value=""
-                              disabled={actionBusy()}
-                              onChange={(event) => {
-                                const group = event.currentTarget.value;
-                                if (group !== "") void attach(group, board().board);
-                              }}
+                            <label class="field">
+                              <span class="field__label">{t("boards.attach.group")}</span>
+                              <select
+                                class="input"
+                                value={attachGroup()}
+                                disabled={actionBusy()}
+                                onChange={(event) => setAttachGroup(event.currentTarget.value)}
+                              >
+                                <option value="">{t("boards.attach.choose")}</option>
+                                <For each={attachableGroups()}>
+                                  {(group) => <option value={group.id}>{group.name}</option>}
+                                </For>
+                              </select>
+                            </label>
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              disabled={actionBusy() || attachGroup() === ""}
+                              onClick={() => void attach(attachGroup(), board().board)}
                             >
-                              <option value="">{t("boards.attach")}</option>
-                              <For each={attachableGroups()}>
-                                {(group) => <option value={group.id}>{group.name}</option>}
-                              </For>
-                            </select>
-                          </label>
+                              {t("boards.attach.action")}
+                            </button>
+                          </div>
                         </Show>
                       </section>
                       <section class="boards-page__tasks">

@@ -261,6 +261,11 @@ describe("AuthView", () => {
     expect(missing.container.querySelector(".auth__card")?.textContent).toContain(
       "Paste the complete link",
     );
+    // The explanation sits under the title row, not beside the locale switch.
+    expect(missing.container.querySelector(".auth__card-head .auth__missing")).toBeNull();
+    expect(missing.container.querySelector(".auth__missing")?.textContent).toContain(
+      "Paste the complete link",
+    );
   });
 });
 

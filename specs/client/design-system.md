@@ -131,24 +131,25 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 
 | Component | Anatomy | States | Source |
 | --- | --- | --- | --- |
-| Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
+| Auth card | Card, title row with the locale switch beside the title, fields, error | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Provider connection | One card with Built-in catalog and Custom endpoint choices; vendor and key, or address, protocol, key, and Model; quiet Advanced and end-aligned actions | Chosen way, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Default Model picker | Default Model trigger, search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
-| Roster | The desktop app's Space chip, the New menu behind the plus, Search entry, Chat rows followed by Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
+| Roster | The desktop app's Space chip, the New menu behind the plus, Search entry, Chat rows followed by a quiet Groups heading and Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Roster row | Bot picture, name, the time or the quiet **…** control that hover or keyboard focus reveals in its place, and one line: the Chat's state or the latest Message's preview; a long press opens the row's menu; a row that is no longer available offers neither the … nor a menu | Idle, selected, waiting, working, unread, no longer available | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot row menu | Details, Mute or Unmute, Set as Primary Bot, a hairline, then Delete in the danger ink | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Plugins view | One full-width 56px head whose inner column takes the wide measure and names the surface on screen (Plugins, the package, Manual add, or the install step); quiet Discover/Added tab pills and quiet Manual add on the list; Discover is a two-column directory of light bordered cards with a shared 40px icon slot and a two-line description; Added is a hairline list whose rows share that slot; a Member sees one quiet read-only note at the top | Discover, added, manual add, update available, sign-in required, connection failed, Member read-only, Admin managing | [LibraryPage.tsx](../../ui/src/pages/library/ui/LibraryPage.tsx), [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx), [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx), [AddedView.tsx](../../ui/src/pages/library/ui/AddedView.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
-| Bot details panel | Compact head with Back, Bot picture and name; six quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing Work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
-| Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
+| Bot details panel | Compact head with Back, Bot picture and name; five shared quiet tab pills and a sixth for Standing Work when supported; two-column label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing Work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
+| Details row | Fixed or max-content label column with an optional explanation, then an end-aligned value or control column | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Badge | One pill label at the 24px step: an owner, a count, or a tag | Default, warning | [styles.css](../../ui/src/app/styles.css) |
 | State pill | A 24px pill with a dot: connected spends `--success`, attention its soft fill with its own edge, failed `--danger`, and idle the quiet ink | Done, attention, failed, idle | [styles.css](../../ui/src/app/styles.css) |
 | Filter chip | A pill toggle at the 32px step (40px on a phone): resting surface, hairline edge, label | Resting, hover, chosen (`--accent-soft` fill, `--line-strong` edge, ink, medium), pressed | [styles.css](../../ui/src/app/styles.css) |
 | Tab pill | A page's own view switch: an 8px-corner transparent pill at the 34px step (40px on a phone), `--ink-3` at rest | Resting, hover, chosen (`--accent-soft` fill, ink); a count inside flips to `--raised` when chosen | [styles.css](../../ui/src/app/styles.css) |
 | Settings dialog | Small semibold title, quiet flat section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
-| Inline confirmation | Consequence text with Cancel and Confirm on the action's row | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
+| Inline confirmation | Consequence text with Cancel on the left and Confirm on the right; danger ink for destructive actions, neutral ink for Move, Reset, Resume, Restore, and Desktop Stop | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger or its persistent fallback, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
+| Action menu | A quiet ellipsis trigger and a portalled menu of row actions; Delete stays last in danger ink | Closed, open, disabled; arrow keys, Home, End, and Escape work, and close returns focus to the trigger | [ActionMenu.tsx](../../ui/src/shared/ui/ActionMenu/ActionMenu.tsx) |
 | CommandSnippet | Selectable command, Copy control, copy result | Ready, copied, copy failed; 40px minimum target | [CommandSnippet.tsx](../../ui/src/pages/settings/ui/CommandSnippet.tsx) |
 | Settings row action | Visible action label inside a hairline row | Ready, working, disabled; 40px minimum target | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx), [ComputersSection.tsx](../../ui/src/pages/settings/ui/settings/ComputersSection.tsx) |
 | Account section | Identity line, Passkeys, Authenticator, Sessions, terminal sign-in, and password forms | Ready, loading, empty, failed; full-screen sheet | [AccountSection.tsx](../../ui/src/pages/settings/ui/settings/AccountSection.tsx) |
@@ -171,6 +172,9 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/pages/chat/ui/ActivityCard.tsx) |
 | Computer panel | Compact head, screen frame, centred caption, quiet section labels, hairline rows, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx) |
 | Search | Query field, Bot or Group narrowing, File and time narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/pages/search/ui/SearchDialog.tsx) |
+| Boards | One 960px list measure for empty, loading, Board, and All Tasks states; a Board list beside its detail on wide screens and a labelled selector on a phone | Loading, empty, populated, attaching, deleting, failed | [BoardsPage.tsx](../../ui/src/pages/boards/ui/BoardsPage.tsx) |
+| Spaces home | Open and Invite actions with Members, Invitations, Rename, and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a paused Space keeps its disabled state | Active, paused, Owner, Admin, Member, busy | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
+| Admin | Shared tab pills over metadata-only tables; Disable, Resume, and Restore use inline confirmation | Invitations, Accounts, Spaces, busy, refused | [AdminView.tsx](../../ui/src/pages/hosting/ui/AdminView.tsx) |
 | Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
 | Group Approval | The standard Approval Card; Post and Manage readers receive Allow once and Deny, while Read-only readers see details without answer controls | Waiting for you, waiting for another, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
 | Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/pages/chat/ui/CredentialCard.tsx) |
@@ -298,8 +302,10 @@ The reference's panel, dialog, and card values the client applies:
 | Group members sheet | One quiet Threads action above hairline member rows; a role label is the standard Badge at the 24px step |
 | Settings list | Personal groups Preferences, Notifications, Vault, Personal Computers, and Account above Space, which groups General, Models, Space Computers, Members, and Invitations. Each group is one flat list with no nested subgroup. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
 | Settings section title | 16px semibold |
+| Settings pane | Form content stays within the 720px reading measure; Account blocks separate with hairlines |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
-| New Bot sheet | Wide roster: raised white card, 10px corner, the soft shadow alone. Phone: a sheet that rises from the bottom with the floating title pill and close circle; its fields scroll and the actions stay pinned. Both hold the large front d20 preview, Roll again, the name field, eleven die colours, the Computer choice, Cancel, and the ink primary action |
+| Search select | 32px tall on desktop, aligned with the FilterChip; a phone keeps 16px text and a 40px target |
+| New Bot dialog | Wide viewport: a centred raised dialog at most 480px wide, 14px corner, the soft shadow alone, while the roster stays in place. Phone: the same dialog rises from the bottom with 20px top corners, the floating title pill and close circle; its fields scroll and the actions stay pinned. Both hold the large front d20 preview, Roll again, the name field, the shared eleven die colours, the Computer choice, Cancel, and the ink primary action |
 | Account menu | Raised popover, 8px corner, the soft shadow alone, 13px rows |
 | App Card | Raised, 1px `--line`, 14px corner |
 
@@ -341,6 +347,8 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Group: a turn's quiet actions float at the empty end of its author line, so sweeping the pointer never moves a Message. The header keeps Mute and Leave or Delete in one overflow beside the view switch; with an open Thread it wraps only the controls that no longer fit, and the Group's name keeps its readable basis.
 - In Search, the query field and Close share the top row. Filters wrap beneath them and stay in place while matches scroll.
 - Management: the Bot details header and tabs stay in place while the selected section scrolls. The Settings dialog holds the keyboard until it closes.
+- Boards: choosing an attached Group only fills the selector; a separate Attach action submits it. Delete uses the standard inline confirmation.
+- Standing Work: Pause or Resume and Run now stay visible; Edit time, Edit prompt, History, and Delete share an ellipsis menu. Delete uses the standard inline confirmation.
 - Settings: Personal rows precede Space rows, and Preferences is first. Each group is a flat list; the narrow sheet opens on the list, and its header keeps the full Personal or Space Computers title.
 - Plugins: Discover is the default, Added shares the page head, and Manual add stays quiet. Discover draws two-column light cards with a shared 40px icon slot; Added uses hairline rows with the same slot, and a row action is a quiet 40px text control.
 - Plugin details: connection and Bot controls precede read-only Tools and Skills. Tools fold per server, a Skill's details fold in place, technical details stay collapsed, and the page head's single Back hides the list tabs.
@@ -367,12 +375,14 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Do reuse an existing component and state.
 - Do keep the chrome neutral; a Bot's picture and the semantic marks carry the only color.
 - Don't place a kicker or eyebrow above a heading.
+- Don't set labels or kickers in uppercase; they keep the sentence case of the User's language.
 - Don't draw a display-size heading in a panel, dialog, or details surface.
 - Don't put a card inside a card: a details row is a hairline-separated line, and a dialog's section is not a raised block.
 - Don't show internal implementation copy: no cookie names, storage details, or protocol diagnostics; a File's size is user data.
 - Don't use monospace outside code, commands, URLs, and machine data.
 - Don't combine a border and a shadow on one surface.
 - Don't nest a card inside a card.
+- Settings metadata editors and access explanations use hairline-separated blocks, not raised cards inside the dialog.
 - Don't label the one-action Approval `Allow` in the browser. The browser uses `Allow once`; the canonical answer remains Allow.
 
 ## Token contract

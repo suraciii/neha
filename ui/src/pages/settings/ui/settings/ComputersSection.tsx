@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
 import { permissionSummary, t } from "@/shared/i18n";
+import ActionMenu from "@/shared/ui/ActionMenu";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
@@ -113,6 +114,7 @@ export default function ComputersSection(
     props.computersCapability.used >= props.computersCapability.limit ||
     props.computersCapability.space_used >= props.computersCapability.space_limit;
   const rows = new Map<string, HTMLDivElement>();
+  const menuTriggers = new Map<string, HTMLButtonElement>();
   const [savingRename, setSavingRename] = createSignal(false);
   let renameInput: HTMLInputElement | undefined;
   let renameForm: HTMLFieldSetElement | undefined;
@@ -431,135 +433,191 @@ export default function ComputersSection(
                     </fieldset>
                   </Show>
                   {/* A Desktop's owner names it in the row itself. */}
-                  <Show
-                    when={
-                      computer.kind === "hosted" && !computer.space && renaming() !== computer.id
-                    }
-                  >
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      data-rename-trigger
-                      aria-label={rowActionLabel(t("settings.computers.rename"), computer.name)}
-                      disabled={props.busy}
-                      onClick={() => beginRename(computer)}
+                  <div class="row__actions">
+                    <Show
+                      when={
+                        computer.kind === "hosted" && !computer.space && renaming() !== computer.id
+                      }
                     >
-                      <Icon name="edit" size="sm" />
-                      {t("settings.computers.rename")}
-                    </button>
-                  </Show>
-                  {/* An exclusive Computer takes one Bot, so its owner
-                      makes it shared before another may use it. */}
-                  <Show when={computer.kind === "hosted" && computer.sharing === "exclusive"}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      aria-label={rowActionLabel(t("settings.computers.share"), computer.name)}
-                      disabled={props.busy}
-                      onClick={() => void shareComputer(computer.id)}
+                      <button
+                        class="btn btn--quiet"
+                        type="button"
+                        data-rename-trigger
+                        aria-label={rowActionLabel(t("settings.computers.rename"), computer.name)}
+                        disabled={props.busy}
+                        onClick={() => beginRename(computer)}
+                      >
+                        <Icon name="edit" size="sm" />
+                        {t("settings.computers.rename")}
+                      </button>
+                    </Show>
+                    <ActionMenu
+                      label={t("notify.rowMenu", { name: computer.name })}
+                      disabled={props.busy || renaming() === computer.id}
+                      onTrigger={(element) => menuTriggers.set(computer.id, element)}
+                      items={[
+                        ...(computer.kind === "hosted" && computer.sharing === "exclusive"
+                          ? [
+                              {
+                                label: t("settings.computers.share"),
+                                ariaLabel: rowActionLabel(
+                                  t("settings.computers.share"),
+                                  computer.name,
+                                ),
+                                disabled: props.busy,
+                                onSelect: () => void shareComputer(computer.id),
+                              },
+                            ]
+                          : []),
+                        ...(computerOffersScreen(computer) && computer.asleep
+                          ? [
+                              {
+                                label: t("settings.computers.desktop.wake"),
+                                ariaLabel: rowActionLabel(
+                                  t("settings.computers.desktop.wake"),
+                                  computer.name,
+                                ),
+                                disabled: props.busy,
+                                onSelect: () => void props.onWake(computer.id),
+                              },
+                            ]
+                          : []),
+                        ...(computer.kind === "local"
+                          ? [
+                              {
+                                label: t("settings.computers.revoke"),
+                                ariaLabel: rowActionLabel(
+                                  t("settings.computers.revoke"),
+                                  computer.name,
+                                ),
+                                disabled: props.busy,
+                                danger: true,
+                                onSelect: () => setArmedComputerRevoke(computer.id),
+                              },
+                            ]
+                          : []),
+                        ...(computerOffersScreen(computer) &&
+                        !computer.asleep &&
+                        (computer.online || computer.starting) &&
+                        !props.computersCapability.always_on
+                          ? [
+                              {
+                                label: t("settings.computers.desktop.stop"),
+                                ariaLabel: rowActionLabel(
+                                  t("settings.computers.desktop.stop"),
+                                  computer.name,
+                                ),
+                                disabled: props.busy,
+                                onSelect: () => setArmedDesktopStop(computer.id),
+                              },
+                            ]
+                          : []),
+                        ...(computer.kind === "hosted"
+                          ? [
+                              {
+                                label: t("bot.computer.reset"),
+                                ariaLabel: rowActionLabel(t("bot.computer.reset"), computer.name),
+                                disabled: props.busy,
+                                onSelect: () => setArmedReset(computer.id),
+                              },
+                            ]
+                          : []),
+                        ...(computer.kind === "hosted" &&
+                        !computer.space &&
+                        botsOn(computer).length === 0
+                          ? [
+                              {
+                                label: t("settings.computers.desktop.delete"),
+                                ariaLabel: rowActionLabel(
+                                  t("settings.computers.desktop.delete"),
+                                  computer.name,
+                                ),
+                                disabled: props.busy,
+                                danger: true,
+                                onSelect: () => setArmedDesktopDelete(computer.id),
+                              },
+                            ]
+                          : []),
+                      ]}
+                    />
+                    <Show when={computer.kind === "local"}>
+                      <InlineConfirm
+                        armed={armedComputerRevoke() === computer.id}
+                        label={t("settings.computers.revoke")}
+                        confirmLabel={t("settings.computers.revoke.armed", { name: computer.name })}
+                        hint={t("settings.computers.revoke.hint")}
+                        hiddenTrigger
+                        disabled={props.busy}
+                        fallback={() => menuTriggers.get(computer.id)}
+                        onArm={() => setArmedComputerRevoke(computer.id)}
+                        onCancel={() => setArmedComputerRevoke(null)}
+                        onConfirm={() => revokeComputer(computer.id)}
+                      />
+                    </Show>
+                    <Show
+                      when={
+                        computerOffersScreen(computer) &&
+                        !computer.asleep &&
+                        (computer.online || computer.starting) &&
+                        !props.computersCapability.always_on
+                      }
                     >
-                      {t("settings.computers.share")}
-                    </button>
-                  </Show>
-                  {/* Revoking access disconnects a machine; only a
-                      Local Computer holds a credential to revoke. */}
-                  <Show when={computer.kind === "local"}>
-                    <InlineConfirm
-                      armed={armedComputerRevoke() === computer.id}
-                      label={t("settings.computers.revoke")}
-                      ariaLabel={rowActionLabel(t("settings.computers.revoke"), computer.name)}
-                      confirmLabel={t("settings.computers.revoke.armed", {
-                        name: computer.name,
-                      })}
-                      hint={t("settings.computers.revoke.hint")}
-                      disabled={props.busy}
-                      onArm={() => setArmedComputerRevoke(computer.id)}
-                      onCancel={() => setArmedComputerRevoke(null)}
-                      onConfirm={() => revokeComputer(computer.id)}
-                    />
-                  </Show>
-                  {/* A Desktop wakes and sleeps explicitly; a Computer
-                      without a screen has no worker to wake. */}
-                  <Show when={computerOffersScreen(computer) && computer.asleep}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      aria-label={rowActionLabel(
-                        t("settings.computers.desktop.wake"),
-                        computer.name,
-                      )}
-                      disabled={props.busy}
-                      onClick={() => void props.onWake(computer.id)}
+                      <InlineConfirm
+                        armed={armedDesktopStop() === computer.id}
+                        label={t("settings.computers.desktop.stop")}
+                        confirmLabel={t("settings.computers.desktop.stop.confirm", {
+                          name: computer.name,
+                        })}
+                        hint={t("settings.computers.desktop.stop.hint")}
+                        hiddenTrigger
+                        tone="neutral"
+                        disabled={props.busy}
+                        fallback={() => menuTriggers.get(computer.id)}
+                        onArm={() => setArmedDesktopStop(computer.id)}
+                        onCancel={() => setArmedDesktopStop(null)}
+                        onConfirm={() => stopDesktop(computer.id)}
+                      />
+                    </Show>
+                    <Show
+                      when={
+                        computer.kind === "hosted" &&
+                        !computer.space &&
+                        botsOn(computer).length === 0
+                      }
                     >
-                      {t("settings.computers.desktop.wake")}
-                    </button>
-                  </Show>
-                  <Show
-                    when={
-                      computerOffersScreen(computer) &&
-                      !computer.asleep &&
-                      (computer.online || computer.starting) &&
-                      !props.computersCapability.always_on
-                    }
-                  >
-                    <InlineConfirm
-                      armed={armedDesktopStop() === computer.id}
-                      label={t("settings.computers.desktop.stop")}
-                      ariaLabel={rowActionLabel(
-                        t("settings.computers.desktop.stop"),
-                        computer.name,
-                      )}
-                      confirmLabel={t("settings.computers.desktop.stop.confirm", {
-                        name: computer.name,
-                      })}
-                      hint={t("settings.computers.desktop.stop.hint")}
-                      disabled={props.busy}
-                      onArm={() => setArmedDesktopStop(computer.id)}
-                      onCancel={() => setArmedDesktopStop(null)}
-                      onConfirm={() => stopDesktop(computer.id)}
-                    />
-                  </Show>
-                  {/* Deleting is allowed only for a Hosted Computer
-                      with no Bot; the server checks the same rule. */}
-                  <Show
-                    when={
-                      computer.kind === "hosted" && !computer.space && botsOn(computer).length === 0
-                    }
-                  >
-                    <InlineConfirm
-                      armed={armedDesktopDelete() === computer.id}
-                      label={t("settings.computers.desktop.delete")}
-                      ariaLabel={rowActionLabel(
-                        t("settings.computers.desktop.delete"),
-                        computer.name,
-                      )}
-                      confirmLabel={t("settings.computers.desktop.delete.armed", {
-                        name: computer.name,
-                      })}
-                      hint={t("settings.computers.desktop.delete.hint")}
-                      disabled={props.busy}
-                      onArm={() => setArmedDesktopDelete(computer.id)}
-                      onCancel={() => setArmedDesktopDelete(null)}
-                      onConfirm={() => deleteDesktop(computer.id)}
-                    />
-                  </Show>
-                  {/* A reset clears a Hosted Workspace's files, and only a
-                      Hosted Computer can be reset. */}
-                  <Show when={computer.kind === "hosted"}>
-                    <InlineConfirm
-                      armed={armedReset() === computer.id}
-                      label={t("bot.computer.reset")}
-                      ariaLabel={rowActionLabel(t("bot.computer.reset"), computer.name)}
-                      confirmLabel={t("settings.computers.reset.confirm", {
-                        name: computer.name,
-                      })}
-                      hint={t("settings.computers.reset.hint")}
-                      disabled={props.busy}
-                      onArm={() => setArmedReset(computer.id)}
-                      onCancel={() => setArmedReset(null)}
-                      onConfirm={() => reset(computer.id)}
-                    />
-                  </Show>
+                      <InlineConfirm
+                        armed={armedDesktopDelete() === computer.id}
+                        label={t("settings.computers.desktop.delete")}
+                        confirmLabel={t("settings.computers.desktop.delete.armed", {
+                          name: computer.name,
+                        })}
+                        hint={t("settings.computers.desktop.delete.hint")}
+                        hiddenTrigger
+                        disabled={props.busy}
+                        fallback={() => menuTriggers.get(computer.id)}
+                        onArm={() => setArmedDesktopDelete(computer.id)}
+                        onCancel={() => setArmedDesktopDelete(null)}
+                        onConfirm={() => deleteDesktop(computer.id)}
+                      />
+                    </Show>
+                    <Show when={computer.kind === "hosted"}>
+                      <InlineConfirm
+                        armed={armedReset() === computer.id}
+                        label={t("bot.computer.reset")}
+                        confirmLabel={t("settings.computers.reset.confirm", {
+                          name: computer.name,
+                        })}
+                        hint={t("settings.computers.reset.hint")}
+                        hiddenTrigger
+                        tone="neutral"
+                        disabled={props.busy}
+                        fallback={() => menuTriggers.get(computer.id)}
+                        onArm={() => setArmedReset(computer.id)}
+                        onCancel={() => setArmedReset(null)}
+                        onConfirm={() => reset(computer.id)}
+                      />
+                    </Show>
+                  </div>
                 </div>
               )}
             </For>

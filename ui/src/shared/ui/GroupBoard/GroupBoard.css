@@ -21,12 +21,6 @@
   margin: 0 auto var(--sp-4);
 }
 
-.group-board__head h2 {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: 600;
-}
-
 .group-board__actions {
   display: flex;
   flex-wrap: wrap;

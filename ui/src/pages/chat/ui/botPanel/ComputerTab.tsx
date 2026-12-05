@@ -3,6 +3,7 @@ import type { Bot, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { type Draft, targetLabel } from "../../model/botPanel";
 import { computerKind, computerSharing } from "../../model/computer";
 import Row from "./Row";
@@ -85,6 +86,10 @@ export default function ComputerTab(props: ComputerTabProps) {
     if (computer === null) return t("common.loading");
     return computer.online ? t("chat.online") : t("chat.offline");
   };
+  function targetName(): string {
+    const target = targets().find((known) => known.id === props.target());
+    return target ? targetLabel(target, targets()) : t("bot.computer.move.choose");
+  }
 
   return (
     <>
@@ -146,36 +151,42 @@ export default function ComputerTab(props: ComputerTabProps) {
                     )}
                   </For>
                 </select>
-                <button
-                  class={`btn ${props.armedMove() ? "btn--danger" : "btn--quiet"}`}
-                  type="button"
+                <InlineConfirm
+                  armed={props.armedMove()}
+                  label={t("bot.computer.move")}
+                  confirmLabel={t("bot.computer.move.action")}
+                  hint={t("bot.computer.move.confirm", {
+                    name: props.bot().name,
+                    target: targetName(),
+                  })}
+                  tone="neutral"
                   disabled={props.busy() || props.target() === ""}
-                  onClick={() => void props.move()}
-                >
-                  <Icon name="repeat" size="sm" />
-                  {props.armedMove() ? t("bot.computer.move.armed") : t("bot.computer.move")}
-                </button>
+                  onArm={() => props.patch({ armedMove: true })}
+                  onCancel={() => props.patch({ armedMove: false })}
+                  onConfirm={async () => {
+                    await props.move();
+                  }}
+                />
               </div>
               <Show when={targets().length === 0}>
                 <span class="field__hint">{t("bot.computer.move.none")}</span>
               </Show>
-              <Show when={props.armedMove()}>
-                <span class="field__hint" role="status">
-                  {t("bot.computer.move.armed")}
-                </span>
-              </Show>
             </Row>
             <Show when={hosted() && !props.computer()?.space}>
               <Row label={t("bot.computer.reset")} note={t("bot.computer.reset.hint")}>
-                <button
-                  class={`btn ${props.armedReset() ? "btn--danger" : "btn--quiet"}`}
-                  type="button"
+                <InlineConfirm
+                  armed={props.armedReset()}
+                  label={t("bot.computer.reset")}
+                  confirmLabel={t("bot.computer.reset")}
+                  hint={t("bot.computer.reset.hint")}
+                  tone="neutral"
                   disabled={props.busy()}
-                  onClick={() => void props.reset()}
-                >
-                  <Icon name="repeat" size="sm" />
-                  {props.armedReset() ? t("bot.computer.reset.armed") : t("bot.computer.reset")}
-                </button>
+                  onArm={() => props.patch({ armedReset: true })}
+                  onCancel={() => props.patch({ armedReset: false })}
+                  onConfirm={async () => {
+                    await props.reset();
+                  }}
+                />
               </Row>
             </Show>
           </div>
@@ -228,19 +239,19 @@ export default function ComputerTab(props: ComputerTabProps) {
                 <p class="risk__text">{t("bot.fullAccess.risk")}</p>
                 <div class="risk__actions">
                   <button
+                    class="btn btn--quiet"
+                    type="button"
+                    onClick={() => props.patch({ armedFull: false, fullWanted: null })}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
                     class="btn btn--primary"
                     type="button"
                     disabled={props.busy()}
                     onClick={() => void props.fullAccess(true)}
                   >
                     {t("bot.fullAccess.confirm")}
-                  </button>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    onClick={() => props.patch({ armedFull: false, fullWanted: null })}
-                  >
-                    {t("common.cancel")}
                   </button>
                 </div>
               </div>

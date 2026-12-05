@@ -4,7 +4,9 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Account, Bot, StandingWorkFireView, StandingWorkView, User } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
+import ActionMenu from "@/shared/ui/ActionMenu";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import {
   type StandingWorkState,
   standingAbsolute,
@@ -22,7 +24,7 @@ interface BotStandingWorkProps {
   onHistory: (work: string) => void;
   onPause: (work: string, paused: boolean) => void;
   onRun: (work: string) => void;
-  onRemove: (work: string) => void;
+  onRemove: (work: string) => Promise<void>;
   onEdit: (work: StandingWorkView, field: "schedule" | "prompt") => void;
 }
 
@@ -36,10 +38,11 @@ interface StandingWorkRowProps {
   armed: () => boolean;
   onToggleHistory: (work: string) => void;
   onHistory: (work: string) => void;
-  onDelete: (work: string) => void;
+  onArmDelete: (work: string) => void;
+  onCancelDelete: () => void;
   onPause: (work: string, paused: boolean) => void;
   onRun: (work: string) => void;
-  onRemove: (work: string) => void;
+  onRemove: (work: string) => Promise<void>;
   onEdit: (work: StandingWorkView, field: "schedule" | "prompt") => void;
 }
 
@@ -125,6 +128,7 @@ function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string 
 }
 
 function StandingWorkRow(props: StandingWorkRowProps) {
+  let menuTrigger: HTMLButtonElement | undefined;
   function creatorName(): string {
     if (props.work.creator === props.account.id) return t("bot.info.owner.you");
     return (
@@ -260,50 +264,54 @@ function StandingWorkRow(props: StandingWorkRowProps) {
           <Icon name="play" size="sm" />
           {t("bot.standing.action.run")}
         </button>
-        <button
-          class="btn btn--quiet"
-          type="button"
+        <ActionMenu
+          label={t("notify.rowMenu", { name: props.work.name })}
+          disabled={props.standing.busy !== null}
+          onTrigger={(element) => {
+            menuTrigger = element;
+          }}
+          items={[
+            {
+              label: t("bot.standing.action.editTime"),
+              icon: "edit",
+              disabled: !props.canManage || props.standing.busy !== null,
+              onSelect: () => props.onEdit(props.work, "schedule"),
+            },
+            {
+              label: t("bot.standing.action.editPrompt"),
+              disabled: !props.canManage || props.standing.busy !== null,
+              onSelect: () => props.onEdit(props.work, "prompt"),
+            },
+            {
+              label: props.expanded()
+                ? t("bot.standing.action.hideHistory")
+                : t("bot.standing.action.history"),
+              icon: "clock",
+              onSelect: () => props.onToggleHistory(props.work.work),
+            },
+            {
+              label: t("bot.standing.action.delete"),
+              icon: "trash",
+              danger: true,
+              disabled: !props.canManage || props.standing.busy !== null,
+              onSelect: () => props.onArmDelete(props.work.work),
+            },
+          ]}
+        />
+        <InlineConfirm
+          armed={props.armed()}
+          label={t("bot.standing.action.delete")}
+          confirmLabel={t("bot.standing.action.confirmDelete")}
+          hint={t("bot.standing.delete.confirm", { name: props.work.name })}
           disabled={!props.canManage || props.standing.busy !== null}
-          onClick={() => props.onEdit(props.work, "schedule")}
-        >
-          <Icon name="edit" size="sm" />
-          {t("bot.standing.action.edit")}
-        </button>
-        <button
-          class="btn btn--quiet"
-          type="button"
-          disabled={!props.canManage || props.standing.busy !== null}
-          onClick={() => props.onEdit(props.work, "prompt")}
-        >
-          {t("bot.standing.action.editPrompt")}
-        </button>
-        <button
-          class="btn btn--quiet"
-          type="button"
-          aria-expanded={props.expanded() ? "true" : "false"}
-          onClick={() => props.onToggleHistory(props.work.work)}
-        >
-          <Icon name="clock" size="sm" />
-          {props.expanded()
-            ? t("bot.standing.action.hideHistory")
-            : t("bot.standing.action.history")}
-        </button>
-        <button
-          class={`btn ${props.armed() ? "btn--danger" : "btn--quiet"}`}
-          type="button"
-          disabled={!props.canManage || props.standing.busy !== null}
-          onClick={() => props.onDelete(props.work.work)}
-        >
-          <Icon name="trash" size="sm" />
-          {props.armed() ? t("bot.standing.action.confirmDelete") : t("bot.standing.action.delete")}
-        </button>
+          hiddenTrigger
+          fallback={() => menuTrigger}
+          onArm={() => props.onArmDelete(props.work.work)}
+          onCancel={props.onCancelDelete}
+          onConfirm={() => props.onRemove(props.work.work)}
+        />
       </div>
 
-      <Show when={props.armed()}>
-        <p class="standing-work__muted" role="status">
-          {t("bot.standing.delete.confirm", { name: props.work.name })}
-        </p>
-      </Show>
       <Show when={props.work.trigger.kind === "watch"}>
         <p class="standing-work__hint">{t("bot.standing.watcherHint")}</p>
       </Show>
@@ -327,13 +335,9 @@ export default function BotStandingWork(props: BotStandingWorkProps) {
     if (open && props.standing.history[work] === undefined) props.onHistory(work);
   }
 
-  function remove(work: string) {
-    if (armedDelete() !== work) {
-      setArmedDelete(work);
-      return;
-    }
+  async function remove(work: string) {
+    await props.onRemove(work);
     setArmedDelete(null);
-    props.onRemove(work);
   }
 
   return (
@@ -395,10 +399,11 @@ export default function BotStandingWork(props: BotStandingWorkProps) {
                   armed={() => armedDelete() === work.work}
                   onToggleHistory={toggleHistory}
                   onHistory={props.onHistory}
-                  onDelete={remove}
+                  onArmDelete={setArmedDelete}
+                  onCancelDelete={() => setArmedDelete(null)}
                   onPause={props.onPause}
                   onRun={props.onRun}
-                  onRemove={props.onRemove}
+                  onRemove={remove}
                   onEdit={props.onEdit}
                 />
               )}

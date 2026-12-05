@@ -54,10 +54,16 @@
   padding: var(--sp-5) 20px;
 }
 
+.boards-page__body > .task-list,
+.boards-page__empty,
+.boards-page__layout {
+  width: min(100%, var(--measure-wide));
+}
+
 .boards-page__empty {
   display: grid;
   gap: var(--sp-3);
-  width: min(100%, 720px);
+  width: min(100%, var(--measure-wide));
   margin: var(--sp-5) auto;
   justify-items: start;
   color: var(--ink-3);
@@ -78,7 +84,7 @@
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
   gap: var(--sp-5);
-  width: min(100%, 1040px);
+  width: min(100%, var(--measure-wide));
   margin-inline: auto;
 }
 
@@ -86,6 +92,10 @@
   display: grid;
   align-content: start;
   gap: 2px;
+}
+
+.boards-page__mobile-board {
+  display: none;
 }
 
 .boards-page__board-row {
@@ -147,25 +157,11 @@
   line-height: 1.5;
 }
 
-.boards-page__detail-actions,
-.boards-page__confirm {
+.boards-page__detail-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
-}
-
-.boards-page__confirm {
-  padding: 10px 12px;
-  border: 1px solid var(--danger-line);
-  border-radius: var(--r-sm);
-  color: var(--danger);
-  font-size: var(--text-sm);
-}
-
-.boards-page__confirm span {
-  flex: 1;
-  min-width: 180px;
 }
 
 .boards-page__groups,
@@ -203,6 +199,10 @@
   min-width: 180px;
   height: 36px;
   font-size: var(--text-sm);
+}
+
+.boards-page__detail .task-list {
+  width: 100%;
 }
 
 .board-form {
@@ -290,10 +290,36 @@
   }
 
   .boards-page__list {
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(150px, 220px);
-    overflow-x: auto;
-    padding-bottom: var(--sp-2);
+    display: none;
+  }
+
+  .boards-page__mobile-board {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .boards-page__mobile-board .input {
+    width: 100%;
+    min-height: 40px;
+    font-size: 16px;
+  }
+
+  .boards-page__attach {
+    align-items: stretch;
+    flex-wrap: wrap;
+  }
+
+  .boards-page__attach > span {
+    flex-basis: 100%;
+  }
+
+  .boards-page__attach .field {
+    flex: 1 1 180px;
+  }
+
+  .boards-page__attach .input {
+    width: 100%;
+    min-width: 0;
   }
 
   .board-form {

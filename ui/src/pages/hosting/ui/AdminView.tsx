@@ -1,8 +1,9 @@
 //! The administrator view: invitations, accounts, and Spaces.
 
 import type { JSX } from "@solidjs/web";
-import { createUniqueId, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 import type { AdminAccount, AdminSpace, AdminTab } from "../model/hostTypes";
 
@@ -24,10 +25,12 @@ export interface AdminViewProps {
   accountId: string | undefined;
   armedAccount: string | null;
   armedSpace: string | null;
+  onCancelAccount: () => void;
+  onCancelSpace: () => void;
   protectedAccount: (value: AdminAccount) => boolean;
-  toggleAccount: (value: AdminAccount) => void;
-  toggleSpace: (value: AdminSpace) => void;
-  restoreSpace: (value: AdminSpace) => void;
+  toggleAccount: (value: AdminAccount) => Promise<void>;
+  toggleSpace: (value: AdminSpace) => Promise<void>;
+  restoreSpace: (value: AdminSpace) => Promise<void>;
   invitationControls: (space: boolean) => JSX.Element;
 }
 
@@ -73,7 +76,7 @@ export default function AdminView(props: AdminViewProps) {
         <For each={adminTabs}>
           {(tab) => (
             <button
-              class="host__tab"
+              class="tab-pill"
               type="button"
               role="tab"
               id={`host-admin-tab-${tab}`}
@@ -163,41 +166,41 @@ export default function AdminView(props: AdminViewProps) {
                                   <Show
                                     when={entry.status === "active" || entry.status === "disabled"}
                                   >
-                                    <button
-                                      class={`btn ${resuming ? "btn--quiet" : "btn--danger"}`}
-                                      type="button"
-                                      onClick={() => props.toggleAccount(entry)}
+                                    <InlineConfirm
+                                      armed={props.armedAccount === entry.id}
+                                      label={t(
+                                        resuming
+                                          ? "host.admin.accounts.resume"
+                                          : "host.admin.accounts.disable",
+                                      )}
+                                      ariaLabel={t(
+                                        resuming
+                                          ? "host.admin.accounts.resume_aria"
+                                          : "host.admin.accounts.disable_aria",
+                                        { email: entry.email },
+                                      )}
+                                      confirmLabel={t(
+                                        resuming
+                                          ? "host.admin.accounts.resume_armed"
+                                          : "host.admin.accounts.disable_armed",
+                                      )}
+                                      hint={t(
+                                        resuming
+                                          ? "host.admin.accounts.resume_hint"
+                                          : "host.admin.accounts.disable_hint",
+                                        { email: entry.email },
+                                      )}
+                                      tone={resuming ? "neutral" : "danger"}
                                       disabled={props.busy}
-                                      aria-label={
-                                        props.armedAccount === entry.id
-                                          ? t(
-                                              resuming
-                                                ? "host.admin.accounts.resume_confirm_aria"
-                                                : "host.admin.accounts.disable_confirm_aria",
-                                              { email: entry.email },
-                                            )
-                                          : t(
-                                              resuming
-                                                ? "host.admin.accounts.resume_aria"
-                                                : "host.admin.accounts.disable_aria",
-                                              { email: entry.email },
-                                            )
+                                      fallback={() =>
+                                        document.querySelector<HTMLElement>(
+                                          `#host-admin-panel-${props.adminTab}`,
+                                        )
                                       }
-                                    >
-                                      {props.busy
-                                        ? t("host.admin.working")
-                                        : props.armedAccount === entry.id
-                                          ? t(
-                                              resuming
-                                                ? "host.admin.accounts.resume_armed"
-                                                : "host.admin.accounts.disable_armed",
-                                            )
-                                          : t(
-                                              resuming
-                                                ? "host.admin.accounts.resume"
-                                                : "host.admin.accounts.disable",
-                                            )}
-                                    </button>
+                                      onArm={() => void props.toggleAccount(entry)}
+                                      onCancel={props.onCancelAccount}
+                                      onConfirm={() => props.toggleAccount(entry)}
+                                    />
                                   </Show>
                                 }
                               >
@@ -252,7 +255,6 @@ export default function AdminView(props: AdminViewProps) {
                     <For each={props.adminSpaces}>
                       {(entry) => {
                         const resuming = entry.status === "disabled";
-                        const restoreHintId = createUniqueId();
                         return (
                           <tr>
                             <td data-label={t("host.admin.spaces.id")}>
@@ -288,74 +290,63 @@ export default function AdminView(props: AdminViewProps) {
                                   <Show
                                     when={entry.status === "active" || entry.status === "disabled"}
                                   >
-                                    <button
-                                      class={`btn ${resuming ? "btn--quiet" : "btn--danger"}`}
-                                      type="button"
-                                      onClick={() => props.toggleSpace(entry)}
+                                    <InlineConfirm
+                                      armed={props.armedSpace === entry.id}
+                                      label={t(
+                                        resuming
+                                          ? "host.admin.spaces.resume"
+                                          : "host.admin.spaces.disable",
+                                      )}
+                                      ariaLabel={t(
+                                        resuming
+                                          ? "host.admin.spaces.resume_aria"
+                                          : "host.admin.spaces.disable_aria",
+                                        { name: entry.name },
+                                      )}
+                                      confirmLabel={t(
+                                        resuming
+                                          ? "host.admin.spaces.resume_armed"
+                                          : "host.admin.spaces.disable_armed",
+                                      )}
+                                      hint={t(
+                                        resuming
+                                          ? "host.admin.spaces.resume_hint"
+                                          : "host.admin.spaces.disable_hint",
+                                        { name: entry.name },
+                                      )}
+                                      tone={resuming ? "neutral" : "danger"}
                                       disabled={props.busy}
-                                      aria-busy={props.busy ? "true" : "false"}
-                                      aria-label={
-                                        props.armedSpace === entry.id
-                                          ? t(
-                                              resuming
-                                                ? "host.admin.spaces.resume_confirm_aria"
-                                                : "host.admin.spaces.disable_confirm_aria",
-                                              { name: entry.name },
-                                            )
-                                          : t(
-                                              resuming
-                                                ? "host.admin.spaces.resume_aria"
-                                                : "host.admin.spaces.disable_aria",
-                                              { name: entry.name },
-                                            )
+                                      fallback={() =>
+                                        document.querySelector<HTMLElement>(
+                                          `#host-admin-panel-${props.adminTab}`,
+                                        )
                                       }
-                                    >
-                                      {props.busy
-                                        ? t("host.admin.working")
-                                        : props.armedSpace === entry.id
-                                          ? t(
-                                              resuming
-                                                ? "host.admin.spaces.resume_armed"
-                                                : "host.admin.spaces.disable_armed",
-                                            )
-                                          : t(
-                                              resuming
-                                                ? "host.admin.spaces.resume"
-                                                : "host.admin.spaces.disable",
-                                            )}
-                                    </button>
+                                      onArm={() => void props.toggleSpace(entry)}
+                                      onCancel={props.onCancelSpace}
+                                      onConfirm={() => props.toggleSpace(entry)}
+                                    />
                                   </Show>
                                 }
                               >
-                                <div class="host__space-admin-action">
-                                  <button
-                                    class="btn btn--quiet"
-                                    type="button"
-                                    onClick={() => props.restoreSpace(entry)}
-                                    disabled={props.busy}
-                                    aria-busy={props.busy ? "true" : "false"}
-                                    aria-label={t(
-                                      props.armedSpace === entry.id
-                                        ? "host.admin.spaces.restore_confirm_aria"
-                                        : "host.admin.spaces.restore_aria",
-                                      { name: entry.name },
-                                    )}
-                                    aria-describedby={
-                                      props.armedSpace === entry.id ? restoreHintId : undefined
-                                    }
-                                  >
-                                    {props.busy
-                                      ? t("host.admin.working")
-                                      : props.armedSpace === entry.id
-                                        ? t("host.admin.spaces.restore_armed")
-                                        : t("host.admin.spaces.restore")}
-                                  </button>
-                                  <Show when={props.armedSpace === entry.id}>
-                                    <p class="host__restore-hint" id={restoreHintId}>
-                                      {t("host.admin.spaces.restore_hint")}
-                                    </p>
-                                  </Show>
-                                </div>
+                                <InlineConfirm
+                                  armed={props.armedSpace === entry.id}
+                                  label={t("host.admin.spaces.restore")}
+                                  ariaLabel={t("host.admin.spaces.restore_aria", {
+                                    name: entry.name,
+                                  })}
+                                  confirmLabel={t("host.admin.spaces.restore_armed")}
+                                  hint={t("host.admin.spaces.restore_hint")}
+                                  tone="neutral"
+                                  disabled={props.busy}
+                                  fallback={() =>
+                                    document.querySelector<HTMLElement>(
+                                      `#host-admin-panel-${props.adminTab}`,
+                                    )
+                                  }
+                                  onArm={() => void props.restoreSpace(entry)}
+                                  onCancel={props.onCancelSpace}
+                                  onConfirm={() => props.restoreSpace(entry)}
+                                />
                               </Show>
                             </td>
                           </tr>

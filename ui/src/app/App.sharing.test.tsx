@@ -279,8 +279,10 @@ describe("who may use a Bot", () => {
     // The Model and thinking level are read-only: the rows state what the Bot
     // uses and no chooser opens from them.
     expect(view.container.querySelector(".bot-model__trigger")).toBeNull();
-    expect(panelText(view, "Model")).toContain("Space default");
-    expect(panelText(view, "Model")).toContain("Thinking");
+    expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain(
+      "Space default",
+    );
+    expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain("Thinking");
     expect(view.container.querySelector('select[name="bot_access"]')).toBeNull();
     expect(() => button(view, "Save access")).toThrow();
 
@@ -321,8 +323,10 @@ describe("who may use a Bot", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     await openBotPanel(view);
     await openBotTab(view, "info");
-    expect(panelText(view, "Model")).toContain("Atlas");
-    expect(panelText(view, "Model")).not.toContain("No longer available");
+    expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain("Atlas");
+    expect(element(view, '.bot-section[aria-label="Model"]').textContent).not.toContain(
+      "No longer available",
+    );
   });
 });
 

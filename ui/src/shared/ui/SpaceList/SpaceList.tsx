@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Show } fro
 import { type SpaceEntry, spaceInitial } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 
 interface SpaceListProps {
   spaces: SpaceEntry[];
@@ -21,7 +22,7 @@ interface SpaceListProps {
   onRename?: (entry: SpaceEntry, label: string) => void;
   onStartRemove?: (entry: SpaceEntry) => void;
   onCancelRemove?: () => void;
-  onRemove?: (entry: SpaceEntry) => void;
+  onRemove?: (entry: SpaceEntry) => void | Promise<void>;
 }
 
 // The rows both trusted pages show: one mark, the Space's name over its host,
@@ -32,7 +33,6 @@ export default function SpaceList(props: SpaceListProps) {
   // The label being typed while a row is renamed.
   const [draft, setDraft] = createSignal("");
   let renameInput: HTMLInputElement | undefined;
-  let confirmButton: HTMLButtonElement | undefined;
 
   const compact = () => (props.variant ?? "full") === "compact";
   const withActions = () => props.onStartRename !== undefined || props.onStartRemove !== undefined;
@@ -84,8 +84,21 @@ export default function SpaceList(props: SpaceListProps) {
         renameInput?.select();
         return;
       }
+      // The removal confirmation replaces the row's own body, so the row's
+      // Cancel is where the keyboard lands; the open button takes it back when
+      // the confirmation closes.
       if (state.removing !== null) {
-        confirmButton?.focus();
+        const row = Array.from(list?.querySelectorAll<HTMLElement>(".spacelist__row") ?? []).find(
+          (known) => known.dataset.spaceKey === state.removing,
+        );
+        const cancel = row?.querySelector<HTMLButtonElement>(".inline-confirm .btn--quiet");
+        if (cancel) {
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => cancel.focus());
+          } else {
+            setTimeout(() => cancel.focus(), 0);
+          }
+        }
         return;
       }
       // A row closed its body: the row it belongs to takes the focus back.
@@ -105,7 +118,7 @@ export default function SpaceList(props: SpaceListProps) {
     const renaming = () => props.renaming === entry.key;
     const removing = () => props.removing === entry.key;
     return (
-      <li class={`spacelist__row${entry.active ? " is-active" : ""}`}>
+      <li class={`spacelist__row${entry.active ? " is-active" : ""}`} data-space-key={entry.key}>
         <Show
           when={!renaming()}
           fallback={
@@ -141,29 +154,19 @@ export default function SpaceList(props: SpaceListProps) {
           <Show
             when={!removing()}
             fallback={
-              <fieldset class="spacelist__confirm">
-                <legend class="spacelist__confirm-title">
-                  {t("spaces.remove.confirm", { label: nameOf(entry) })}
-                </legend>
-                <p class="spacelist__confirm-text">{t("spaces.remove.confirmText")}</p>
-                <div class="spacelist__confirm-actions">
-                  <button
-                    class="btn btn--danger"
-                    type="button"
-                    ref={confirmButton}
-                    onClick={() => props.onRemove?.(entry)}
-                  >
-                    {t("spaces.remove.action")}
-                  </button>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    onClick={() => props.onCancelRemove?.()}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                </div>
-              </fieldset>
+              <InlineConfirm
+                armed
+                label={t("spaces.remove.action")}
+                confirmLabel={t("spaces.remove.action")}
+                hint={`${t("spaces.remove.confirm", { label: nameOf(entry) })} ${t("spaces.remove.confirmText")}`}
+                disabled={props.busy === entry.key}
+                fallback={() => openButtonOf(entry.key)}
+                onArm={() => props.onStartRemove?.(entry)}
+                onCancel={() => props.onCancelRemove?.()}
+                onConfirm={async () => {
+                  await props.onRemove?.(entry);
+                }}
+              />
             }
           >
             <button
