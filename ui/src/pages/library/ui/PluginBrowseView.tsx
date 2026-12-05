@@ -179,12 +179,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                 </span>
               </Show>
               <Show when={!entry.update_available && !entry.installed}>
-                <Show
-                  when={props.packagesLoaded}
-                  fallback={
-                    <span class="plugin-row__member-note">{t("plugins.install.unconfirmed")}</span>
-                  }
-                >
+                <Show when={props.packagesLoaded}>
                   <button
                     class="plugin-row__action"
                     type="button"

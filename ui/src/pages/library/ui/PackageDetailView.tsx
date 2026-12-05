@@ -169,12 +169,11 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           {(icon) => <img class="package-detail__icon" src={icon()} alt={t("package.iconAlt")} />}
         </Show>
         <div class="package-detail__title">
-          <h1>
-            {view().name}{" "}
-            <Show when={view().version}>
-              {(version) => <span class="muted package-detail__version">{version()}</span>}
-            </Show>
-          </h1>
+          {/* The page head already names the package; the body states its
+              version, description, and marks without repeating the title. */}
+          <Show when={view().version}>
+            {(version) => <p class="muted package-detail__version">{version()}</p>}
+          </Show>
           <Show when={view().description}>
             {(description) => (
               <p class="library__description">{packageDescription(view().name, description())}</p>
@@ -355,7 +354,12 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                       <h3>{server.name}</h3>
                       <Show when={result() !== null}>
                         <span class="muted">
-                          {t("plugins.tools.count", { count: tools().length })}
+                          {t(
+                            tools().length === 1
+                              ? "plugins.tools.count.one"
+                              : "plugins.tools.count.many",
+                            { count: tools().length },
+                          )}
                         </span>
                       </Show>
                       <Show when={tools().length > 0}>

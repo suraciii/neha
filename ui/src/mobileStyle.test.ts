@@ -699,3 +699,21 @@ describe("the phone Page viewer", () => {
     expect(styles.match(/env\(safe-area-inset/g)).toHaveLength(4);
   });
 });
+
+describe("the phone Plugins rows", () => {
+  it("keeps a row's text and action beside its 40px icon slot", () => {
+    const selector =
+      ".library__row:has(> .plugin-row__icon, > .plugin-row__glyph) > .library__server";
+    expect(declaration(media(library, PHONE, selector, true), "flex")).toBe(
+      "1 1 calc(100% - 52px)",
+    );
+    const actions = media(
+      library,
+      PHONE,
+      ".library__row:has(> .plugin-row__icon, > .plugin-row__glyph) > .library__actions",
+      true,
+    );
+    expect(declaration(actions, "flex")).toBe("0 0 calc(100% - 52px)");
+    expect(declaration(actions, "margin-left")).toBe("52px");
+  });
+});

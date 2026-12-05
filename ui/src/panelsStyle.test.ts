@@ -334,6 +334,10 @@ describe("the Plugins page", () => {
     const section = rule(libraryCss, ".library-section__head");
     expect(declaration(section, "width")).toBe("100%");
     expect(declaration(section, "margin")).toBe("0");
+
+    // The surface under the head is a pass-through: one body scroller only.
+    expect(rule(libraryCss, ".library")).not.toMatch(/overflow/);
+    expect(libraryCss.match(/overflow-y:\s*auto/g)).toHaveLength(1);
   });
 
   it("draws Discover as a two-column card directory", () => {

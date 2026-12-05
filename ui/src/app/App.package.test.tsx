@@ -64,7 +64,7 @@ describe("installed package details", () => {
     const view = renderApp();
     await openDetails(view);
 
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("reports");
+    expect(element(view, ".library__head h1").textContent).toBe("reports");
     expect(maybeButton(view, "Update")).toBeNull();
     expect(maybeButton(view, "Disable")).toBeNull();
     expect(view.container.textContent).toContain("Sign-in required");
@@ -268,6 +268,8 @@ describe("installed package details", () => {
     await openDetails(view);
     await waitFor(() => expect(botSwitch(view, "b1").disabled).toBe(false));
 
+    // The package-level control is the client's shared check row.
+    expect(element(view, '[data-plugin-bot="b1"]').classList.contains("check")).toBe(true);
     expect(botSwitch(view, "b1").checked).toBe(false);
     click(botSwitch(view, "b1"));
     await waitFor(() => expect(space.asked).toContain("bot_mcp_enable"));

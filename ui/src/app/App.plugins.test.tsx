@@ -56,6 +56,9 @@ async function openManual(view: View) {
   // Manual add is one scrollable page body, and the head names the surface.
   expect(element(view, "[data-manual-add]").closest(".library-scroll")).toBeTruthy();
   expect(element(view, ".library__head h1").textContent).toBe("Manual add");
+  // A nested surface owns the page: the list's tabs and Manual add step away.
+  expect(view.container.querySelector("[data-plugins-tab-button]")).toBeNull();
+  expect(view.container.querySelector("[data-plugins-manual-add]")).toBeNull();
 }
 
 describe("Plugins Added and Manual add", () => {
@@ -463,6 +466,7 @@ describe("Plugins Added and Manual add", () => {
     });
     await waitFor(() => expect(view.container.querySelector("[data-add-flow]")).toBeTruthy());
     expect(element(view, "[data-add-flow]").closest(".library-scroll")).toBeTruthy();
+    expect(element(view, ".library__head h1").textContent).toBe("custom");
   });
 
   it("keeps the source choice and address after returning from its preview", async () => {

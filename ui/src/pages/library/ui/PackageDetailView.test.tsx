@@ -151,7 +151,7 @@ describe("PackageDetailView", () => {
     const { view } = renderPage();
     const text = view.container.textContent ?? "";
 
-    expect(text).toContain("reports");
+    // The page head names the package; the body starts with its version.
     expect(text).toContain("1.2.0");
     expect(text).toContain("Writes the weekly report from the record.");
     expect(text).toContain("Acme");

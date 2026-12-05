@@ -253,7 +253,7 @@
 
 .browse__group .library-section__head {
   padding-bottom: var(--sp-2);
-  border-bottom-color: var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
 }
 
 .browse__group .library-section__head h2 {
@@ -583,14 +583,8 @@ textarea.library__script__content {
   min-width: 0;
 }
 
-.package-detail h1 {
-  font-size: var(--text-lg);
-  line-height: 1.3;
-  font-weight: 600;
-}
-
 .package-detail__version {
-  margin-left: 10px;
+  margin: 0;
   font-size: var(--text-sm);
   letter-spacing: 0;
 }
@@ -825,23 +819,6 @@ textarea.library__script__content {
   color: var(--accent);
 }
 
-.browse__keywords {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.browse__keyword {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--sunken);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
 /* The preview page's install question: one line on what installing from an
    index means, then the command runs only on the Admin's Confirm. */
 .package-detail__confirm {
@@ -993,6 +970,17 @@ textarea.library__script__content {
   .library__actions {
     flex-basis: 100%;
     justify-content: flex-start;
+  }
+
+  /* A row keeps its text beside the icon instead of stacking under it: the text
+     and the action both start after the 40px slot and its 12px gap. */
+  .library__row:has(> .plugin-row__icon, > .plugin-row__glyph) > .library__server {
+    flex: 1 1 calc(100% - 52px);
+  }
+
+  .library__row:has(> .plugin-row__icon, > .plugin-row__glyph) > .library__actions {
+    flex: 0 0 calc(100% - 52px);
+    margin-left: 52px;
   }
 
   .library__script {
