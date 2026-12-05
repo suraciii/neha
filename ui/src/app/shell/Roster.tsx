@@ -588,6 +588,11 @@ export default function Roster(props: RosterProps) {
       .filter((chat) => chat.bot_usable === false)
       .sort((left, right) => compareBotIds(left.id, right.id));
 
+  // A Chat or Group row names the selected row only while the Chat surface is
+  // the one on screen: Plugins, Boards, and All Tasks replace the main area, so
+  // their own entry carries the one selected mark.
+  const chatSurfaceActive = () => !props.libraryOpen && !props.boardsOpen && !props.allTasksOpen;
+
   function chatBotName(chat: Chat): string {
     return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");
   }
@@ -1062,7 +1067,8 @@ export default function Roster(props: RosterProps) {
                   };
                   const state = () => stateOf(chat(), entry());
                   const stateLabel = () => rowStateLabel(chat(), entry());
-                  const active = () => chat() !== null && props.activeChat?.id === chat()?.id;
+                  const active = () =>
+                    chatSurfaceActive() && chat() !== null && props.activeChat?.id === chat()?.id;
                   const preview = () => previewOf(bot, chat());
                   const time = () => timeOf(chat());
                   const avatarState = (): BotState =>
@@ -1323,7 +1329,7 @@ export default function Roster(props: RosterProps) {
             </Show>
             <For each={unavailableChats()}>
               {(chat) => {
-                const active = () => props.activeChat?.id === chat.id;
+                const active = () => chatSurfaceActive() && props.activeChat?.id === chat.id;
                 const name = () => chatBotName(chat);
                 return (
                   <div class="roster__item" data-chat-item={chat.id}>
@@ -1364,7 +1370,7 @@ export default function Roster(props: RosterProps) {
                     account={props.account}
                     bots={props.bots}
                     users={props.users ?? []}
-                    active={props.activeGroup?.id === group.id}
+                    active={chatSurfaceActive() && props.activeGroup?.id === group.id}
                     status={props.groupStatuses?.[group.id] ?? "idle"}
                     progress={props.groupProgress?.[group.id]}
                     preview={props.previews[group.id]}

@@ -652,4 +652,52 @@ describe("App roster", () => {
     flush(() => setLocale("en-US"));
     await drain();
   });
+
+  it("keeps one selected row when Plugins, Boards, or All Tasks replaces the Chat", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.groups = [groupFixture()];
+    const view = await openChat();
+    const selected = () =>
+      Array.from(view.container.querySelectorAll<HTMLElement>('[aria-current="page"]'));
+    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page");
+    expect(selected()).toHaveLength(1);
+
+    // A Group takes the mark while its Conversation is the one on screen.
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBe("page");
+    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
+
+    // Plugins owns the main area: the Chat row goes quiet and the foot entry
+    // carries the one selected mark.
+    flush(() => fireEvent.click(element(view, ".roster__plugins")));
+    await waitFor(() => expect(element(view, ".library")).toBeTruthy());
+    expect(selected()).toHaveLength(1);
+    expect(element(view, ".roster__plugins").getAttribute("aria-current")).toBe("page");
+    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
+    expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(false);
+    expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBeNull();
+
+    // Choosing the Chat again restores its row, then Boards takes the mark.
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page");
+    flush(() => fireEvent.click(button(view, "Boards")));
+    await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
+    expect(selected()).toHaveLength(1);
+    expect(element(view, ".roster__work.is-active").textContent).toContain("Boards");
+    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
+
+    // All Tasks follows the same rule.
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    flush(() => fireEvent.click(button(view, "All Tasks")));
+    await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
+    expect(selected()).toHaveLength(1);
+    expect(element(view, ".roster__work.is-active").textContent).toContain("All Tasks");
+    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
+    await drain();
+  });
 });

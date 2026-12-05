@@ -48,6 +48,13 @@ describe("QuestionCard", () => {
     expect(mine.container.textContent).toContain("Choose one.");
     flush(() => fireEvent.click(mine.getByRole("button", { name: "Staging" })));
     expect(mine.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe("true");
+    // A choice is the ink button; every other option keeps a visible quiet edge.
+    expect(mine.getByRole("button", { name: "Staging" }).classList.contains("btn--primary")).toBe(
+      true,
+    );
+    expect(mine.getByRole("button", { name: "Production" }).classList.contains("btn--quiet")).toBe(
+      true,
+    );
     flush(() => fireEvent.input(mine.getByRole("textbox"), { target: { value: "Use EU hosts" } }));
     fireEvent.click(mine.getByRole("button", { name: "Send" }));
     expect(mine.decide).toHaveBeenCalledWith(expect.objectContaining({ question: "q1" }), {

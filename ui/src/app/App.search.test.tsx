@@ -468,6 +468,7 @@ describe("the search surface", () => {
     // The File narrowing names Messages that carry a File.
     flush(() => fireEvent.click(button(view, "With a File")));
     await waitFor(() => expect(lastSearch()).toMatchObject({ file: true }));
+    expect(button(view, "With a File").classList.contains("is-active")).toBe(true);
 
     // A time range reaches back from now.
     const [, rangeSelect] = Array.from(

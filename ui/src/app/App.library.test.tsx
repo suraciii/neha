@@ -109,6 +109,11 @@ describe("the Bot's Library tab", () => {
     flush(() => fireEvent.click(button(view, "Files")));
     expect(view.container.querySelector('[data-library-page="own"]')).toBeNull();
     expect(element(view, '[data-library-file="lf1"]')).toBeTruthy();
+    // The kind filters are the shared FilterChip: the chosen one carries its
+    // one selected state, and the others do not.
+    expect(button(view, "Files").classList.contains("chip--button")).toBe(true);
+    expect(button(view, "Files").classList.contains("is-active")).toBe(true);
+    expect(button(view, "Pages").classList.contains("is-active")).toBe(false);
 
     flush(() => fireEvent.click(button(view, "Shared")));
     expect(element(view, '[data-library-page="shared"]')).toBeTruthy();

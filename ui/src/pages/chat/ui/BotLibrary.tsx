@@ -214,7 +214,7 @@ export default function BotLibrary(props: BotLibraryProps) {
         <For each={LIBRARY_FILTERS}>
           {(value) => (
             <button
-              class={`bot-library__filter${filter() === value ? " is-active" : ""}`}
+              class={`chip chip--button${filter() === value ? " is-active" : ""}`}
               type="button"
               aria-pressed={filter() === value ? "true" : "false"}
               onClick={() => setFilter(value)}

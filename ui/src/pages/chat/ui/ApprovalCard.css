@@ -332,6 +332,7 @@
 
   /* A card's answers meet the touch floor on a phone. */
   .approval__actions .btn {
+    min-width: 40px;
     min-height: 40px;
   }
 }

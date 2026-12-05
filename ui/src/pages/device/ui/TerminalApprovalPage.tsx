@@ -306,7 +306,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
           <Show when={state() === "invalid"}>
             <h1 class="terminal-approval__title">{t("device.invalid.title")}</h1>
             <p class="terminal-approval__sub">{t("device.invalid.sub")}</p>
-            <button class="btn btn--wide" type="button" onClick={retry}>
+            <button class="btn btn--primary btn--wide" type="button" onClick={retry}>
               {t("device.invalid.action")}
             </button>
           </Show>

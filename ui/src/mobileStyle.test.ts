@@ -257,7 +257,7 @@ describe("the phone screen", () => {
     expect(takeover).toContain("approval");
     expect(takeover).toContain("approval__actions");
     expect(declaration(media(approval, PHONE, ".approval"), "border-radius")).toBe("16px");
-    expect(declaration(media(styles, PHONE, ".approval__actions .btn", true), "min-height")).toBe(
+    expect(declaration(media(approval, PHONE, ".approval__actions .btn", true), "min-height")).toBe(
       "40px",
     );
   });
@@ -286,6 +286,8 @@ describe("the phone composer", () => {
     expect(declaration(attach, "background")).toBe("var(--raised)");
 
     expect(declaration(media(chat, PHONE, ".btn.composer__send"), "width")).toBe("40px");
+    // The component stylesheet loads after the global floor, so the composer
+    // states its own phone size.
     expect(declaration(media(chat, PHONE, ".composer__input"), "font-size")).toBe("16px");
     // The field grows with the lines the User writes inside the pill.
     expect(declaration(rule(chat, ".composer__input"), "field-sizing")).toBe("content");
@@ -656,7 +658,7 @@ describe("the phone sheets", () => {
     );
     expect(panel).toContain('class="page__identity"');
     // The Library's filters and pins keep a finger's target under the tabs.
-    expect(declaration(media(styles, PHONE, ".bot-library__filter"), "min-height")).toBe("40px");
+    expect(declaration(media(styles, PHONE, ".chip--button"), "min-height")).toBe("40px");
     expect(declaration(media(styles, PHONE, ".bot-library__item"), "min-height")).toBe("44px");
     expect(declaration(media(styles, PHONE, ".bot-library__pin"), "width")).toBe("44px");
   });
