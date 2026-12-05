@@ -20,8 +20,8 @@ use crate::server::{ApiError, control_change_draft, notify_control_change};
 use crate::state::{RunStatus, State};
 
 use super::{
-    CommandContext, Outcome, append, can_use_bot_or_not_found, grants_with_for, json_error,
-    known_usage, offered_tools, recorded_outcome, replay_owned, store_error,
+    CommandContext, CommandEnvelope, Outcome, append, can_use_bot_or_not_found, grants_with_for,
+    json_error, known_usage, offered_tools, recorded_outcome, replay_owned, store_error,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{pause_release_before_resume, pause_withdraw_before_answer};
@@ -35,6 +35,6 @@ pub(super) use list::approval_cards_in;
 mod rules;
 mod takeover;
 
-pub(super) use rules::{rule_add, rule_remove};
+pub(super) use rules::{RuleInput, rule_add, rule_remove};
 pub(crate) use takeover::claim_takeover_drafts;
 pub(super) use takeover::{control_release, takeover_decide};

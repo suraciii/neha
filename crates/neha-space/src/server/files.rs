@@ -239,15 +239,19 @@ pub(super) async fn bot_message(
             )
         });
         commands::bot_handoff_message(
-            &server.store,
-            &server.state,
-            &server.groups,
-            &server.runs,
-            &token,
-            chat,
-            to,
-            request.text,
-            request.file,
+            commands::HandoffDeps {
+                store: &server.store,
+                state: &server.state,
+                groups: &server.groups,
+                runs: &server.runs,
+            },
+            commands::HandoffRequest {
+                token: &token,
+                chat,
+                to,
+                text: request.text,
+                file: request.file,
+            },
             command,
             server.standing.limits.max_thread_handoffs,
         )

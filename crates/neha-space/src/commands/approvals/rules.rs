@@ -2,22 +2,57 @@
 
 use super::*;
 
-/// Adds a lasting rule about a Bot the caller owns.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn rule_add(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
-    bot: Id,
-    effect: RuleEffect,
+/// The content of a rule as a command names it.
+pub(crate) struct RuleInput {
+    pub(crate) tool: String,
+    pub(crate) command_prefix: Option<String>,
+    pub(crate) path_prefix: Option<String>,
+    pub(crate) skill: Option<String>,
+    pub(crate) script: Option<String>,
+    pub(crate) server: Option<String>,
+}
+
+/// A rule's content as the Space records it: trimmed, normalized to the
+/// Computer's path style, and checked against the tool it names.
+struct NormalizedRule {
     tool: String,
     command_prefix: Option<String>,
     path_prefix: Option<String>,
     skill: Option<String>,
     script: Option<String>,
     server: Option<String>,
+    /// A rule about a skill's script names both the skill and the script.
+    script_rule: bool,
+}
+
+/// What the projection says about the rule a command asks for.
+struct ResolvedRule {
+    /// The very same rule, when the caller already made it.
+    existing: Option<crate::state::RuleView>,
+    /// Whether the caller owns the Bot.
+    owned: bool,
+    /// Whether the Bot works on a Hosted Computer.
+    hosted: bool,
+    skill: Option<Id>,
+    script: Option<String>,
+    server: Option<Id>,
+    skill_name: Option<String>,
+    server_name: Option<String>,
+}
+
+/// Adds a lasting rule about a Bot the caller owns.
+pub(crate) async fn rule_add(
+    envelope: CommandEnvelope<'_>,
+    bot: Id,
+    effect: RuleEffect,
+    input: RuleInput,
 ) -> Result<Outcome, ApiError> {
+    let CommandEnvelope {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = envelope;
     // A command that already ran replays its recorded answer before any
     // discovery: the rule it recorded needs no server today.
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
@@ -34,6 +69,138 @@ pub(crate) async fn rule_add(
             .map(|computer| context.links.path_style(computer.id))
             .unwrap_or_default()
     };
+    let rule = normalize_rule(input, path_style)?;
+    // A rule that names no server and no script matches a tool name, whether
+    // the Bot loop runs it or every MCP server of that name's tool. A name
+    // the loop does not run may still be one a server offers, so it is
+    // discovered rather than refused: only a name one of the servers this
+    // Bot may call actually lists is accepted, and an unreachable server
+    // lists nothing. Discovery is bounded per server and runs before this
+    // command takes the approvals lock, so no lock is held across the
+    // network. A built-in name needs no discovery: the loop always offers it.
+    if rule.server.is_none() && !rule.script_rule && !neha_loop::tools::is_builtin(&rule.tool) {
+        discover_unnamed_tool(context, bot, account.id, &rule).await?;
+    }
+    // A rule that names a server matches only that server's tool, so the
+    // name is discovered against the server the Bot may call rather than
+    // accepted from the command line alone. An unreachable server lists
+    // nothing, so a rule about one of its tools is refused like an unknown
+    // name; a built-in name still needs no discovery.
+    //
+    // The identifier the discovery validated is carried to the write below:
+    // discovery runs before the approvals lock, so the name can reach a
+    // different server before the rule is recorded.
+    let mut validated_server = None;
+    if rule.server.is_some() && !rule.script_rule && !neha_loop::tools::is_builtin(&rule.tool) {
+        validated_server = Some(discover_server_tool(context, bot, account.id, &rule).await?);
+    }
+
+    // Answers and rule changes serialize together: two clients cannot add one
+    // rule twice. The network step above ran before this lock was taken, and a
+    // delivery that finished while it ran replays its recorded answer here.
+    let _decisions = context.approvals.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+
+    let resolved = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        resolve_rule(&state, bot, account.id, &rule, effect, validated_server)?
+    };
+    if !resolved.owned {
+        return Err(ApiError::not_found("no such Bot"));
+    }
+    // A Hosted Computer runs inside its sandbox with no approval step, so a
+    // rule about a Computer action would never match there: refuse to record
+    // one the User would believe was in force. A call the Space serves itself
+    // — a skill's script or an MCP server's tool — has its own approvals on
+    // every Computer kind, so a rule about it is recorded.
+    if resolved.hosted
+        && resolved.server.is_none()
+        && neha_loop::tools::is_builtin(&rule.tool)
+        && rule.tool != neha_loop::tools::RUN_SKILL_SCRIPT
+    {
+        return Err(ApiError::invalid_argument(
+            "a rule about a Computer action applies only to a Bot on a Local Computer; \
+             a Hosted Computer never asks. A skill's script and an MCP server's tool are \
+             Space-served calls, so a rule about them is allowed on either Computer.",
+        ));
+    }
+    if let Some(existing) = resolved.existing {
+        // The same rule made twice is the rule that already exists. Record the
+        // answer, so deleting the rule later cannot turn a retry into a new
+        // rule with a new identifier.
+        let mut result = serde_json::to_value(existing).map_err(json_error)?;
+        // The record keeps identities; a reader that shows the rule after
+        // adding it gets the names the listing shows too.
+        if let Some(name) = &resolved.skill_name {
+            result["skill_name"] = json!(name);
+        }
+        if let Some(name) = &resolved.server_name {
+            result["server_name"] = json!(name);
+        }
+        context
+            .store
+            .record_command_result(command_id, &fingerprint, result.clone())
+            .await
+            .map_err(store_error)?;
+        if let Some(outcome) =
+            replay_owned(context.store, command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
+        }
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+
+    let added = Id::new();
+    let (draft, result) = rule_draft(added, bot, account.id, effect, &resolved, &rule);
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    let Some(event) = appended.events.first() else {
+        return Err(ApiError::internal("the rule was not recorded"));
+    };
+
+    Ok(Outcome {
+        committed: Some(event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Checks a rule's content from its fields alone and normalizes it to the
+/// Computer's path style.
+fn normalize_rule(
+    input: RuleInput,
+    path_style: neha::folder::PathStyle,
+) -> Result<NormalizedRule, ApiError> {
+    let RuleInput {
+        tool,
+        command_prefix,
+        path_prefix,
+        skill,
+        script,
+        server,
+    } = input;
     let tool = tool.trim().to_owned();
     if tool.is_empty() {
         return Err(ApiError::invalid_argument("a rule needs a tool"));
@@ -129,381 +296,332 @@ pub(crate) async fn rule_add(
         ));
     }
 
-    // A rule that names no server and no script matches a tool name, whether
-    // the Bot loop runs it or every MCP server of that name's tool. A name
-    // the loop does not run may still be one a server offers, so it is
-    // discovered rather than refused: only a name one of the servers this
-    // Bot may call actually lists is accepted, and an unreachable server
-    // lists nothing. Discovery is bounded per server and runs before this
-    // command takes the approvals lock, so no lock is held across the
-    // network. A built-in name needs no discovery: the loop always offers it.
-    if server.is_none() && !script_rule && !neha_loop::tools::is_builtin(&tool) {
-        let (owned, servers) = {
-            let state = context
-                .state
-                .lock()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            (
-                state.owned_bot(bot, account.id).is_some(),
-                state.mcps_of(bot, account.id).len(),
-            )
-        };
-        // Another User's Bot is answered as missing below; a rule that cannot
-        // be recorded is worth no discovery.
-        if owned {
-            let offered = if servers == 0 {
-                None
-            } else {
-                Some(
-                    offered_tools(
-                        context.state,
-                        context.local,
-                        context.blobs,
-                        context.workers,
-                        context.secrets,
-                        bot,
-                        account.id,
-                        false,
-                        crate::runs::ScreenOffer::None,
-                        None,
-                    )
-                    .await,
-                )
-            };
-            let known = offered.is_some_and(|offered| {
-                offered
-                    .mcp
-                    .by_name
-                    .values()
-                    .any(|exposed| exposed.tool == tool)
-            });
-            if !known {
-                return Err(ApiError::invalid_argument(format!(
-                    "there is no tool named {tool}"
-                )));
-            }
-        }
-    }
+    Ok(NormalizedRule {
+        tool,
+        command_prefix,
+        path_prefix,
+        skill,
+        script,
+        server,
+        script_rule,
+    })
+}
 
-    // A rule that names a server matches only that server's tool, so the
-    // name is discovered against the server the Bot may call rather than
-    // accepted from the command line alone. An unreachable server lists
-    // nothing, so a rule about one of its tools is refused like an unknown
-    // name; a built-in name still needs no discovery.
-    //
-    // The identifier the discovery validated is carried to the write below:
-    // discovery runs before the approvals lock, so the name can reach a
-    // different server before the rule is recorded.
-    let mut validated_server: Option<Id> = None;
-    if let Some(name) = &server
-        && !script_rule
-        && !neha_loop::tools::is_builtin(&tool)
-    {
-        let (owned, target, usable) = {
-            let state = context
-                .state
-                .lock()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            let target = state.mcp_named(name.trim()).map(|view| view.server);
-            let usable = target.is_some_and(|server| {
-                state
-                    .mcps_of(bot, account.id)
-                    .iter()
-                    .any(|known| known.server == server)
-            });
-            (state.owned_bot(bot, account.id).is_some(), target, usable)
-        };
-        // A named rule that needs discovery is answered here: it cannot be
-        // recorded from a name the Bot cannot call, and it cannot fall through
-        // to the write below and skip the tool check. The write re-checks the
-        // resolved id, so a server replaced or disabled after this read is
-        // refused instead of taking the rule.
-        if !owned {
-            return Err(ApiError::not_found("no such Bot"));
-        }
-        let Some(target) = target else {
-            return Err(ApiError::not_found("no such MCP server"));
-        };
-        if !usable {
-            return Err(ApiError::invalid_argument(
-                "the Bot cannot call this server, so a rule about it would never match",
-            ));
-        }
-        let offered = offered_tools(
-            context.state,
-            context.local,
-            context.blobs,
-            context.workers,
-            context.secrets,
-            bot,
-            account.id,
-            false,
-            crate::runs::ScreenOffer::None,
-            None,
-        )
-        .await;
-        let known = offered
-            .mcp
-            .by_name
-            .values()
-            .any(|exposed| exposed.server == target && exposed.tool == tool);
-        if !known {
-            return Err(ApiError::invalid_argument(format!(
-                "there is no tool named {tool} on that server"
-            )));
-        }
-        validated_server = Some(target);
-    }
-
-    // Answers and rule changes serialize together: two clients cannot add one
-    // rule twice. The network step above ran before this lock was taken, and a
-    // delivery that finished while it ran replays its recorded answer here.
-    let _decisions = context.approvals.lock().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(outcome);
-    }
-
-    let (existing_rule, owned, hosted, skill, script, server, skill_name, server_name) = {
+/// Refuses a tool name that none of the Bot's servers lists.
+///
+/// Only a rule that names no server reaches this: a built-in name is offered
+/// by the loop itself, and a server rule is checked against that one server
+/// by [`discover_server_tool`]. A Bot with no server lists nothing, so a
+/// non-built-in name is refused; another User's Bot is answered as missing by
+/// the write below, and a rule that cannot be recorded is worth no discovery.
+async fn discover_unnamed_tool(
+    context: &CommandContext<'_>,
+    bot: Id,
+    account: Id,
+    rule: &NormalizedRule,
+) -> Result<(), ApiError> {
+    let (owned, servers) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        // A script rule names the installed skill by its identifier, so a
-        // replacement under the same name never inherits the rule.
-        let (skill, script, skill_name) = if script_rule {
-            if command_prefix.is_some() || path_prefix.is_some() {
-                return Err(ApiError::invalid_argument(
-                    "a run_skill_script rule takes no command or path prefix",
-                ));
-            }
-            let (Some(name), Some(script)) = (skill, script) else {
-                return Err(ApiError::invalid_argument(
-                    "a run_skill_script rule names its skill and its script",
-                ));
-            };
-            // Only the Bot's owner may look at what its skills hold; and only
-            // a skill the Bot may use can match its call, so the lookup is the
-            // same one the run makes and two libraries cannot be confused.
-            if state.owned_bot(bot, account.id).is_none() {
-                return Err(ApiError::not_found("no such Bot"));
-            }
-            let mut named = state
-                .skills_of(bot)
-                .into_iter()
-                .filter(|view| view.name == name);
-            let Some(view) = named.next() else {
-                return Err(ApiError::not_found("no such skill"));
-            };
-            if named.next().is_some() {
-                return Err(ApiError::invalid_argument(
-                    "more than one enabled skill is named this, so the rule names no one skill",
-                ));
-            }
-            if !view
-                .scripts
-                .iter()
-                .any(|candidate| candidate.name == script)
-            {
-                return Err(ApiError::invalid_argument(
-                    "the skill carries no such script",
-                ));
-            }
-            let name = view.name.clone();
-            (Some(view.id), Some(script), Some(name))
-        } else {
-            (None, None, None)
-        };
-        // A server rule names the connected server by its identifier, and
-        // only a server this Bot may call is worth a rule. When discovery ran
-        // for this name, the identifier it validated is the one recorded, and
-        // only while the name still reaches it and the Bot may still call it:
-        // otherwise the rule would land on a server whose tool list never
-        // named the tool.
-        let (server, server_name) = match server {
-            Some(name) => {
-                if state.owned_bot(bot, account.id).is_none() {
-                    return Err(ApiError::not_found("no such Bot"));
-                }
-                if let Some(validated) = validated_server {
-                    let usable = state
-                        .mcps_of(bot, account.id)
-                        .iter()
-                        .any(|server| server.server == validated);
-                    match state.mcp_named(name.trim()) {
-                        Some(view) if view.server == validated && usable => {
-                            (Some(validated), Some(view.name.clone()))
-                        }
-                        _ => {
-                            return Err(ApiError::invalid_argument(
-                                "the MCP server changed while the rule was being checked",
-                            ));
-                        }
-                    }
-                } else {
-                    // A named rule whose tool needs discovery must have been
-                    // validated above; reaching this arm means the command's
-                    // first lookup differed from the write, so the name is not
-                    // trusted now.
-                    if !script_rule && !neha_loop::tools::is_builtin(&tool) {
-                        return Err(ApiError::invalid_argument(
-                            "the MCP server changed while the rule was being checked",
-                        ));
-                    }
-                    let Some(view) = state.mcp_named(name.trim()) else {
-                        return Err(ApiError::not_found("no such MCP server"));
-                    };
-                    let usable = state
-                        .mcps_of(bot, account.id)
-                        .iter()
-                        .any(|server| server.server == view.server);
-                    if !usable {
-                        return Err(ApiError::invalid_argument(
-                            "the Bot cannot call this server, so a rule about it would never match",
-                        ));
-                    }
-                    (Some(view.server), Some(view.name.clone()))
-                }
-            }
-            None => (None, None),
-        };
-        let existing = state
-            .rules
-            .iter()
-            .find(|rule| {
-                rule.user == account.id
-                    && rule.bot == bot
-                    && rule.effect == effect
-                    && rule.tool == tool
-                    && rule.command_prefix == command_prefix
-                    && rule.path_prefix == path_prefix
-                    && rule.skill == skill
-                    && rule.script == script
-                    && rule.server == server
-            })
-            .cloned();
-        let owned = state.owned_bot(bot, account.id).is_some();
-        let hosted = state.bots.get(&bot).is_some_and(|view| {
-            state
-                .computers
-                .get(&view.computer)
-                .is_some_and(|computer| computer.kind == "hosted")
-        });
         (
-            existing,
-            owned,
-            hosted,
-            skill,
-            script,
-            server,
-            skill_name,
-            server_name,
+            state.owned_bot(bot, account).is_some(),
+            state.mcps_of(bot, account).len(),
         )
+    };
+    if !owned {
+        return Ok(());
+    }
+    let offered = if servers == 0 {
+        None
+    } else {
+        Some(
+            offered_tools(
+                context.state,
+                context.local,
+                context.blobs,
+                context.workers,
+                context.secrets,
+                bot,
+                account,
+                false,
+                crate::runs::ScreenOffer::None,
+                None,
+            )
+            .await,
+        )
+    };
+    let known = offered.is_some_and(|offered| {
+        offered
+            .mcp
+            .by_name
+            .values()
+            .any(|exposed| exposed.tool == rule.tool)
+    });
+    if !known {
+        return Err(ApiError::invalid_argument(format!(
+            "there is no tool named {}",
+            rule.tool
+        )));
+    }
+    Ok(())
+}
+
+/// Finds the server a named rule's tool lives on, and returns its identifier.
+///
+/// The identifier is the one the write records: discovery runs before the
+/// approvals lock, so the name can reach a different server before the rule
+/// is recorded, and the write re-checks the resolved id. A named rule that
+/// needs discovery is answered here: it cannot be recorded from a name the
+/// Bot cannot call, and it cannot fall through to the write and skip the
+/// tool check.
+async fn discover_server_tool(
+    context: &CommandContext<'_>,
+    bot: Id,
+    account: Id,
+    rule: &NormalizedRule,
+) -> Result<Id, ApiError> {
+    let name = rule
+        .server
+        .as_deref()
+        .expect("a server rule names its server");
+    let (owned, target, usable) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let target = state.mcp_named(name.trim()).map(|view| view.server);
+        let usable = target.is_some_and(|server| {
+            state
+                .mcps_of(bot, account)
+                .iter()
+                .any(|known| known.server == server)
+        });
+        (state.owned_bot(bot, account).is_some(), target, usable)
     };
     if !owned {
         return Err(ApiError::not_found("no such Bot"));
     }
-    // A Hosted Computer runs inside its sandbox with no approval step, so a
-    // rule about a Computer action would never match there: refuse to record
-    // one the User would believe was in force. A call the Space serves itself
-    // — a skill's script or an MCP server's tool — has its own approvals on
-    // every Computer kind, so a rule about it is recorded.
-    if hosted
-        && server.is_none()
-        && neha_loop::tools::is_builtin(&tool)
-        && tool != neha_loop::tools::RUN_SKILL_SCRIPT
-    {
+    let Some(target) = target else {
+        return Err(ApiError::not_found("no such MCP server"));
+    };
+    if !usable {
         return Err(ApiError::invalid_argument(
-            "a rule about a Computer action applies only to a Bot on a Local Computer; \
-             a Hosted Computer never asks. A skill's script and an MCP server's tool are \
-             Space-served calls, so a rule about them is allowed on either Computer.",
+            "the Bot cannot call this server, so a rule about it would never match",
         ));
     }
-    if let Some(rule) = existing_rule {
-        // The same rule made twice is the rule that already exists. Record the
-        // answer, so deleting the rule later cannot turn a retry into a new
-        // rule with a new identifier.
-        let mut result = serde_json::to_value(rule).map_err(json_error)?;
-        // The record keeps identities; a reader that shows the rule after
-        // adding it gets the names the listing shows too.
-        if let Some(name) = &skill_name {
-            result["skill_name"] = json!(name);
-        }
-        if let Some(name) = &server_name {
-            result["server_name"] = json!(name);
-        }
-        context
-            .store
-            .record_command_result(command_id, &fingerprint, result.clone())
-            .await
-            .map_err(store_error)?;
-        if let Some(outcome) =
-            replay_owned(context.store, command_id, &fingerprint, account).await?
-        {
-            return Ok(outcome);
-        }
-        return Ok(Outcome {
-            committed: None,
-            result,
-            queued: Vec::new(),
-            events: Vec::new(),
-        });
+    let offered = offered_tools(
+        context.state,
+        context.local,
+        context.blobs,
+        context.workers,
+        context.secrets,
+        bot,
+        account,
+        false,
+        crate::runs::ScreenOffer::None,
+        None,
+    )
+    .await;
+    let known = offered
+        .mcp
+        .by_name
+        .values()
+        .any(|exposed| exposed.server == target && exposed.tool == rule.tool);
+    if !known {
+        return Err(ApiError::invalid_argument(format!(
+            "there is no tool named {} on that server",
+            rule.tool
+        )));
     }
+    Ok(target)
+}
 
-    let rule = Id::new();
+/// Reads what the projection holds about the rule: the skill or server it
+/// names, whether the caller owns the Bot and where the Bot works, and the
+/// same rule when the caller already made it.
+fn resolve_rule(
+    state: &State,
+    bot: Id,
+    account: Id,
+    rule: &NormalizedRule,
+    effect: RuleEffect,
+    validated_server: Option<Id>,
+) -> Result<ResolvedRule, ApiError> {
+    // A script rule names the installed skill by its identifier, so a
+    // replacement under the same name never inherits the rule.
+    let (skill, script, skill_name) = if rule.script_rule {
+        if rule.command_prefix.is_some() || rule.path_prefix.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a run_skill_script rule takes no command or path prefix",
+            ));
+        }
+        let (Some(name), Some(script)) = (rule.skill.clone(), rule.script.clone()) else {
+            return Err(ApiError::invalid_argument(
+                "a run_skill_script rule names its skill and its script",
+            ));
+        };
+        // Only the Bot's owner may look at what its skills hold; and only
+        // a skill the Bot may use can match its call, so the lookup is the
+        // same one the run makes and two libraries cannot be confused.
+        if state.owned_bot(bot, account).is_none() {
+            return Err(ApiError::not_found("no such Bot"));
+        }
+        let mut named = state
+            .skills_of(bot)
+            .into_iter()
+            .filter(|view| view.name == name);
+        let Some(view) = named.next() else {
+            return Err(ApiError::not_found("no such skill"));
+        };
+        if named.next().is_some() {
+            return Err(ApiError::invalid_argument(
+                "more than one enabled skill is named this, so the rule names no one skill",
+            ));
+        }
+        if !view
+            .scripts
+            .iter()
+            .any(|candidate| candidate.name == script)
+        {
+            return Err(ApiError::invalid_argument(
+                "the skill carries no such script",
+            ));
+        }
+        let name = view.name.clone();
+        (Some(view.id), Some(script), Some(name))
+    } else {
+        (None, None, None)
+    };
+    // A server rule names the connected server by its identifier, and
+    // only a server this Bot may call is worth a rule. When discovery ran
+    // for this name, the identifier it validated is the one recorded, and
+    // only while the name still reaches it and the Bot may still call it:
+    // otherwise the rule would land on a server whose tool list never
+    // named the tool.
+    let (server, server_name) = match &rule.server {
+        Some(name) => {
+            if state.owned_bot(bot, account).is_none() {
+                return Err(ApiError::not_found("no such Bot"));
+            }
+            if let Some(validated) = validated_server {
+                let usable = state
+                    .mcps_of(bot, account)
+                    .iter()
+                    .any(|server| server.server == validated);
+                match state.mcp_named(name.trim()) {
+                    Some(view) if view.server == validated && usable => {
+                        (Some(validated), Some(view.name.clone()))
+                    }
+                    _ => {
+                        return Err(ApiError::invalid_argument(
+                            "the MCP server changed while the rule was being checked",
+                        ));
+                    }
+                }
+            } else {
+                // A named rule whose tool needs discovery must have been
+                // validated above; reaching this arm means the command's
+                // first lookup differed from the write, so the name is not
+                // trusted now.
+                if !rule.script_rule && !neha_loop::tools::is_builtin(&rule.tool) {
+                    return Err(ApiError::invalid_argument(
+                        "the MCP server changed while the rule was being checked",
+                    ));
+                }
+                let Some(view) = state.mcp_named(name.trim()) else {
+                    return Err(ApiError::not_found("no such MCP server"));
+                };
+                let usable = state
+                    .mcps_of(bot, account)
+                    .iter()
+                    .any(|server| server.server == view.server);
+                if !usable {
+                    return Err(ApiError::invalid_argument(
+                        "the Bot cannot call this server, so a rule about it would never match",
+                    ));
+                }
+                (Some(view.server), Some(view.name.clone()))
+            }
+        }
+        None => (None, None),
+    };
+    let existing = state
+        .rules
+        .iter()
+        .find(|known| {
+            known.user == account
+                && known.bot == bot
+                && known.effect == effect
+                && known.tool == rule.tool
+                && known.command_prefix == rule.command_prefix
+                && known.path_prefix == rule.path_prefix
+                && known.skill == skill
+                && known.script == script
+                && known.server == server
+        })
+        .cloned();
+    let owned = state.owned_bot(bot, account).is_some();
+    let hosted = state.bots.get(&bot).is_some_and(|view| {
+        state
+            .computers
+            .get(&view.computer)
+            .is_some_and(|computer| computer.kind == "hosted")
+    });
+    Ok(ResolvedRule {
+        existing,
+        owned,
+        hosted,
+        skill,
+        script,
+        server,
+        skill_name,
+        server_name,
+    })
+}
+
+/// The rule's event and the command's answer for a rule being added.
+fn rule_draft(
+    rule: Id,
+    bot: Id,
+    account: Id,
+    effect: RuleEffect,
+    resolved: &ResolvedRule,
+    input: &NormalizedRule,
+) -> (EventDraft, Value) {
     let draft = EventDraft::new(
         EventKind::RuleAdded,
-        Author::User(account.id),
+        Author::User(account),
         json!({
             "rule": rule,
             "bot": bot,
-            "user": account.id,
+            "user": account,
             "effect": effect,
-            "tool": tool,
-            "command_prefix": command_prefix,
-            "path_prefix": path_prefix,
-            "skill": skill,
-            "script": script,
-            "server": server,
+            "tool": input.tool,
+            "command_prefix": input.command_prefix,
+            "path_prefix": input.path_prefix,
+            "skill": resolved.skill,
+            "script": resolved.script,
+            "server": resolved.server,
         }),
     )
-    .acting(account.id);
+    .acting(account);
     let result = json!({
         "rule": rule,
         "bot": bot,
-        "user": account.id,
+        "user": account,
         "effect": effect,
-        "tool": tool,
-        "command_prefix": command_prefix,
-        "path_prefix": path_prefix,
-        "skill": skill,
-        "skill_name": skill_name,
-        "script": script,
-        "server": server,
-        "server_name": server_name,
+        "tool": input.tool,
+        "command_prefix": input.command_prefix,
+        "path_prefix": input.path_prefix,
+        "skill": resolved.skill,
+        "skill_name": resolved.skill_name,
+        "script": resolved.script,
+        "server": resolved.server,
+        "server_name": resolved.server_name,
     });
-    let appended = append(
-        context.store,
-        context.state,
-        command_id,
-        fingerprint,
-        vec![draft],
-        Some(result.clone()),
-        None,
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
-    let Some(event) = appended.events.first() else {
-        return Err(ApiError::internal("the rule was not recorded"));
-    };
-
-    Ok(Outcome {
-        committed: Some(event.seq),
-        result,
-        queued: Vec::new(),
-        events: appended.events,
-    })
+    (draft, result)
 }
 
 /// Removes a lasting rule its maker or the Bot's owner no longer wants.

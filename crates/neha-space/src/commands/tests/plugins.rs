@@ -2250,18 +2250,22 @@ async fn package_removal_serializes_with_rule_addition() {
     }
     assert!(space.approvals.try_lock().is_err());
     let mut rule_add = Box::pin(super::super::rule_add(
-        &context,
-        &admin,
-        Id::new(),
-        "rule-add".to_owned(),
+        super::super::CommandEnvelope {
+            context: &context,
+            account: &admin,
+            command_id: Id::new(),
+            fingerprint: "rule-add".to_owned(),
+        },
         bot,
         neha::record::RuleEffect::Allow,
-        "shell".to_owned(),
-        None,
-        None,
-        None,
-        None,
-        Some("weekly-tools-docs".to_owned()),
+        super::super::approvals::RuleInput {
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: Some("weekly-tools-docs".to_owned()),
+        },
     ));
     assert!(futures_util::poll!(&mut rule_add).is_pending());
     release.notify_one();
