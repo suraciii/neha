@@ -2380,6 +2380,7 @@ async fn subscribe_events(socket: &mut Socket, cursor: Seq) -> Vec<neha::record:
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: Some(cursor),
+                tail: false,
                 limit: Some(100),
             })
             .unwrap()
@@ -3814,6 +3815,7 @@ async fn subscribe(socket: &mut Socket) {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: None,
+                tail: false,
                 limit: None,
             })
             .unwrap()
@@ -4152,6 +4154,7 @@ async fn snapshot_events(socket: &mut Socket) -> (Seq, Vec<neha::record::Event>)
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: None,
+                tail: false,
                 limit: None,
             })
             .unwrap()

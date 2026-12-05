@@ -25,6 +25,8 @@ class FakeSocket {
   static refuseUpgrade = false;
   // The client build the Space serves; null answers no release.
   static release: string | null = null;
+  // The subscription capabilities the fake Space advertises.
+  static capabilities: string[] = ["subscribe_tail"];
   // When set, the Space refuses this page's protocol and names its own build.
   static outdated: string | null = null;
 
@@ -89,6 +91,7 @@ class FakeSocket {
         this.message({
           type: "hello",
           version: FakeSocket.accepts,
+          capabilities: FakeSocket.capabilities,
           ...(FakeSocket.release === null ? {} : { release: FakeSocket.release }),
         });
       });
@@ -126,6 +129,7 @@ afterEach(() => {
   FakeSocket.failsToOpen = false;
   FakeSocket.refuseUpgrade = false;
   FakeSocket.release = null;
+  FakeSocket.capabilities = ["subscribe_tail"];
   FakeSocket.outdated = null;
   document.querySelector('meta[name="neha-build"]')?.remove();
 });
@@ -168,6 +172,7 @@ describe("record subscription", () => {
         "computer_changes",
         "model_metadata",
         "model_metadata_fields",
+        "cursor_expiry",
       ],
     });
     await commands.close();
@@ -320,6 +325,7 @@ describe("record subscription", () => {
         "computer_changes",
         "model_metadata",
         "model_metadata_fields",
+        "cursor_expiry",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
@@ -414,6 +420,41 @@ describe("record subscription", () => {
     }
   });
 
+  it("clears an expired cursor and resubscribes from the tail on the same socket", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const onCursorExpired = vi.fn();
+      const handlers: SubscriptionHandlers = {
+        onSnapshot: vi.fn(),
+        onCursorExpired,
+        onError: vi.fn(),
+      };
+      const commands = new Commands();
+
+      await commands.subscribe(handlers, { cursor: "2" });
+      await Promise.resolve();
+      const socket = FakeSocket.instances[0]!;
+      socket.message({ type: "error", code: "cursor_expired", message: "too far behind" });
+      await Promise.resolve();
+
+      const subscriptions = socket.sent.filter((frame) => frame.type === "subscribe");
+      expect(subscriptions).toHaveLength(2);
+      expect(subscriptions[1]).toMatchObject({ tail: true });
+      expect(subscriptions[1]).not.toHaveProperty("cursor");
+      expect(onCursorExpired).toHaveBeenCalledTimes(1);
+      expect(handlers.onError).not.toHaveBeenCalled();
+      expect(handlers.onSnapshot).toHaveBeenLastCalledWith([], "5", false);
+      expect(socket.readyState).toBe(FakeSocket.OPEN);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(FakeSocket.instances).toHaveLength(1);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("resubscribes from the last cursor after the socket closes", async () => {
     vi.useFakeTimers();
     try {
@@ -476,7 +517,7 @@ describe("record subscription", () => {
     await commands.close();
   });
 
-  it("starts at the beginning when no cursor exists", async () => {
+  it("starts at the tail when no cursor exists and the Space advertises it", async () => {
     vi.stubGlobal("WebSocket", FakeSocket);
     const handlers: SubscriptionHandlers = {
       onSnapshot: vi.fn(),
@@ -486,8 +527,23 @@ describe("record subscription", () => {
     await commands.subscribe(handlers);
     await Promise.resolve();
     const socket = FakeSocket.instances[0]!;
+    expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({ tail: true });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).not.toHaveProperty("cursor");
     expect(handlers.onSnapshot).toHaveBeenCalledWith([], "5", false);
+    await commands.close();
+  });
+
+  it("keeps the old subscription shape when the Space does not advertise tail", async () => {
+    FakeSocket.capabilities = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const commands = new Commands();
+
+    await commands.subscribe({ onSnapshot: vi.fn() });
+    await Promise.resolve();
+    const socket = FakeSocket.instances[0]!;
+    const subscribe = socket.sent.find((frame) => frame.type === "subscribe");
+    expect(subscribe).not.toHaveProperty("cursor");
+    expect(subscribe).not.toHaveProperty("tail");
     await commands.close();
   });
 

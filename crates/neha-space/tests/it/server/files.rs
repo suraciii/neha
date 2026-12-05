@@ -434,6 +434,7 @@ async fn a_file_is_sent_with_a_message_and_downloaded() {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: None,
+                tail: false,
                 limit: Some(100),
             })
             .unwrap()

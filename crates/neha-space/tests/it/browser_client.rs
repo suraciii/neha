@@ -384,7 +384,7 @@ async fn a_same_origin_join_sets_a_host_only_session_cookie() {
         frame,
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
-            capabilities: Vec::new(),
+            capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
             release: Some("browser-test".to_owned()),
         }
     );

@@ -350,6 +350,7 @@ impl CommandClient {
                 serde_json::to_string(&ClientFrame::Subscribe {
                     id: Id::new(),
                     cursor: Some(cursor),
+                    tail: false,
                     limit: Some(limit),
                 })?
                 .into(),

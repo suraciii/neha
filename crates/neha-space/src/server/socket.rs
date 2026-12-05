@@ -12,7 +12,7 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::surface::{
     ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY,
-    ServerFrame,
+    SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -26,7 +26,7 @@ use super::{AcceptedSocket, ApiError, Authed, SpaceServer};
 mod subscription;
 
 pub(crate) use subscription::broadcast;
-use subscription::{HEARTBEAT, send_heartbeat, spawn_forwarder};
+use subscription::{HEARTBEAT, SubscriptionRequest, send_heartbeat, spawn_forwarder};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use subscription::{StreamError, Visibility, catch_up};
 #[cfg(test)]
@@ -234,7 +234,7 @@ async fn handle_socket(
         &mut socket,
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
-            capabilities: Vec::new(),
+            capabilities: vec![SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
             release,
         },
     )
@@ -356,7 +356,12 @@ async fn handle_socket(
                             break;
                         }
                     }
-                    Ok(ClientFrame::Subscribe { id: _, cursor, limit }) => {
+                    Ok(ClientFrame::Subscribe {
+                        id: _,
+                        cursor,
+                        tail,
+                        limit,
+                    }) => {
                         // A removed session must read no snapshots and no live
                         // events, whether its broadcast arrived or not.
                         match server.session_is_live(account.id, session.id).await {
@@ -399,8 +404,7 @@ async fn handle_socket(
                             receiver,
                             server.clone(),
                             out.clone(),
-                            cursor.unwrap_or(neha::seq::Seq::ZERO),
-                            limit,
+                            SubscriptionRequest { cursor, tail, limit },
                             (account.id, session.id),
                             capabilities.clone(),
                         ));

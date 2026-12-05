@@ -37,7 +37,7 @@ async fn the_socket_requires_a_token_and_answers_hello() {
         frame,
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
-            capabilities: Vec::new(),
+            capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
             release: None,
         }
     );
@@ -67,6 +67,7 @@ async fn a_subscription_returns_the_record() {
         ClientFrame::Subscribe {
             id: neha::id::Id::new(),
             cursor: None,
+            tail: false,
             limit: Some(10),
         },
     ];
@@ -90,6 +91,273 @@ async fn a_subscription_returns_the_record() {
         other => panic!("expected a snapshot, got {other:?}"),
     }
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tail_subscription_skips_history_and_streams_live_events() {
+    let (_dir, running, invite) = running().await;
+    let (mut writer, token) = admin(&running, &invite).await;
+    command(
+        &mut writer,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let last = running.test_fields().store.last_seq().await.unwrap();
+    let mut subscriber = open_socket(&running, &token).await;
+
+    subscriber
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: true,
+                limit: Some(100),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber).await else {
+        panic!("a tail subscription starts with an empty snapshot");
+    };
+    assert!(events.is_empty());
+    assert_eq!(cursor, last);
+
+    subscriber
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: Some(neha::seq::Seq::ZERO),
+                tail: true,
+                limit: Some(100),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber).await else {
+        panic!("tail takes precedence over a supplied cursor");
+    };
+    assert!(events.is_empty());
+    assert_eq!(cursor, last);
+
+    let created = command(
+        &mut writer,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Live".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let event = next_live_bot_created(&mut subscriber, bot).await;
+    assert!(event.seq > cursor);
+
+    subscriber.close(None).await.unwrap();
+    writer.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
+    let (_dir, running, invite) = running().await;
+    let (mut writer, token) = admin(&running, &invite).await;
+    let created = command(
+        &mut writer,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let author = running
+        .test_fields()
+        .identity
+        .authenticate(&token)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let drafts = (0..2001)
+        .map(|index| {
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(author),
+                json!({
+                    "message": Id::new(),
+                    "chat": chat,
+                    "text": format!("missed {index}"),
+                    "run": null,
+                }),
+            )
+        })
+        .collect();
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(Id::new(), "seed", drafts))
+        .await
+        .unwrap();
+    {
+        let mut state = running.test_fields().state.lock().unwrap();
+        for event in &appended.events {
+            state.apply(event).unwrap();
+        }
+    }
+    let last = running.test_fields().store.last_seq().await.unwrap();
+    let allowed = neha::seq::Seq::from_i64(last.as_i64() - 2000).unwrap();
+    let expired = neha::seq::Seq::from_i64(last.as_i64() - 2001).unwrap();
+    let mut capable =
+        open_socket_with(&running, &token, &[neha::surface::CURSOR_EXPIRY_CAPABILITY]).await;
+
+    capable
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: Some(allowed),
+                tail: false,
+                limit: Some(256),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let mut caught = Vec::new();
+    loop {
+        match next_frame(&mut capable).await {
+            ServerFrame::Snapshot { cursor, events } => {
+                caught.extend(events);
+                if cursor == last {
+                    break;
+                }
+            }
+            ServerFrame::Heartbeat { .. } => {}
+            other => panic!("unexpected frame during bounded catch-up: {other:?}"),
+        }
+    }
+    assert_eq!(caught.len(), 2000);
+    assert_eq!(caught.first().unwrap().seq, allowed.next().unwrap());
+
+    capable
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: Some(expired),
+                tail: false,
+                limit: Some(256),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut capable).await,
+        ServerFrame::Error {
+            id: None,
+            code: ErrorCode::CursorExpired,
+            ..
+        }
+    ));
+
+    capable
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: true,
+                limit: Some(256),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut capable).await else {
+        panic!("the capable client resubscribes from the tail on the same socket");
+    };
+    assert!(events.is_empty());
+    assert_eq!(cursor, last);
+
+    let mut legacy = open_socket(&running, &token).await;
+    legacy
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: Some(expired),
+                tail: false,
+                limit: Some(256),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut legacy).await else {
+        panic!("the legacy client receives a tail snapshot");
+    };
+    assert!(events.is_empty());
+    assert_eq!(cursor, last);
+
+    let future = neha::seq::Seq::from_i64(last.as_i64() + 10).unwrap();
+    legacy
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: Some(future),
+                tail: false,
+                limit: Some(256),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut legacy).await else {
+        panic!("a future cursor starts at the current tail");
+    };
+    assert!(events.is_empty());
+    assert_eq!(cursor, last);
+
+    let created = command(
+        &mut writer,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "After tail".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    assert!(next_live_bot_created(&mut capable, bot).await.seq > last);
+    assert!(next_live_bot_created(&mut legacy, bot).await.seq > last);
+
+    capable.close(None).await.unwrap();
+    legacy.close(None).await.unwrap();
+    writer.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -182,6 +450,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: None,
+                tail: false,
                 limit: Some(100),
             })
             .unwrap()
@@ -199,6 +468,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: Some(cursor),
+                tail: false,
                 limit: Some(100),
             })
             .unwrap()
@@ -290,6 +560,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: None,
+                tail: false,
                 limit: Some(100),
             })
             .unwrap()
@@ -355,6 +626,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: Some(resume),
+                tail: false,
                 limit: Some(100),
             })
             .unwrap()
@@ -483,6 +755,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: None,
+                tail: false,
                 limit: None,
             })
             .unwrap()
@@ -659,6 +932,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: None,
+                tail: false,
                 limit: Some(100),
             })
             .unwrap()

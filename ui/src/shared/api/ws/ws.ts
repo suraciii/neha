@@ -32,6 +32,7 @@ interface Pending {
 interface Frame {
   type: string;
   version?: number;
+  capabilities?: string[];
   id?: string;
   result?: unknown;
   code?: string;
@@ -51,6 +52,8 @@ export interface SubscriptionHandlers {
   onEvent?: (event: RecordEvent) => void;
   /** The cursor advanced. Persist it to resume after a reload. */
   onCursor?: (cursor: string) => void;
+  /** The Space can no longer serve the cursor; clear it before the tail resubscription. */
+  onCursorExpired?: () => void;
   /** The subscription could not continue. */
   onError?: (error: ProtocolError) => void;
 }
@@ -319,6 +322,8 @@ export class Commands {
   // The protocol the Space answered with. Standing Work belongs to the current
   // protocol; the hello capability below admits its commands and events.
   private serverVersion: number | null = null;
+  // The Space can start a subscription at its current end without scanning history.
+  private subscribeTail = false;
 
   /** Whether this Space speaks the Standing Work protocol. */
   supportsStandingWork(): boolean {
@@ -412,7 +417,7 @@ export class Commands {
     });
   }
 
-  private sendSubscribe(): void {
+  private sendSubscribe(tail = false): void {
     const following = this.following;
     const socket = this.socket;
     if (!following || following.frameSent || !socket || socket.readyState !== WebSocket.OPEN) {
@@ -426,6 +431,7 @@ export class Commands {
       limit: following.limit,
     };
     if (following.cursor !== null) frame.cursor = following.cursor;
+    if (following.cursor === null && (tail || this.subscribeTail)) frame.tail = true;
     socket.send(JSON.stringify(frame));
   }
 
@@ -509,6 +515,7 @@ export class Commands {
             "computer_changes",
             "model_metadata",
             "model_metadata_fields",
+            "cursor_expiry",
           ],
         };
         const release = pageRelease();
@@ -524,6 +531,8 @@ export class Commands {
               socket.removeEventListener("message", onHello);
               greeted = true;
               this.serverVersion = frame.version ?? null;
+              this.subscribeTail =
+                Array.isArray(frame.capabilities) && frame.capabilities.includes("subscribe_tail");
               this.onHello?.(frame.release ?? null);
               helloResolve();
             } else if (frame?.type === "protocol_error") {
@@ -582,6 +591,16 @@ export class Commands {
           return;
         }
         if (frame.type === "confirmed" || frame.type === "error") {
+          if (frame.type === "error" && !frame.id && frame.code === "cursor_expired") {
+            const following = this.following;
+            if (!following) return;
+            following.cursor = null;
+            following.frameSent = false;
+            following.initialSnapshot = true;
+            following.handlers.onCursorExpired?.();
+            this.sendSubscribe(true);
+            return;
+          }
           // The Space no longer accepts this session: the page signs in again,
           // and no reconnect races that sign-in.
           if (frame.type === "error" && frame.code === "unauthorized" && !frame.id)

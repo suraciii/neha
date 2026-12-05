@@ -68,7 +68,7 @@ import {
 import { t } from "@/shared/i18n";
 import { compareBotIds, orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
-import { readCursor, saveCursor } from "@/shared/lib/session";
+import { clearCursor, readCursor, saveCursor } from "@/shared/lib/session";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import {
@@ -1189,6 +1189,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             handleRecordEvent(event);
           },
           onCursor: saveCursor,
+          onCursorExpired: clearCursor,
           onError: (reason) => updateShell({ error: reason }),
         },
         { cursor: readCursor() },

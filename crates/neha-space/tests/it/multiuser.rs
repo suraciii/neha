@@ -324,6 +324,7 @@ async fn subscribe_from(
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor,
+                tail: false,
                 limit: Some(512),
             })
             .unwrap()

@@ -9,7 +9,7 @@ use neha::id::Id;
 use neha::record::EventKind;
 use neha::surface::{
     BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY, BOT_PICTURE_UPDATE_CAPABILITY,
-    BOT_RESPONSE_CAPABILITY, MAX_FRAME_BYTES, MODEL_METADATA_CAPABILITY,
+    BOT_RESPONSE_CAPABILITY, CURSOR_EXPIRY_CAPABILITY, MAX_FRAME_BYTES, MODEL_METADATA_CAPABILITY,
     MODEL_METADATA_FIELDS_CAPABILITY, ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use serde_json::Value;
@@ -17,11 +17,29 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::diagnostics::scrub_error;
-use crate::store::StoreReader;
+use crate::store::{Store, StoreReader};
 
 use super::{SpaceServer, send};
 
 pub(super) const HEARTBEAT: Duration = Duration::from_secs(30);
+
+/// The largest cursor gap a subscription catches up from the record.
+const MAX_CATCHUP: i64 = 2000;
+
+pub(super) struct SubscriptionRequest {
+    pub(super) cursor: Option<neha::seq::Seq>,
+    pub(super) tail: bool,
+    pub(super) limit: Option<usize>,
+}
+
+struct CatchUp<'a> {
+    reader: &'a StoreReader,
+    out: &'a mpsc::Sender<ServerFrame>,
+    limit: Option<usize>,
+    account: Id,
+    capabilities: &'a HashSet<String>,
+    visibility: &'a (dyn Fn() -> Visibility + Send + Sync),
+}
 
 pub(super) async fn send_heartbeat(
     server: &SpaceServer,
@@ -65,13 +83,17 @@ pub(super) fn spawn_forwarder(
     mut receiver: broadcast::Receiver<neha::record::Event>,
     server: Arc<SpaceServer>,
     out: mpsc::Sender<ServerFrame>,
-    cursor: neha::seq::Seq,
-    limit: Option<usize>,
+    request: SubscriptionRequest,
     (account, session): (Id, Id),
     capabilities: HashSet<String>,
 ) -> JoinHandle<()> {
     let capabilities = Arc::new(capabilities);
     tokio::spawn(async move {
+        let SubscriptionRequest {
+            cursor,
+            tail,
+            limit,
+        } = request;
         // The socket ends a removed session too; the forwarder checks on its
         // own so a lost end cannot leave events streaming to it.
         let mut revocations = server.revocations.subscribe();
@@ -84,18 +106,17 @@ pub(super) fn spawn_forwarder(
         }
         let reader = server.store.reader();
         let allows = || visibility(&server, account);
-        let mut cursor = match catch_up(
-            &reader,
-            &out,
-            cursor,
+        let context = CatchUp {
+            reader: &reader,
+            out: &out,
             limit,
             account,
-            &capabilities,
-            &allows,
-        )
-        .await
-        {
-            Ok(cursor) => cursor,
+            capabilities: &capabilities,
+            visibility: &allows,
+        };
+        let mut cursor = match start_subscription(&server.store, &context, cursor, tail).await {
+            Ok(Some(cursor)) => cursor,
+            Ok(None) => return,
             Err(StreamError::Oversized(event)) => {
                 let _ = out
                     .send(ServerFrame::ProtocolError {
@@ -145,18 +166,9 @@ pub(super) fn spawn_forwarder(
                     // client may still be shown: a skipped event must never
                     // hide a visible one that precedes it.
                     if cursor.next() != Some(event.seq) {
-                        match catch_up(
-                            &reader,
-                            &out,
-                            cursor,
-                            limit,
-                            account,
-                            &capabilities,
-                            &|| visibility(&server, account),
-                        )
-                        .await
-                        {
-                            Ok(next) => cursor = next,
+                        match recover_subscription(&server.store, &context, cursor).await {
+                            Ok(Some(next)) => cursor = next,
+                            Ok(None) => return,
                             Err(StreamError::Oversized(event)) => {
                                 let _ = out
                                     .send(ServerFrame::ProtocolError {
@@ -202,19 +214,9 @@ pub(super) fn spawn_forwarder(
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     crate::metrics::install().ws_events_lagged();
-                    let allows = || visibility(&server, account);
-                    match catch_up(
-                        &reader,
-                        &out,
-                        cursor,
-                        limit,
-                        account,
-                        &capabilities,
-                        &allows,
-                    )
-                    .await
-                    {
-                        Ok(next) => cursor = next,
+                    match recover_subscription(&server.store, &context, cursor).await {
+                        Ok(Some(next)) => cursor = next,
+                        Ok(None) => return,
                         Err(StreamError::Oversized(event)) => {
                             let _ = out
                                 .send(ServerFrame::ProtocolError {
@@ -234,6 +236,128 @@ pub(super) fn spawn_forwarder(
             }
         }
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recovery {
+    History,
+    Tail(neha::seq::Seq),
+    Expired,
+}
+
+fn recovery(
+    cursor: neha::seq::Seq,
+    last_seq: neha::seq::Seq,
+    capabilities: &HashSet<String>,
+) -> Recovery {
+    if cursor > last_seq {
+        return Recovery::Tail(last_seq);
+    }
+    if last_seq.as_i64().saturating_sub(cursor.as_i64()) <= MAX_CATCHUP {
+        return Recovery::History;
+    }
+    if capabilities.contains(CURSOR_EXPIRY_CAPABILITY) {
+        Recovery::Expired
+    } else {
+        Recovery::Tail(last_seq)
+    }
+}
+
+async fn record_last_seq(store: &Store) -> Result<neha::seq::Seq, StreamError> {
+    store.last_seq().await.map_err(|error| {
+        crate::metrics::install().store_error("subscription_read");
+        tracing::error!(
+            target: "neha::store",
+            event = "store.fail",
+            operation = "subscription_read",
+            error_message = scrub_error(&error.to_string()).as_str(),
+            "a subscription read failed"
+        );
+        StreamError::Store
+    })
+}
+
+async fn send_tail(
+    out: &mpsc::Sender<ServerFrame>,
+    last_seq: neha::seq::Seq,
+) -> Result<neha::seq::Seq, StreamError> {
+    out.send(ServerFrame::Snapshot {
+        cursor: last_seq,
+        events: Vec::new(),
+    })
+    .await
+    .map_err(|_| StreamError::Closed)?;
+    Ok(last_seq)
+}
+
+async fn recover_at(
+    context: &CatchUp<'_>,
+    last_seq: neha::seq::Seq,
+    cursor: neha::seq::Seq,
+) -> Result<Option<neha::seq::Seq>, StreamError> {
+    match recovery(cursor, last_seq, context.capabilities) {
+        Recovery::History => catch_up(
+            context.reader,
+            context.out,
+            cursor,
+            context.limit,
+            context.account,
+            context.capabilities,
+            context.visibility,
+        )
+        .await
+        .map(Some),
+        Recovery::Tail(last_seq) => send_tail(context.out, last_seq).await.map(Some),
+        Recovery::Expired => {
+            context
+                .out
+                .send(ServerFrame::Error {
+                    id: None,
+                    code: ErrorCode::CursorExpired,
+                    message: format!(
+                        "the subscription cursor is more than {MAX_CATCHUP} events behind"
+                    ),
+                })
+                .await
+                .map_err(|_| StreamError::Closed)?;
+            Ok(None)
+        }
+    }
+}
+
+async fn start_subscription(
+    store: &Store,
+    context: &CatchUp<'_>,
+    cursor: Option<neha::seq::Seq>,
+    tail: bool,
+) -> Result<Option<neha::seq::Seq>, StreamError> {
+    let last_seq = record_last_seq(store).await?;
+    if tail {
+        return send_tail(context.out, last_seq).await.map(Some);
+    }
+    match cursor {
+        Some(cursor) => recover_at(context, last_seq, cursor).await,
+        None => catch_up(
+            context.reader,
+            context.out,
+            neha::seq::Seq::ZERO,
+            context.limit,
+            context.account,
+            context.capabilities,
+            context.visibility,
+        )
+        .await
+        .map(Some),
+    }
+}
+
+async fn recover_subscription(
+    store: &Store,
+    context: &CatchUp<'_>,
+    cursor: neha::seq::Seq,
+) -> Result<Option<neha::seq::Seq>, StreamError> {
+    let last_seq = record_last_seq(store).await?;
+    recover_at(context, last_seq, cursor).await
 }
 
 #[derive(Debug)]
@@ -1466,6 +1590,31 @@ mod tests {
             readable_boards: HashSet::new(),
             readable_chats_known: true,
         }
+    }
+
+    #[test]
+    fn recovery_observes_the_cursor_window_and_expiry_capability() {
+        let last = Seq::from_i64(5000).unwrap();
+        let capable = HashSet::from([CURSOR_EXPIRY_CAPABILITY.to_owned()]);
+        let legacy = HashSet::new();
+
+        assert_eq!(
+            recovery(Seq::from_i64(5001).unwrap(), last, &capable),
+            Recovery::Tail(last)
+        );
+        assert_eq!(recovery(last, last, &capable), Recovery::History);
+        assert_eq!(
+            recovery(Seq::from_i64(3000).unwrap(), last, &capable),
+            Recovery::History
+        );
+        assert_eq!(
+            recovery(Seq::from_i64(2999).unwrap(), last, &capable),
+            Recovery::Expired
+        );
+        assert_eq!(
+            recovery(Seq::from_i64(2999).unwrap(), last, &legacy),
+            Recovery::Tail(last)
+        );
     }
 
     #[test]
