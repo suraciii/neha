@@ -439,6 +439,10 @@ async fn windows_outputs_utf8_and_preserves_exit_codes() {
             "cmd.exe /c exit 42; Get-Item does-not-exist -ErrorAction SilentlyContinue",
             1,
         ),
+        (
+            "Set-Alias report.ps1 cmd.exe; & 'report.ps1' /d /c exit 42",
+            42,
+        ),
         ("& 'missing-neha-script.ps1'", 1),
     ] {
         let result = runtime
