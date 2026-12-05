@@ -41,7 +41,12 @@ impl Hosting {
         // under its role lock in `depart_member`; a failed read there returns
         // `space_directory_unavailable` before any Host credential changes.
         if space.status == "disabled" {
-            if !self.space_path(space.id).is_dir() {
+            if !self
+                .space_backend
+                .directory_available(space.id)
+                .await
+                .unwrap_or(false)
+            {
                 return Err(HostingError::DirectoryUnavailable);
             }
             self.refresh_directory_for(&space).await?;
@@ -334,7 +339,12 @@ impl Hosting {
             // A Space may have frozen after the caller read `active`. Verify
             // the durable Record now; a missing home or mismatched Owner must
             // never revoke the last Owner's credentials.
-            if !self.space_path(space_id).is_dir() {
+            if !self
+                .space_backend
+                .directory_available(space_id)
+                .await
+                .unwrap_or(false)
+            {
                 return Err(HostingError::DirectoryUnavailable);
             }
             self.sync_directory_offline(&space).await?;
@@ -645,5 +655,148 @@ fn departure_cleanup_pending(self_leave: bool) -> HostingError {
         HostingError::CleanupPending
     } else {
         HostingError::MemberRemovalCleanupPending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use neha::role::Role;
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::hosting::Config;
+    use crate::space_backend::{OfflineDirectory, SpaceBackend, SpaceBackendError};
+
+    struct RemoteSpaceBackend {
+        directory: OfflineDirectory,
+    }
+
+    impl SpaceBackend for RemoteSpaceBackend {
+        fn directory_available(
+            &self,
+            _space_id: Id,
+        ) -> futures_util::future::BoxFuture<'static, Result<bool, SpaceBackendError>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn read_directory(
+            &self,
+            _space_id: Id,
+        ) -> futures_util::future::BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>>
+        {
+            let directory = self.directory.clone();
+            Box::pin(async move { Ok(directory) })
+        }
+
+        fn prepare_restore(
+            &self,
+            _space_id: Id,
+        ) -> futures_util::future::BoxFuture<'static, Result<(), SpaceBackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_space_departures_use_the_backend_without_a_local_directory() {
+        let directory = tempdir().unwrap();
+        let store = crate::hosting::store::HostStore::open(directory.path())
+            .await
+            .unwrap();
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", true, 4)
+            .await
+            .unwrap();
+        let leaving = store
+            .create_account("leaving@example.com", "Leaving", "hash", false, 1)
+            .await
+            .unwrap();
+        let removed = store
+            .create_account("removed@example.com", "Removed", "hash", false, 1)
+            .await
+            .unwrap();
+        let space = store
+            .reserve_space(Id::new(), "remote", "Remote", owner.id, 4, None)
+            .await
+            .unwrap();
+        store.activate_space(space.id).await.unwrap();
+        store
+            .ensure_space_member(space.id, leaving.id, "member")
+            .await
+            .unwrap();
+        store
+            .ensure_space_member(space.id, removed.id, "member")
+            .await
+            .unwrap();
+        store.set_space_status(space.id, "disabled").await.unwrap();
+
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                domain: "neha.test".to_owned(),
+                origin: "https://neha.test".to_owned(),
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner_local = Id::new();
+        let leaving_local = Id::new();
+        let removed_local = Id::new();
+        let directory = OfflineDirectory {
+            roles: vec![
+                (owner_local, Role::Owner),
+                (leaving_local, Role::Member),
+                (removed_local, Role::Member),
+            ],
+            accounts: HashMap::from([
+                (hosting.subject(space.id, owner.id), owner_local),
+                (hosting.subject(space.id, leaving.id), leaving_local),
+                (hosting.subject(space.id, removed.id), removed_local),
+            ]),
+        };
+        let mut hosting = hosting;
+        Arc::get_mut(&mut hosting).unwrap().space_backend =
+            Arc::new(RemoteSpaceBackend { directory });
+        assert!(!hosting.space_path(space.id).exists());
+
+        assert!(matches!(
+            hosting.leave_space(&leaving, space.id).await,
+            Err(HostingError::CleanupPending)
+        ));
+        assert!(matches!(
+            hosting
+                .remove_space_member(&owner, space.id, removed.id)
+                .await,
+            Err(HostingError::MemberRemovalCleanupPending)
+        ));
+        assert!(
+            !hosting
+                .store
+                .space_member_active(space.id, leaving.id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !hosting
+                .store
+                .space_member_active(space.id, removed.id)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            hosting
+                .store
+                .pending_space_member_cleanups(space.id)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(!hosting.space_path(space.id).exists());
     }
 }

@@ -9,8 +9,8 @@ use serde_json::Value;
 use sqlx::Row;
 
 use super::{
-    Identity, IdentityError, begin_immediate, digest, finish_immediate, now, record_command_answer,
-    recorded_identity_command,
+    IdentityError, SqliteIdentity, begin_immediate, digest, finish_immediate, now,
+    record_command_answer, recorded_identity_command,
 };
 
 /// How long an invitation link stays usable, in seconds.
@@ -32,7 +32,7 @@ pub struct Invitation {
     pub expires_at: i64,
 }
 
-impl Identity {
+impl SqliteIdentity {
     /// Makes an invitation link and returns it with the secret it carries.
     ///
     /// The invitation takes the given identifier, so a repeated call answers

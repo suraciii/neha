@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use super::{HostError, HostStore};
+use super::SqliteHostStore;
+use crate::hosting::store::{HostError, SCHEMA_VERSION};
 
 #[tokio::test]
 async fn a_v1_database_gains_account_status_and_invitations() {
@@ -41,14 +42,14 @@ async fn a_v1_database_gains_account_status_and_invitations() {
         .expect("the v1 version");
     pool.close().await;
 
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("the migrated store");
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&store.pool)
         .await
         .expect("the schema version");
-    assert_eq!(version, super::SCHEMA_VERSION);
+    assert_eq!(version, SCHEMA_VERSION);
     let account = store
         .account(id)
         .await
@@ -131,14 +132,14 @@ async fn a_v2_database_gains_account_status_and_keeps_sessions() {
         .expect("the v2 version");
     pool.close().await;
 
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("the migrated store");
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&store.pool)
         .await
         .expect("the schema version");
-    assert_eq!(version, super::SCHEMA_VERSION);
+    assert_eq!(version, SCHEMA_VERSION);
     let (account, session) = store
         .authenticate(&token_hash)
         .await
@@ -219,14 +220,14 @@ async fn a_v3_database_gains_email_codes_and_keeps_accounts_and_sessions() {
         .expect("the v3 version");
     pool.close().await;
 
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("the migrated store");
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&store.pool)
         .await
         .expect("the schema version");
-    assert_eq!(version, super::SCHEMA_VERSION);
+    assert_eq!(version, SCHEMA_VERSION);
     let (account, session) = store
         .authenticate(&token_hash)
         .await
@@ -312,14 +313,14 @@ async fn a_v4_database_gains_email_verification_and_keeps_accounts_and_sessions(
         .expect("the v4 version");
     pool.close().await;
 
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("the migrated store");
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&store.pool)
         .await
         .expect("the schema version");
-    assert_eq!(version, super::SCHEMA_VERSION);
+    assert_eq!(version, SCHEMA_VERSION);
     let (account, session) = store
         .authenticate(&token_hash)
         .await
@@ -418,14 +419,14 @@ async fn a_v5_database_gains_memberships_and_invitations_without_losing_sessions
         .expect("the v5 version");
     pool.close().await;
 
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("the migrated store");
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&store.pool)
         .await
         .expect("the schema version");
-    assert_eq!(version, super::SCHEMA_VERSION);
+    assert_eq!(version, SCHEMA_VERSION);
     let (account, session) = store
         .authenticate(&token_hash)
         .await
@@ -594,14 +595,14 @@ async fn a_v6_database_gains_cold_retention_without_losing_spaces_or_sessions() 
         .expect("the v6 version");
     pool.close().await;
 
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("the migrated store");
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&store.pool)
         .await
         .expect("the schema version");
-    assert_eq!(version, super::SCHEMA_VERSION);
+    assert_eq!(version, SCHEMA_VERSION);
     let (account, session) = store
         .authenticate(&token_hash)
         .await
@@ -636,7 +637,7 @@ async fn a_v6_database_gains_cold_retention_without_losing_spaces_or_sessions() 
 #[tokio::test]
 async fn one_space_invitation_admits_exactly_one_account() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let owner = store
@@ -721,7 +722,7 @@ async fn one_space_invitation_admits_exactly_one_account() {
 #[tokio::test]
 async fn a_v8_database_keeps_invitations_and_revocation_closes_the_member_slot() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let owner = store
@@ -764,14 +765,14 @@ async fn a_v8_database_keeps_invitations_and_revocation_closes_the_member_slot()
         .expect("the v8 version");
     pool.close().await;
 
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("the migrated store");
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&store.pool)
         .await
         .expect("the schema version");
-    assert_eq!(version, super::SCHEMA_VERSION);
+    assert_eq!(version, SCHEMA_VERSION);
     let preserved = store
         .space_invitation(&token)
         .await
@@ -804,7 +805,7 @@ async fn a_v8_database_keeps_invitations_and_revocation_closes_the_member_slot()
 #[tokio::test]
 async fn a_failed_space_registration_rolls_back_every_write_and_keeps_its_code() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let owner = store
@@ -926,7 +927,7 @@ async fn a_failed_space_registration_rolls_back_every_write_and_keeps_its_code()
 #[tokio::test]
 async fn a_failed_invitation_redemption_rolls_back_its_email_code() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let existing = store
@@ -973,7 +974,7 @@ async fn a_failed_invitation_redemption_rolls_back_its_email_code() {
 #[tokio::test]
 async fn an_invitation_race_rolls_back_the_losing_email_code() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let owner = store
@@ -1041,7 +1042,7 @@ async fn an_invitation_race_rolls_back_the_losing_email_code() {
 #[tokio::test]
 async fn password_reset_requires_verification_and_commits_attempts_and_revocation() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let account = store
@@ -1147,7 +1148,7 @@ async fn password_reset_requires_verification_and_commits_attempts_and_revocatio
 #[tokio::test]
 async fn checked_session_creation_rejects_a_changed_password_hash() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let account = store
@@ -1177,7 +1178,7 @@ async fn checked_session_creation_rejects_a_changed_password_hash() {
 #[tokio::test]
 async fn a_new_email_code_replaces_the_unused_one_and_cannot_be_reused() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let first = store
@@ -1219,7 +1220,7 @@ async fn a_new_email_code_replaces_the_unused_one_and_cannot_be_reused() {
 #[tokio::test]
 async fn five_wrong_attempts_lock_an_email_code() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let code = store
@@ -1246,7 +1247,7 @@ async fn five_wrong_attempts_lock_an_email_code() {
 #[tokio::test]
 async fn an_expired_email_code_cannot_be_used() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let code = store
@@ -1264,7 +1265,7 @@ async fn an_expired_email_code_cannot_be_used() {
 #[tokio::test]
 async fn a_reservation_holds_the_last_slot() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let account = store
@@ -1284,7 +1285,7 @@ async fn a_reservation_holds_the_last_slot() {
 #[tokio::test]
 async fn deleting_a_space_rechecks_its_name_in_the_write_transaction() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let owner = store
@@ -1384,7 +1385,7 @@ async fn deleting_a_space_rechecks_its_name_in_the_write_transaction() {
 #[tokio::test]
 async fn restoring_a_space_requires_the_retention_window_and_keeps_its_address_sealed() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let owner = store
@@ -1446,7 +1447,7 @@ async fn restoring_a_space_requires_the_retention_window_and_keeps_its_address_s
 #[tokio::test]
 async fn releasing_an_address_does_not_free_one_owned_by_a_space_row() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let owner = store
@@ -1497,7 +1498,7 @@ async fn releasing_an_address_does_not_free_one_owned_by_a_space_row() {
 #[tokio::test]
 async fn a_deployment_capacity_refuses_one_more_space() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = SqliteHostStore::open(directory.path())
         .await
         .expect("a host store");
     let first = store

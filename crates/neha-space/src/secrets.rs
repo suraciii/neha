@@ -68,6 +68,15 @@ impl Secrets {
                 load_or_create_master_key(&master_key)?
             }
         };
+        Self::from_key(home, store, space_scope, key)
+    }
+
+    fn from_key(
+        home: &Home,
+        store: Arc<Store>,
+        space_scope: String,
+        key: [u8; KEY_BYTES],
+    ) -> Result<Self, SecretsError> {
         if space_scope.is_empty() || space_scope.contains('\0') {
             return Err(SecretsError::Corrupt);
         }
@@ -77,9 +86,20 @@ impl Secrets {
             space_scope,
             store,
             legacy_import_pending: AtomicBool::new(false),
-            legacy_vapid_path: directory.join("vapid.key"),
+            legacy_vapid_path: home.root().join("secrets").join("vapid.key"),
             legacy_workers_root: home.root().join("state").join("workers"),
         })
+    }
+
+    /// Builds a secret store with an explicit master key for AAD contracts.
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn with_key_for_test(
+        home: &Home,
+        store: Arc<Store>,
+        space_scope: String,
+        key: [u8; KEY_BYTES],
+    ) -> Result<Self, SecretsError> {
+        Self::from_key(home, store, space_scope, key)
     }
 
     /// Opens a secret store for a test that owns its Home.

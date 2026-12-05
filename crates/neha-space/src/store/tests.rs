@@ -8,6 +8,7 @@ use sqlx::{Connection as _, SqliteConnection};
 
 use super::{AppendRequest, ContinuationWrite, Projection, Store, StoreError, VaultValueWrite};
 use crate::home::Home;
+use crate::schema::SCHEMA_VERSION;
 
 async fn open() -> (tempfile::TempDir, Home, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -1545,6 +1546,58 @@ async fn a_command_must_write_an_event() {
     let error = store.append(request(Vec::new())).await;
 
     assert!(matches!(error, Err(StoreError::EmptyCommand)));
+}
+
+#[tokio::test]
+async fn a_newer_min_reader_version_refuses_to_reopen_the_record() {
+    let (_dir, home, store) = open().await;
+    store
+        .set_min_reader_version(SCHEMA_VERSION + 1)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let error = Store::open(&home).await.err().unwrap();
+
+    assert!(matches!(
+        error,
+        StoreError::Schema(crate::schema::SchemaError::ReaderTooNew {
+            found,
+            supported,
+        }) if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+    ));
+}
+
+#[tokio::test]
+async fn a_compatible_min_reader_version_allows_the_record_to_reopen() {
+    let (_dir, home, store) = open().await;
+    store
+        .set_min_reader_version(SCHEMA_VERSION - 1)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let reopened = Store::open(&home).await.unwrap();
+
+    assert_eq!(reopened.last_seq().await.unwrap(), Seq::ZERO);
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reader_outlives_the_writer_without_owning_it() {
+    let (_dir, _home, store) = open().await;
+    store
+        .append(request(vec![draft(EventKind::UserJoined)]))
+        .await
+        .unwrap();
+    let backend = Arc::downgrade(&store.backend);
+    let reader = store.reader();
+
+    drop(store);
+
+    assert!(backend.upgrade().is_none());
+    let page = reader.events_from(Seq::ZERO, 10).await.unwrap();
+    assert_eq!(page.events.len(), 1);
 }
 
 async fn insert_raw(home: &Home, seq: i64, kind: &str, class: &str) {

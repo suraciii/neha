@@ -209,29 +209,15 @@ impl Hosting {
                         .is_some_and(|at| at > now.saturating_sub(retention))
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
-        let path = self.space_path(id);
-        let metadata = tokio::fs::symlink_metadata(&path)
+        if !self
+            .space_backend
+            .directory_available(id)
             .await
-            .map_err(|_| HostingError::NotFound("the deleted Space directory is unavailable"))?;
-        if !metadata.file_type().is_dir() {
+            .unwrap_or(false)
+        {
             return Err(HostingError::NotFound(
                 "the deleted Space directory is unavailable",
             ));
-        }
-        let unavailable = || HostingError::NotFound("the deleted Space directory is unavailable");
-        let root = tokio::fs::canonicalize(&self.config.root)
-            .await
-            .map_err(|_| unavailable())?;
-        let spaces_root = tokio::fs::canonicalize(self.config.root.join("spaces"))
-            .await
-            .map_err(|_| unavailable())?;
-        let canonical = tokio::fs::canonicalize(&path)
-            .await
-            .map_err(|_| unavailable())?;
-        if spaces_root.parent() != Some(root.as_path())
-            || canonical != spaces_root.join(id.to_string())
-        {
-            return Err(unavailable());
         }
 
         self.stop_space_runtime(id).await;

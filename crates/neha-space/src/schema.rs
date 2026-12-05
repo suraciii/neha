@@ -322,7 +322,26 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             supported: SCHEMA_VERSION,
         });
     }
+    let stored_min_reader_version = read_min_reader_version(connection).await?;
+    let min_reader_version = stored_min_reader_version.unwrap_or(version);
+    if min_reader_version > SCHEMA_VERSION {
+        return Err(SchemaError::ReaderTooNew {
+            found: min_reader_version,
+            supported: SCHEMA_VERSION,
+        });
+    }
     if version == SCHEMA_VERSION {
+        if stored_min_reader_version.is_none() {
+            let mut transaction = connection.begin().await?;
+            sqlx::query(
+                "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
+                 ON CONFLICT(key) DO NOTHING",
+            )
+            .bind(SCHEMA_VERSION.to_string())
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+        }
         return Ok(());
     }
 
@@ -396,9 +415,41 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
     )))
     .execute(&mut *transaction)
     .await?;
+    if stored_min_reader_version.is_none() {
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
+             ON CONFLICT(key) DO NOTHING",
+        )
+        .bind(SCHEMA_VERSION.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    }
     transaction.commit().await?;
 
     Ok(())
+}
+
+async fn read_min_reader_version(
+    connection: &mut SqliteConnection,
+) -> Result<Option<i64>, SchemaError> {
+    let has_meta: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+            .fetch_optional(&mut *connection)
+            .await?;
+    if has_meta.is_none() {
+        return Ok(None);
+    }
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
+            .fetch_optional(&mut *connection)
+            .await?;
+    stored
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .map_err(|_| SchemaError::InvalidMinReaderVersion)
+        })
+        .transpose()
 }
 
 /// The database schema cannot be created.
@@ -421,6 +472,17 @@ pub enum SchemaError {
         /// The version supported.
         supported: i64,
     },
+    /// The record declares a reader newer than this build.
+    #[error("minimum reader version {found} is newer than {supported}")]
+    ReaderTooNew {
+        /// The minimum reader version found.
+        found: i64,
+        /// The reader version supported by this build.
+        supported: i64,
+    },
+    /// The stored minimum reader version is not an integer.
+    #[error("min_reader_version is not an integer")]
+    InvalidMinReaderVersion,
 }
 
 #[cfg(test)]

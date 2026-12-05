@@ -12,7 +12,7 @@ mod key;
 mod membership;
 mod routes;
 mod runtime;
-mod store;
+pub(crate) mod store;
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -294,6 +294,38 @@ impl std::fmt::Debug for RunningHosting {
 }
 
 impl Hosting {
+    /// Builds hosting state without a listener for backend-boundary tests.
+    #[cfg(test)]
+    pub(crate) fn for_test(config: Config, store: HostStore) -> Arc<Self> {
+        let proxy = ProxyConfig::from_env(crate::config::DeploymentMode::Local)
+            .expect("the local proxy policy");
+        let mail_http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a mail client");
+        Arc::new(Self {
+            config,
+            store,
+            space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
+            key: [7; 32],
+            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            opening: tokio::sync::Mutex::new(HashMap::new()),
+            shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            restores: tokio::sync::Mutex::new(HashMap::new()),
+            login_failures: tokio::sync::Mutex::new(HashMap::new()),
+            code_requests: tokio::sync::Mutex::new(HashMap::new()),
+            proxy,
+            password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+            account_changes: tokio::sync::Mutex::new(()),
+            directory_sync: tokio::sync::Mutex::new(()),
+            mail_http,
+            max_spaces: None,
+        })
+    }
+
     /// Opens the hosting state and serves it on `listener`.
     pub async fn start(
         mut config: Config,

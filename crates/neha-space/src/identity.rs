@@ -1,62 +1,65 @@
 //! Accounts, passwords, paired Computers, and device tokens.
 //!
-//! The first User joins with the Space's invitation and becomes its Space
-//! Owner; an invitation admits one later User as a Member.
-//! A password is stored as an Argon2id hash, and a device token is stored only
-//! as its SHA-256 digest.
-//!
-//! A real Computer pairs by showing a code: the machine keeps its token and
-//! polling secret, the User enters the code, and the Space stores only their
-//! digests.
+//! The Identity seam owns Accounts, Sessions, invitations, Authenticators,
+//! Passkeys, pairing, and delegated Memberships. SQLite is the default
+//! implementation; callers depend only on this module's types and traits.
 
-use serde_json::Value;
-
+use std::collections::HashMap;
+use std::ops::Deref;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::future::BoxFuture;
 use neha::id::Id;
+use neha::role::Role;
 use neha::time::Timestamp;
 use rand::{Rng as _, RngExt as _};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Connection, Row, SqlitePool};
 use thiserror::Error;
 
 use crate::home::Home;
+use crate::passkey::PasskeyView;
 use crate::schema;
 
-mod account;
-mod delegated;
-mod device_login;
-mod invitation;
-mod invitations;
-mod pairing;
-mod sessions;
+pub(crate) mod sqlite;
 pub(crate) mod ticket;
 
-// Keep the former module path for existing internal imports.
-use self::sessions as session;
-
-pub use account::{
+pub use sqlite::account::{
     Account, AuthenticatorChange, AuthenticatorStarted, Login, MAX_DISPLAY_NAME_CHARS,
     MAX_PASSKEY_NAME_CHARS, MAX_PASSKEYS, MIN_PASSWORD_BYTES, normalize_passkey_name,
 };
-pub(crate) use account::{hash_password, password_matches};
-pub use device_login::{DeviceLoginStart, DeviceLoginState};
-pub use invitations::{
+pub(crate) use sqlite::account::{hash_password, password_matches};
+pub use sqlite::device_login::{DeviceLoginStart, DeviceLoginState};
+pub use sqlite::invitations::{
     INVITATION_TTL_SECS, Invitation, InvitationCreated, InvitationRevoked,
     MAX_INVITATION_LABEL_CHARS,
 };
-pub use pairing::{
+pub use sqlite::pairing::{
     MAX_CODE_TRIES, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE, PAIRING_POLL_SECS,
     PAIRING_TTL_SECS, PairingAttempts, PairingClaim, PairingRequest, PairingStart, PairingState,
 };
-pub use sessions::{
+pub use sqlite::sessions::{
     Authenticated, SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS, Session, SessionClient,
 };
 
-use account::account_from_row;
+/// One claimed local ticket and the User it admits.
+pub type LocalTicketClaim = (Id, [u8; 32]);
+
+/// The passkey state transition a sign-in performs inside its transaction.
+pub type PasskeyUpdate<'a> =
+    Box<dyn FnOnce(&str) -> Result<Option<String>, IdentityError> + Send + 'a>;
+
+/// One stored passkey credential and its creation time.
+pub type StoredPasskey = (Vec<u8>, String, i64);
+
+/// One sealed Authenticator seed and whether the User confirmed it.
+pub type AuthenticatorSeed = (Vec<u8>, bool);
+
+/// The command, Event command, and author of one pending invitation notice.
+pub type InvitationNotice = (Id, Id, Id);
 
 /// The most unused local tickets one owner may hold at once.
 ///
@@ -75,348 +78,581 @@ const CODE_CHARS: usize = 8;
 /// Eight characters from the 32 remaining ones carry 40 bits.
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
+pub trait IdentityBackend: Send + Sync {
+    fn clear_local_tickets(&self) -> BoxFuture<'_, Result<(), IdentityError>>;
+    fn remember_local_ticket<'a>(
+        &'a self,
+        ticket: &'a str,
+        owner: Id,
+        ttl: Duration,
+    ) -> BoxFuture<'a, Result<[u8; 32], IdentityError>>;
+    fn claim_local_ticket<'a>(
+        &'a self,
+        ticket: &'a str,
+    ) -> BoxFuture<'a, Result<Option<LocalTicketClaim>, IdentityError>>;
+    fn forget_unrecorded_computer_tokens<'a>(
+        &'a self,
+        recorded: &'a [Id],
+    ) -> BoxFuture<'a, Result<usize, IdentityError>>;
+    fn record_computer_token<'a>(
+        &'a self,
+        computer: Id,
+        credential: &'a str,
+    ) -> BoxFuture<'a, Result<(), IdentityError>>;
+    fn ensure_computer_token<'a>(
+        &'a self,
+        computer: Id,
+        credential: &'a str,
+    ) -> BoxFuture<'a, Result<(), IdentityError>>;
+    fn forget_computer_token<'a>(
+        &'a self,
+        credential: &'a str,
+    ) -> BoxFuture<'a, Result<(), IdentityError>>;
+    fn revoke_computer(&self, computer: Id) -> BoxFuture<'_, Result<bool, IdentityError>>;
+    fn authenticate_computer<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Id>, IdentityError>>;
+    fn recorded_answer<'a>(
+        &'a self,
+        command: Id,
+        fingerprint: &'a str,
+        account: Id,
+    ) -> BoxFuture<'a, Result<Option<Value>, IdentityError>>;
+    fn has_accounts(&self) -> BoxFuture<'_, Result<bool, IdentityError>>;
+    fn create_owner<'a>(
+        &'a self,
+        display_name: &'a str,
+        password: &'a str,
+    ) -> BoxFuture<'a, Result<(Account, String), IdentityError>>;
+    fn create_owner_with<'a>(
+        &'a self,
+        display_name: &'a str,
+        password: &'a str,
+        client: SessionClient,
+    ) -> BoxFuture<'a, Result<(Account, String), IdentityError>>;
+
+    fn create_invited<'a>(
+        &'a self,
+        id: Id,
+        display_name: &'a str,
+        password: &'a str,
+    ) -> BoxFuture<'a, Result<(Account, String), IdentityError>>;
+    fn create_invited_with<'a>(
+        &'a self,
+        id: Id,
+        display_name: &'a str,
+        password: &'a str,
+        client: SessionClient,
+    ) -> BoxFuture<'a, Result<(Account, String), IdentityError>>;
+    fn login<'a>(
+        &'a self,
+        display_name: &'a str,
+        password: &'a str,
+    ) -> BoxFuture<'a, Result<(Account, String), IdentityError>>;
+    fn login_with<'a>(
+        &'a self,
+        display_name: &'a str,
+        password: &'a str,
+        client: SessionClient,
+    ) -> BoxFuture<'a, Result<Login, IdentityError>>;
+    fn owner_account(&self) -> BoxFuture<'_, Result<Option<Account>, IdentityError>>;
+    fn account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
+    fn forget_account(&self, account: Id) -> BoxFuture<'_, Result<(), IdentityError>>;
+    fn set_role(&self, account: Id, role: Role) -> BoxFuture<'_, Result<bool, IdentityError>>;
+    fn sync_roles<'a>(
+        &'a self,
+        roles: &'a [(Id, Role)],
+    ) -> BoxFuture<'a, Result<usize, IdentityError>>;
+    fn change_password_for_command<'a>(
+        &'a self,
+        command: Id,
+        fingerprint: &'a str,
+        account: Id,
+        current_session: Id,
+        current_password: &'a str,
+        new_password: &'a str,
+    ) -> BoxFuture<'a, Result<Value, IdentityError>>;
+    fn set_authenticator_for_command<'a>(
+        &'a self,
+        command: Id,
+        fingerprint: &'a str,
+        account: Id,
+        sealed: &'a [u8],
+    ) -> BoxFuture<'a, Result<AuthenticatorStarted, IdentityError>>;
+    fn account_by_name<'a>(
+        &'a self,
+        display_name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Account>, IdentityError>>;
+    fn add_passkey<'a>(
+        &'a self,
+        account: Id,
+        session: Id,
+        credential_id: &'a [u8],
+        passkey: &'a str,
+        name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<i64, IdentityError>>;
+    fn finish_passkey_sign_in<'a>(
+        &'a self,
+        account: Id,
+        credential_id: &'a [u8],
+        client: SessionClient,
+        update: PasskeyUpdate<'a>,
+    ) -> BoxFuture<'a, Result<String, IdentityError>>;
+    fn passkeys(&self, account: Id) -> BoxFuture<'_, Result<Vec<StoredPasskey>, IdentityError>>;
+    fn passkey_views(
+        &self,
+        account: Id,
+        current_session: Id,
+    ) -> BoxFuture<'_, Result<Vec<PasskeyView>, IdentityError>>;
+
+    fn rename_passkey<'a>(
+        &'a self,
+        account: Id,
+        session: Id,
+        credential_id: &'a [u8],
+        name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<bool, IdentityError>>;
+    fn remove_passkey<'a>(
+        &'a self,
+        account: Id,
+        credential_id: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<Vec<Id>>, IdentityError>>;
+    fn passkey_owner<'a>(
+        &'a self,
+        credential_id: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<Id>, IdentityError>>;
+    fn authenticator(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<AuthenticatorSeed>, IdentityError>>;
+    fn confirm_authenticator_for_command<'a>(
+        &'a self,
+        command: Id,
+        fingerprint: &'a str,
+        account: Id,
+        sealed: &'a [u8],
+        step: u64,
+    ) -> BoxFuture<'a, Result<AuthenticatorChange, IdentityError>>;
+    fn remove_authenticator_for_command<'a>(
+        &'a self,
+        command: Id,
+        fingerprint: &'a str,
+        caller: Id,
+        user: Id,
+        sealed: Option<&'a [u8]>,
+        step: Option<u64>,
+    ) -> BoxFuture<'a, Result<AuthenticatorChange, IdentityError>>;
+    fn confirmed_authenticators(
+        &self,
+    ) -> BoxFuture<'_, Result<std::collections::HashSet<Id>, IdentityError>>;
+    fn finish_sign_in<'a>(
+        &'a self,
+        account: Id,
+        client: SessionClient,
+        password_hash: &'a str,
+        sealed: &'a [u8],
+        step: u64,
+    ) -> BoxFuture<'a, Result<String, IdentityError>>;
+    fn delegated_account<'a>(
+        &'a self,
+        issuer: &'a str,
+        subject: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Account>, IdentityError>>;
+    fn delegated_accounts<'a>(
+        &'a self,
+        issuer: &'a str,
+    ) -> BoxFuture<'a, Result<HashMap<String, Id>, IdentityError>>;
+    fn create_delegated_account<'a>(
+        &'a self,
+        issuer: &'a str,
+        subject: &'a str,
+        display_name: &'a str,
+        role: Role,
+    ) -> BoxFuture<'a, Result<Account, IdentityError>>;
+    fn ensure_delegated_session<'a>(
+        &'a self,
+        account: Id,
+        session: Id,
+        token: &'a str,
+        client: SessionClient,
+    ) -> BoxFuture<'a, Result<(), IdentityError>>;
+    fn forget_session(&self, session: Id) -> BoxFuture<'_, Result<(), IdentityError>>;
+    fn end_sessions_for_account(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
+    fn delegated_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
+    fn delegated_subject(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, IdentityError>>;
+    fn begin_device_login<'a>(
+        &'a self,
+        source: &'a str,
+        client: &'a str,
+        token_hash: &'a [u8],
+        poll_hash: &'a [u8],
+    ) -> BoxFuture<'a, Result<DeviceLoginStart, IdentityError>>;
+    fn device_login<'a>(
+        &'a self,
+        device: &'a str,
+        poll_secret: &'a str,
+    ) -> BoxFuture<'a, Result<Option<DeviceLoginState>, IdentityError>>;
+    fn approve_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        owner: Id,
+        command: Id,
+    ) -> BoxFuture<'a, Result<Account, IdentityError>>;
+    fn device_approval_for_command<'a>(
+        &'a self,
+        command: Id,
+        code: &'a str,
+        owner: Id,
+    ) -> BoxFuture<'a, Result<Option<Account>, IdentityError>>;
+    fn device_login_by_command(
+        &self,
+        command: Id,
+    ) -> BoxFuture<'_, Result<Option<Account>, IdentityError>>;
+    fn reserve_invitation<'a>(
+        &'a self,
+        secret: &'a str,
+        account: Id,
+    ) -> BoxFuture<'a, Result<bool, IdentityError>>;
+    fn finalize_invitation(&self, account: Id) -> BoxFuture<'_, Result<(), IdentityError>>;
+    fn release_invitation(&self, account: Id) -> BoxFuture<'_, Result<(), IdentityError>>;
+    fn invitation_claims(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
+    fn create_invitation(
+        &self,
+        id: Id,
+        created_by: Id,
+    ) -> BoxFuture<'_, Result<(Invitation, Option<String>), IdentityError>>;
+
+    fn create_invitation_for_command<'a>(
+        &'a self,
+        command: Id,
+        fingerprint: &'a str,
+        created_by: Id,
+        administers: bool,
+        label: &'a str,
+    ) -> BoxFuture<'a, Result<InvitationCreated, IdentityError>>;
+    fn invitations(&self) -> BoxFuture<'_, Result<Vec<Invitation>, IdentityError>>;
+    fn revoke_invitation(&self, invitation: Id) -> BoxFuture<'_, Result<bool, IdentityError>>;
+    fn revoke_invitation_for_command<'a>(
+        &'a self,
+        command: Id,
+        fingerprint: &'a str,
+        created_by: Id,
+        invitation: Id,
+        administers: bool,
+    ) -> BoxFuture<'a, Result<InvitationRevoked, IdentityError>>;
+    fn pending_notices(&self) -> BoxFuture<'_, Result<Vec<InvitationNotice>, IdentityError>>;
+    fn clear_notice(&self, command: Id) -> BoxFuture<'_, Result<(), IdentityError>>;
+    fn begin_pairing<'a>(
+        &'a self,
+        machine: &'a str,
+        workspace: &'a str,
+        token: &'a str,
+        poll_secret: &'a str,
+    ) -> BoxFuture<'a, Result<PairingStart, IdentityError>>;
+    fn begin_pairing_from<'a>(
+        &'a self,
+        source: &'a str,
+        machine: &'a str,
+        workspace: &'a str,
+        token: &'a str,
+        poll_secret: &'a str,
+    ) -> BoxFuture<'a, Result<PairingStart, IdentityError>>;
+    fn pairing<'a>(
+        &'a self,
+        device: &'a str,
+        poll_secret: &'a str,
+    ) -> BoxFuture<'a, Result<Option<PairingState>, IdentityError>>;
+    fn pairing_request<'a>(
+        &'a self,
+        code: &'a str,
+    ) -> BoxFuture<'a, Result<Option<PairingRequest>, IdentityError>>;
+    fn reserve_pairing<'a>(
+        &'a self,
+        code: &'a str,
+        owner: Id,
+        computer: Id,
+    ) -> BoxFuture<'a, Result<bool, IdentityError>>;
+    fn finalize_pairing(
+        &self,
+        owner: Id,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<bool, IdentityError>>;
+    fn release_pairing(
+        &self,
+        owner: Id,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<bool, IdentityError>>;
+
+    fn pairing_claims(&self) -> BoxFuture<'_, Result<Vec<PairingClaim>, IdentityError>>;
+
+    fn authenticate<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Account>, IdentityError>>;
+    fn authenticate_session<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Authenticated>, IdentityError>>;
+    fn live_session_ids(
+        &self,
+    ) -> BoxFuture<'_, Result<std::collections::HashSet<Id>, IdentityError>>;
+    fn session_exists(
+        &self,
+        account: Id,
+        session: Id,
+    ) -> BoxFuture<'_, Result<bool, IdentityError>>;
+    fn session_is_live(
+        &self,
+        account: Id,
+        session: Id,
+    ) -> BoxFuture<'_, Result<bool, IdentityError>>;
+    fn sessions(&self, account: Id) -> BoxFuture<'_, Result<Vec<Session>, IdentityError>>;
+    fn end_session(&self, account: Id, session: Id) -> BoxFuture<'_, Result<bool, IdentityError>>;
+    fn end_all_sessions(
+        &self,
+        account: Id,
+        caller: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
+    fn revoke_session_for_command<'a>(
+        &'a self,
+        command: Id,
+        fingerprint: &'a str,
+        account: Id,
+        caller: Id,
+        session: Id,
+    ) -> BoxFuture<'a, Result<Value, IdentityError>>;
+    fn revoke_all_sessions_for_command<'a>(
+        &'a self,
+        command: Id,
+        fingerprint: &'a str,
+        account: Id,
+        caller: Id,
+    ) -> BoxFuture<'a, Result<Value, IdentityError>>;
+    fn issue_session(
+        &self,
+        account: Id,
+        client: SessionClient,
+    ) -> BoxFuture<'_, Result<(String, Session), IdentityError>>;
+}
+
+pub(crate) trait IdentityBackendInternal: IdentityBackend + Send + Sync {
+    #[cfg(feature = "test-support")]
+    fn add_account_for_test<'a>(
+        &'a self,
+        display_name: &'a str,
+        password: &'a str,
+    ) -> BoxFuture<'a, Result<Account, IdentityError>>;
+
+    #[cfg(feature = "test-support")]
+    fn passkey_views_at(
+        &self,
+        account: Id,
+        current_session: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<Vec<PasskeyView>, IdentityError>>;
+
+    #[cfg(feature = "test-support")]
+    fn create_invitation_at<'a>(
+        &'a self,
+        id: Id,
+        created_at: i64,
+        created_by: Id,
+        label: &'a str,
+    ) -> BoxFuture<'a, Result<(Invitation, Option<String>), IdentityError>>;
+
+    #[cfg(feature = "test-support")]
+    fn expire_pairing_for_test(
+        &self,
+        owner: Id,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<(), IdentityError>>;
+
+    #[cfg(feature = "test-support")]
+    fn begin_pairing_at<'a>(
+        &'a self,
+        now: i64,
+        source: &'a str,
+        machine: &'a str,
+        workspace: &'a str,
+        token: &'a str,
+        poll_secret: &'a str,
+    ) -> BoxFuture<'a, Result<PairingStart, IdentityError>>;
+
+    #[cfg(feature = "test-support")]
+    fn pairing_at<'a>(
+        &'a self,
+        now: i64,
+        device: &'a str,
+        poll_secret: &'a str,
+    ) -> BoxFuture<'a, Result<Option<PairingState>, IdentityError>>;
+
+    #[cfg(feature = "test-support")]
+    fn pairing_request_at<'a>(
+        &'a self,
+        now: i64,
+        code: &'a str,
+    ) -> BoxFuture<'a, Result<Option<PairingRequest>, IdentityError>>;
+
+    #[cfg(feature = "test-support")]
+    fn reserve_pairing_at<'a>(
+        &'a self,
+        now: i64,
+        code: &'a str,
+        owner: Id,
+        computer: Id,
+    ) -> BoxFuture<'a, Result<bool, IdentityError>>;
+}
+
 /// The Space's accounts, their tokens, its invitations, and its paired
 /// Computers.
 pub struct Identity {
-    pool: SqlitePool,
+    backend: Arc<dyn IdentityBackendInternal>,
+    #[cfg(feature = "test-support")]
+    pub(crate) sqlite: Option<Arc<sqlite::SqliteIdentity>>,
 }
 
 impl Identity {
     /// Opens the identity tables in a home.
     pub async fn open(home: &Home) -> Result<Self, IdentityError> {
-        let options = SqliteConnectOptions::new()
-            .filename(home.db_path())
-            .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            // Pairing writes are short transactions, but two of them can meet
-            // on the writer lock (a claim, a reconciliation, two machines
-            // starting at once). Wait for the other side like the record store
-            // does instead of surfacing SQLITE_BUSY as a 500.
-            .busy_timeout(Duration::from_secs(5));
-        let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
-        schema::migrate(&mut connection).await?;
-        drop(connection);
-
-        let pool = SqlitePoolOptions::new()
-            .max_connections(2)
-            .connect_with(options)
-            .await?;
-
-        Ok(Self { pool })
+        let sqlite = Arc::new(sqlite::SqliteIdentity::open(home).await?);
+        let backend: Arc<dyn IdentityBackendInternal> = sqlite.clone();
+        let identity = Self::from_backend(backend);
+        #[cfg(feature = "test-support")]
+        let identity = Identity {
+            sqlite: Some(sqlite),
+            ..identity
+        };
+        Ok(identity)
     }
 
-    /// Forgets every local ticket.
-    ///
-    /// A local ticket is bound to one start of the Space, so a new start
-    /// forgets whatever a previous one left before it issues its own.
-    pub async fn clear_local_tickets(&self) -> Result<(), IdentityError> {
-        sqlx::query("DELETE FROM computer_tickets")
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
-    }
-
-    /// Stores the digest of a local ticket for `ttl`, owned by `owner`.
-    ///
-    /// Returns the digest, which lets the caller delete the exact file it
-    /// wrote. Every issue also drops tickets that have expired and keeps at
-    /// most [`MAX_LOCAL_TICKETS_PER_OWNER`] unused ones per owner, so a caller
-    /// that keeps asking cannot make stale rows accumulate.
-    pub async fn remember_local_ticket(
-        &self,
-        ticket: &str,
-        owner: Id,
-        ttl: Duration,
-    ) -> Result<[u8; 32], IdentityError> {
-        let ticket_hash = digest(ticket);
-        let owner_bytes = owner.to_string().into_bytes();
-        let mut connection = self.pool.acquire().await?;
-        begin_immediate(&mut connection).await?;
-        let result = async {
-            let now = now();
-            let expires_at = now.saturating_add(i64::try_from(ttl.as_micros()).unwrap_or(i64::MAX));
-            sqlx::query("DELETE FROM computer_tickets WHERE expires_at <= ?")
-                .bind(now)
-                .execute(&mut *connection)
-                .await?;
-            let held: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM computer_tickets WHERE owner = ?")
-                    .bind(&owner_bytes)
-                    .fetch_one(&mut *connection)
-                    .await?;
-            if held >= MAX_LOCAL_TICKETS_PER_OWNER {
-                let excess = held - (MAX_LOCAL_TICKETS_PER_OWNER - 1);
-                sqlx::query(
-                    "DELETE FROM computer_tickets WHERE ticket_hash IN (\
-                     SELECT ticket_hash FROM computer_tickets WHERE owner = ? \
-                     ORDER BY created_at ASC, rowid ASC LIMIT ?)",
-                )
-                .bind(&owner_bytes)
-                .bind(excess)
-                .execute(&mut *connection)
-                .await?;
-            }
-            sqlx::query(
-                "INSERT INTO computer_tickets (ticket_hash, owner, created_at, expires_at) \
-                 VALUES (?, ?, ?, ?)",
-            )
-            .bind(ticket_hash.as_slice())
-            .bind(&owner_bytes)
-            .bind(now)
-            .bind(expires_at)
-            .execute(&mut *connection)
-            .await?;
-
-            Ok(ticket_hash)
-        }
-        .await;
-
-        finish_immediate(&mut connection, result).await
-    }
-
-    /// Claims a local ticket, returning its owner and digest once.
-    ///
-    /// An unknown, expired, or already claimed ticket gives `None`. Expired
-    /// rows are dropped in the same immediate transaction, so the delete and
-    /// the expiry check cannot race another pairing.
-    pub async fn claim_local_ticket(
-        &self,
-        ticket: &str,
-    ) -> Result<Option<(Id, [u8; 32])>, IdentityError> {
-        let ticket_hash = digest(ticket);
-        let now = now();
-        let mut connection = self.pool.acquire().await?;
-        begin_immediate(&mut connection).await?;
-        let result = async {
-            sqlx::query("DELETE FROM computer_tickets WHERE expires_at <= ?")
-                .bind(now)
-                .execute(&mut *connection)
-                .await?;
-            let owner: Option<Vec<u8>> =
-                sqlx::query_scalar("SELECT owner FROM computer_tickets WHERE ticket_hash = ?")
-                    .bind(ticket_hash.as_slice())
-                    .fetch_optional(&mut *connection)
-                    .await?;
-            let Some(owner) = owner else {
-                return Ok(None);
-            };
-            let owner = String::from_utf8(owner).map_err(|_| IdentityError::Corrupt)?;
-            let deleted = sqlx::query("DELETE FROM computer_tickets WHERE ticket_hash = ?")
-                .bind(ticket_hash.as_slice())
-                .execute(&mut *connection)
-                .await?;
-            if deleted.rows_affected() != 1 {
-                return Ok(None);
-            }
-            let owner = owner.parse::<Id>().map_err(|_| IdentityError::Corrupt)?;
-
-            Ok(Some((owner, ticket_hash)))
-        }
-        .await;
-
-        finish_immediate(&mut connection, result).await
-    }
-
-    /// Deletes tokens whose Computer the record does not hold.
-    ///
-    /// A pairing writes its token before the `ComputerCreated` event and rolls
-    /// it back when the append fails, but a crash between the two can leave a
-    /// final token with no Computer. The record is the truth: anything the
-    /// replay no longer names is forgotten here, before the Space serves.
-    /// Returns how many rows were removed.
-    pub async fn forget_unrecorded_computer_tokens(
-        &self,
-        recorded: &[Id],
-    ) -> Result<usize, IdentityError> {
-        let computers: Vec<String> =
-            sqlx::query_scalar("SELECT DISTINCT computer_id FROM computer_tokens")
-                .fetch_all(&self.pool)
-                .await?;
-        let recorded: std::collections::HashSet<String> =
-            recorded.iter().map(ToString::to_string).collect();
-        let mut removed = 0;
-        for computer in computers {
-            if !recorded.contains(&computer) {
-                removed += sqlx::query("DELETE FROM computer_tokens WHERE computer_id = ?")
-                    .bind(&computer)
-                    .execute(&self.pool)
-                    .await?
-                    .rows_affected() as usize;
-            }
-        }
-
-        Ok(removed)
-    }
-
-    /// Records the final token of a Computer created by a local pairing.
-    ///
-    /// Local pairing has no device code to wait on, so the token is final at
-    /// once; the record's `ComputerCreated` is what makes it meaningful.
-    pub async fn record_computer_token(
-        &self,
-        computer: Id,
-        credential: &str,
-    ) -> Result<(), IdentityError> {
-        sqlx::query(
-            "INSERT INTO computer_tokens (token_hash, computer_id, created_at, finalized) \
-             VALUES (?, ?, ?, 1)",
-        )
-        .bind(digest(credential).as_slice())
-        .bind(computer.to_string())
-        .bind(now())
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
-
-    /// Records a worker's token when this record does not hold it yet.
-    ///
-    /// A Supervisor keeps the token in the Space's private state so a restart
-    /// can hand the same credential to the worker container again.
-    pub async fn ensure_computer_token(
-        &self,
-        computer: Id,
-        credential: &str,
-    ) -> Result<(), IdentityError> {
-        sqlx::query(
-            "INSERT OR IGNORE INTO computer_tokens (token_hash, computer_id, created_at, finalized) \
-             VALUES (?, ?, ?, 1)",
-        )
-        .bind(digest(credential).as_slice())
-        .bind(computer.to_string())
-        .bind(now())
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
-
-    /// Forgets a Computer token whose Computer could not be recorded.
-    pub async fn forget_computer_token(&self, credential: &str) -> Result<(), IdentityError> {
-        sqlx::query("DELETE FROM computer_tokens WHERE token_hash = ?")
-            .bind(digest(credential).as_slice())
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
-    }
-
-    /// Forgets a Local Computer's token and every pairing row that could
-    /// restore it.
-    ///
-    /// A revoke must survive a restart: the start-up reconciliation rebuilds a
-    /// token from any claim that names a recorded Computer, so the token row,
-    /// its claims, and an unclaimed row carrying the same token hash are all
-    /// removed in one transaction. The Computer record itself stays; its Bots
-    /// wait for it like any offline Computer. Idempotent: revoking again
-    /// removes what is already gone and reports no token.
-    pub async fn revoke_computer(&self, computer: Id) -> Result<bool, IdentityError> {
-        let mut connection = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
-            .await?;
-        let result = async {
-            let hashes: Vec<Vec<u8>> =
-                sqlx::query_scalar("SELECT token_hash FROM computer_tokens WHERE computer_id = ?")
-                    .bind(computer.to_string())
-                    .fetch_all(&mut *connection)
-                    .await?;
-            let removed_token = sqlx::query("DELETE FROM computer_tokens WHERE computer_id = ?")
-                .bind(computer.to_string())
-                .execute(&mut *connection)
-                .await?
-                .rows_affected()
-                > 0;
-            sqlx::query("DELETE FROM computer_codes WHERE computer = ?")
-                .bind(computer.to_string())
-                .execute(&mut *connection)
-                .await?;
-            // A pairing started by the same machine but not approved yet
-            // holds the same token hash; approving it after the revoke would
-            // mint a fresh token the old daemon could use. Forget it too.
-            for hash in hashes {
-                sqlx::query("DELETE FROM computer_codes WHERE token_hash = ?")
-                    .bind(hash)
-                    .execute(&mut *connection)
-                    .await?;
-            }
-
-            Ok(removed_token)
-        }
-        .await;
-        match result {
-            Ok(removed) => {
-                sqlx::query("COMMIT").execute(&mut *connection).await?;
-                Ok(removed)
-            }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                Err(error)
-            }
+    /// Wraps an already opened backend.
+    pub(crate) fn from_backend(backend: Arc<dyn IdentityBackendInternal>) -> Self {
+        Self {
+            backend,
+            #[cfg(feature = "test-support")]
+            sqlite: None,
         }
     }
 
-    /// Returns the Computer a machine token belongs to.
-    pub async fn authenticate_computer(&self, token: &str) -> Result<Option<Id>, IdentityError> {
-        let digest = digest(token);
-        let computer: Option<String> = sqlx::query_scalar(
-            "SELECT computer_id FROM computer_tokens WHERE token_hash = ? AND finalized = 1",
-        )
-        .bind(digest.as_slice())
-        .fetch_optional(&self.pool)
-        .await?;
-
-        computer
-            .map(|computer| computer.parse().map_err(|_| IdentityError::Corrupt))
-            .transpose()
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn add_account_for_test(
+        &self,
+        display_name: &str,
+        password: &str,
+    ) -> Result<Account, IdentityError> {
+        self.backend
+            .add_account_for_test(display_name, password)
+            .await
     }
 
-    /// Returns the answer one of the account's commands recorded, for a
-    /// handler that must not repeat its own effects before its transaction
-    /// says so.
-    pub async fn recorded_answer(
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn passkey_views_at(
         &self,
-        command: Id,
-        fingerprint: &str,
         account: Id,
-    ) -> Result<Option<Value>, IdentityError> {
-        let mut connection = self.pool.acquire().await?;
-        recorded_identity_command(&mut connection, command, fingerprint, account).await
+        current_session: Id,
+        now: i64,
+    ) -> Result<Vec<PasskeyView>, IdentityError> {
+        self.backend
+            .passkey_views_at(account, current_session, now)
+            .await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn create_invitation_at(
+        &self,
+        id: Id,
+        created_at: i64,
+        created_by: Id,
+        label: &str,
+    ) -> Result<(Invitation, Option<String>), IdentityError> {
+        self.backend
+            .create_invitation_at(id, created_at, created_by, label)
+            .await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn expire_pairing_for_test(
+        &self,
+        owner: Id,
+        computer: Id,
+    ) -> Result<(), IdentityError> {
+        self.backend.expire_pairing_for_test(owner, computer).await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn begin_pairing_at(
+        &self,
+        now: i64,
+        source: &str,
+        machine: &str,
+        workspace: &str,
+        token: &str,
+        poll_secret: &str,
+    ) -> Result<PairingStart, IdentityError> {
+        self.backend
+            .begin_pairing_at(now, source, machine, workspace, token, poll_secret)
+            .await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn pairing_at(
+        &self,
+        now: i64,
+        device: &str,
+        poll_secret: &str,
+    ) -> Result<Option<PairingState>, IdentityError> {
+        self.backend.pairing_at(now, device, poll_secret).await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn pairing_request_at(
+        &self,
+        now: i64,
+        code: &str,
+    ) -> Result<Option<PairingRequest>, IdentityError> {
+        self.backend.pairing_request_at(now, code).await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn reserve_pairing_at(
+        &self,
+        now: i64,
+        code: &str,
+        owner: Id,
+        computer: Id,
+    ) -> Result<bool, IdentityError> {
+        self.backend
+            .reserve_pairing_at(now, code, owner, computer)
+            .await
+    }
+
+    /// Signs the account in for a passed assertion, keeping the credential
+    /// the assertion moved in the same transaction.
+    pub async fn finish_passkey_sign_in<'a>(
+        &'a self,
+        account: Id,
+        credential_id: &'a [u8],
+        client: SessionClient,
+        update: impl FnOnce(&str) -> Result<Option<String>, IdentityError> + Send + 'a,
+    ) -> Result<String, IdentityError> {
+        self.backend
+            .finish_passkey_sign_in(account, credential_id, client, Box::new(update))
+            .await
     }
 }
 
-/// Takes the write lock up front for a write transaction.
-///
-/// `sqlx`'s `begin()` starts a deferred transaction. In WAL mode a deferred
-/// transaction that reads first and writes after another writer commits is
-/// refused with SQLITE_BUSY immediately: the busy handler does not retry an
-/// expired snapshot. `BEGIN IMMEDIATE` waits for the writer lock instead (up
-/// to the busy timeout set in [`Identity::open`]).
-async fn begin_immediate(connection: &mut sqlx::SqliteConnection) -> Result<(), IdentityError> {
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *connection)
-        .await?;
+impl Deref for Identity {
+    type Target = dyn IdentityBackend;
 
-    Ok(())
-}
-
-/// Commits `result`'s transaction, or rolls it back when it carries an error.
-async fn finish_immediate<T>(
-    connection: &mut sqlx::SqliteConnection,
-    result: Result<T, IdentityError>,
-) -> Result<T, IdentityError> {
-    match result {
-        Ok(value) => {
-            sqlx::query("COMMIT").execute(&mut *connection).await?;
-            Ok(value)
-        }
-        Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-            Err(error)
-        }
+    fn deref(&self) -> &Self::Target {
+        self.backend.as_ref()
     }
 }
 
@@ -543,202 +779,5 @@ pub enum IdentityError {
     InvalidLabel,
 }
 
-/// Returns the answer one of the account's commands recorded.
-///
-/// The recorded account is checked before the payload, so a command id used by
-/// another account answers the same refusal whatever its payload holds.
-async fn recorded_identity_command(
-    connection: &mut sqlx::SqliteConnection,
-    command: Id,
-    fingerprint: &str,
-    account: Id,
-) -> Result<Option<Value>, IdentityError> {
-    let row = sqlx::query("SELECT fingerprint, result FROM commands WHERE command_id = ?")
-        .bind(command.to_string())
-        .fetch_optional(&mut *connection)
-        .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let answer: Option<String> = row.try_get("result")?;
-    let answer = answer.ok_or(IdentityError::Corrupt)?;
-    let answer: Value = serde_json::from_str(&answer).map_err(|_| IdentityError::Corrupt)?;
-    if answer.get("user").and_then(Value::as_str) != Some(account.to_string().as_str()) {
-        return Err(IdentityError::Forbidden);
-    }
-    let stored: String = row.try_get("fingerprint")?;
-    if stored != fingerprint {
-        return Err(IdentityError::CommandConflict);
-    }
-
-    Ok(Some(answer))
-}
-
-/// Returns whether a session still signs its account in, inside the caller's
-/// write transaction.
-async fn caller_live(
-    connection: &mut sqlx::SqliteConnection,
-    account: Id,
-    session: Id,
-) -> Result<bool, IdentityError> {
-    let live: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND account_id = ?")
-            .bind(session.to_string())
-            .bind(account.to_string())
-            .fetch_optional(&mut *connection)
-            .await?;
-
-    Ok(live.is_some())
-}
-
-/// Records a command's answer in the transaction that changed the identity.
-async fn record_command_answer(
-    connection: &mut sqlx::SqliteConnection,
-    command: Id,
-    fingerprint: &str,
-    answer: &Value,
-) -> Result<(), IdentityError> {
-    let stored = serde_json::to_string(answer).map_err(|_| IdentityError::Corrupt)?;
-    sqlx::query(
-        "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
-         VALUES (?, ?, 0, 0, ?)",
-    )
-    .bind(command.to_string())
-    .bind(fingerprint)
-    .bind(stored)
-    .execute(&mut *connection)
-    .await?;
-
-    Ok(())
-}
-
-/// What the integration tests need from inside this module.
-///
-/// Integration tests live in `tests/` and see only the crate's public
-/// interface. The fixtures and accessors for the internals the tests inspect
-/// live here, behind the `test-support` feature, so a production build keeps
-/// them out.
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub mod test_support {
-    use neha::id::Id;
-
-    use super::{Account, Identity, IdentityError, Invitation, PairingStart};
-
-    /// The characters a pairing code is drawn from.
-    pub const CODE_ALPHABET: &[u8] = super::CODE_ALPHABET;
-
-    /// The statements that create a version-one record.
-    pub const VERSION_ONE_STATEMENTS: [&str; 7] = crate::schema::VERSION_ONE_STATEMENTS;
-
-    /// The statements that upgrade a version-one record to version two.
-    pub const VERSION_TWO_STATEMENTS: [&str; 2] = crate::schema::VERSION_TWO_STATEMENTS;
-
-    /// Hashes a token the way the identity store does.
-    pub fn digest(token: &str) -> [u8; 32] {
-        super::digest(token)
-    }
-
-    /// The connection pool an identity test queries directly.
-    pub fn pool(identity: &Identity) -> &sqlx::SqlitePool {
-        &identity.pool
-    }
-
-    impl Identity {
-        /// Adds an account beyond the first one; for tests.
-        pub async fn test_add_account_for_test(
-            &self,
-            display_name: &str,
-            password: &str,
-        ) -> Result<Account, IdentityError> {
-            self.add_account_for_test(display_name, password).await
-        }
-
-        /// Lists passkeys at an explicit instant, for deterministic TTL tests.
-        pub async fn test_passkey_views_at(
-            &self,
-            account: Id,
-            current_session: Id,
-            now: i64,
-        ) -> Result<Vec<crate::passkey::PasskeyView>, IdentityError> {
-            self.passkey_views_at(account, current_session, now).await
-        }
-
-        /// Makes an invitation at an explicit instant, for tests of expiry.
-        pub async fn test_create_invitation_at(
-            &self,
-            id: Id,
-            created_at: i64,
-            created_by: Id,
-        ) -> Result<(Invitation, Option<String>), IdentityError> {
-            self.create_invitation_at(id, created_at, created_by, "")
-                .await
-        }
-
-        /// Moves a claim past its expiry, for tests that exercise recovery.
-        pub async fn test_expire_pairing_for_test(
-            &self,
-            owner: Id,
-            computer: Id,
-        ) -> Result<(), IdentityError> {
-            self.expire_pairing_for_test(owner, computer).await
-        }
-
-        /// Starts a pairing at an explicit instant.
-        pub async fn test_begin_pairing_at(
-            &self,
-            now: i64,
-            machine: &str,
-            workspace: &str,
-            token: &str,
-            poll_secret: &str,
-        ) -> Result<PairingStart, IdentityError> {
-            self.begin_pairing_at(now, "", machine, workspace, token, poll_secret)
-                .await
-        }
-
-        /// Starts one pairing from one source at an explicit instant.
-        pub async fn test_begin_pairing_from_at(
-            &self,
-            now: i64,
-            source: &str,
-            machine: &str,
-            workspace: &str,
-            token: &str,
-            poll_secret: &str,
-        ) -> Result<PairingStart, IdentityError> {
-            self.begin_pairing_at(now, source, machine, workspace, token, poll_secret)
-                .await
-        }
-
-        /// Answers one pairing request at an explicit instant.
-        pub async fn test_pairing_request_at(
-            &self,
-            now: i64,
-            code: &str,
-        ) -> Result<Option<super::PairingRequest>, IdentityError> {
-            self.pairing_request_at(now, code).await
-        }
-
-        /// Returns the state a machine polls for at an explicit instant.
-        pub async fn test_pairing_at(
-            &self,
-            now: i64,
-            device: &str,
-            poll_secret: &str,
-        ) -> Result<Option<super::PairingState>, IdentityError> {
-            self.pairing_at(now, device, poll_secret).await
-        }
-
-        /// Reserves a pairing claim at an explicit instant.
-        pub async fn test_reserve_pairing_at(
-            &self,
-            now: i64,
-            code: &str,
-            owner: Id,
-            computer: Id,
-        ) -> Result<bool, IdentityError> {
-            self.reserve_pairing_at(now, code, owner, computer).await
-        }
-    }
-}
+pub use sqlite::test_support;

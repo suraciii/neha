@@ -9,10 +9,11 @@ use sqlx::Row;
 
 use super::account::validate_display_name;
 use super::{
-    Account, Identity, IdentityError, SessionClient, begin_immediate, digest, finish_immediate, now,
+    Account, IdentityError, SessionClient, SqliteIdentity, begin_immediate, digest,
+    finish_immediate, now,
 };
 
-impl Identity {
+impl SqliteIdentity {
     /// Returns the local Membership one delegated Account subject belongs to.
     pub async fn delegated_account(
         &self,

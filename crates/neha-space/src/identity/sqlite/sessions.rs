@@ -9,7 +9,7 @@ use serde_json::Value;
 use sqlx::Row;
 
 use super::{
-    Account, Identity, IdentityError, account_from_row, begin_immediate, caller_live, digest,
+    Account, IdentityError, SqliteIdentity, account_from_row, begin_immediate, caller_live, digest,
     finish_immediate, record_command_answer, recorded_identity_command,
 };
 
@@ -56,7 +56,7 @@ pub struct Authenticated {
     pub session: Session,
 }
 
-impl Identity {
+impl SqliteIdentity {
     /// Returns the account a device token belongs to.
     pub async fn authenticate(&self, token: &str) -> Result<Option<Account>, IdentityError> {
         Ok(self
