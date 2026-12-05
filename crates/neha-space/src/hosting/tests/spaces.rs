@@ -1,5 +1,79 @@
 use super::*;
 
+#[test]
+fn multi_space_s3_uploads_are_isolated_by_space_prefix() {
+    crate::blobs::test_s3::block_on(async {
+        let Some(storage) = crate::blobs::test_s3::storage() else {
+            return;
+        };
+        let fixture = Fixture::start_with_options(None, None, Storage::S3(storage.clone())).await;
+        let root_cookie = fixture.set_up().await;
+        let bytes = b"the same bytes in both Spaces";
+        let digest = crate::blobs::digest(bytes);
+        let mut expected = Vec::new();
+
+        for name in ["First", "Second"] {
+            let space = fixture.create_space(&root_cookie, name).await;
+            let id: Id = serde_json::from_value(space["id"].clone()).unwrap();
+            let address = space["address"].as_str().unwrap();
+            let (host, cookie) = fixture
+                .enter_space(&root_cookie, &id.to_string(), address)
+                .await;
+            let server = fixture
+                ._running
+                .hosting
+                .spaces
+                .lock()
+                .await
+                .get(&id)
+                .cloned()
+                .expect("the Space is open")
+                .server
+                .clone();
+            let owner = server
+                .identity
+                .owner_account()
+                .await
+                .unwrap()
+                .expect("the delegated Owner");
+            let created = execute_test_command(
+                &server,
+                &owner,
+                CommandCall::BotCreate(neha::surface::BotCreate {
+                    name: "Uploader".to_owned(),
+                    computer: None,
+                    thinking: None,
+                    model: None,
+                    picture: None,
+                }),
+            )
+            .await
+            .expect("the Bot");
+            let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+            let uploaded = fixture
+                .client
+                .post(format!("{}/api/chats/{chat}/files", fixture.base))
+                .query(&[("name", "same.txt"), ("media_type", "text/plain")])
+                .header(reqwest::header::HOST, &host)
+                .header(reqwest::header::COOKIE, &cookie)
+                .header(reqwest::header::CONTENT_TYPE, "text/plain")
+                .body(bytes.to_vec())
+                .send()
+                .await
+                .expect("the upload response");
+            assert_eq!(uploaded.status(), StatusCode::OK, "{name}");
+            expected.push((
+                format!("spaces/{id}/{}/{}", &digest[..2], digest),
+                bytes.len() as u64,
+            ));
+        }
+
+        fixture._running.shutdown().await;
+        expected.sort();
+        assert_eq!(crate::blobs::test_s3::objects(&storage).await, expected);
+    });
+}
+
 #[tokio::test]
 async fn disabling_a_space_closes_it_and_restore_reopens_without_changing_quota() {
     let fixture = Fixture::start().await;
@@ -179,6 +253,7 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
     let refused = Hosting::start(
         Config {
             root: directory.path().to_path_buf(),
+            storage: Storage::Local,
             domain: "neha.test".to_owned(),
             origin: "http://neha.test".to_owned(),
             ui: None,
@@ -198,6 +273,7 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
     let running = Hosting::start(
         Config {
             root: directory.path().to_path_buf(),
+            storage: Storage::Local,
             domain: "localhost".to_owned(),
             origin: format!("http://localhost:{port}"),
             ui: None,
@@ -228,6 +304,7 @@ async fn the_space_invite_page_serves_the_host_client() {
     let running = Hosting::start(
         Config {
             root: ui.path().join("data"),
+            storage: Storage::Local,
             domain: DOMAIN.to_owned(),
             origin: ORIGIN.to_owned(),
             ui: Some(ui.path().to_owned()),

@@ -10,6 +10,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use neha::id::Id;
+use neha_space::config::{S3Storage, Storage};
 use neha_space::hosting::{Config, Hosting, Role, RunningHosting};
 use neha_space::server::test_support as server_test;
 use neha_space::test_support::postgres as pg_test;
@@ -40,10 +41,20 @@ impl Node {
             ),
         )
         .unwrap();
+        let storage = Storage::S3(S3Storage {
+            bucket: "takeover".to_owned(),
+            region: "us-east-1".to_owned(),
+            prefix: "spaces".to_owned(),
+            endpoint: s3.to_owned(),
+            profile: None,
+            virtual_host: false,
+            sse_kms_key_id: None,
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let running = Hosting::start_postgres_for_test(
             Config {
                 root: directory.path().to_path_buf(),
+                storage,
                 domain: "neha.test".to_owned(),
                 origin: "https://neha.test".to_owned(),
                 ui: None,

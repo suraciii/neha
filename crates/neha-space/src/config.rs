@@ -3,14 +3,16 @@
 //! One file, `<home>/config.toml`, names where the bytes of Files are stored,
 //! where the model catalog comes from, and which package indexes the Admin
 //! allows. An absent file means the defaults, so a Space that never needed S3
-//! or a catalog override keeps working unchanged. The file is strict: an
-//! unknown key, an S3 field beside the local backend, or a malformed value
-//! refuses the start instead of being ignored.
+//! or a catalog override keeps working unchanged. Deployment-wide
+//! `NEHA_STORAGE_*` values override the file's storage section. The file is
+//! strict: an unknown key, an S3 field beside the local backend, or a malformed
+//! value refuses the start instead of being ignored.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use neha::id::Id;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -295,21 +297,45 @@ impl Default for CatalogConfig {
 }
 
 impl Config {
-    /// Reads `<home>/config.toml`; an absent file is the local default.
+    /// Reads `<home>/config.toml`; deployment storage values override its
+    /// `[storage]` section, and an absent file uses the defaults.
     pub fn load(home: &Home) -> Result<Self, ConfigError> {
+        Self::load_with_storage(home, None)
+    }
+
+    /// Reads the Space configuration with an explicit deployment store.
+    ///
+    /// An explicit store skips the file's storage validation. With `None`,
+    /// `NEHA_STORAGE_*` values take precedence over the file's `[storage]`
+    /// section, which takes precedence over the local default.
+    pub fn load_with_storage(home: &Home, storage: Option<Storage>) -> Result<Self, ConfigError> {
+        Self::load_with_storage_lookup(home, storage, storage_from_env)
+    }
+
+    fn load_with_storage_lookup(
+        home: &Home,
+        storage: Option<Storage>,
+        from_env: impl FnOnce() -> Result<Option<Storage>, ConfigError>,
+    ) -> Result<Self, ConfigError> {
         let path = home.root().join(CONFIG_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
+        let document: Document = match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                toml::from_str(&text).map_err(|source| parse_failure(&path, &text, source))?
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Document::default(),
             Err(source) => return Err(ConfigError::Read { path, source }),
         };
-        let document: Document =
-            toml::from_str(&text).map_err(|source| parse_failure(&path, &text, source))?;
+
+        let storage = match storage {
+            Some(storage) => storage,
+            None => match from_env()? {
+                Some(storage) => storage,
+                None => document.storage.into_storage()?,
+            },
+        };
 
         Ok(Self {
-            storage: document.storage.into_storage()?,
+            storage,
             catalog: document.catalog.into_catalog()?,
             skills: SkillsConfig {
                 instructions_only: document.skills.instructions_only.unwrap_or(false),
@@ -330,6 +356,91 @@ impl Config {
     }
 }
 
+/// Reads the deployment-wide `NEHA_STORAGE_*` values.
+///
+/// Any set value selects S3 and requires a bucket, region, and endpoint. No
+/// values leave the storage choice to the Space or host configuration file.
+pub fn storage_from_env() -> Result<Option<Storage>, ConfigError> {
+    StorageSettings::from_env_lookup(|name| storage_env_value(name, std::env::var(name)))
+}
+
+/// Reads one environment value, naming a value that is not valid UTF-8.
+///
+/// A non-UTF-8 value is set configuration that cannot be used. Folding it into
+/// "not present" would silently fall back to the local store.
+fn storage_env_value(
+    name: &str,
+    value: Result<String, std::env::VarError>,
+) -> Result<Option<String>, ConfigError> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(ConfigError::Invalid(format!("{name} must be valid UTF-8")))
+        }
+    }
+}
+
+/// Reads the optional `<root>/host/config.toml` deployment store.
+///
+/// The file may contain only a `[storage]` section. An absent file returns
+/// `None`; a present file without that section selects the local store.
+pub fn host_config_storage(root: &Path) -> Result<Option<Storage>, ConfigError> {
+    let path = root.join("host").join(CONFIG_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(ConfigError::Read { path, source }),
+    };
+    let document: HostConfigDocument =
+        toml::from_str(&text).map_err(|source| parse_failure(&path, &text, source))?;
+
+    Ok(Some(document.storage.unwrap_or_default().into_storage()?))
+}
+
+/// Resolves the deployment-wide File store for a multi-Space root.
+///
+/// Deployment environment values win over `<root>/host/config.toml`, which
+/// wins over the legacy Cluster `<root>/config.toml` storage section. With no
+/// configured store, the deployment uses one local directory per Space.
+pub fn deployment_storage(root: &Path) -> Result<Storage, ConfigError> {
+    deployment_storage_lookup(root, storage_from_env)
+}
+
+fn deployment_storage_lookup(
+    root: &Path,
+    from_env: impl FnOnce() -> Result<Option<Storage>, ConfigError>,
+) -> Result<Storage, ConfigError> {
+    if let Some(storage) = from_env()? {
+        return Ok(storage);
+    }
+    if let Some(storage) = host_config_storage(root)? {
+        return Ok(storage);
+    }
+    if let Some(storage) = root_config_storage(root)? {
+        return Ok(storage);
+    }
+
+    Ok(Storage::Local)
+}
+
+/// Reads only the storage section of the legacy Cluster root configuration.
+///
+/// Other top-level sections are inherited by each Space and therefore do not
+/// participate in selecting the deployment store.
+fn root_config_storage(root: &Path) -> Result<Option<Storage>, ConfigError> {
+    let path = root.join(CONFIG_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(ConfigError::Read { path, source }),
+    };
+    let document: RootConfigDocument =
+        toml::from_str(&text).map_err(|source| parse_failure(&path, &text, source))?;
+
+    Ok(Some(document.storage.into_storage()?))
+}
+
 /// Where the bytes of Files are stored.
 #[derive(Clone, Debug, Default)]
 pub enum Storage {
@@ -338,6 +449,17 @@ pub enum Storage {
     Local,
     /// A prefix of an S3-compatible bucket.
     S3(S3Storage),
+}
+
+impl Storage {
+    /// Scopes an S3 store to one Space; a local store stays local.
+    #[must_use]
+    pub fn for_space(&self, space_id: Id) -> Storage {
+        match self {
+            Self::Local => Self::Local,
+            Self::S3(storage) => Self::S3(storage.for_space(space_id)),
+        }
+    }
 }
 
 /// What an S3-compatible store needs.
@@ -357,6 +479,24 @@ pub struct S3Storage {
     pub virtual_host: bool,
     /// A KMS key for server-side encryption; absent means no SSE-KMS.
     pub sse_kms_key_id: Option<String>,
+}
+
+impl S3Storage {
+    /// Derives the store scoped to one Space under `spaces/<space_id>`.
+    #[must_use]
+    pub fn for_space(&self, space_id: Id) -> S3Storage {
+        let space_prefix = format!("spaces/{space_id}");
+        let prefix = if self.prefix.is_empty() {
+            space_prefix
+        } else {
+            format!("{}/{}", self.prefix, space_prefix)
+        };
+
+        Self {
+            prefix,
+            ..self.clone()
+        }
+    }
 }
 
 impl fmt::Display for Storage {
@@ -388,6 +528,21 @@ struct Document {
     plugins: PluginsSettings,
     #[serde(default)]
     limits: LimitsSettings,
+}
+
+/// The optional host configuration; only deployment storage belongs here.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostConfigDocument {
+    #[serde(default)]
+    storage: Option<StorageSettings>,
+}
+
+/// The legacy root configuration; only its storage section selects a store.
+#[derive(Debug, Default, Deserialize)]
+struct RootConfigDocument {
+    #[serde(default)]
+    storage: StorageSettings,
 }
 
 /// The `[plugins]` section.
@@ -654,6 +809,58 @@ struct StorageSettings {
 }
 
 impl StorageSettings {
+    fn from_env_lookup(
+        lookup: impl Fn(&str) -> Result<Option<String>, ConfigError>,
+    ) -> Result<Option<Storage>, ConfigError> {
+        let bucket = lookup("NEHA_STORAGE_BUCKET")?;
+        let region = lookup("NEHA_STORAGE_REGION")?;
+        let endpoint = lookup("NEHA_STORAGE_ENDPOINT")?;
+        let prefix = lookup("NEHA_STORAGE_PREFIX")?;
+        let profile = lookup("NEHA_STORAGE_PROFILE")?;
+        let virtual_host = lookup("NEHA_STORAGE_VIRTUAL_HOST")?;
+        let sse_kms_key_id = lookup("NEHA_STORAGE_SSE_KMS_KEY_ID")?;
+        if [
+            &bucket,
+            &region,
+            &endpoint,
+            &prefix,
+            &profile,
+            &virtual_host,
+            &sse_kms_key_id,
+        ]
+        .iter()
+        .all(|value| value.is_none())
+        {
+            return Ok(None);
+        }
+
+        let virtual_host = virtual_host
+            .as_deref()
+            .map(|value| match value.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" => Ok(true),
+                "0" | "false" => Ok(false),
+                _ => Err(ConfigError::Invalid(
+                    "NEHA_STORAGE_VIRTUAL_HOST must be 1, true, 0, or false".to_owned(),
+                )),
+            })
+            .transpose()?;
+        let trimmed = |value: Option<String>| value.map(|value| value.trim().to_owned());
+
+        Ok(Some(
+            Self {
+                backend: Some("s3".to_owned()),
+                bucket: trimmed(bucket),
+                region: trimmed(region),
+                endpoint: trimmed(endpoint),
+                prefix: trimmed(prefix),
+                profile: trimmed(profile),
+                virtual_host,
+                sse_kms_key_id: trimmed(sse_kms_key_id),
+            }
+            .into_storage()?,
+        ))
+    }
+
     fn into_storage(self) -> Result<Storage, ConfigError> {
         match self.backend.as_deref().unwrap_or("local") {
             "local" => self.into_local(),

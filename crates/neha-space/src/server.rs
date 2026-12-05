@@ -445,13 +445,15 @@ pub enum ServerError {
     #[error("blobs error: {0}")]
     Blobs(#[from] BlobsError),
     /// The configured File store cannot be used.
-    #[error("the File store {storage} cannot be used: {source}")]
+    ///
+    /// The store's raw error can carry a remote response body, so only its
+    /// bounded kind crosses this seam.
+    #[error("the File store {storage} cannot be used ({kind})")]
     FileStore {
         /// Where the Space was told to store the bytes.
         storage: Box<Storage>,
-        /// Why the store cannot be used.
-        #[source]
-        source: Box<BlobsError>,
+        /// The bounded failure kind.
+        kind: &'static str,
     },
     /// The model client cannot be built.
     #[error("model error: {0}")]

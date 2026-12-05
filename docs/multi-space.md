@@ -7,6 +7,11 @@ own address, such as `work.example.com`.
 Each Space keeps its own record, files, keys, Bots, and settings. One Space never
 reads another's data.
 
+A deployment can keep every Space's File bytes in one S3-compatible bucket. The
+deployment resolves one File store and gives each Space the prefix
+`<prefix>/spaces/<space-id>/` inside it; [Storage](storage.md#store-a-whole-deployment)
+covers the variables and the precedence.
+
 Each Space also has its own master key. A deployment refuses the shared
 `NEHA_MASTER_KEY`: a key must never unlock two Spaces.
 
@@ -118,15 +123,31 @@ NEHA_HOME/
 ├── host/
 │   ├── host.db        Accounts, Sessions, invitations, and the Space directory
 │   ├── host.key       The pairwise subject key
+│   ├── config.toml    The optional deployment File store table
 │   └── operator-token The one-time setup token, until used
 └── spaces/
     └── <space-id>/    One Space home: record, secrets, and workspaces
 ```
 
+The deployment reads `host/config.toml` only for its `[storage]` table. A
+Cluster deployment can keep the same table in the deployment root
+`config.toml` instead. Set `NEHA_STORAGE_*` to override both.
+
+A hosted Space's File objects live in the deployment store under
+`<prefix>/spaces/<space-id>/`, not in its home. The Space home still holds the
+record, secrets, workspaces, and any local File bytes when the deployment uses
+the local store.
+
 A deployment migrates `host.db` in place to the current schema (version 9); an
 older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
+
+When the deployment uses S3, its backup also includes the objects under the
+deployment prefix. Move a Multi-Space deployment that configured storage in
+individual Space homes to the deployment table before upgrading: the per-Space
+`[storage]` no longer selects the File store, and copying the objects to the
+derived keys keeps existing Files readable.
 
 ## TLS
 

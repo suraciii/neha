@@ -10,6 +10,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::{ControlDelivery, ControlRequest, Owner};
+use crate::config::Storage;
 use crate::hosting::{Config, HostStore, Hosting};
 use crate::postgres::cluster::ClusterNode;
 use crate::proxy::ProxyConfig;
@@ -49,6 +50,7 @@ impl Fixture {
         let mut hosting = Hosting::for_test(
             Config {
                 root: directory.path().to_path_buf(),
+                storage: Storage::Local,
                 domain: "neha.test".to_owned(),
                 origin: "https://neha.test".to_owned(),
                 ui: None,

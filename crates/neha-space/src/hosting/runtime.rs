@@ -574,6 +574,7 @@ impl Hosting {
             }
         }
         let home = Home::resolve(space_path)?;
+        let storage = self.storage.for_space(space.id);
         let public_url = self.space_origin(&space.address);
         let public_host = public_authority(&public_url)
             .unwrap_or_else(|| format!("{}.{}", space.address, self.config.domain));
@@ -590,6 +591,7 @@ impl Hosting {
         let server = if let Some((pool, control)) = &self.cluster_test_pool {
             SpaceServer::open_delegated_with_cluster_for_test(
                 home,
+                storage,
                 self.config.ui.clone(),
                 Some(public_url),
                 worker_config,
@@ -604,6 +606,7 @@ impl Hosting {
         } else {
             SpaceServer::open_delegated_with_cluster(
                 home,
+                storage,
                 self.config.ui.clone(),
                 Some(public_url),
                 worker_config,
@@ -617,6 +620,7 @@ impl Hosting {
         #[cfg(not(feature = "test-support"))]
         let server = SpaceServer::open_delegated_with_cluster(
             home,
+            storage,
             self.config.ui.clone(),
             Some(public_url),
             worker_config,
@@ -1269,6 +1273,7 @@ impl Hosting {
 mod tests {
     use super::DrainPolicy;
     use super::*;
+    use crate::config::Storage;
     use std::time::Duration;
 
     #[test]
@@ -1299,6 +1304,7 @@ mod tests {
         let mut hosting = Hosting::for_test(
             Config {
                 root: directory.path().to_path_buf(),
+                storage: Storage::Local,
                 domain: "localhost".to_owned(),
                 origin: "http://localhost".to_owned(),
                 ui: None,

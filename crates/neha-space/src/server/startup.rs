@@ -315,6 +315,7 @@ impl SpaceServer {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn open_delegated_with_cluster(
         home: Home,
+        storage: Storage,
         ui: Option<PathBuf>,
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
@@ -337,6 +338,7 @@ impl SpaceServer {
             cluster_node,
             None,
             None,
+            Some(storage),
         )
         .await?;
         let authority = authority.unwrap_or_else(|| server.browser_host.clone());
@@ -360,6 +362,7 @@ impl SpaceServer {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn open_delegated_with_cluster_for_test(
         home: Home,
+        storage: Storage,
         ui: Option<PathBuf>,
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
@@ -392,6 +395,7 @@ impl SpaceServer {
             cluster_node,
             Some(crate::postgres::Database::Postgres(pools)),
             Some(space),
+            Some(storage),
         )
         .await
     }
@@ -450,6 +454,7 @@ impl SpaceServer {
             None,
             Some(crate::postgres::Database::Postgres(pools)),
             Some(space_id),
+            None,
         )
         .await
     }
@@ -484,6 +489,7 @@ impl SpaceServer {
             None,
             None,
             None,
+            None,
         )
         .await
     }
@@ -502,6 +508,7 @@ impl SpaceServer {
         _cluster_node: Option<ClusterNodeHandle>,
         _database_override: DatabaseSelection,
         _space_id_override: Option<Id>,
+        storage_override: Option<Storage>,
     ) -> Result<Self, ServerError> {
         let deployment_mode = proxy.deployment();
         // Cluster policy tests predate the PostgreSQL requirement. Keep an
@@ -533,7 +540,7 @@ impl SpaceServer {
             .and_then(|value| reqwest::Url::parse(value).ok())
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_else(|| browser_host(home.root()));
-        let config = Config::load(&home)?;
+        let config = Config::load_with_storage(&home, storage_override)?;
         let space_config = std::sync::Arc::new(config.runtime());
         let storage = config.storage.clone();
         #[cfg(feature = "postgres")]
@@ -634,11 +641,19 @@ impl SpaceServer {
             Ok(()) => {}
             // A store that is temporarily unreachable does not refuse the
             // start: File operations answer 503 until it returns.
-            Err(error) if error.is_unavailable() => {}
+            Err(error) if error.is_unavailable() => {
+                tracing::warn!(
+                    target: "neha::space",
+                    event = "space.storage.unavailable",
+                    storage_kind = crate::diagnostics::storage_kind(&storage),
+                    error_kind = error.kind(),
+                    "the File store is temporarily unavailable; File operations will answer 503"
+                );
+            }
             Err(source) => {
                 return Err(ServerError::FileStore {
                     storage: Box::new(storage.clone()),
-                    source: Box::new(source),
+                    kind: source.kind(),
                 });
             }
         }

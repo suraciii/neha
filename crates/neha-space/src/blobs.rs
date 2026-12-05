@@ -104,12 +104,15 @@ impl Blobs {
             return Ok(());
         }
 
-        self.operator
-            .list_with("")
-            .limit(1)
-            .await
-            .map(|_| ())
-            .map_err(BlobsError::Backend)
+        check_operator(&self.operator).await
+    }
+
+    /// Checks a deployment store before any Space home exists.
+    pub(crate) async fn check_storage(storage: &Storage) -> Result<(), BlobsError> {
+        match storage {
+            Storage::Local => Ok(()),
+            Storage::S3(storage) => check_operator(&s3_operator(storage)?).await,
+        }
     }
 
     /// Opens the store with credentials of its own, for tests that must not
@@ -450,6 +453,16 @@ pub(crate) enum BlobStream {
         /// The opened body.
         stream: FuturesBytesStream,
     },
+}
+
+/// Lists one object to prove that an S3 store accepts its credentials.
+async fn check_operator(operator: &Operator) -> Result<(), BlobsError> {
+    operator
+        .list_with("")
+        .limit(1)
+        .await
+        .map(|_| ())
+        .map_err(BlobsError::Backend)
 }
 
 /// Opens the local directory that holds the bytes.

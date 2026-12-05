@@ -107,12 +107,8 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         let home = Home::resolve_from_env()
             .context("NEHA_HOME is not set; set it to the deployment's data directory")?;
         let deployment = neha_space::DeploymentMode::from_env()?;
-        let storage = if deployment.is_cluster() {
-            Some(neha_space::Config::load(&home)?.storage)
-        } else {
-            None
-        };
-        neha_space::validate_startup_config(deployment, storage.as_ref())
+        let storage = neha_space::config::deployment_storage(home.root())?;
+        neha_space::validate_startup_config(deployment, Some(&storage))
             .context("the multi-Space configuration is invalid")?;
         let root = home.root().to_path_buf();
         let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
@@ -153,6 +149,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         let running = neha_space::hosting::Hosting::start_with_role(
             neha_space::hosting::Config {
                 root,
+                storage,
                 domain: host,
                 origin,
                 ui,

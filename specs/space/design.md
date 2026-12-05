@@ -121,7 +121,13 @@ Background singleton jobs (deleted-Space purge, member-cleanup retries, and wake
 
 A Cluster deployment MUST refuse to start when the database is SQLite, when the File store is local, or when the deployment key-encryption key is absent.
 
-A File's bytes live in the File store, which the Space's configuration names: a directory in the Space's home, or one prefix of an S3-compatible bucket. Cluster deployments MUST use an S3-compatible File store.
+A File's bytes live in the File store. A single-Space deployment names the store in the Space's configuration: a directory in the Space's home, or one prefix of an S3-compatible bucket. Cluster deployments MUST use an S3-compatible File store.
+
+A multi-Space deployment names one deployment store, and each hosted Space's objects live under one derived prefix of it.
+
+A multi-Space deployment resolves its File store from `NEHA_STORAGE_*`, then `<root>/host/config.toml`, then the deployment root `config.toml`, then the local default. Each hosted Space writes under `<base prefix>/spaces/<space_id>/`; the base prefix is empty for a Space that owns a deployment-level empty prefix. Two Spaces MUST NOT share a File store prefix.
+
+The deployment checks the File store before it serves: credentials or configuration the store rejects refuse the start, and a store that is only unreachable lets the deployment start while File operations answer unavailable.
 
 An object in the File store is named by its content hash, and the name is the same on every backend. The Space stores one copy of each content, and every File with that content shares it.
 

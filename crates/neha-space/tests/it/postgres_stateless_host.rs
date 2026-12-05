@@ -14,6 +14,7 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
+use neha_space::config::Storage;
 use neha_space::hosting::{Config, Hosting, Mailer, Role, RunningHosting};
 use neha_space::server::test_support as server_test;
 use neha_space::test_support::postgres as pg_test;
@@ -51,6 +52,7 @@ impl Node {
         let running = Hosting::start_postgres_for_test(
             Config {
                 root: directory.path().to_path_buf(),
+                storage: Storage::Local,
                 domain: DOMAIN.to_owned(),
                 origin: ORIGIN.to_owned(),
                 ui: None,
