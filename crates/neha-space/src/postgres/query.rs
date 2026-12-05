@@ -11,32 +11,7 @@ use sqlx::{Acquire, Arguments, Encode, Type};
 use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
-const SPACE_TABLES: [&str; 24] = [
-    "meta",
-    "events",
-    "commands",
-    "accounts",
-    "tokens",
-    "computer_codes",
-    "computer_tokens",
-    "computer_tickets",
-    "run_continuations",
-    "device_logins",
-    "invitations",
-    "invitation_notices",
-    "sessions",
-    "authenticators",
-    "vault_values",
-    "passkeys",
-    "account_identities",
-    "push_subscriptions",
-    "space_secrets",
-    "space_master_keys",
-    "space_cursors",
-    "space_snapshots",
-    "space_leases",
-    "space_next_wakeups",
-];
+use super::schema::SPACE_TABLES;
 
 pub(crate) enum Target<'a> {
     Pool(&'a PgPool),
@@ -889,7 +864,19 @@ fn is_clause(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::adapt_sql;
+    use super::{SPACE_TABLES, adapt_sql};
+
+    #[test]
+    fn scopes_every_table_in_the_shared_space_catalog() {
+        for table in SPACE_TABLES {
+            let (sql, scoped) = adapt_sql(&format!("SELECT * FROM {table}"));
+            assert!(scoped, "{table} lost its Space scope");
+            assert!(
+                sql.contains(&format!("{table}.space_id = $1")),
+                "{table} lost its explicit predicate: {sql}"
+            );
+        }
+    }
 
     #[test]
     fn scopes_reads_updates_deletes_and_inserts() {

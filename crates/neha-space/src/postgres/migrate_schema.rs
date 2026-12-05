@@ -10,6 +10,7 @@ use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
 use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 
 use super::PostgresError;
+use super::schema::{enable_space_security, ensure_migrate_reader, grant_runtime_role};
 
 /// The rollout phase to run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,6 +40,40 @@ pub struct SchemaMigrationReport {
     pub updated_spaces: u64,
     /// Active N-1 nodes that prevented a contract, when any.
     pub old_nodes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ContractState {
+    AlreadyContracted,
+    Ready,
+    TooOld,
+    NotExpanded,
+}
+
+fn contract_state(
+    space_version: i64,
+    space_minimum: Option<i64>,
+    host_version: i64,
+    host_minimum: Option<i64>,
+) -> ContractState {
+    if space_version < SCHEMA_VERSION - 1 || host_version < HOST_SCHEMA_VERSION - 1 {
+        return ContractState::TooOld;
+    }
+    let at_target = |version, minimum, target| version == target && minimum == Some(target);
+    let expanded = |version, minimum, target| version == target - 1 && minimum == Some(target - 1);
+    if at_target(space_version, space_minimum, SCHEMA_VERSION)
+        && at_target(host_version, host_minimum, HOST_SCHEMA_VERSION)
+    {
+        ContractState::AlreadyContracted
+    } else if (at_target(space_version, space_minimum, SCHEMA_VERSION)
+        || expanded(space_version, space_minimum, SCHEMA_VERSION))
+        && (at_target(host_version, host_minimum, HOST_SCHEMA_VERSION)
+            || expanded(host_version, host_minimum, HOST_SCHEMA_VERSION))
+    {
+        ContractState::Ready
+    } else {
+        ContractState::NotExpanded
+    }
 }
 
 impl fmt::Display for SchemaMigrationReport {
@@ -97,8 +132,17 @@ pub async fn migrate_schema(
         .execute(&mut *transaction)
         .await?;
 
-    let (space_version, space_min) = read_version(&mut transaction, "neha_schema").await?;
-    let (host_version, host_min) = read_version(&mut transaction, "host_schema").await?;
+    let report = apply(&mut transaction, phase).await?;
+    transaction.commit().await?;
+    Ok(report)
+}
+
+async fn apply(
+    connection: &mut PgConnection,
+    phase: SchemaMigration,
+) -> Result<SchemaMigrationReport, PostgresError> {
+    let (space_version, space_min) = read_version(connection, "neha_schema").await?;
+    let (host_version, host_min) = read_version(connection, "host_schema").await?;
     if space_version > SCHEMA_VERSION || host_version > HOST_SCHEMA_VERSION {
         return Err(SchemaError::TooNew {
             found: space_version.max(host_version),
@@ -118,7 +162,7 @@ pub async fn migrate_schema(
                     host_version
                 )));
             }
-            expand(&mut transaction).await?;
+            expand(connection).await?;
             let space_minimum = if space_version < SCHEMA_VERSION {
                 SCHEMA_VERSION - 1
             } else {
@@ -129,50 +173,46 @@ pub async fn migrate_schema(
             } else {
                 host_min.unwrap_or(HOST_SCHEMA_VERSION)
             };
-            write_minimums(&mut transaction, space_minimum, host_minimum).await?;
-            let updated_spaces = align_space_meta(&mut transaction, space_minimum).await?;
+            write_minimums(connection, space_minimum, host_minimum).await?;
+            let updated_spaces = align_space_meta(connection, space_minimum).await?;
             (space_minimum, host_minimum, updated_spaces, 0)
         }
         SchemaMigration::Contract => {
-            if space_version < SCHEMA_VERSION - 1 || host_version < HOST_SCHEMA_VERSION - 1 {
-                return Err(PostgresError::Config(format!(
-                    "contract requires Space {}/Host {} or one older; found Space {}/Host {}; run migrate-schema --expand first",
-                    SCHEMA_VERSION - 1,
-                    HOST_SCHEMA_VERSION - 1,
-                    space_version,
-                    host_version
-                )));
-            }
-            let already_contracted = space_version == SCHEMA_VERSION
-                && host_version == HOST_SCHEMA_VERSION
-                && space_min == Some(SCHEMA_VERSION)
-                && host_min == Some(HOST_SCHEMA_VERSION);
-            let expanded =
-                space_min == Some(SCHEMA_VERSION - 1) && host_min == Some(HOST_SCHEMA_VERSION - 1);
-            if !already_contracted && !expanded {
-                return Err(PostgresError::Config(
-                    "contract requires the expanded minimum reader versions; run migrate-schema --expand first"
-                        .to_owned(),
-                ));
-            }
-            if already_contracted {
-                let updated_spaces = align_space_meta(&mut transaction, SCHEMA_VERSION).await?;
-                (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
-            } else {
-                let old_nodes = old_active_nodes(&mut transaction).await?;
-                if old_nodes != 0 {
+            match contract_state(space_version, space_min, host_version, host_min) {
+                ContractState::TooOld => {
                     return Err(PostgresError::Config(format!(
-                        "contract refused: {old_nodes} active N-1 Cluster Pods still heartbeat"
+                        "contract requires Space {}/Host {} or one older; found Space {}/Host {}; run migrate-schema --expand first",
+                        SCHEMA_VERSION - 1,
+                        HOST_SCHEMA_VERSION - 1,
+                        space_version,
+                        host_version
                     )));
                 }
-                write_versions(&mut transaction, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
-                let updated_spaces = align_space_meta(&mut transaction, SCHEMA_VERSION).await?;
-                (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
+                ContractState::NotExpanded => {
+                    return Err(PostgresError::Config(
+                        "contract requires the expanded minimum reader versions; run migrate-schema --expand first"
+                            .to_owned(),
+                    ));
+                }
+                ContractState::AlreadyContracted => {
+                    let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
+                    (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
+                }
+                ContractState::Ready => {
+                    let old_nodes = old_active_nodes(connection).await?;
+                    if old_nodes != 0 {
+                        return Err(PostgresError::Config(format!(
+                            "contract refused: {old_nodes} active N-1 Cluster Pods still heartbeat"
+                        )));
+                    }
+                    write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
+                    let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
+                    (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
+                }
             }
         }
     };
 
-    transaction.commit().await?;
     Ok(SchemaMigrationReport {
         phase: match phase {
             SchemaMigration::Expand => "expand",
@@ -206,6 +246,9 @@ async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
             .execute(&mut *connection)
             .await?;
     }
+    ensure_migrate_reader(connection).await?;
+    enable_space_security(connection).await?;
+    grant_runtime_role(connection).await?;
     Ok(())
 }
 
@@ -309,4 +352,271 @@ async fn read_version(
         None
     };
     Ok((version, minimum))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use sqlx::Connection as _;
+
+    use super::{ContractState, SchemaMigration, apply, contract_state, read_version};
+    use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
+    use crate::postgres::{PostgresError, SPACE_TABLES, test_admin_pool, test_pool};
+    use crate::schema::SCHEMA_VERSION;
+
+    #[test]
+    fn contract_gate_tracks_space_and_host_independently() {
+        let space = SCHEMA_VERSION;
+        let host = HOST_SCHEMA_VERSION;
+        let cases = [
+            (
+                "Space-only expanded",
+                space - 1,
+                Some(space - 1),
+                host,
+                Some(host),
+                ContractState::Ready,
+            ),
+            (
+                "Host-only expanded",
+                space,
+                Some(space),
+                host - 1,
+                Some(host - 1),
+                ContractState::Ready,
+            ),
+            (
+                "both expanded",
+                space - 1,
+                Some(space - 1),
+                host - 1,
+                Some(host - 1),
+                ContractState::Ready,
+            ),
+            (
+                "already contracted",
+                space,
+                Some(space),
+                host,
+                Some(host),
+                ContractState::AlreadyContracted,
+            ),
+            (
+                "current Space with an expanded minimum",
+                space,
+                Some(space - 1),
+                host,
+                Some(host),
+                ContractState::NotExpanded,
+            ),
+            (
+                "current Host with an expanded minimum",
+                space - 1,
+                Some(space - 1),
+                host,
+                Some(host - 1),
+                ContractState::NotExpanded,
+            ),
+            (
+                "Space too old",
+                space - 2,
+                Some(space - 2),
+                host,
+                Some(host),
+                ContractState::TooOld,
+            ),
+            (
+                "Host too old",
+                space,
+                Some(space),
+                host - 2,
+                Some(host - 2),
+                ContractState::TooOld,
+            ),
+            (
+                "Space minimum missing",
+                space - 1,
+                None,
+                host,
+                Some(host),
+                ContractState::NotExpanded,
+            ),
+            (
+                "Host minimum missing",
+                space - 1,
+                Some(space - 1),
+                host - 1,
+                None,
+                ContractState::NotExpanded,
+            ),
+        ];
+        for (name, space_version, space_minimum, host_version, host_minimum, expected) in cases {
+            assert_eq!(
+                contract_state(space_version, space_minimum, host_version, host_minimum),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn postgres_space_only_expand_is_idempotent_and_contracts() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL schema rollout: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_SCHEMA_ROLLOUT_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // Process-local environment avoids racing the other PostgreSQL
+            // tests while exercising the configured runtime-role grant.
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "postgres_space_only_expand_is_idempotent_and_contracts",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "schema rollout child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+
+        for table in SPACE_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "REVOKE ALL ON TABLE {table} FROM neha_runtime"
+            )))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {table} DISABLE ROW LEVEL SECURITY"
+            )))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP POLICY IF EXISTS neha_space_isolation ON {table}"
+            )))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = NULL")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        let first = apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        let second = apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert_eq!(first, second, "expand must be idempotent");
+        assert_eq!(first.space_version, SCHEMA_VERSION - 1);
+        assert_eq!(first.space_min_reader_version, SCHEMA_VERSION - 1);
+        assert_eq!(first.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(first.host_min_reader_version, HOST_SCHEMA_VERSION);
+
+        for table in SPACE_TABLES {
+            let (enabled, forced): (bool, bool) = sqlx::query_as(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
+                 WHERE oid = to_regclass($1)",
+            )
+            .bind(table)
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert!(
+                enabled && forced,
+                "{table} must have forced RLS after expand"
+            );
+            let policies: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pg_policies \
+                 WHERE schemaname = current_schema() AND tablename = $1 \
+                 AND policyname = 'neha_space_isolation'",
+            )
+            .bind(table)
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert_eq!(policies, 1, "{table} must have one isolation policy");
+        }
+        transaction.commit().await.unwrap();
+
+        for table in SPACE_TABLES {
+            let (select, insert, update, delete): (bool, bool, bool, bool) = sqlx::query_as(
+                "SELECT has_table_privilege('neha_runtime', $1, 'SELECT'), \
+                 has_table_privilege('neha_runtime', $1, 'INSERT'), \
+                 has_table_privilege('neha_runtime', $1, 'UPDATE'), \
+                 has_table_privilege('neha_runtime', $1, 'DELETE')",
+            )
+            .bind(table)
+            .fetch_one(&*runtime)
+            .await
+            .unwrap();
+            assert!(
+                select && insert && update && delete,
+                "expand did not restore runtime privileges on {table}"
+            );
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&*runtime)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0, "runtime role saw rows in RLS-scoped {table}");
+        }
+
+        let mut transaction = admin.begin().await.unwrap();
+        let old_pod = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO cluster_nodes (pod_id, last_heartbeat) VALUES ($1, now())")
+            .bind(old_pod)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let error = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            PostgresError::Config(ref message)
+                if message.contains("active N-1 Cluster Pods")
+        ));
+        sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = $1")
+            .bind(old_pod)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        let contracted = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        assert_eq!(contracted.space_version, SCHEMA_VERSION);
+        assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
+        assert_eq!(contracted.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(contracted.host_min_reader_version, HOST_SCHEMA_VERSION);
+        assert_eq!(
+            read_version(&mut transaction, "neha_schema").await.unwrap(),
+            (SCHEMA_VERSION, Some(SCHEMA_VERSION))
+        );
+        assert_eq!(
+            read_version(&mut transaction, "host_schema").await.unwrap(),
+            (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
+        );
+        transaction.commit().await.unwrap();
+    }
 }

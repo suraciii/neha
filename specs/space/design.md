@@ -471,15 +471,32 @@ Each `space_secrets` row seals Provider keys, MCP credentials, VAPID keys, or Wo
 
 A Space reads its record in clear. The Operator of a Space can read the record and what passes through it from a Local Computer.
 
-### First real N-1 PostgreSQL upgrade
+### PostgreSQL expand and contract
 
-The Operator runs `neha migrate-schema --expand` before starting the N image. Expand adds the Cluster compatibility columns and indexes but leaves `neha_schema.version` and `host_schema.version` at N-1.
+Let N be the build's Space schema version and H be its Host schema version. The Operator runs `neha migrate-schema --expand` before starting an image that needs the expanded objects.
 
-It writes N-1 to both `min_reader_version` columns and to each Space's `meta.min_reader_version`. The N binary accepts that expanded N-1 physical baseline, and the real N-1 binary keeps its exact-version startup gate, so either can restart during the mixed rollout.
+Expand MUST add only backward-compatible objects. It MUST leave each physical schema version unchanged. It MUST apply forced row-level security and configured role grants to every Space table.
 
-After Gateway, Host, Space, and Supervisor rollouts complete, the Operator runs `neha migrate-schema --contract`. Contract repeats the active N-1 Space heartbeat check under the migration advisory lock, then advances both physical versions and minimum reader versions to N.
+The Space and Host minimum reader versions MUST advance independently:
 
-A real N-1 binary started after contract is refused as too new. Expand and contract are separate transactions, and the schema has no destructive old column or table to remove.
+| Dimension | Expanded state | Contract state |
+| --- | --- | --- |
+| Space | `version = N-1`, `min_reader_version = N-1` | `version = N`, `min_reader_version = N` |
+| Host | `version = H-1`, `min_reader_version = H-1` | `version = H`, `min_reader_version = H` |
+
+Expand MUST set an older dimension's minimum reader version to one below its target. For a dimension already at its target, expand MUST preserve an existing minimum reader version or set the target when none exists.
+
+A Space-only upgrade MUST NOT require the Host to be at H-1. A Host-only upgrade MUST NOT require the Space to be at N-1.
+
+Each Space's `meta.min_reader_version` MUST match the global Space minimum after either phase. The N binary MUST accept an expanded N-1 physical Space baseline. After a Space expand, the real N-1 binary MUST keep its exact-version startup gate and remain able to restart during the mixed rollout.
+
+Contract MUST accept each dimension only in its expanded or contract state. It MUST refuse an older physical version or any other minimum reader version. That refusal MUST name `migrate-schema --expand` as the required phase.
+
+A contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete the Host rollout before contract.
+
+After the checks pass, contract MUST advance each expanded dimension to its target. It MUST set both minimum reader versions to their targets. If both dimensions are already at their targets, contract MUST succeed without changing their physical versions.
+
+A real N-1 binary started after contract MUST be refused as too new. Expand and contract MUST remain separate transactions. This release has no destructive old column or table to remove.
 
 ## Gaps
 

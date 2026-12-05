@@ -162,15 +162,41 @@ start the new image before the expand Job commits.
    kubectl -n neha-system wait --for=condition=complete job/neha-schema-contract --timeout=300s
    ```
 
-The expand phase adds only backward-compatible columns and indexes. It leaves
-the physical `neha_schema.version` and `host_schema.version` at N-1, sets the
-global minimum reader version to N-1, and aligns every Space's
-`meta.min_reader_version`. A real N-1 binary therefore keeps its exact-version
-startup gate and can restart during the mixed rollout. The contract phase waits
-until no active N-1 Space Pod remains, then advances the physical versions to N
-and raises the minimum reader version to N. This release has no old column or
-table to drop; a future release adds its destructive statements to the contract
-phase.
+Let N be the new Space schema version and H be the new Host schema version. The
+[CLI specification](../specs/cli/product.md#database-migration) defines the
+independent gates and their errors.
+
+The expand phase adds only backward-compatible objects. It leaves each physical
+schema version unchanged. It lowers only an older dimension's minimum reader
+version to one below its target.
+
+A dimension already at its target keeps its existing minimum reader version. If
+none exists, expand sets the target.
+
+Use the order for the schemas in the release:
+
+| Upgrade | Required order |
+| --- | --- |
+| Space-only | expand Job → Space rollout → contract Job |
+| Host-only | expand Job → Host rollout → contract Job |
+| Space and Host | expand Job → both rollouts → contract Job |
+
+A Space-only upgrade keeps the Host at H. A Host-only upgrade keeps the Space at
+N. In every mode, the expand Job aligns every Space's
+`meta.min_reader_version` with the global Space minimum.
+
+The contract Job accepts each dimension only at its target version and minimum
+reader version, or one version below both. It refuses any other gate state and
+names `migrate-schema --expand` as the required phase.
+
+A contract that advances either dimension refuses while an active N-1 Space Pod
+heartbeats. Host Pods do not register in `cluster_nodes`, so finish the Host
+rollout before contract.
+
+After the checks pass, the contract Job advances each expanded dimension to its
+target. It raises both minimum reader versions to their targets. This release
+has no old column or table to drop; a future release adds its destructive
+statements to the contract phase.
 
 A paused process can outlive its heartbeat. PostgreSQL fencing rejects its
 writes after another Owner takes over. A future destructive contract must also
