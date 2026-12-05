@@ -400,13 +400,15 @@ target/debug/neha login --name Ada
 
 When the Space has a new address, or the saved credential is gone, pass `--server` with the API address the Space prints. Then read the old Chat again; it contains every recorded Message.
 
-On a terminal with no password prompt, sign in with a device code instead. Settings → Personal → Account shows a copyable command for the current Space. Run it on that terminal, then enter the code in the browser, open the printed approval link, or approve with `neha device approve <code>` on another signed-in terminal:
+On a terminal with no password prompt, sign in with a device code instead. Settings → Personal → Account shows a copyable command for the current Space. Run it on that terminal, then open the printed link and allow the sign-in once; the page shows the code so you can match it with the terminal's. Running `neha device approve <code>` on another signed-in terminal does the same:
 
 ```bash
 target/debug/neha login --server http://127.0.0.1:7337 --device-code
 ```
 
 The terminal's session lasts until it signs out; closing the terminal does not end it. End it from Settings → Personal → Account → Sessions when you no longer need it, and keep its credential private.
+
+Signing in saves a Space beside the others on this machine, so a second terminal does not sign in again. `neha space list` names the saved Spaces, and `neha space use <address>` picks one without a new code.
 
 ## Limits
 

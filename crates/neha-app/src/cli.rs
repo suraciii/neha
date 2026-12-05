@@ -77,6 +77,9 @@ enum Top {
         email: Option<String>,
         /// Sign in from a terminal without a password, by approving a code on
         /// a client that is already signed in.
+        ///
+        /// Set NEHA_CREDENTIAL=<file> to isolate this terminal's saved sign-in;
+        /// other terminals keep their own saved Spaces.
         #[arg(long)]
         device_code: bool,
     },
@@ -331,7 +334,7 @@ async fn run_command(cli: Cli) -> Result<()> {
         Top::Plugin { command } => plugin::run(command).await,
     };
     diag::shutdown();
-    result
+    result.map_err(client::selected_space_failure)
 }
 
 /// The service and default level a command runs under.

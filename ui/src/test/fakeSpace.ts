@@ -1628,6 +1628,8 @@ export const space = {
   resets: [] as string[],
   revoked: [] as string[],
   deviceApprovals: [] as string[],
+  hosted: false,
+  yourSpacesUrl: null as string | null,
   // The Hosted Computers the Space was asked to create, and the sharing
   // changes it was asked to make.
   computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
@@ -1850,6 +1852,8 @@ export const space = {
     space.resets = [];
     space.revoked = [];
     space.deviceApprovals = [];
+    space.hosted = false;
+    space.yourSpacesUrl = null;
     space.computerCreates = [];
     space.computerRenames = [];
     space.spaceQuotasUpdates = [];
@@ -4175,6 +4179,8 @@ export class FakeCommands {
         return space.users.map((known) => ({ ...known })) as T;
       case "space_settings":
         return {
+          hosted: space.hosted,
+          your_spaces_url: space.yourSpacesUrl,
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
           default_thinking: space.defaultThinking,

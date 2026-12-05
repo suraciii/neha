@@ -1,0 +1,172 @@
+/* The terminal sign-in page is the surface: one centred column, no card and
+   no workspace shell. Its tokens and controls come from the client stylesheet. */
+.terminal-approval {
+  min-height: var(--viewport-height, 100dvh);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-7) var(--sp-5);
+  background: var(--ground);
+}
+
+.terminal-approval__column {
+  width: min(100%, 360px);
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+
+.terminal-approval__column > .brand {
+  margin-bottom: var(--sp-7);
+}
+
+.terminal-approval__title {
+  margin: 0 0 var(--sp-2);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.terminal-approval__sub {
+  margin: 0 0 var(--sp-5);
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+.terminal-approval__code {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto var(--sp-5);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  font-family: var(--font-mono);
+  font-size: 28px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.terminal-approval__note,
+.terminal-approval__caution {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.terminal-approval__note {
+  margin: 0 0 var(--sp-5);
+}
+
+.terminal-approval__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-2);
+  width: 100%;
+}
+
+.terminal-approval__form {
+  width: 100%;
+  text-align: left;
+}
+
+.terminal-approval__field {
+  margin-bottom: var(--sp-3);
+}
+
+.terminal-approval__input {
+  height: 44px;
+  font-family: var(--font-mono);
+  font-size: 18px;
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+
+.terminal-approval__caution {
+  margin: var(--sp-4) 0 0;
+}
+
+.terminal-approval__details {
+  margin-top: var(--sp-5);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.terminal-approval__details summary {
+  cursor: pointer;
+}
+
+.terminal-approval__command {
+  display: block;
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--accent-wash);
+  font-size: var(--text-sm);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.terminal-approval__check {
+  margin-bottom: var(--sp-4);
+  color: var(--success);
+  font-size: 32px;
+  line-height: 1;
+}
+
+.terminal-approval__link {
+  margin-top: var(--sp-5);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.terminal-approval__error {
+  margin: 0 0 var(--sp-4);
+  color: var(--danger);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.terminal-approval__unknown {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.terminal-approval__status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 600px) {
+  .terminal-approval {
+    align-items: flex-start;
+    padding-top: max(var(--sp-7), env(safe-area-inset-top));
+    padding-bottom: max(var(--sp-7), env(safe-area-inset-bottom));
+  }
+
+  .terminal-approval__column {
+    margin-top: auto;
+    margin-bottom: auto;
+  }
+
+  .terminal-approval__actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .terminal-approval__actions .btn {
+    width: 100%;
+  }
+}

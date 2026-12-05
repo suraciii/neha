@@ -2,6 +2,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
+import { renderApp } from "@/test/view";
 import {
   anyPanelText,
   button,
@@ -886,78 +887,39 @@ describe("App computer management", () => {
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Access revoked"));
   });
 
-  it("approves a terminal's device code from Account", async () => {
+  it("teaches the terminal command from Account and holds no code field", async () => {
     const view = await openSettings("Account");
 
     expect(element(view, ".settings-section__title").textContent).toBe("Account");
-    expect(view.container.querySelector('.settings__item[data-section="devices"]')).toBeNull();
-    const code = view.container.querySelector<HTMLInputElement>('input[name="device_code"]');
-    if (!code) throw new Error("no terminal device code field in Account");
-    flush(() => {
-      fireEvent.input(code, { target: { value: "ABCD-2345" } });
-    });
-    press(view, "Approve sign-in");
-    expect(space.deviceApprovals).toEqual([]);
-    await waitFor(() => expect(button(view, "Approve sign-in?")).toBeTruthy());
-    expect(element(view, ".inline-confirm__hint").textContent).toBe(
-      "Sign in the terminal using ABCD-2345 as Ada (Owner)?",
+    expect(view.container.querySelector('input[name="device_code"]')).toBeNull();
+    expect(() => button(view, "Approve sign-in")).toThrow();
+    expect(view.container.textContent).toContain(
+      "Run this command in a terminal that is not signed in.",
     );
+    const enter = view.container.querySelector<HTMLAnchorElement>('a[href="/device"]');
+    expect(enter?.textContent).toBe("Enter a code");
     expect(space.deviceApprovals).toEqual([]);
+  });
 
-    press(view, "Approve sign-in?");
+  it("approves a terminal on one press from the page its link opens", async () => {
+    history.replaceState(null, "", "/device?code=ABCD-2345");
+    const view = renderApp();
+
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345"),
+    );
+    // The link lands on the approval page, not on the workspace or a dialog.
+    expect(view.container.querySelector("form.composer")).toBeNull();
+    expect(view.container.querySelector(".settings")).toBeNull();
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("?code=ABCD-2345");
+
+    flush(() => fireEvent.click(button(view, "Allow")));
     await waitFor(() => expect(space.deviceApprovals).toEqual(["ABCD-2345"]));
     await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Terminal signed in"),
+      expect(element(view, ".terminal-approval__title").textContent).toBe("Terminal signed in"),
     );
-    await waitFor(() => expect(code?.value).toBe(""));
-  });
-
-  it("disarms terminal approval when the code is edited", async () => {
-    const view = await openSettings("Account");
-    type(view, "device_code", "ABCD-2345");
-    press(view, "Approve sign-in");
-    await waitFor(() => expect(button(view, "Approve sign-in?")).toBeTruthy());
-
-    type(view, "device_code", "WXYZ-6789");
-    expect(button(view, "Approve sign-in")).toBeTruthy();
-    expect(() => button(view, "Approve sign-in?")).toThrow();
-    expect(space.deviceApprovals).toEqual([]);
-  });
-
-  it("never approves a terminal through implicit form submission", async () => {
-    const view = await openSettings("Account");
-    type(view, "device_code", "ABCD-2345");
-    press(view, "Approve sign-in");
-    await waitFor(() => expect(button(view, "Approve sign-in?")).toBeTruthy());
-    const form = field<HTMLInputElement>(view, "device_code").closest("form");
-    if (!form) throw new Error("no terminal sign-in form");
-    flush(() => fireEvent.submit(form));
-    expect(space.deviceApprovals).toEqual([]);
-    expect(button(view, "Approve sign-in?")).toBeTruthy();
-  });
-
-  it("keeps a refused terminal approval armed so the same code can be retried", async () => {
-    space.refuse.device_approve = new Error("terminal unavailable");
-    const view = await openSettings("Account");
-    type(view, "device_code", "ABCD-2345");
-    press(view, "Approve sign-in");
-    await waitFor(() => expect(button(view, "Approve sign-in?")).toBeTruthy());
-    press(view, "Approve sign-in?");
-
-    await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
-    expect(button(view, "Approve sign-in?")).toBeTruthy();
-    expect(field<HTMLInputElement>(view, "device_code").value).toBe("ABCD-2345");
-    expect(space.deviceApprovals).toEqual([]);
-
-    space.refuse.device_approve = undefined;
-    const retry = button(view, "Approve sign-in?");
-    await waitFor(() => expect(retry.disabled).toBe(false));
-    press(view, "Approve sign-in?");
-    await waitFor(() => expect(space.deviceApprovals).toEqual(["ABCD-2345"]));
-    await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Terminal signed in"),
-    );
-    expect(field<HTMLInputElement>(view, "device_code").value).toBe("");
-    expect(button(view, "Approve sign-in")).toBeTruthy();
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("");
   });
 });

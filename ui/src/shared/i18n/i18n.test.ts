@@ -244,24 +244,28 @@ describe("i18n", () => {
     expect(t("settings.devices.commandHint")).toBe(
       "Run this command in a terminal that is not signed in.",
     );
+    expect(t("settings.devices.enter")).toBe("Enter a code");
     expect(t("settings.computers.pair.commandHint")).toBe(
       "Run this command on the Computer you want to add.",
     );
-    expect(t("settings.devices.hint")).not.toMatch(/neha|`/i);
     expect(t("settings.computers.add.hint")).not.toMatch(/neha|`/i);
-    expect(t("settings.devices.warning")).toContain("just started");
-    expect(t("settings.devices.warning")).toContain("Sessions list");
+    expect(t("device.entry.haveNone")).toBe("No code yet?");
+    expect(t("device.unavailable.sub", { command: "neha login --email" })).toBe(
+      "On a hosted Space, run neha login --email on the terminal instead.",
+    );
 
     flush(() => setLocale("zh-CN"));
     expect(t("settings.command.copy")).toBe("复制命令");
     expect(t("settings.command.copied")).toBe("命令已复制");
     expect(t("settings.command.copyFailed")).toBe("无法复制命令，请手动选择并复制。");
     expect(t("settings.devices.commandHint")).toBe("在未登录的终端运行此命令。");
+    expect(t("settings.devices.enter")).toBe("输入登录码");
     expect(t("settings.computers.pair.commandHint")).toBe("在要添加的计算机上运行此命令。");
-    expect(t("settings.devices.hint")).not.toMatch(/neha|`/i);
     expect(t("settings.computers.add.hint")).not.toMatch(/neha|`/i);
-    expect(t("settings.devices.warning")).toContain("才启动");
-    expect(t("settings.devices.warning")).toContain("会话");
+    expect(t("device.entry.haveNone")).toBe("还没有码？");
+    expect(t("device.unavailable.sub", { command: "neha login --email" })).toBe(
+      "托管 Space 请在终端运行 neha login --email 登录部署账号。",
+    );
   });
 
   it("names shared read recovery and row actions in both locales", () => {
@@ -429,20 +433,26 @@ describe("i18n", () => {
     expect(t("settings.notifications.device.unsupported")).toBe("此浏览器无法接收通知。");
   });
 
-  it("names Account list recovery and the terminal authorization review", () => {
+  it("names Account list recovery and the terminal approval page", () => {
     expect(t("settings.account.sessions.loading")).toBe("Loading sessions…");
     expect(t("settings.account.sessions.empty")).toBe("No other sessions.");
     expect(t("settings.account.sessions.error")).toBe("Sessions could not be read.");
     expect(t("settings.account.sessions.retry")).toBe("Try again");
-    expect(t("settings.devices.confirm")).toBe("Approve sign-in?");
-    const review = t("settings.devices.confirm.hint", {
-      code: "ABCD-EFGH",
-      name: "Nova",
-      role: "Owner",
-    });
-    expect(review).toContain("ABCD-EFGH");
-    expect(review).toContain("Nova");
-    expect(review).toContain("Owner");
+    expect(
+      t("device.approval.title", {
+        name: "Nova",
+        role: "Owner",
+      }),
+    ).toBe("A terminal wants to sign in as Nova (Owner)");
+    expect(t("device.approval.allow")).toBe("Allow");
+    expect(t("device.approval.cancel")).toBe("Cancel");
+    expect(t("device.approval.allowing")).toBe("Allowing…");
+    expect(t("device.approved.title")).toBe("Terminal signed in");
+    expect(t("device.approved.sessions")).toBe("Manage in Sessions");
+    expect(t("device.invalid.sub")).toContain("15 minutes");
+    expect(t("device.signin.banner", { code: "ABCD-EFGH" })).toBe(
+      "Sign in to allow the terminal (code ABCD-EFGH)",
+    );
     expect(t("settings.account.authenticator.copy")).toBe("Copy key");
     expect(t("settings.account.authenticator.copied")).toBe("Key copied");
     expect(t("settings.account.authenticator.copy.failed")).toContain("Select it");
@@ -452,18 +462,42 @@ describe("i18n", () => {
     expect(t("settings.account.sessions.empty")).toBe("没有其他会话。");
     expect(t("settings.account.sessions.error")).toBe("无法读取会话列表。");
     expect(t("settings.account.sessions.retry")).toBe("重试");
-    expect(t("settings.devices.confirm")).toBe("同意登录？");
-    const chineseReview = t("settings.devices.confirm.hint", {
-      code: "ABCD-EFGH",
-      name: "Nova",
-      role: "所有者",
-    });
-    expect(chineseReview).toContain("ABCD-EFGH");
-    expect(chineseReview).toContain("Nova");
-    expect(chineseReview).toContain("所有者");
+    expect(
+      t("device.approval.title", {
+        name: "Nova",
+        role: "所有者",
+      }),
+    ).toBe("一台终端请求以 Nova（所有者）身份登录");
+    expect(t("device.approval.allow")).toBe("同意登录");
+    expect(t("device.approval.cancel")).toBe("取消");
+    expect(t("device.approval.allowing")).toBe("正在同意…");
+    expect(t("device.approved.title")).toBe("终端已登录");
+    expect(t("device.approved.sessions")).toBe("在「会话」中管理");
+    expect(t("device.invalid.sub")).toContain("15 分钟");
+    expect(t("device.signin.banner", { code: "ABCD-EFGH" })).toBe(
+      "登录后即可同意终端登录（码 ABCD-EFGH）",
+    );
     expect(t("settings.account.authenticator.copy")).toBe("复制密钥");
     expect(t("settings.account.authenticator.copied")).toBe("密钥已复制");
     expect(t("settings.account.authenticator.copy.failed")).toContain("手动");
+  });
+
+  it("removes the retired Settings approval copy", () => {
+    for (const catalog of Object.values(catalogs)) {
+      for (const key of [
+        "settings.devices.hint",
+        "settings.devices.confirm",
+        "settings.devices.confirm.hint",
+        "settings.devices.code",
+        "settings.devices.placeholder",
+        "settings.devices.action",
+        "settings.devices.approving",
+        "settings.devices.warning",
+        "settings.devices.approved",
+      ]) {
+        expect(catalog).not.toHaveProperty(key);
+      }
+    }
   });
 
   it("guides a Hosted Account to Your Spaces without promising root security controls", () => {

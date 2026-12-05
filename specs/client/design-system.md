@@ -144,7 +144,8 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Settings row action | Visible action label inside a hairline row | Ready, working, disabled; 40px minimum target | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx), [ComputersSection.tsx](../../ui/src/pages/settings/ui/settings/ComputersSection.tsx) |
 | Account section | Identity line, Passkeys, Authenticator, Sessions, terminal sign-in, and password forms | Ready, loading, empty, failed; full-screen sheet | [AccountSection.tsx](../../ui/src/pages/settings/ui/settings/AccountSection.tsx) |
 | Passkeys | Quiet heading, optional-name Add form, hairline rows with name or generic label, addition time, current-session badge, active-session count, inline rename and removal | Loading, empty, failed, working, renaming | [AccountPasskeys.tsx](../../ui/src/pages/settings/ui/AccountPasskeys.tsx) |
-| Terminal sign-in | Device-code field, Account/role/code review, inline confirmation | Ready, armed, working, refused | [TerminalLoginSection.tsx](../../ui/src/pages/settings/ui/settings/TerminalLoginSection.tsx) |
+| Terminal sign-in approval | One centred column without a card: wordmark, state heading, one line of guidance, the code as the largest text, one consequence line, ink Allow with quiet Cancel; success shows a check and one line | Entry, ready, approving, approved, invalid, unavailable, unknown; signed-out with one reason line over the sign-in form | [TerminalApprovalPage.tsx](../../ui/src/pages/device/ui/TerminalApprovalPage.tsx) |
+| Terminal sign-in (Settings) | Quiet heading, CommandSnippet, quiet action opening `/device` | Ready | [TerminalLoginSection.tsx](../../ui/src/pages/settings/ui/settings/TerminalLoginSection.tsx) |
 | Authenticator setup | QR code, selectable secret, Copy control, one-time note, six-digit confirmation | Ready, working, failed | [AccountAuthenticator.tsx](../../ui/src/pages/settings/ui/AccountAuthenticator.tsx) |
 | Preferences section | Language, Appearance, and Sending in one section; each choice keeps the standard row and control pattern | Ready, working, error | [PreferencesSection.tsx](../../ui/src/pages/settings/ui/settings/PreferencesSection.tsx) |
 | Appearance section | Each theme occupies one row with an icon, its name, and a radio button at the far edge. Only System carries a one-line explanation | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
@@ -195,7 +196,7 @@ The Account section keeps one quiet identity line with the signed-in Account's d
 | Part | Layout |
 | --- | --- |
 | Sessions | Loading and ready-empty replace the rows with one quiet line. A failed read keeps the section in place and pairs its error with Retry. |
-| Terminal sign-in | The code field precedes an inline confirmation with room for the Account, current role, and code. |
+| Terminal sign-in | The CommandSnippet and a quiet action opening `/device`; the block holds no code field and no approval control. |
 | Authenticator setup | The QR code and selectable secret share one enrollment block. Copy stays beside the secret, with the one-time note. |
 | Passkeys | Loading and ready-empty replace the rows. A failed read pairs its error with Retry. Each row shows its name or generic label, addition time, current-session badge, and active-session count. |
 | Password | Current password takes a full row. New password and confirmation share the next row when width permits. At 560 CSS pixels and narrower, all three fields stack; the submit action stays end-aligned. |

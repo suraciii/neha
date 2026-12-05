@@ -27,6 +27,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::client::SPACE_UNREACHABLE;
+
 use super::pairing::{normalized_any_space_url, normalized_worker_url};
 use super::screen::{
     Activities, ControlState, Controls, Draining, Screens, apply_control_mode, close_screen,
@@ -201,7 +203,7 @@ pub(super) async fn connect_and_serve(
     let (mut socket, _) =
         tokio_tungstenite::connect_async_with_config(request, Some(frame_limit), true)
             .await
-            .context("the Space could not be reached")?;
+            .context(SPACE_UNREACHABLE)?;
 
     send(
         &mut socket,

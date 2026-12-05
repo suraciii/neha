@@ -15,6 +15,7 @@ use neha::surface::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -42,6 +43,8 @@ const BOT_CHAT_ENV: &str = "NEHA_CHAT";
 /// The public Host a Bot's shell sends when an internal origin is not the
 /// authority the Space's request guard expects.
 const BOT_HOST_ENV: &str = "NEHA_BOT_HOST";
+/// The shared context for a request that could not reach its Space.
+pub(crate) const SPACE_UNREACHABLE: &str = "the Space could not be reached";
 
 /// The account the CLI acts as.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -119,6 +122,7 @@ impl Credential {
         // directory, where a Bot can read it. A legacy copy is moved or
         // removed first; if that cleanup fails, signing in is refused.
         crate::computer::migrate_legacy_credential()?;
+        saved_spaces()?;
         let path = crate::computer::credential_path()?;
 
         if let Some(target) = target() {
@@ -158,68 +162,79 @@ impl Credential {
         // Saving a new session also clears any old cwd-relative copy, so the
         // CLI never leaves a readable session behind.
         crate::computer::migrate_legacy_credential()?;
+        // Import the previous standalone sign-in before this one replaces the
+        // legacy file. A refused save must leave both copies untouched.
+        self.save_space()?;
         write_private(
             &crate::computer::credential_path()?,
             &serde_json::to_vec(self)?,
-        )?;
-        // A single-Space sign-in replaces the deployment's local state too.
-        forget_all_spaces()?;
-        match fs::remove_file(host_path()?) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error).context("cannot clear the saved deployment"),
-        }
+        )
     }
 
     /// Saves this Space credential and selects it.
     pub fn save_space(&self) -> Result<()> {
-        let id = self
-            .space_id
-            .as_deref()
-            .context("the Space credential names no Space")?;
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            bail!("the Space identifier is not usable");
-        }
-        crate::computer::migrate_legacy_credential()?;
+        let id = self.saved_space_key()?;
+        // A pre-upgrade standalone credential may exist only in the legacy
+        // file. Preserve it before this sign-in becomes the selected Space.
+        saved_spaces()?;
+        self.write_saved_space(&id)?;
+        write_private(&current_space_path()?, id.as_bytes())
+    }
+
+    /// Writes one saved entry after checking that its key still names this origin.
+    fn write_saved_space(&self, id: &str) -> Result<()> {
         let directory = spaces_directory()?;
         fs::create_dir_all(&directory)
             .with_context(|| format!("cannot create {}", directory.display()))?;
-        write_private(
-            &directory.join(format!("{id}.json")),
-            &serde_json::to_vec(self)?,
-        )?;
-        write_private(&current_space_path()?, id.as_bytes())
+        let path = directory.join(format!("{id}.json"));
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let existing = serde_json::from_slice::<Credential>(&bytes).with_context(|| {
+                    format!("the saved credential at {} is corrupt", path.display())
+                })?;
+                if canonical_origin(&existing.url) != canonical_origin(&self.url) {
+                    bail!(
+                        "refusing to overwrite saved Space {} as {}; it names a different origin",
+                        existing.url,
+                        existing
+                            .account
+                            .display_name
+                            .replace(['\n', '\r', '\t'], " ")
+                    );
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        }
+        write_private(&path, &serde_json::to_vec(self)?)
+    }
+
+    /// The stable filename key for this credential's saved Space.
+    fn saved_space_key(&self) -> Result<String> {
+        if let Some(id) = &self.space_id {
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                bail!("the Space identifier is not usable");
+            }
+            return Ok(id.clone());
+        }
+        space_url_key(&self.url)
     }
 
     /// Loads one saved Space by id, address, URL, or host.
     pub fn load_space(target: &str) -> Result<Self> {
         let directory = spaces_directory()?;
-        if target
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
+        if valid_saved_space_key(target) {
             let exact = directory.join(format!("{target}.json"));
             if exact.exists() {
                 return Self::load_from(&exact);
             }
         }
-        let entries = fs::read_dir(&directory).with_context(|| {
-            format!(
-                "no saved Spaces at {}; run `neha space use <address>`",
-                directory.display()
-            )
-        })?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(credential) = Self::load_from(&path) else {
-                continue;
-            };
+        for (_key, credential) in saved_spaces()? {
             let same = credential.space_id.as_deref() == Some(target)
                 || credential.address.as_deref() == Some(target)
-                || credential.url.trim_end_matches('/') == target.trim_end_matches('/')
+                || canonical_origin(&credential.url) == canonical_origin(target)
                 || reqwest::Url::parse(&credential.url)
                     .ok()
                     .and_then(|url| url.host_str().map(str::to_owned))
@@ -233,26 +248,53 @@ impl Credential {
 
     /// Removes this saved credential and, when it is the selected one, the pointer.
     pub fn forget(&self) -> Result<()> {
-        if let Some(id) = &self.space_id {
-            let path = spaces_directory()?.join(format!("{id}.json"));
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+        let id = self.saved_space_key()?;
+        let mut removed = std::collections::HashSet::from([id.clone()]);
+        remove_saved_space_key(&id)?;
+        if self.space_id.is_none() {
+            // Standalone keys from the first saved-Space release have no
+            // origin digest. Remove that copy too, but never a newer sign-in
+            // to the same origin with a different token.
+            for (key, credential) in saved_spaces()? {
+                if credential.space_id.is_none()
+                    && credential.token == self.token
+                    && canonical_origin(&credential.url) == canonical_origin(&self.url)
+                {
+                    remove_saved_space_key(&key)?;
+                    removed.insert(key);
                 }
             }
-            if current_space_id()?.as_deref() == Some(id.as_str()) {
-                match fs::remove_file(current_space_path()?) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error).context("cannot clear the selected Space"),
-                }
-            }
-        } else {
-            forget_credential()?;
+        }
+        if current_space_id()?.is_some_and(|current| removed.contains(&current)) {
+            clear_selection()?;
+        }
+        if self.space_id.is_none() {
+            self.forget_matching_legacy()?;
         }
         Ok(())
+    }
+
+    /// Removes the legacy copy only when it is this same standalone sign-in.
+    fn forget_matching_legacy(&self) -> Result<()> {
+        let path = crate::computer::credential_path()?;
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
+        let Ok(legacy) = serde_json::from_slice::<Credential>(&bytes) else {
+            return Ok(());
+        };
+        if legacy.space_id.is_none()
+            && legacy.token == self.token
+            && canonical_origin(&legacy.url) == canonical_origin(&self.url)
+        {
+            forget_credential()
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -277,17 +319,13 @@ fn current_space_path() -> Result<PathBuf> {
     Ok(state_directory()?.join("current-space"))
 }
 
-/// Returns the Space id the last `space use` selected.
+/// Returns the saved-Space key the last sign-in or `space use` selected.
 pub fn current_space_id() -> Result<Option<String>> {
     let path = current_space_path()?;
     match fs::read_to_string(&path) {
         Ok(value) => {
             let value = value.trim();
-            if value.is_empty()
-                || !value
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
-            {
+            if !valid_saved_space_key(value) {
                 return Ok(None);
             }
             Ok(Some(value.to_owned()))
@@ -295,6 +333,178 @@ pub fn current_space_id() -> Result<Option<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
     }
+}
+
+/// Reads every saved Space, ordered by its stable filename key.
+pub(crate) fn saved_spaces() -> Result<Vec<(String, Credential)>> {
+    import_legacy_space()?;
+    read_saved_spaces()
+}
+
+/// Reads the saved entries without importing the legacy fallback.
+fn read_saved_spaces() -> Result<Vec<(String, Credential)>> {
+    let directory = spaces_directory()?;
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot read {}", directory.display()));
+        }
+    };
+    let mut saved = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(key) = path.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let Ok(credential) = Credential::load_from(&path) else {
+            continue;
+        };
+        saved.push((key.to_owned(), credential));
+    }
+    saved.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(saved)
+}
+
+/// Imports a standalone legacy credential without replacing a saved sign-in.
+fn import_legacy_space() -> Result<()> {
+    let path = crate::computer::credential_path()?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let Ok(legacy) = serde_json::from_slice::<Credential>(&bytes) else {
+        return Ok(());
+    };
+    if legacy.space_id.is_some() {
+        return Ok(());
+    }
+    if read_saved_spaces()?
+        .iter()
+        .any(|(_, saved)| canonical_origin(&saved.url) == canonical_origin(&legacy.url))
+    {
+        return Ok(());
+    }
+    let key = legacy.saved_space_key()?;
+    legacy.write_saved_space(&key)?;
+    if current_space_id()?.is_none() {
+        write_private(&current_space_path()?, key.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Returns whether a value can name one saved-Space file.
+fn valid_saved_space_key(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+}
+
+/// Removes one saved entry, accepting an already absent file.
+fn remove_saved_space_key(key: &str) -> Result<()> {
+    let path = spaces_directory()?.join(format!("{key}.json"));
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("cannot remove {}", path.display())),
+    }
+}
+
+/// Turns a failed selected-Space request into advice to switch saved Spaces.
+///
+/// This is the CLI boundary's one enrichment point: commands, whoami, and file
+/// transfers keep their original error, while an unreachable selected Space also
+/// names its URL and Account and the local commands that recover it.
+pub(crate) fn selected_space_failure(error: anyhow::Error) -> anyhow::Error {
+    let message = format!("{error:#}");
+    if !message.contains(SPACE_UNREACHABLE) {
+        return error;
+    }
+    let Ok(credential) = Credential::load() else {
+        return error;
+    };
+    // Only authenticated User requests carry this origin-qualified context.
+    // Sign-in, pairing, and Bot requests keep the shared constant alone.
+    if !message.contains(&space_unreachable(&credential)) {
+        return error;
+    }
+    let account: String = credential
+        .account
+        .display_name
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    error.context(format!(
+        "the selected Space is {} as {}, but it could not be reached; another terminal may have selected a different Space. \
+         Run `neha space list` to list saved Spaces, then `neha space use <address or url>` to switch back",
+        credential.url, account
+    ))
+}
+
+/// Makes a readable, origin-digested key outside the deployment-id namespace.
+fn space_url_key(url: &str) -> Result<String> {
+    let parsed = reqwest::Url::parse(url.trim()).context("the saved Space URL is not absolute")?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        bail!("the saved Space URL must be an absolute http(s) URL");
+    }
+    let origin = parsed.origin().ascii_serialization();
+    let host = parsed
+        .host_str()
+        .context("the saved Space URL has no host")?;
+    let authority = format!(
+        "{host}-{}",
+        parsed.port_or_known_default().unwrap_or_default()
+    );
+    let mut key = String::new();
+    let mut separator = false;
+    for character in authority.chars() {
+        if character.is_ascii_alphanumeric() {
+            if separator && !key.is_empty() {
+                key.push('-');
+            }
+            separator = false;
+            key.push(character.to_ascii_lowercase());
+        } else {
+            separator = true;
+        }
+    }
+    if key.is_empty() {
+        key.push_str("space");
+    }
+    let digest: String = Sha256::digest(origin.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    // Deployment Space identifiers stay raw and contain only ASCII
+    // alphanumerics and hyphens, so the underscore owns this namespace.
+    Ok(format!("standalone_{key}_{}", &digest[..16]))
+}
+
+/// Returns the canonical origin used to compare two saved Space URLs.
+fn canonical_origin(url: &str) -> String {
+    reqwest::Url::parse(url.trim()).map_or_else(
+        |_| url.trim_end_matches('/').to_owned(),
+        |url| url.origin().ascii_serialization(),
+    )
+}
+
+/// The context only authenticated User requests add to an unreachable error.
+fn space_unreachable(credential: &Credential) -> String {
+    format!(
+        "{SPACE_UNREACHABLE} at {}",
+        canonical_origin(&credential.url)
+    )
 }
 
 /// Writes a secret file only this machine user can read, atomically.
@@ -375,7 +585,7 @@ pub async fn join(link: &str, display_name: &str, password: &str) -> Result<Cred
             "display_name": display_name,
             "password": password,
             "kind": "cli",
-            "name": crate::computer::machine_name(),
+            "name": crate::computer::cli_session_name(),
         }),
     ))
     .await?;
@@ -419,7 +629,7 @@ pub async fn login(url: &str, display_name: &str, password: &str) -> Result<Sign
                 "display_name": display_name,
                 "password": password,
                 "kind": "cli",
-                "name": crate::computer::machine_name(),
+                "name": crate::computer::cli_session_name(),
             })),
     )
     .await?;
@@ -487,7 +697,7 @@ pub async fn logout(credential: &Credential, all: bool) -> Result<LogoutOutcome>
         .json(&serde_json::json!({ "all": all }))
         .send()
         .await
-        .context("the Space could not be reached")?;
+        .context(space_unreachable(credential))?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Ok(LogoutOutcome::AlreadySignedOut);
     }
@@ -526,6 +736,23 @@ pub fn forget_current() -> Result<()> {
     forget_credential()
 }
 
+/// Removes deployment-derived Space credentials, keeping standalone pairings.
+pub fn forget_deployment_spaces() -> Result<()> {
+    let current = current_space_id()?;
+    let mut clear_current = false;
+    for (key, credential) in saved_spaces()? {
+        if credential.space_id.is_none() {
+            continue;
+        }
+        remove_saved_space_key(&key)?;
+        clear_current |= current.as_deref() == Some(key.as_str());
+    }
+    if clear_current {
+        clear_selection()?;
+    }
+    Ok(())
+}
+
 /// Forgets every saved Space credential after the deployment session ends.
 pub fn forget_all_spaces() -> Result<()> {
     let directory = spaces_directory()?;
@@ -536,11 +763,10 @@ pub fn forget_all_spaces() -> Result<()> {
             return Err(error).with_context(|| format!("cannot remove {}", directory.display()));
         }
     }
-    match fs::remove_file(current_space_path()?) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).context("cannot clear the selected Space"),
-    }
+    clear_selection()?;
+    // Older paths still read the standalone single file after the saved set
+    // is gone. A full sign-out must not leave that credential able to return.
+    forget_credential()
 }
 
 /// Removes the saved credential after a sign-out.
@@ -561,10 +787,7 @@ async fn session(request: reqwest::RequestBuilder) -> Result<(String, SignedIn)>
 
 /// Sends a sign-in request and reads the JSON the Space answered.
 async fn json_answer(request: reqwest::RequestBuilder) -> Result<Value> {
-    let response = request
-        .send()
-        .await
-        .context("the Space could not be reached")?;
+    let response = request.send().await.context(SPACE_UNREACHABLE)?;
     let body: Value = accepted(response)
         .await?
         .json()
@@ -597,7 +820,7 @@ pub async fn me(credential: &Credential) -> Result<SignedIn> {
         .bearer_auth(&credential.token)
         .send()
         .await
-        .context("the Space could not be reached")?;
+        .context(space_unreachable(credential))?;
     let body: Value = accepted_session(response)
         .await?
         .json()
@@ -657,7 +880,7 @@ pub async fn diagnostics(credential: &Credential) -> Result<Value> {
         .bearer_auth(&credential.token)
         .send()
         .await
-        .context("the Space could not be reached")?;
+        .context(space_unreachable(credential))?;
     accepted_session(response)
         .await?
         .json()
@@ -672,7 +895,7 @@ pub async fn request_ticket(space_url: &str, token: &str) -> Result<String> {
             .bearer_auth(token)
             .send()
             .await
-            .context("the Space could not be reached")?,
+            .context(SPACE_UNREACHABLE)?,
     )
     .await?
     .json()
@@ -697,7 +920,7 @@ pub async fn pair_with_ticket(space_url: &str, ticket: &str) -> Result<PairedCom
             .json(&pair_body(ticket))
             .send()
             .await
-            .context("the Space could not be reached")?,
+            .context(SPACE_UNREACHABLE)?,
     )
     .await?
     .json()
@@ -840,7 +1063,7 @@ impl BotSession {
             .body(bytes)
             .send()
             .await
-            .context("the Space could not be reached")?;
+            .context(SPACE_UNREACHABLE)?;
 
         accepted(response)
             .await?
@@ -874,13 +1097,7 @@ impl BotSession {
         if let Some(title) = title {
             request = request.query(&[("title", title)]);
         }
-        let response = accepted(
-            request
-                .send()
-                .await
-                .context("the Space could not be reached")?,
-        )
-        .await?;
+        let response = accepted(request.send().await.context(SPACE_UNREACHABLE)?).await?;
         let value = response
             .json::<Value>()
             .await
@@ -924,7 +1141,7 @@ impl BotSession {
             .json(&body)
             .send()
             .await
-            .context("the Space could not be reached")?,
+            .context(SPACE_UNREACHABLE)?,
         )
         .await?;
         let value = response
@@ -952,7 +1169,7 @@ impl BotSession {
             .bearer_auth(&self.token)
             .send()
             .await
-            .context("the Space could not be reached")?,
+            .context(SPACE_UNREACHABLE)?,
         )
         .await?;
         let name = response
@@ -993,7 +1210,7 @@ pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Resu
         .body(bytes)
         .send()
         .await
-        .context("the Space could not be reached")?;
+        .context(space_unreachable(credential))?;
     accepted_session(response)
         .await?
         .json()
@@ -1012,7 +1229,7 @@ pub async fn download_file(credential: &Credential, file: Id) -> Result<(Option<
             .bearer_auth(&credential.token)
             .send()
             .await
-            .context("the Space could not be reached")?,
+            .context(space_unreachable(credential))?,
     )
     .await?;
     let name = response
@@ -1280,8 +1497,7 @@ async fn connect(credential: &Credential) -> Result<Socket> {
         .await
         .map_err(|error| {
             let error = anyhow::Error::new(error);
-            session_refused(&error)
-                .unwrap_or_else(|| error.context("the Space could not be reached"))
+            session_refused(&error).unwrap_or_else(|| error.context(space_unreachable(credential)))
         })?;
     socket
         .send(Message::Text(
@@ -1382,7 +1598,35 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::BotSession;
+    use super::{BotSession, space_url_key};
+
+    #[test]
+    fn a_saved_space_key_is_a_stable_readable_origin_slug() {
+        assert_eq!(
+            space_url_key("https://neha.surac.cloud").unwrap(),
+            space_url_key("https://NEHA.SURAC.CLOUD:443/").unwrap()
+        );
+        let key = space_url_key("http://127.0.0.1:38933/").unwrap();
+        assert!(key.starts_with("standalone_127-0-0-1-38933_"), "{key}");
+        assert_eq!(
+            space_url_key("https://neha.surac.cloud/").unwrap(),
+            space_url_key("https://neha.surac.cloud").unwrap()
+        );
+        assert_ne!(
+            space_url_key("https://a-b.example").unwrap(),
+            space_url_key("https://a.b.example").unwrap()
+        );
+        assert_ne!(
+            space_url_key("http://neha.example").unwrap(),
+            space_url_key("https://neha.example").unwrap()
+        );
+        assert_ne!(
+            space_url_key("https://neha.example:444").unwrap(),
+            space_url_key("https://neha.example").unwrap()
+        );
+        // A raw deployment Space identifier cannot contain the underscore.
+        assert!(space_url_key("https://neha.example").unwrap().contains('_'));
+    }
 
     #[test]
     fn a_bot_request_names_the_public_host_when_the_deployment_gives_one() {
