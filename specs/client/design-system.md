@@ -117,7 +117,7 @@ The panel keeps the shell's surface, border, and type, and it scrolls on its own
 
 The conversation keeps one reading column of at most 720 CSS pixels, centred with growing side gutters. The stream's bubbles and the composer share that column.
 
-The client states two content measures as tokens: a 720px reading column for prose, forms, and details, and a 960px measure for a list or a master-detail view. Each sits inside a 24px page gutter that narrows to 14px on a phone.
+The client states two content measures as tokens: a 720px reading column for prose, forms, and details, and a 960px measure for a list or a master-detail view. A 24px page gutter, 14px on a phone, is the horizontal slot a surface keeps around them.
 
 The in-chat banner and the Group Board and Task List columns draw the reading measure.
 
@@ -190,11 +190,12 @@ The Approval Card's fields and answers are owned by [the message specification](
 
 #### Chips, badges, and tabs
 
-The client draws four control shapes and no fifth variant:
+The client draws a small set of control shapes and no further variant:
 
 | Primitive | Anatomy | Where it belongs |
 | --- | --- | --- |
-| Badge | A pill at 24px with an optional dot; a success mark spends `--success`, an attention mark spends `--attention` over `--attention-soft` with a `--attention-line` edge, and a failed mark spends `--danger` over `--danger-soft` | A state, an owner, a count, or a tag that is not a control |
+| Badge | A pill at the 24px step: a plain label for an owner, a count, or a tag, or a status with a dot that spends the semantic ink | A label or a state that is not a control |
+| State pill | The Badge shape with one dot: connected spends `--success`, attention its soft fill and `--attention-line` edge, failed `--danger` over `--danger-soft`, and idle the quiet ink | A status that stands alone |
 | Filter chip | A pill at the 32px step, raised at rest, `--line-strong` on hover, and `--accent-soft` with ink and medium weight when chosen; a phone keeps 40px and a 14px inline padding | A narrowing that can be on or off |
 | Tab pill | An 8px-corner pill at the 34px step, transparent with `--ink-3` at rest, `--accent-soft` with ink when chosen, and 40px on a phone | A page's own navigation between views |
 | Segmented control | A sunken track with a raised chosen item, one line of 13px medium labels | A compact switch between the views of one stream |

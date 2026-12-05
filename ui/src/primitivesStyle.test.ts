@@ -120,7 +120,8 @@ describe("the shared primitives", () => {
     expect(styles.indexOf(".chip--button.is-active,")).toBeGreaterThan(
       styles.indexOf(".chip--button:hover"),
     );
-    // One authoritative rule: no surface re-declares its own chosen fill.
+    // U1 removed the plugin page's local override; the library and Bot panel
+    // tabs keep their own pill rule until their own slices migrate them.
     expect(styles).not.toContain(".plugin-filters .chip--button.is-active");
     expect(styles).not.toMatch(/\.bot-library__filter\s*\{/);
     // A phone chip keeps its finger target.

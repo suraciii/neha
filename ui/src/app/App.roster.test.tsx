@@ -662,6 +662,14 @@ describe("App roster", () => {
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page");
     expect(selected()).toHaveLength(1);
 
+    // A Group takes the mark while its Conversation is the one on screen.
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBe("page");
+    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
+
     // Plugins owns the main area: the Chat row goes quiet and the foot entry
     // carries the one selected mark.
     flush(() => fireEvent.click(element(view, ".roster__plugins")));
