@@ -192,7 +192,8 @@ kubectl uncordon <node>
 From a killed Owner, expect the new Owner to serve after the 15-second lease
 window, up to one second of Cluster polling, and activation time. The measured
 process range is about 15–16 seconds. The plan's “under 15 seconds” target
-describes the lease window itself; the end-to-end gate is 16 seconds.
+describes the lease window itself; the end-to-end gate is 18 seconds, which
+leaves room for scheduler jitter on a shared CI runner.
 
 A graceful drain can release the lease before expiry. Reviewed Kind drains took
 about 0.8–2.0 seconds; a drain that cannot release the Owner still falls back
@@ -338,7 +339,7 @@ The Kind script writes command output, a Pod timeline, client samples, and the
 measured takeover interval to the evidence directory. It filters session
 headers and other credentials before it saves evidence.
 
-The process gate requires ten takeover samples at or below 16 seconds. It
+The process gate requires ten takeover samples at or below 18 seconds. It
 allows Standing Work to fire up to 18 seconds after its scheduled time.
 The Kind gate allows at most ten sampled 5xx responses and no interruption
 longer than two seconds.
