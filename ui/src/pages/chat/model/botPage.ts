@@ -7,6 +7,7 @@ import { type Accessor, createSignal } from "solid-js";
 import type {
   Bot,
   BotAccess,
+  CommandCall,
   Computer,
   McpServer,
   MemoryList,
@@ -40,6 +41,11 @@ export interface BotPageSnapshot extends BotPageRead {
   memoryRead: number;
 }
 
+// One client-side memory write: add an entry, or replace the entry it names.
+// The scope is the one the caller writes, and `scope_id` stays null for the
+// owner and User scopes, where the Space derives the Chat from the caller.
+export type MemorySave = Omit<Extract<CommandCall, { name: "memory_save" }>["args"], "bot">;
+
 export type BotPageWrite =
   | "bot_update"
   | "user_primary_bot_set"
@@ -47,6 +53,7 @@ export type BotPageWrite =
   | "bot_move"
   | "rule_add"
   | "rule_remove"
+  | "memory_save"
   | "memory_remove";
 
 // The runtime's network boundary. It performs the commands and returns their
@@ -407,6 +414,41 @@ export function createBotPage(deps: BotPageDeps) {
     }
   }
 
+  // Saves one memory entry, then reads the Bot's memory again so the list and
+  // the room each kind has left follow. It answers whether the Space accepted
+  // the write, so the editor that sent it keeps its draft on a refusal. A write
+  // that lands after the User opened another Bot stops before the read: the
+  // answer belongs to a page the User is no longer reading.
+  async function saveMemory(write: MemorySave): Promise<boolean> {
+    const id = pageBot()?.id;
+    if (!id) return false;
+    const gen = pageGen;
+    updateSettings({ managing: true, manageError: null });
+    try {
+      await commands.write("memory_save", { bot: id, ...write });
+    } catch (reason) {
+      if (gen !== pageGen) return false;
+      updateSettings({ manageError: reason, managing: false });
+      return false;
+    }
+    if (gen !== pageGen) return true;
+    // The write committed. A failed read keeps the error, but the editor still
+    // clears its draft: retrying the write would only meet the same entry.
+    try {
+      // The save's read takes its place behind any read already on its way, so
+      // an older answer cannot show the list without the entry it wrote.
+      const read = ++memoryReads;
+      const memories = await commands.readMemories(id);
+      if (gen !== pageGen) return true;
+      showMemories(read, memories);
+    } catch (reason) {
+      if (gen !== pageGen) return true;
+      updateSettings({ manageError: reason });
+    }
+    updateSettings({ managing: false });
+    return true;
+  }
+
   // Closes the page and rejects every answer still on its way.
   function closeBotPage(): void {
     invalidateBotReads();
@@ -441,6 +483,7 @@ export function createBotPage(deps: BotPageDeps) {
     removeRule,
     memoryChanged,
     refreshMemories,
+    saveMemory,
     removeMemory,
   };
 }

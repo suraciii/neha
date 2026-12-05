@@ -699,13 +699,13 @@ The Rules & memory tab lists the memory entries the User reads under **Memory ru
 
 The owner also sees every entry the owner does not read, with only its scope, author, source, and size.
 
-Each row offers removal to the User who can clear that entry.
+Each row offers removal to the User who can clear that entry. An entry the User reads also offers edit; an edit replaces the entry with the new text.
 
 Rules & memory shows the current scope's used size and each scope group's used size against the kind's limit.
 
-With no entry, Rules & memory says to ask the Bot in a Chat to remember something.
+With no entry, Rules & memory still offers the add form. The owner adds an `owner` entry there; another User adds a `user` entry for their Chat with the Bot. The form takes a kind, `rule` or `note`, and the text; it offers no Group scope.
 
-Rules & memory offers no control that adds or changes an entry. A User adds and changes memory in a Chat.
+A User also adds and changes memory in a Chat, and the Bot's tools keep doing so.
 
 ### Library
 

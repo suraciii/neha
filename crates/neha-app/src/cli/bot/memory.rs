@@ -11,6 +11,28 @@ use super::{id_of, text_of};
 
 #[derive(Subcommand)]
 pub(in crate::cli) enum MemoryCommand {
+    /// Save one memory entry.
+    Add {
+        /// The Bot whose memory holds the entry.
+        bot: Id,
+        /// Its kind: rule or note.
+        #[arg(long, value_parser = parse_kind, default_value = "rule")]
+        kind: MemoryKind,
+        /// The Group it applies in; omitted writes the owner's or this User's Chat.
+        #[arg(long)]
+        group: Option<Id>,
+        /// The entry text.
+        text: String,
+    },
+    /// Change one memory entry.
+    Edit {
+        /// The Bot whose memory holds the entry.
+        bot: Id,
+        /// The memory entry identifier.
+        entry: Id,
+        /// The new text.
+        text: String,
+    },
     /// Remove one memory entry.
     Remove {
         /// The Bot whose memory holds the entry.
@@ -18,6 +40,11 @@ pub(in crate::cli) enum MemoryCommand {
         /// The memory entry identifier.
         entry: Id,
     },
+}
+
+fn parse_kind(text: &str) -> Result<MemoryKind, String> {
+    text.parse()
+        .map_err(|error: neha::memory::UnknownMemoryKind| format!("{error}; use rule or note"))
 }
 
 /// The line that says how a Bot gets its first memory entry.
@@ -185,6 +212,82 @@ mod tests {
         assert!(
             Cli::try_parse_from(["neha", "bot", "memory", "remove", bot_text.as_str()]).is_err()
         );
+
+        let group = Id::new();
+        match parse(&[
+            "bot",
+            "memory",
+            "add",
+            bot_text.as_str(),
+            "--kind",
+            "rule",
+            "--group",
+            group.to_string().as_str(),
+            "Keep the launch notes current.",
+        ]) {
+            Top::Bot {
+                command:
+                    BotCommand::Memory {
+                        command:
+                            Some(MemoryCommand::Add {
+                                bot: shown,
+                                kind: neha::memory::MemoryKind::Rule,
+                                group: named,
+                                text,
+                            }),
+                        ..
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert_eq!(named, Some(group));
+                assert_eq!(text, "Keep the launch notes current.");
+            }
+            _ => panic!("bot memory add did not parse"),
+        }
+
+        match parse(&["bot", "memory", "add", bot_text.as_str(), "Default kind."]) {
+            Top::Bot {
+                command:
+                    BotCommand::Memory {
+                        command:
+                            Some(MemoryCommand::Add {
+                                kind: neha::memory::MemoryKind::Rule,
+                                group: None,
+                                text,
+                                ..
+                            }),
+                        ..
+                    },
+            } => assert_eq!(text, "Default kind."),
+            _ => panic!("bot memory add did not default its kind"),
+        }
+
+        match parse(&[
+            "bot",
+            "memory",
+            "edit",
+            bot_text.as_str(),
+            entry_text.as_str(),
+            "A shorter rule.",
+        ]) {
+            Top::Bot {
+                command:
+                    BotCommand::Memory {
+                        command:
+                            Some(MemoryCommand::Edit {
+                                bot: shown,
+                                entry: edited,
+                                text,
+                            }),
+                        ..
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert_eq!(edited, entry);
+                assert_eq!(text, "A shorter rule.");
+            }
+            _ => panic!("bot memory edit did not parse"),
+        }
     }
 
     #[test]

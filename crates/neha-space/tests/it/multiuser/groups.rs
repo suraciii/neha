@@ -3,6 +3,100 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_member_writes_and_edits_group_memory() {
+    let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    let first = command(
+        &mut fixture.member,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::Group,
+            scope_id: Some(fixture.group),
+            text: "Keep the launch notes current.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await;
+    let memory: Id = serde_json::from_value(first["memory"].clone()).unwrap();
+    assert_eq!(first["scope"], "group");
+    assert_eq!(first["scope_id"], fixture.group.to_string());
+
+    let edited = command(
+        &mut fixture.member,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::Group,
+            scope_id: Some(fixture.group),
+            text: "Keep the launch notes and the deploy log current.".to_owned(),
+            replaces: Some(memory),
+        },
+    )
+    .await;
+    assert_eq!(edited["replaced"], json!([memory]));
+    let listed = command(&mut fixture.member, CommandCall::MemoryList { bot }).await;
+    let entries = listed["entries"].as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["memory"] == edited["memory"] && entry["scope"] == "group")
+    );
+    assert!(
+        entries
+            .iter()
+            .filter(|entry| entry["memory"] == json!(memory))
+            .count()
+            == 0,
+        "the replaced rule stays superseded"
+    );
+    let edited_entry = entries
+        .iter()
+        .find(|entry| entry["memory"] == edited["memory"])
+        .expect("the edited rule is listed");
+    assert_eq!(
+        edited_entry["size"],
+        json!("Keep the launch notes and the deploy log current.".len())
+    );
+    let note = command(
+        &mut fixture.member,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Note,
+            scope: neha::memory::MemoryScope::Group,
+            scope_id: Some(fixture.group),
+            text: "The launch is on Friday.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await;
+    let listed = command(&mut fixture.member, CommandCall::MemoryList { bot }).await;
+    let note_entry = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["memory"] == note["memory"])
+        .expect("the Group note is listed");
+    assert_eq!(note_entry["author_bot"], true);
+    assert_eq!(note_entry["author"], bot.to_string());
+
+    let refused = try_command(
+        &mut outsider,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::Group,
+            scope_id: Some(fixture.group),
+            text: "Mallory writes.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await;
+    assert_eq!(refused.unwrap_err().0, ErrorCode::Forbidden);
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
     let (mut fixture, mut outsider) = group_fixture(&["Scout", "Helper", "Eve"], Vec::new()).await;
     let sent = group_send(

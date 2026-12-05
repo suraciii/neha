@@ -3,6 +3,87 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_owner_saves_edits_and_clears_memory_from_the_client() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![text("unused")]).await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+
+    let save_command = Id::new();
+    let saved = command(
+        &mut socket,
+        save_command,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::Owner,
+            scope_id: None,
+            text: "Keep the deploy notes current.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await;
+    let memory: Id = serde_json::from_value(saved["memory"].clone()).unwrap();
+    assert_eq!(saved["scope"], "owner");
+    assert!(saved["user"].is_string());
+    let replayed = command(
+        &mut socket,
+        save_command,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::Owner,
+            scope_id: None,
+            text: "Keep the deploy notes current.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await;
+    assert_eq!(replayed["memory"], saved["memory"]);
+
+    let edit_command = Id::new();
+    let edited = command(
+        &mut socket,
+        edit_command,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::Owner,
+            scope_id: None,
+            text: "Keep the deploy notes and the launch log current.".to_owned(),
+            replaces: Some(memory),
+        },
+    )
+    .await;
+    assert_eq!(edited["replaced"], json!([memory]));
+    let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["memory"], edited["memory"]);
+    assert_eq!(
+        entries[0]["text"],
+        "Keep the deploy notes and the launch log current."
+    );
+    assert_eq!(entries[0]["source_kind"], "command");
+    assert_eq!(entries[0]["source"], edit_command.to_string());
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MemoryRemove {
+            bot,
+            memory: serde_json::from_value(edited["memory"].clone()).unwrap(),
+        },
+    )
+    .await;
+    let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
+    assert!(listed["entries"].as_array().unwrap().is_empty());
+
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_remembers_what_its_owner_told_it() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

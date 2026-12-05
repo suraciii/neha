@@ -387,6 +387,56 @@ async fn a_bot_owner_reads_and_removes_memory_from_the_cli() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("no such memory entry"), "{stderr}");
 
+    // The owner adds a note and edits it from the CLI. The add derives the
+    // owner scope from bot show, and the edit keeps the note's kind.
+    let added = run(
+        &home,
+        &credential,
+        &[
+            "bot",
+            "memory",
+            "add",
+            &bot,
+            "--kind",
+            "note",
+            "The deploy log is in eng/deploy.md.",
+        ],
+    );
+    let note = first_word(&field(&added, "Saved memory "))
+        .trim_end_matches('.')
+        .to_owned();
+    let edited = run(
+        &home,
+        &credential,
+        &[
+            "bot",
+            "memory",
+            "edit",
+            &bot,
+            &note,
+            "The deploy log is in eng/deploy.md and changes weekly.",
+        ],
+    );
+    let edited_note = first_word(&field(&edited, "Saved memory "))
+        .trim_end_matches('.')
+        .to_owned();
+    assert!(
+        edited.contains(&format!("Saved memory {edited_note}.")),
+        "{edited}"
+    );
+    let listed = run(&home, &credential, &["bot", "memory", &bot]);
+    assert!(
+        listed.contains("The deploy log is in eng/deploy.md and changes weekly."),
+        "{listed}"
+    );
+    assert!(listed.contains("  note  owner  "), "{listed}");
+    assert!(listed.contains("source command "), "{listed}");
+    run(
+        &home,
+        &credential,
+        &["bot", "memory", "remove", &bot, &edited_note],
+    );
+
     provider_task.abort();
     drop(server);
 }

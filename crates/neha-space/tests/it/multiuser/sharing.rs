@@ -3,6 +3,182 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_member_saves_and_edits_a_private_memory_entry() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, _, _) = owner_socket(&running, &invite).await;
+    let secret = make_invite(&mut owner).await;
+    let (mut member, _, _) = member_socket(&running, &secret, "Eve").await;
+    let created = try_command(
+        &mut owner,
+        CommandCall::BotCreate(BotCreate {
+            name: "PrivateScout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("bot create failed: {error:?}"));
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    try_command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::Everyone,
+        }),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("bot sharing failed: {error:?}"));
+    let opened = try_command(&mut member, CommandCall::ChatOpen { bot })
+        .await
+        .unwrap_or_else(|error| panic!("chat open failed: {error:?}"));
+    let chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+
+    let saved = try_command(
+        &mut member,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::User,
+            scope_id: None,
+            text: "Keep my notes private.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await
+    .unwrap_or_else(|error| panic!("private save failed: {error:?}"));
+    let memory: Id = serde_json::from_value(saved["memory"].clone()).unwrap();
+    assert_eq!(saved["scope"], "user");
+    assert_eq!(saved["scope_id"], json!(chat));
+
+    // The same text under a new command id is a successful no-op that names
+    // the existing entry, not an error.
+    let unchanged = command(
+        &mut member,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::User,
+            scope_id: None,
+            text: "Keep my notes private.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await;
+    assert_eq!(unchanged["memory"], json!(memory));
+
+    let edited = command(
+        &mut member,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::User,
+            scope_id: Some(chat),
+            text: "Keep my notes private and concise.".to_owned(),
+            replaces: Some(memory),
+        },
+    )
+    .await;
+    let edited_memory: Id = serde_json::from_value(edited["memory"].clone()).unwrap();
+    assert_eq!(edited["replaced"], json!([memory]));
+    let listed = command(&mut member, CommandCall::MemoryList { bot }).await;
+    assert!(
+        listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["memory"] == json!(edited_memory)
+                && entry["text"] == "Keep my notes private and concise.")
+    );
+    let noop = Id::new();
+    let first = try_command_with_id(
+        &mut member,
+        noop,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::User,
+            scope_id: Some(chat),
+            text: "Keep my notes private and concise.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await
+    .expect("a same-text save is a no-op");
+    let second = try_command_with_id(
+        &mut member,
+        noop,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::User,
+            scope_id: Some(chat),
+            text: "Keep my notes private and concise.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await
+    .expect("the recorded no-op replays");
+    assert_eq!(first, second);
+    assert_eq!(first["memory"], json!(edited_memory));
+
+    let empty = try_command(
+        &mut member,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Note,
+            scope: neha::memory::MemoryScope::User,
+            scope_id: None,
+            text: "  ".to_owned(),
+            replaces: None,
+        },
+    )
+    .await;
+    assert_eq!(empty.unwrap_err().0, ErrorCode::InvalidArgument);
+
+    let owner_scope = try_command(
+        &mut member,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::Owner,
+            scope_id: None,
+            text: "Not mine.".to_owned(),
+            replaces: None,
+        },
+    )
+    .await;
+    assert_eq!(owner_scope.unwrap_err().0, ErrorCode::Forbidden);
+
+    let oversized = try_command(
+        &mut member,
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::User,
+            scope_id: Some(chat),
+            text: "x".repeat(neha::memory::MAX_RULE_BYTES + 1),
+            replaces: None,
+        },
+    )
+    .await;
+    assert_eq!(oversized.unwrap_err().0, ErrorCode::InvalidArgument);
+    let after = command(&mut member, CommandCall::MemoryList { bot }).await;
+    assert!(
+        after["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["memory"] == json!(edited_memory)),
+        "a refused write leaves the existing entry"
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
     use neha::surface::{BotPicture, BotPictureColour, BotPictureShape, BotResponseMode};
 

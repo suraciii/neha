@@ -336,6 +336,10 @@ A memory tool is a Record operation and not an Action: it never reaches the Comp
 
 A memory tool call's answer is a record Event: it is appended with the entry changes the call makes, or alone when the call changes no Memory entry. It covers a no-op, a refusal, and an error alike. A replay returns the recorded answer and does not run the call again; [Space](../space/design.md#memory-events) owns its kind `neha.memory.answered`.
 
+`memory_save` is a client command: it names the Bot, kind, scope, scope_id, text, and entry it replaces. It plans against the same projection as `remember`, and requires the writing User to MAY clear that entry.
+
+A `rule` names the writing User as its author; a `note` names the Bot, acting for that User. It writes one `neha.memory.added` with source kind `command` and needs no approval.
+
 For one Bot, a memory read, a tool write, and a management removal form one serial order: each is planned and recorded without another of them in flight, and a second removal of one id sees the first one committed. A write and its answer commit together or not at all.
 
 The Bot merges or removes its own `note` entries. A Bot never removes a `rule` on its own. The owner removes any entry.

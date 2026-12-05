@@ -1,8 +1,9 @@
-import { type Accessor, For, Show } from "solid-js";
+import { type Accessor, createSignal, For, Show } from "solid-js";
 import type { Bot, MemoryEntry, MemoryKind, MemoryList, MemoryScope, Rule } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import type { MemorySave } from "../../model/botPage";
 import type { Draft } from "../../model/botPanel";
 
 interface RulesTabProps {
@@ -34,6 +35,9 @@ interface RulesTabProps {
   onRuleRemove: (rule: string) => void | Promise<void>;
   // BotPanelProps.onMemoryRemove: removes one memory entry by id.
   onMemoryRemove: (memory: string) => void | Promise<void>;
+  // BotPanelProps.onMemorySave: adds one entry, or replaces one with new text,
+  // and answers whether the Space accepted it.
+  onMemorySave: (write: MemorySave) => Promise<boolean>;
 }
 
 // The tools every Bot has. A rule names one of these, so the panel offers the
@@ -49,6 +53,57 @@ const KINDS: MemoryKind[] = ["rule", "note"];
 const SCOPES: MemoryScope[] = ["owner", "user", "group"];
 
 export default function RulesTab(props: RulesTabProps) {
+  // The entry being added: its kind, and the text on its way to the Space. The
+  // text clears only when the Space accepts it, so a refusal keeps the draft.
+  const [addKind, setAddKind] = createSignal<MemoryKind>("rule");
+  const [addText, setAddText] = createSignal("");
+  // The entry being edited and the draft that replaces its text. The panel
+  // edits one entry at a time; opening another drops the first draft.
+  const [editing, setEditing] = createSignal<string | null>(null);
+  const [editText, setEditText] = createSignal("");
+
+  // The scope the add form writes: the owner writes an owner entry, and another
+  // User writes the entry for their Chat with the Bot. The form offers no Group
+  // scope; the Bot's tools and the CLI write Group entries.
+  const addScope = (): MemoryScope => (props.isOwner() ? "owner" : "user");
+
+  // Adds the drafted entry. The Space trims it too; this refuses one that would
+  // hold nothing, and sends no write while another is on its way.
+  async function addMemory() {
+    const text = addText().trim();
+    if (text === "" || props.busy()) return;
+    const saved = await props.onMemorySave({
+      kind: addKind(),
+      scope: addScope(),
+      scope_id: null,
+      text,
+      replaces: undefined,
+    });
+    if (saved) setAddText("");
+  }
+
+  // Opens one entry's editor with its text, so a Save changes only what the
+  // User typed rather than starting from nothing.
+  function startEdit(entry: MemoryEntry) {
+    setEditing(entry.memory);
+    setEditText(entry.text ?? "");
+  }
+
+  // Saves the edited text as a replacement of the entry it came from, keeping
+  // the entry's kind and scope. A refused save keeps the draft and its error.
+  async function saveEdit(entry: MemoryEntry) {
+    const text = editText().trim();
+    if (text === "" || props.busy()) return;
+    const saved = await props.onMemorySave({
+      kind: entry.kind,
+      scope: entry.scope,
+      scope_id: entry.scope_id,
+      text,
+      replaces: entry.memory,
+    });
+    if (saved) setEditing(null);
+  }
+
   // The name behind the identifier a rule stores: the Space's read adds it,
   // and a rule whose skill or server left its library falls back to the
   // identifier rather than showing a name the panel made up.
@@ -307,16 +362,76 @@ export default function RulesTab(props: RulesTabProps) {
                                     </span>
                                   </span>
                                   <Show when={entry.removable}>
-                                    <button
-                                      class="row__remove"
-                                      type="button"
-                                      aria-label={t("bot.memory.remove")}
-                                      title={t("bot.memory.remove")}
-                                      disabled={props.busy()}
-                                      onClick={() => void props.onMemoryRemove(entry.memory)}
+                                    <div class="row__actions">
+                                      {/* Only an entry the User reads has text to
+                                        start from, so only that one edits. All
+                                        its metadata stays clear either way. */}
+                                      <Show when={entry.readable}>
+                                        <button
+                                          class="row__edit"
+                                          type="button"
+                                          aria-expanded={
+                                            editing() === entry.memory ? "true" : "false"
+                                          }
+                                          aria-label={t("bot.memory.edit")}
+                                          title={t("bot.memory.edit")}
+                                          disabled={props.busy()}
+                                          onClick={() => startEdit(entry)}
+                                        >
+                                          <Icon name="edit" size="sm" />
+                                        </button>
+                                      </Show>
+                                      <button
+                                        class="row__remove"
+                                        type="button"
+                                        aria-label={t("bot.memory.remove")}
+                                        title={t("bot.memory.remove")}
+                                        disabled={props.busy()}
+                                        onClick={() => void props.onMemoryRemove(entry.memory)}
+                                      >
+                                        <Icon name="x" size="sm" />
+                                      </button>
+                                    </div>
+                                  </Show>
+                                  <Show when={editing() === entry.memory}>
+                                    <form
+                                      class="row__editor"
+                                      onSubmit={(event) => {
+                                        event.preventDefault();
+                                        void saveEdit(entry);
+                                      }}
                                     >
-                                      <Icon name="x" size="sm" />
-                                    </button>
+                                      <label class="field">
+                                        <span class="field__label">{t("bot.memory.text")}</span>
+                                        <textarea
+                                          class="input"
+                                          name="memory_edit_text"
+                                          rows={3}
+                                          value={editText()}
+                                          disabled={props.busy()}
+                                          onInput={(event) =>
+                                            setEditText(event.currentTarget.value)
+                                          }
+                                        />
+                                      </label>
+                                      <div class="row__actions">
+                                        <button
+                                          class="btn btn--primary"
+                                          type="submit"
+                                          disabled={props.busy() || editText().trim() === ""}
+                                        >
+                                          {t("bot.memory.save")}
+                                        </button>
+                                        <button
+                                          class="btn btn--quiet"
+                                          type="button"
+                                          disabled={props.busy()}
+                                          onClick={() => setEditing(null)}
+                                        >
+                                          {t("bot.memory.cancel")}
+                                        </button>
+                                      </div>
+                                    </form>
                                   </Show>
                                 </div>
                               )}
@@ -331,6 +446,55 @@ export default function RulesTab(props: RulesTabProps) {
             )}
           </For>
         </div>
+        {/* The form adds an entry where the User writes it: the owner writes an
+            owner entry, another User writes the entry for their Chat. Its kind
+            is the User's choice; the scope follows the reader, and the form
+            offers no Group scope, which only the Bot's tools write. */}
+        <form
+          class="bot-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void addMemory();
+          }}
+        >
+          <div class="field-row">
+            <label class="field">
+              <span class="field__label">{t("bot.memory.kind")}</span>
+              <select
+                class="input"
+                name="memory_kind"
+                value={addKind()}
+                onChange={(event) => setAddKind(event.currentTarget.value as MemoryKind)}
+              >
+                <For each={KINDS}>
+                  {(kind) => <option value={kind}>{t(`bot.memory.${kind}s`)}</option>}
+                </For>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span class="field__label">{t("bot.memory.text")}</span>
+            <textarea
+              class="input"
+              name="memory_text"
+              rows={3}
+              placeholder={t("bot.memory.placeholder")}
+              value={addText()}
+              disabled={props.busy()}
+              onInput={(event) => setAddText(event.currentTarget.value)}
+            />
+          </label>
+          <div class="bot-section__foot">
+            <button
+              class="btn btn--primary"
+              type="submit"
+              disabled={props.busy() || addText().trim() === ""}
+            >
+              {t("bot.memory.add")}
+            </button>
+          </div>
+          <span class="field__hint">{t("bot.memory.add.hint")}</span>
+        </form>
       </section>
     </>
   );

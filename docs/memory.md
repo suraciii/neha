@@ -17,7 +17,7 @@ A `rule`'s author is the User whose words gave it, and a `note`'s author is the 
 
 The Bot reads a `rule` as an instruction and a `note` as data. Ask it to remember only what you want it to follow.
 
-Neha does no background pass over a Chat to extract memory. The Bot writes an entry during a run, and it reads the entries that apply each time it works, so a new entry takes effect on the next request.
+Neha does no background pass over a Chat to extract memory. The Bot writes an entry during a run, or you save one from the details panel or the CLI, and it reads the entries that apply each time it works, so a new entry takes effect on the next request.
 
 Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [moves it](computer.md#moving-a-bot) to another Local Computer.
 
@@ -71,9 +71,9 @@ The Rules & memory tab of the Bot's details panel lists the entries you read, gr
 
 The owner sees every entry. An entry the owner does not read shows only its scope, author, source, and size.
 
-Each row offers removal to the User who can clear that entry, so the owner can remove any entry. The section shows each kind's used size and its limit. With no entry, it says to ask the Bot in a Chat to remember something.
+Each row offers removal to the User who can clear that entry, so the owner can remove any entry. An entry the User reads also offers edit. The section shows the current scope's used size and each scope group's used size against the kind's limit.
 
-The details panel adds and changes no entry. You add and change memory in a Chat.
+The Memory section also has an add form. The owner adds an `owner` entry; another User adds a `user` entry for their Chat with the Bot. Choose `rule` or `note`, write the text, and save. The form offers no Group scope: a Group entry comes from a Chat in the Group, the Bot's memory tool, or the CLI.
 
 ### From the CLI
 
@@ -87,10 +87,19 @@ target/debug/neha bot memory "$BOT_ID"
 
 Each entry prints its id, kind, scope, author, source, size, and content. The owner also sees every entry the owner does not read, with metadata only. The command prints the current scope's used size and its limit. With no entry, it says to ask the Bot in a Chat to remember something.
 
-Remove an entry by the id the listing prints:
+Add an entry, or replace one the listing prints:
 
 ```bash
 ENTRY_ID="<the entry's id>"
+target/debug/neha bot memory add "$BOT_ID" --kind rule "Keep the deploy notes current."
+target/debug/neha bot memory edit "$BOT_ID" "$ENTRY_ID" "Keep the deploy notes and the launch log current."
+```
+
+`--group <group>` writes a Group entry when the User may post there and the Bot is a member. Without it, the owner writes an `owner` entry and another User writes a `user` entry for their Chat.
+
+Remove an entry by the id the listing prints:
+
+```bash
 target/debug/neha bot memory remove "$BOT_ID" "$ENTRY_ID"
 ```
 

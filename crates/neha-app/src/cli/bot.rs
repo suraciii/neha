@@ -20,6 +20,7 @@ mod sharing;
 pub(super) use access::{checked_grant, revocable_grant};
 use access::{parse_full_access, print_access, update_access, write_access};
 use memory::{MemoryCommand, memory_rows};
+use neha::memory::{MemoryKind, MemoryScope};
 use sharing::{
     named_sharing_access, shared_access, sharing_label, sharing_line, space_users, unshared_access,
 };
@@ -792,6 +793,61 @@ async fn memory(
                 println!("{row}");
             }
         }
+        Some(MemoryCommand::Add {
+            bot,
+            kind,
+            group,
+            text,
+        }) => {
+            let (scope, scope_id) = memory_target(credential, bot, group).await?;
+            let result = client::command(
+                credential,
+                CommandCall::MemorySave {
+                    bot,
+                    kind,
+                    scope,
+                    scope_id,
+                    text,
+                    replaces: None,
+                },
+            )
+            .await?;
+            println!("Saved memory {}.", id_of(&result, "memory")?);
+        }
+        Some(MemoryCommand::Edit { bot, entry, text }) => {
+            let list = client::command(credential, CommandCall::MemoryList { bot }).await?;
+            let saved = list["entries"]
+                .as_array()
+                .and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|saved| saved["memory"] == entry.to_string())
+                })
+                .context("no such memory entry")?
+                .clone();
+            let kind: MemoryKind =
+                serde_json::from_value(saved["kind"].clone()).context("the entry's kind")?;
+            let scope: MemoryScope =
+                serde_json::from_value(saved["scope"].clone()).context("the entry's scope")?;
+            let scope_id = saved["scope_id"]
+                .as_str()
+                .map(str::parse::<Id>)
+                .transpose()
+                .context("the entry's scope id")?;
+            let result = client::command(
+                credential,
+                CommandCall::MemorySave {
+                    bot,
+                    kind,
+                    scope,
+                    scope_id,
+                    text,
+                    replaces: Some(entry),
+                },
+            )
+            .await?;
+            println!("Saved memory {}.", id_of(&result, "memory")?);
+        }
         Some(MemoryCommand::Remove { bot, entry }) => {
             // The Space refuses an entry that belongs to another Bot.
             let result =
@@ -806,6 +862,29 @@ async fn memory(
     }
 
     Ok(())
+}
+
+/// Returns the scope one `bot memory add` writes: the named Group, or the
+/// caller's own Chat with the Bot.
+async fn memory_target(
+    credential: &Credential,
+    bot: Id,
+    group: Option<Id>,
+) -> Result<(MemoryScope, Option<Id>)> {
+    if let Some(group) = group {
+        return Ok((MemoryScope::Group, Some(group)));
+    }
+    let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
+    let view = &shown["bot"];
+    if view["owner"].as_str() == Some(credential.account.id.to_string().as_str()) {
+        return Ok((MemoryScope::Owner, None));
+    }
+    let chat = view["viewer_chat"]
+        .as_str()
+        .or_else(|| shown["chat"]["id"].as_str())
+        .context("the Bot has no Chat with this User")?;
+    let chat = chat.parse().context("the Bot's Chat id")?;
+    Ok((MemoryScope::User, Some(chat)))
 }
 
 /// Lists the Bots the caller may use.

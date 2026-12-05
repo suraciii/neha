@@ -82,7 +82,7 @@ The owner MAY choose another color and roll a new result on the details panel. O
 
 A Bot has a details panel that the Chat header opens. The panel has six tabs: Activity, Computer, Info, Rules & memory, Library, and Standing work. The panel shows the Bot's name, picture, Computer, Grant (shown as Access), Model, skills, MCP servers, rules, memory, current work, Standing Work, and Library, and [Client](../client/product.md#bots) owns how the panel shows them.
 
-The owner edits the Bot's name, picture, Computer, Grant, and Model, and other Users read them. The owner views the Memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
+The owner edits the Bot's name, picture, Computer, Grant, and Model, and other Users read them. The owner views and changes the Memory entries there; another User adds, edits, and removes the entries that User MAY clear. [Client](../client/product.md#memory) owns the panel.
 
 The owner also sets the Bot as their Primary Bot there; [Primary Bot](#primary-bot) owns the slot and what it changes.
 
@@ -93,7 +93,7 @@ The owner also sets the Bot as their Primary Bot there; [Primary Bot](#primary-b
 | Computer | The Hosted or Local Computer it lives on | The owner, on the panel or with `neha bot move` |
 | Access | The Bot's Grant: the owner alone, every User of the Space, or named Users MAY use it | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
-| Memory | The entries it keeps, as `rule` and `note`, and the room each kind has left | The Bot writes its `note` entries; a User's words start a `rule`; the owner clears any entry |
+| Memory | The entries it keeps, as `rule` and `note`, and the room each kind has left | The Bot writes its `note` entries; a User's words start a `rule`; a User MAY also save a `rule` or `note` from the panel or CLI, and the owner clears any entry |
 
 The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Rules & memory tab shows the Ask and Allow rules and the Memory entries. [Computer](../computer/product.md#what-a-bot-can-do) owns the folders and full access, [asking before an action](#asking-before-an-action) owns the rules, and [memory](#memory) owns the entries.
 
@@ -134,7 +134,7 @@ A Bot keeps what it learns as Memory entries of two kinds.
 | Kind | What it is | What starts it |
 | --- | --- | --- |
 | `rule` | A lasting instruction | A User's words, never the Bot on its own |
-| `note` | What the Bot noticed, kept as data | The Bot, with its memory tool |
+| `note` | What the Bot noticed, kept as data | The Bot acting for a User, with its memory tool or a client save |
 
 The conversation decides the scope: the owner's own Chat keeps an owner entry, a Chat entry belongs to that Chat's User, and a Group entry belongs to the Group.
 

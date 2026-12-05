@@ -180,6 +180,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "rule_add",
   "rule_remove",
   "memory_list",
+  "memory_save",
   "memory_remove",
   "vault_list",
   "vault_remove",
