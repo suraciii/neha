@@ -288,6 +288,22 @@ async fn auxiliary_secrets_bind_space_and_row_names<F: ContractFixture>() {
     ));
 }
 
+async fn master_key_first_write_converges<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let scope = fixture.store.space_scope().to_owned();
+    let (first, second) = tokio::join!(
+        fixture
+            .store
+            .get_or_create_master_key(scope.clone(), vec![1, 2, 3]),
+        fixture.store.get_or_create_master_key(scope, vec![4, 5, 6]),
+    );
+    let first = first.unwrap();
+    let second = second.unwrap();
+    assert_eq!(first, second);
+    assert!(first == vec![1, 2, 3] || first == vec![4, 5, 6]);
+    assert_eq!(fixture.store.master_key().await.unwrap(), Some(first));
+}
+
 async fn push_subscription_replacement_is_atomic<F: ContractFixture>() {
     let fixture = F::open().await;
     let account = Id::new();
@@ -1049,6 +1065,15 @@ macro_rules! contract_tests {
                     return;
                 }
                 super::auxiliary_secrets_bind_space_and_row_names::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn master_key_first_write_converges() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::master_key_first_write_converges::<$fixture>().await;
             }
 
             #[tokio::test]

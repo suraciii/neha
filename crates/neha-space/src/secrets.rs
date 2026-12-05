@@ -1,9 +1,11 @@
 //! Credentials encrypted at rest.
 //!
 //! Vault values and auxiliary secrets use AES-256-GCM under one per-Space
-//! master key. The master key comes from `NEHA_MASTER_KEY`, or from a 0600 file
-//! the Space creates on first use. Auxiliary ciphertext lives in the database;
-//! legacy files are imported once and removed after a successful import.
+//! master key. Local and unenveloped Standalone deployments use
+//! `NEHA_MASTER_KEY`, or a 0600 file the Space creates on first use. A Standalone
+//! or Cluster deployment can seal that per-Space key in the database under a
+//! deployment KEK. Auxiliary ciphertext lives in the database; legacy files are
+//! imported once and removed after a successful import.
 
 use std::fs;
 use std::io::Write;
@@ -13,8 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
@@ -22,11 +22,12 @@ use rand::Rng as _;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::config::DeploymentMode;
+use crate::crypto::{self, KEY_BYTES};
 use crate::home::Home;
+use crate::kek::{self, KekProvider};
 use crate::store::Store;
 
-const KEY_BYTES: usize = 32;
-const NONCE_BYTES: usize = 12;
 const VAPID_BYTES: usize = 32;
 
 /// The domain separator and field layout bound into every Vault value.
@@ -57,6 +58,31 @@ impl Secrets {
         store: Arc<Store>,
         space_scope: String,
     ) -> Result<Self, SecretsError> {
+        let deployment = DeploymentMode::from_env()?;
+        let kek = if deployment == DeploymentMode::Local {
+            None
+        } else {
+            kek::from_env()?
+        };
+        Self::load_with_kek(home, store, space_scope, kek).await
+    }
+
+    /// Loads the master key with an explicitly selected envelope provider.
+    pub(crate) async fn load_with_kek(
+        home: &Home,
+        store: Arc<Store>,
+        space_scope: String,
+        kek: Option<Arc<dyn KekProvider>>,
+    ) -> Result<Self, SecretsError> {
+        let key = if let Some(kek) = kek {
+            load_enveloped_master_key(home, &store, &space_scope, kek.as_ref()).await?
+        } else {
+            Self::load_master_key(home, &store).await?
+        };
+        Self::from_key(home, store, space_scope, key)
+    }
+
+    async fn load_master_key(home: &Home, store: &Store) -> Result<[u8; KEY_BYTES], SecretsError> {
         let directory = home.root().join("secrets");
         let master_key = directory.join("master.key");
         let key = match std::env::var("NEHA_MASTER_KEY") {
@@ -68,7 +94,7 @@ impl Secrets {
                 load_or_create_master_key(&master_key)?
             }
         };
-        Self::from_key(home, store, space_scope, key)
+        Ok(key)
     }
 
     fn from_key(
@@ -107,7 +133,7 @@ impl Secrets {
     pub async fn for_test(home: &Home) -> Result<Self, SecretsError> {
         let store = Arc::new(Store::open(home).await?);
         let scope = store.space_scope().to_owned();
-        Self::load(home, store, scope).await
+        Self::load_with_kek(home, store, scope, None).await
     }
 
     /// Blocks replacement secrets after a failed legacy import.
@@ -361,23 +387,11 @@ impl Secrets {
     }
 
     fn seal_with_aad(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretsError> {
-        let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|_| SecretsError::Key)?;
-        let mut nonce = [0_u8; NONCE_BYTES];
-        rand::rng().fill_bytes(&mut nonce);
-        let sealed = cipher
-            .encrypt(
-                &Nonce::from(nonce),
-                aes_gcm::aead::Payload {
-                    msg: plaintext,
-                    aad,
-                },
-            )
-            .map_err(|_| SecretsError::Encrypt)?;
-        let mut bytes = Vec::with_capacity(NONCE_BYTES + sealed.len());
-        bytes.extend_from_slice(&nonce);
-        bytes.extend_from_slice(&sealed);
-
-        Ok(bytes)
+        crypto::seal(&self.key, plaintext, aad).map_err(|error| match error {
+            crypto::CryptoError::Key => SecretsError::Key,
+            crypto::CryptoError::Encrypt => SecretsError::Encrypt,
+            crypto::CryptoError::Decrypt => SecretsError::Encrypt,
+        })
     }
 
     /// Opens a value [`Self::seal`] sealed.
@@ -386,20 +400,64 @@ impl Secrets {
     }
 
     fn open_with_aad(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretsError> {
-        if sealed.len() <= NONCE_BYTES {
+        if sealed.len() <= crypto::NONCE_BYTES {
             return Err(SecretsError::Corrupt);
         }
-        let (nonce, ciphertext) = sealed.split_at(NONCE_BYTES);
-        let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|_| SecretsError::Key)?;
-        cipher
-            .decrypt(
-                &Nonce::try_from(nonce).map_err(|_| SecretsError::Decrypt)?,
-                aes_gcm::aead::Payload {
-                    msg: ciphertext,
-                    aad,
-                },
-            )
-            .map_err(|_| SecretsError::Decrypt)
+        crypto::open(&self.key, sealed, aad).map_err(|error| match error {
+            crypto::CryptoError::Key => SecretsError::Key,
+            crypto::CryptoError::Encrypt => SecretsError::Decrypt,
+            crypto::CryptoError::Decrypt => SecretsError::Decrypt,
+        })
+    }
+}
+
+async fn load_enveloped_master_key(
+    home: &Home,
+    store: &Store,
+    space_scope: &str,
+    kek: &dyn KekProvider,
+) -> Result<[u8; KEY_BYTES], SecretsError> {
+    let kek = kek.load()?;
+    if let Some(sealed) = store.master_key().await? {
+        return Ok(kek::open_master_key(&kek, space_scope, &sealed)?);
+    }
+
+    let master_key = if let Some(key) = existing_master_key(home)? {
+        key
+    } else {
+        if store.has_encrypted_rows().await? || crate::legacy::has_sealed_files(home)? {
+            return Err(SecretsError::MissingMasterKey);
+        }
+        let mut key = [0_u8; KEY_BYTES];
+        rand::rng().fill_bytes(&mut key);
+        key
+    };
+    let candidate = kek::seal_master_key(&kek, space_scope, &master_key)?;
+    let sealed = store
+        .get_or_create_master_key(space_scope.to_owned(), candidate)
+        .await?;
+    Ok(kek::open_master_key(&kek, space_scope, &sealed)?)
+}
+
+fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
+    match std::env::var("NEHA_MASTER_KEY") {
+        Ok(text) => {
+            if crate::hosting::is_multi_space() {
+                return Err(SecretsError::SharedMasterKey);
+            }
+            Ok(Some(parse_master_key(&text)?))
+        }
+        Err(_) => {
+            let path = home.root().join("secrets").join("master.key");
+            if !path.exists() {
+                return Ok(None);
+            }
+            let bytes = fs::read(path)?;
+            bytes
+                .try_into()
+                .map(Some)
+                .map_err(|_| SecretsError::Corrupt)
+        }
     }
 }
 
@@ -462,7 +520,7 @@ fn parse_master_key(text: &str) -> Result<[u8; KEY_BYTES], SecretsError> {
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() != KEY_BYTES * 2 {
+    if !text.is_ascii() || text.len() != KEY_BYTES * 2 {
         return None;
     }
     (0..text.len())
@@ -495,6 +553,9 @@ pub enum SecretsError {
     /// The master key has the wrong form.
     #[error("NEHA_MASTER_KEY must be 32 bytes, base64url or hex")]
     KeyFormat,
+    /// A process-wide master key would break per-Space isolation.
+    #[error("NEHA_MASTER_KEY is single-Space only; remove it from a multi-Space deployment")]
+    SharedMasterKey,
     /// The cipher cannot use the key.
     #[error("the master key is not usable")]
     Key,
@@ -504,6 +565,12 @@ pub enum SecretsError {
     /// Opening failed, most likely because the key, scope, or row name changed.
     #[error("cannot open the credential")]
     Decrypt,
+    /// The deployment configuration is invalid.
+    #[error("the deployment configuration is invalid: {0}")]
+    Config(#[from] crate::config::ConfigError),
+    /// A deployment KEK cannot be read or cannot open the master key.
+    #[error(transparent)]
+    Kek(#[from] crate::kek::KekError),
     /// A stored value does not decode.
     #[error("the stored credential is corrupt")]
     Corrupt,
@@ -525,10 +592,14 @@ pub enum SecretsError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use neha::id::Id;
 
     use super::{Secrets, SecretsError};
     use crate::home::Home;
+    use crate::kek::{EnvKek, open_master_key};
+    use crate::store::Store;
 
     #[tokio::test]
     async fn a_provider_key_survives_reopening_the_database() {
@@ -550,6 +621,184 @@ mod tests {
             .unwrap();
 
         assert_eq!(opened, "sk-secret");
+    }
+
+    #[tokio::test]
+    async fn kek_migration_keeps_existing_credentials_and_reopens_without_the_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(Store::open(&home).await.unwrap());
+        let scope = store.space_scope().to_owned();
+        let original = Secrets::load_with_kek(&home, store.clone(), scope.clone(), None)
+            .await
+            .unwrap();
+        let provider = Id::new();
+        original
+            .store_provider_key(provider, "existing-provider-key")
+            .await
+            .unwrap();
+        let entry = Id::new();
+        let owner = Id::new();
+        let generation = Id::new();
+        let vault = original
+            .seal_vault_value(entry, owner, generation, "existing-vault-value")
+            .unwrap();
+        assert!(store.master_key().await.unwrap().is_none());
+
+        let kek = Arc::new(EnvKek::from_bytes([5_u8; 32]));
+        let migrated =
+            Secrets::load_with_kek(&home, store.clone(), scope.clone(), Some(kek.clone()))
+                .await
+                .unwrap();
+        assert_eq!(
+            migrated.provider_key(provider).await.unwrap(),
+            "existing-provider-key"
+        );
+        assert_eq!(
+            migrated
+                .open_vault_value(entry, owner, generation, &vault)
+                .unwrap(),
+            "existing-vault-value"
+        );
+        assert!(store.master_key().await.unwrap().is_some());
+        std::fs::remove_file(home.root().join("secrets/master.key")).unwrap();
+
+        let reopened = Secrets::load_with_kek(&home, store, scope, Some(kek))
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.provider_key(provider).await.unwrap(),
+            "existing-provider-key"
+        );
+        assert_eq!(
+            reopened
+                .open_vault_value(entry, owner, generation, &vault)
+                .unwrap(),
+            "existing-vault-value"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_v33_file_key_upgrades_to_an_envelope_without_rotating_vapid() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(Store::open(&home).await.unwrap());
+        let scope = store.space_scope().to_owned();
+        let original = Secrets::load_with_kek(&home, store.clone(), scope.clone(), None)
+            .await
+            .unwrap();
+        let vapid = original.vapid_private_key().await.unwrap();
+        drop(original);
+        Arc::try_unwrap(store)
+            .unwrap_or_else(|_| panic!("the VAPID fixture still holds its Store"))
+            .close()
+            .await
+            .unwrap();
+
+        let database = sqlx::SqlitePool::connect(&format!("sqlite://{}", home.db_path().display()))
+            .await
+            .unwrap();
+        sqlx::query("DROP TABLE space_master_keys")
+            .execute(&database)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA user_version = 33")
+            .execute(&database)
+            .await
+            .unwrap();
+        database.close().await;
+
+        let store = Arc::new(Store::open(&home).await.unwrap());
+        let kek = Arc::new(EnvKek::from_bytes([8_u8; 32]));
+        let migrated =
+            Secrets::load_with_kek(&home, store.clone(), scope.clone(), Some(kek.clone()))
+                .await
+                .unwrap();
+        assert_eq!(migrated.vapid_private_key().await.unwrap(), vapid);
+        assert_eq!(store.master_key().await.unwrap().unwrap().len(), 60);
+        drop(migrated);
+        std::fs::remove_file(home.root().join("secrets/master.key")).unwrap();
+        Arc::try_unwrap(store)
+            .unwrap_or_else(|_| panic!("the upgraded fixture still holds its Store"))
+            .close()
+            .await
+            .unwrap();
+
+        let store = Arc::new(Store::open(&home).await.unwrap());
+        let reopened = Secrets::load_with_kek(&home, store, scope, Some(kek))
+            .await
+            .unwrap();
+        assert_eq!(reopened.vapid_private_key().await.unwrap(), vapid);
+    }
+
+    #[tokio::test]
+    async fn master_key_rows_reject_cross_space_substitution_and_tampering() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let first_home = Home::open(first_dir.path()).unwrap();
+        let first_store = Arc::new(Store::open(&first_home).await.unwrap());
+        let first_scope = first_store.space_scope().to_owned();
+        let kek = Arc::new(EnvKek::from_bytes([6_u8; 32]));
+        Secrets::load_with_kek(
+            &first_home,
+            first_store.clone(),
+            first_scope.clone(),
+            Some(kek.clone()),
+        )
+        .await
+        .unwrap();
+
+        let second_dir = tempfile::tempdir().unwrap();
+        let second_home = Home::open(second_dir.path()).unwrap();
+        let second_store = Arc::new(Store::open(&second_home).await.unwrap());
+        let second_scope = second_store.space_scope().to_owned();
+        Secrets::load_with_kek(
+            &second_home,
+            second_store.clone(),
+            second_scope.clone(),
+            Some(kek.clone()),
+        )
+        .await
+        .unwrap();
+        let first_sealed = first_store.master_key().await.unwrap().unwrap();
+        let second_sealed = second_store.master_key().await.unwrap().unwrap();
+        assert_ne!(
+            open_master_key(&[6_u8; 32], &first_scope, &first_sealed).unwrap(),
+            open_master_key(&[6_u8; 32], &second_scope, &second_sealed).unwrap()
+        );
+        let second_database =
+            sqlx::SqlitePool::connect(&format!("sqlite://{}", second_home.db_path().display()))
+                .await
+                .unwrap();
+        sqlx::query("UPDATE space_master_keys SET ciphertext = ? WHERE space_id = ?")
+            .bind(&first_sealed)
+            .bind(&second_scope)
+            .execute(&second_database)
+            .await
+            .unwrap();
+        second_database.close().await;
+        assert!(matches!(
+            Secrets::load_with_kek(&second_home, second_store, second_scope, Some(kek.clone()))
+                .await,
+            Err(SecretsError::Kek(_))
+        ));
+
+        let mut tampered = first_sealed;
+        *tampered.last_mut().unwrap() ^= 1;
+        let first_database =
+            sqlx::SqlitePool::connect(&format!("sqlite://{}", first_home.db_path().display()))
+                .await
+                .unwrap();
+        sqlx::query("UPDATE space_master_keys SET ciphertext = ? WHERE space_id = ?")
+            .bind(tampered)
+            .bind(&first_scope)
+            .execute(&first_database)
+            .await
+            .unwrap();
+        first_database.close().await;
+        assert!(matches!(
+            Secrets::load_with_kek(&first_home, first_store, first_scope, Some(kek)).await,
+            Err(SecretsError::Kek(_))
+        ));
     }
 
     #[tokio::test]

@@ -46,6 +46,11 @@ enum WriteRequest {
         ciphertext: Vec<u8>,
         reply: oneshot::Sender<Result<Vec<u8>, StoreError>>,
     },
+    GetOrCreateMasterKey {
+        space_scope: String,
+        ciphertext: Vec<u8>,
+        reply: oneshot::Sender<Result<Vec<u8>, StoreError>>,
+    },
     DeleteSecret {
         name: String,
         reply: oneshot::Sender<Result<(), StoreError>>,
@@ -215,6 +220,47 @@ impl SqliteStore {
             .fetch_optional(&self.reader)
             .await?;
         Ok(stored)
+    }
+
+    /// Returns the stored master-key ciphertext for this Space.
+    pub(crate) async fn master_key(
+        &self,
+        space_scope: &str,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        if space_scope != self.space_scope {
+            return Err(corrupt(
+                "the master-key scope does not belong to this Space",
+            ));
+        }
+        let stored =
+            sqlx::query_scalar("SELECT ciphertext FROM space_master_keys WHERE space_id = ?")
+                .bind(space_scope)
+                .fetch_optional(&self.reader)
+                .await?;
+        Ok(stored)
+    }
+
+    /// Inserts a sealed master key only when this Space has none.
+    pub(crate) async fn get_or_create_master_key(
+        &self,
+        space_scope: String,
+        ciphertext: Vec<u8>,
+    ) -> Result<Vec<u8>, StoreError> {
+        if space_scope != self.space_scope {
+            return Err(corrupt(
+                "the master-key scope does not belong to this Space",
+            ));
+        }
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::GetOrCreateMasterKey {
+                space_scope,
+                ciphertext,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
     }
 
     /// Returns whether any master-key-encrypted table holds a row.
@@ -769,6 +815,32 @@ async fn get_or_create_secret(
     Ok(stored)
 }
 
+async fn get_or_create_master_key(
+    connection: &mut SqliteConnection,
+    space_scope: String,
+    ciphertext: Vec<u8>,
+) -> Result<Vec<u8>, StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query(
+        "INSERT INTO space_master_keys (space_id, ciphertext, created_at, kek_version) \
+         VALUES (?, ?, ?, 1) ON CONFLICT(space_id) DO NOTHING",
+    )
+    .bind(&space_scope)
+    .bind(ciphertext)
+    .bind(Timestamp::now().as_microseconds())
+    .execute(&mut *transaction)
+    .await?;
+    let stored: Vec<u8> =
+        sqlx::query_scalar("SELECT ciphertext FROM space_master_keys WHERE space_id = ?")
+            .bind(space_scope)
+            .fetch_one(&mut *transaction)
+            .await?;
+    transaction.commit().await?;
+    Ok(stored)
+}
+
 async fn delete_secret(connection: &mut SqliteConnection, name: String) -> Result<(), StoreError> {
     let mut transaction = connection
         .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
@@ -993,6 +1065,15 @@ fn spawn_writer(
                 } => {
                     let _ =
                         reply.send(get_or_create_secret(&mut connection, name, ciphertext).await);
+                }
+                WriteRequest::GetOrCreateMasterKey {
+                    space_scope,
+                    ciphertext,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        get_or_create_master_key(&mut connection, space_scope, ciphertext).await,
+                    );
                 }
                 WriteRequest::DeleteSecret { name, reply } => {
                     let _ = reply.send(delete_secret(&mut connection, name).await);
@@ -1555,6 +1636,19 @@ impl RecordBackend for SqliteStore {
     }
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
         Box::pin(self.secret(name))
+    }
+    fn master_key<'a>(
+        &'a self,
+        space_scope: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
+        Box::pin(self.master_key(space_scope))
+    }
+    fn get_or_create_master_key(
+        &self,
+        space_scope: String,
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>> {
+        Box::pin(self.get_or_create_master_key(space_scope, ciphertext))
     }
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(self.has_encrypted_rows())

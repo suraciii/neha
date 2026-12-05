@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::config::DeploymentMode;
 use crate::{Home, Secrets, Store, StoreError};
 
 /// Opens a restored Space, migrates its database, and clears every credential
@@ -56,7 +57,24 @@ async fn invalidate_restored_credentials_inner(
     }
 
     let store = Arc::new(Store::open_with_space(&home, space_id).await?);
-    let key_available = std::env::var_os("NEHA_MASTER_KEY").is_some()
+    let deployment =
+        DeploymentMode::from_env().map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    let kek_available = if deployment == DeploymentMode::Local {
+        false
+    } else {
+        match crate::kek::from_env() {
+            Ok(Some(provider)) => {
+                provider
+                    .load()
+                    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                true
+            }
+            Ok(None) => false,
+            Err(error) => return Err(StoreError::Corrupt(error.to_string())),
+        }
+    };
+    let key_available = kek_available
+        || std::env::var_os("NEHA_MASTER_KEY").is_some()
         || home.root().join("secrets/master.key").is_file();
     let key_missing = !key_available
         && (store.has_encrypted_rows().await? || crate::legacy::has_sealed_files(&home)?);

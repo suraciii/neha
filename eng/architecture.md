@@ -21,11 +21,11 @@ Neha is one Rust codebase that runs in several forms. The Space is the server: i
 
 A Space runs in one of three deployment topologies: **Local** (personal computer), **Standalone** (single host, native or Docker Compose), or **Cluster** (multi-node Kubernetes high availability). Storage, database, locking, and worker backends compose orthogonally within each topology's safety bounds.
 
-| Topology | Database | File and package store | Single-writer ownership | Worker runtime |
-| --- | --- | --- | --- | --- |
-| Local | SQLite | Local directory (default) or S3 | Local file lock | Process-local (`bubblewrap`) |
-| Standalone | SQLite (default) or PostgreSQL | Local directory or S3 | Local file lock (SQLite) or PostgreSQL lease (PostgreSQL) | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
-| Cluster (target) | PostgreSQL (mandatory) | S3 (mandatory) | PostgreSQL lease with fencing | Kubernetes Supervisor (`kube-rs`) |
+| Topology | Database | File and package store | Master key | Single-writer ownership | Worker runtime |
+| --- | --- | --- | --- | --- | --- |
+| Local | SQLite | Local directory (default) or S3 | `NEHA_MASTER_KEY` or `secrets/master.key` | Local file lock | Process-local (`bubblewrap`) |
+| Standalone | SQLite (default) or PostgreSQL | Local directory or S3 | `NEHA_MASTER_KEY`, `secrets/master.key`, or KEK envelope | Local file lock (SQLite) or PostgreSQL lease (PostgreSQL) | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
+| Cluster (target) | PostgreSQL (mandatory) | S3 (mandatory) | KEK envelope (mandatory) | PostgreSQL lease with fencing | Kubernetes Supervisor (`kube-rs`) |
 
 [Space](../specs/space/product.md) states deployment behavior, [Space design](../specs/space/design.md) states storage, leasing, and Cluster routing contracts, and [Computer design](../specs/computer/design.md) states Worker lifecycle and isolation contracts. Unimplemented Cluster and PostgreSQL pieces are tracked in each specification's `Gaps` section.
 
@@ -155,7 +155,7 @@ Shared dependency versions are declared once in the root `[workspace.dependencie
 
 A Standalone Hosted Space can run in Docker containers on one host. The Space container keeps no bwrap and no Docker socket; a Docker Supervisor creates one Worker per Hosted Computer, and each connects out over the Computer channel. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
 
-A Cluster Hosted Space runs across a Kubernetes cluster as partitioned single-writer Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Space and a Local Computer stay outside both containerized shapes.
+A Cluster Hosted Space runs across a Kubernetes cluster as partitioned single-writer Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, a deployment KEK, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Space and a Local Computer stay outside both containerized shapes.
 
 ## Cross-cutting conventions
 

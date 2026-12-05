@@ -109,6 +109,41 @@ Do not put an access key or a secret key in `config.toml`. The Space reads no cr
 
 ## Encryption
 
+### Seal the Space master key
+
+A Local Space keeps its master key in `NEHA_MASTER_KEY` or `secrets/master.key`. `NEHA_MASTER_KEY` is single-Space only. A Standalone Space can instead seal that per-Space key in the database under a deployment key-encryption key (KEK). A Cluster Space requires this envelope.
+
+Set one of these variables before the Space starts:
+
+| Variable | Value |
+| --- | --- |
+| `NEHA_KEK` | 32 bytes as base64url without padding or as 64 hexadecimal characters. |
+| `NEHA_KEK_FILE` | The path of a raw 32-byte file readable only by its owner, such as mode 0600. The path must not be a symlink. |
+
+`NEHA_KEK` wins when both variables are set. A Local Space ignores both variables. Do not put a KEK in `config.toml`.
+
+A Kubernetes deployment supplies `NEHA_KEK` through a Secret `envRef`. Do not use `NEHA_KEK_FILE` for a projected Secret volume, because its file paths are symlinks.
+
+For an environment value, generate a new key and keep it in the service's Secret store:
+
+```bash
+export NEHA_KEK="$(openssl rand -hex 32)"
+```
+
+For a mounted Secret file:
+
+```bash
+umask 077
+openssl rand -out /etc/neha/kek.key 32
+export NEHA_KEK_FILE=/etc/neha/kek.key
+```
+
+The first KEK start seals an existing `NEHA_MASTER_KEY` or `secrets/master.key` without changing it. The file stays in place for a revert. A new Space generates its own master key. Later starts read the sealed row from `space_master_keys`; a different KEK or Space identity makes the start fail.
+
+Back up the KEK separately from the database. A database restore needs the same KEK to open its Vault and auxiliary secrets.
+
+### Encrypt File-store objects
+
 Set `sse_kms_key_id` to a KMS key ARN to have the bucket encrypt each object the Space writes with that key. The Space asks for SSE-KMS on every write, and the bucket decrypts on read.
 
 The key policy must allow the credentials the Space uses. Without `sse_kms_key_id`, the bucket applies its own default encryption.
@@ -133,7 +168,7 @@ Set `NEHA_DATABASE_URL` to a `postgres://` or `postgresql://` URL. An unset valu
 
 Startup validates the deployment matrix before it binds a listener or opens a database. Schema initialization and grants run only after that validation succeeds.
 
-Cluster starts remain refused until KEK envelope encryption is available.
+A Cluster deployment requires a valid KEK before it starts; see [Seal the Space master key](#seal-the-space-master-key).
 
 ```bash
 NEHA_DATABASE_URL=postgres://neha:secret@db.example.com/neha \
@@ -165,11 +200,11 @@ For a transaction-pooling PgBouncer endpoint, also set `NEHA_TEST_DATABASE_SHARE
 
 ## Backup
 
-A complete backup of a SQLite Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`, including installed Plugin Package archives.
+A complete backup of a SQLite Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's KEK-sealed master key when configured, encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`, including installed Plugin Package archives.
 
-A PostgreSQL Space keeps its record and sealed database state in PostgreSQL. Back up the database with a native consistent snapshot, and copy the File store objects. The Space home still holds `config.toml`, the master key, and any local Workspace or scratch data that the deployment uses.
+A PostgreSQL Space keeps its record and sealed database state in PostgreSQL. Back up the database with a native consistent snapshot, and copy the File store objects. The Space home holds `config.toml` and any local Workspace or scratch data that the deployment uses. A KEK Space reads its master key from `space_master_keys`; a Space migrated from a file key can still have `secrets/master.key` for revert.
 
-Use `pg_dump` for a logical backup or the provider's native snapshot tool for a consistent physical backup. Include the deployment key-encryption key when Cluster support enables it.
+Use `pg_dump` for a logical backup or the provider's native snapshot tool for a consistent physical backup. Include the deployment key-encryption key for every KEK-enabled Space, including Standalone. Without it, the restored Vault and auxiliary-secret ciphertext cannot be opened.
 
 A Hosted Computer keeps one Workspace root, `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own directory inside that root, `workspaces/<computer-id>/<bot-id>`, so one backup copies the root and with it every Bot's files.
 
@@ -195,7 +230,7 @@ Never delete an object from the prefix. The Space reads each recorded File and e
 
 To restore, put the Space home and the objects back, then start the Space with the same `config.toml`.
 
-The master key must be the one the old Space used. A Space reads `NEHA_MASTER_KEY` when it is set, and otherwise the `secrets/master.key` file in its home. When the old Space ran with `NEHA_MASTER_KEY`, set the same value before the restore starts; otherwise the key file comes back with the home.
+The master key must be the one the old Space used. Without a KEK, a Space reads `NEHA_MASTER_KEY` when it is set, and otherwise the `secrets/master.key` file in its home. When the old Space ran with `NEHA_MASTER_KEY`, set the same value before the restore starts; otherwise the key file comes back with the home. With a KEK, set the same `NEHA_KEK` or mount the same `NEHA_KEK_FILE`; the restored `space_master_keys` row supplies the per-Space master key.
 
 The database contains Vault and auxiliary-secret ciphertext, not plaintext. A database copy without the matching master key cannot decrypt those values, even though its entries and metadata still replay.
 

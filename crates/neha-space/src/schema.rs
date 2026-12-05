@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -269,6 +269,13 @@ const VERSION_THIRTY_THREE_STATEMENTS: [&str; 2] = [
          name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)",
 ];
 
+/// Version 34 stores each Space master key only as KEK-sealed ciphertext.
+const VERSION_THIRTY_FOUR_STATEMENTS: [&str; 1] =
+    ["CREATE TABLE IF NOT EXISTS space_master_keys (\
+         space_id TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, \
+         created_at INTEGER NOT NULL, kek_version INTEGER NOT NULL DEFAULT 1 \
+         CHECK(kek_version = 1))"];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -310,6 +317,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_THIRTY_ONE_STATEMENTS,
     &VERSION_THIRTY_TWO_STATEMENTS,
     &VERSION_THIRTY_THREE_STATEMENTS,
+    &VERSION_THIRTY_FOUR_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {

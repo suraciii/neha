@@ -415,9 +415,19 @@ A client reads the state from a snapshot and follows the live Events from the sn
 
 ## Secrets
 
-The Vault, Provider keys, MCP credentials, VAPID keys, and Worker tokens use AES-256-GCM under one per-Space master key. In Local and Standalone deployments, the master key comes from `NEHA_MASTER_KEY` (single-Space only) or from `secrets/master.key` with mode 0600.
+The Vault, Provider keys, MCP credentials, VAPID keys, and Worker tokens use AES-256-GCM under one per-Space master key. In Local and Standalone deployments without a KEK, the master key comes from `NEHA_MASTER_KEY` (single-Space only) or from `secrets/master.key` with mode 0600.
 
-In a Cluster deployment, the Space seals each Space master key into the database under a deployment key-encryption key (KEK) supplied by KMS or a mounted Secret, with `space_id` bound into the associated data. A multi-Space deployment MUST NOT share one master key across two Spaces.
+A Standalone deployment MAY use a deployment key-encryption key (KEK). A Cluster deployment MUST use one.
+
+The built-in providers read `NEHA_KEK` as 32-byte base64url or hex, or `NEHA_KEK_FILE` as a raw 32-byte owner-only file. A Local deployment ignores both settings.
+
+The Space seals each per-Space master key into `space_master_keys` under the KEK. The ciphertext is `nonce || ciphertext || tag`, and its associated data is `b"neha/master-key/v1\0" + space_scope`.
+
+`space_scope` is the same persistent identity used by `space_secrets`. A multi-Space deployment MUST NOT share one master key across two Spaces.
+
+On the first KEK start, the Space seals the existing `NEHA_MASTER_KEY` or `secrets/master.key` unchanged. If neither exists and the Space has no encrypted state, the Space generates a new 32-byte master key.
+
+An existing `space_master_keys` row is authoritative; the Space does not replace it from a file. Concurrent first opens MUST converge on one row.
 
 A Vault value lives in the `vault_values` table as `nonce || ciphertext || tag`. Its associated data is `b"neha/vault/v1\0" + entry + b"\0" + owner + b"\0" + sealed`, so a row copied under another entry, owner, or generation cannot be opened.
 
@@ -436,6 +446,6 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
-- The optional PostgreSQL backend and its minimal single-writer leases are implemented. `host_config`, envelope KEK encryption, the Cluster KEK refusal check, background singleton locking with `pg_try_advisory_xact_lock`, and `neha migrate-db` are not yet implemented.
+- The optional PostgreSQL backend and its minimal single-writer leases are implemented. `host_config`, background singleton locking with `pg_try_advisory_xact_lock`, and `neha migrate-db` are not yet implemented.
 - Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
 - Full Cluster placement (`cluster_nodes`, Pod heartbeats, Watchdog self-fencing, transactional fencing, passivation, and `space_next_wakeups`), binary role flags, `SIGTERM` rate-limited draining, `neha-gateway`, cross-Pod administrative control requests, and PostgreSQL expand-and-contract migration rollout are not yet implemented. Transitional versioned `space_snapshots` exist.

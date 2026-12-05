@@ -128,14 +128,33 @@ fn refused_serve(environment: &[(&str, &str)]) -> String {
     let marker = directory.path().join("tmp").join("marker");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(&marker, b"keep").unwrap();
+    let stderr = refused_serve_at(directory.path(), environment);
+    assert!(marker.is_file(), "the refused start opened the Space home");
+    stderr
+}
+
+/// Runs the real CLI with one home and asserts it never prints a listener.
+fn refused_serve_at(home: &Path, environment: &[(&str, &str)]) -> String {
     let mut command = Command::new(BIN);
     command
         .args(["serve", "--port", "0"])
-        .env("NEHA_HOME", directory.path())
-        .env("XDG_CONFIG_HOME", directory.path().join("xdg"))
+        .env("NEHA_HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env_remove("NEHA_PUBLIC_URL")
         .env_remove("NEHA_DOMAIN")
         .env_remove("NEHA_TRUSTED_PROXIES");
+    for name in [
+        "NEHA_DEPLOYMENT_MODE",
+        "NEHA_DATABASE_URL",
+        "NEHA_PG_INIT_DATABASE_URL",
+        "NEHA_PG_RUNTIME_ROLE",
+        "NEHA_KEK",
+        "NEHA_KEK_FILE",
+        "NEHA_MASTER_KEY",
+        "NEHA_TEST_ALLOW_SQLITE_CLUSTER",
+    ] {
+        command.env_remove(name);
+    }
     for (name, value) in environment {
         command.env(name, value);
     }
@@ -158,7 +177,10 @@ fn refused_serve(environment: &[(&str, &str)]) -> String {
     };
     let output = child.wait_with_output().unwrap();
     assert!(!status.success());
-    assert!(marker.is_file(), "the refused start opened the Space home");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("Neha is listening"),
+        "a refused start printed a listener"
+    );
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
@@ -184,6 +206,134 @@ fn an_unusable_proxy_list_refuses_before_the_home_opens() {
         stderr.contains("NEHA_TRUSTED_PROXIES"),
         "unexpected refusal: {stderr}"
     );
+}
+
+#[test]
+fn a_cluster_requires_a_valid_kek_before_the_home_opens() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("config.toml"),
+        "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"us-east-1\"\n\
+         endpoint = \"http://127.0.0.1:8333\"\n",
+    )
+    .unwrap();
+    let stderr = refused_serve_at(
+        directory.path(),
+        &[
+            ("NEHA_DEPLOYMENT_MODE", "cluster"),
+            (
+                "NEHA_DATABASE_URL",
+                "postgres://user:password@127.0.0.1:1/neha",
+            ),
+        ],
+    );
+    assert!(
+        stderr.contains("requires NEHA_KEK or NEHA_KEK_FILE"),
+        "unexpected refusal: {stderr}"
+    );
+
+    let stderr = refused_serve_at(
+        directory.path(),
+        &[
+            ("NEHA_DEPLOYMENT_MODE", "cluster"),
+            (
+                "NEHA_DATABASE_URL",
+                "postgres://user:password@127.0.0.1:1/neha",
+            ),
+            ("NEHA_KEK", "not-a-key"),
+        ],
+    );
+    assert!(stderr.contains("NEHA_KEK must be 32 bytes"), "{stderr}");
+    assert!(!stderr.contains("not-a-key"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cluster_with_a_valid_kek_starts_postgres_and_enforces_master_key_rls() {
+    let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        eprintln!("skipping Cluster PostgreSQL startup: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let admin = sqlx::PgPool::connect(&database_url).await.unwrap();
+    let suffix = neha::id::Id::new().to_string().replace('-', "");
+    let schema = format!("neha_cli_{suffix}");
+    let role = format!("neha_cli_{suffix}");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'neha_test'"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    let mut owner_url = reqwest::Url::parse(&database_url).unwrap();
+    owner_url
+        .query_pairs_mut()
+        .append_pair("options", &format!("-c search_path={schema},public"));
+    let mut runtime_url = owner_url.clone();
+    runtime_url.set_username(&role).unwrap();
+    runtime_url.set_password(Some("neha_test")).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"us-east-1\"\n\
+         endpoint = \"http://127.0.0.1:1\"\n",
+    )
+    .unwrap();
+    let kek = "42".repeat(32);
+    let (server, _url, _invite) = serve_with_environment(
+        &home,
+        &[
+            ("NEHA_DEPLOYMENT_MODE", "cluster"),
+            ("NEHA_DATABASE_URL", runtime_url.as_str()),
+            ("NEHA_PG_INIT_DATABASE_URL", owner_url.as_str()),
+            ("NEHA_PG_RUNTIME_ROLE", role.as_str()),
+            ("NEHA_KEK", kek.as_str()),
+            ("NEHA_GATEWAY_SECRET", "cluster-test-secret"),
+            ("NEHA_BIND", "127.0.0.1"),
+            ("NEHA_LOG", "off"),
+            ("AWS_ACCESS_KEY_ID", "neha"),
+            ("AWS_SECRET_ACCESS_KEY", "neha-secret"),
+            ("AWS_ENDPOINT_URL", "http://127.0.0.1:1"),
+        ],
+    );
+    let pool = sqlx::PgPool::connect(owner_url.as_str()).await.unwrap();
+    let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, neha_space::SCHEMA_VERSION);
+    let (enabled, forced): (bool, bool) = sqlx::query_as(
+        "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
+         WHERE oid = 'space_master_keys'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(enabled && forced);
+    let policy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_policies WHERE schemaname = current_schema() \
+         AND tablename = 'space_master_keys' AND policyname = 'neha_space_isolation')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(policy);
+    drop(server);
+    pool.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {role}")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
 }
 
 /// Runs `neha serve --port 0` on one home and returns its stderr once it

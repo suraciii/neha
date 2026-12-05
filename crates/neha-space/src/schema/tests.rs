@@ -9,7 +9,7 @@ use super::{
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
 
-const TABLES: [&str; 15] = [
+const TABLES: [&str; 16] = [
     "meta",
     "events",
     "commands",
@@ -25,6 +25,7 @@ const TABLES: [&str; 15] = [
     "authenticators",
     "vault_values",
     "passkeys",
+    "space_master_keys",
 ];
 
 async fn connection() -> SqliteConnection {
