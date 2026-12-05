@@ -40,10 +40,16 @@ const PAGE_SIZE: usize = 256;
 const SNAPSHOT_EVENTS: i64 = 5_000;
 
 /// The PostgreSQL Record backend.
+///
+/// Record writes take `write_lock` before the Space semaphore. Identity writes
+/// and cold-Space purge use the semaphore independently and never wait for this
+/// lock, so they do not invert that order.
 pub(crate) struct PostgresStore {
     pool: PgPool,
     space_id: Id,
     space_scope: String,
+    /// Queues writers before they compete with readers for Space permits.
+    write_lock: Mutex<()>,
     semaphore: Arc<Semaphore>,
     lease: SpaceLease,
     projection: Mutex<ProjectionState>,
@@ -128,6 +134,7 @@ impl PostgresStore {
                 pool,
                 space_id,
                 space_scope,
+                write_lock: Mutex::new(()),
                 semaphore: space_semaphore(space_id),
                 lease: lease.clone(),
                 projection: Mutex::new(ProjectionState {
@@ -185,6 +192,7 @@ impl PostgresStore {
         name: String,
         ciphertext: Vec<u8>,
     ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         space_query(
@@ -241,6 +249,7 @@ impl PostgresStore {
                 "the master-key scope does not belong to this Space",
             ));
         }
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         space_query(
@@ -292,6 +301,7 @@ impl PostgresStore {
         name: String,
         ciphertext: Vec<u8>,
     ) -> Result<Vec<u8>, StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         space_query(
@@ -317,6 +327,7 @@ impl PostgresStore {
 
     /// Removes one auxiliary secret.
     pub(crate) async fn delete_secret(&self, name: String) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         space_query(self.space_id, "DELETE FROM space_secrets WHERE name = ?")
@@ -329,6 +340,7 @@ impl PostgresStore {
 
     /// Removes every auxiliary secret whose name starts with `prefix`.
     pub(crate) async fn delete_secrets(&self, prefix: String) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         space_query(
@@ -373,6 +385,7 @@ impl PostgresStore {
         &self,
         subscriptions: Vec<StoredPushSubscription>,
     ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         #[cfg(feature = "test-support")]
         let refuse_before_commit = self.refused_push_saves.swap(0, Ordering::SeqCst) != 0;
@@ -454,6 +467,7 @@ impl PostgresStore {
         secrets: Vec<StoredSecret>,
         subscriptions: Vec<StoredPushSubscription>,
     ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         for secret in secrets {
@@ -544,6 +558,7 @@ impl PostgresStore {
         #[cfg(not(feature = "test-support"))]
         let refuse_before_commit = false;
 
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let mut projection = self.projection.lock().await;
         let (mut transaction, last) = self.begin_write().await?;
@@ -891,6 +906,7 @@ impl PostgresStore {
         fingerprint: String,
         result: serde_json::Value,
     ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         if let Some(record) = read_command(&mut transaction, self.space_id, command).await? {
@@ -952,6 +968,7 @@ impl PostgresStore {
         command: Id,
         fingerprint: String,
     ) -> Result<Option<CommandRecord>, StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         if let Some(record) = read_command(&mut transaction, self.space_id, command).await? {
@@ -980,6 +997,7 @@ impl PostgresStore {
         command: Id,
         result: serde_json::Value,
     ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         let stored = serde_json::to_string(&result).map_err(|_| corrupt("command result"))?;
@@ -1004,6 +1022,7 @@ impl PostgresStore {
 
     /// Clears credentials that must not survive an offline restore.
     pub(crate) async fn invalidate_restored_credentials(&self) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         for table in [
@@ -1033,6 +1052,7 @@ impl PostgresStore {
     /// Records the oldest reader version.
     #[allow(dead_code)]
     pub(crate) async fn set_min_reader_version(&self, version: i64) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
         space_query(
@@ -1070,6 +1090,7 @@ impl PostgresStore {
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
@@ -1094,6 +1115,7 @@ impl PostgresStore {
 
     /// Writes the final snapshot and wakeup deadline without releasing ownership.
     pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let projection = self.projection.lock().await;
         if !projection.valid {
@@ -1712,6 +1734,7 @@ impl RecordBackend for PostgresStore {
         at: Option<Timestamp>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
+            let _write = self.write_lock.lock().await;
             let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
             let (mut transaction, _) = self.begin_write().await?;
             cluster::write_next_wakeup(&mut transaction, self.space_id, at).await?;
@@ -1729,10 +1752,15 @@ impl RecordBackend for PostgresStore {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
     use crate::schema::SCHEMA_VERSION;
     use neha::record::{Author, EventDraft, EventKind};
     use neha::seq::Seq;
     use serde_json::json;
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::postgres::lease::{
@@ -1768,6 +1796,35 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    fn spawn_append(
+        store: Arc<PostgresStore>,
+        fingerprint: &'static str,
+        waiting: Arc<AtomicUsize>,
+        changed: Arc<Notify>,
+    ) -> tokio::task::JoinHandle<Result<AppendResult, StoreError>> {
+        tokio::spawn(async move {
+            waiting.fetch_add(1, Ordering::SeqCst);
+            changed.notify_one();
+            store
+                .append(AppendRequest::new(Id::new(), fingerprint, vec![event()]))
+                .await
+        })
+    }
+
+    async fn wait_for_writers(waiting: &AtomicUsize, changed: &Notify, expected: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = changed.notified();
+                if waiting.load(Ordering::SeqCst) >= expected {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("writers did not reach the write lock");
     }
 
     async fn full_replay(store: &PostgresStore) -> State {
@@ -2432,6 +2489,142 @@ mod tests {
         let page = reader.events_from(Seq::ZERO, 10).await.unwrap();
         assert_eq!(page.events.len(), 1);
         assert_eq!(page.next, Seq::from_i64(1).unwrap());
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            store.append(AppendRequest::new(
+                Id::new(),
+                "cursor:after-rollback",
+                vec![event()],
+            )),
+        )
+        .await
+        .expect("a rolled-back append must release the write lock")
+        .unwrap();
+        let page = reader.events_from(Seq::ZERO, 10).await.unwrap();
+        assert_eq!(page.events.len(), 2);
+        assert_eq!(page.next, Seq::from_i64(2).unwrap());
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn queued_writers_leave_reader_permits_available_and_commit_in_call_order() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL writer-order test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let reader = store.reader();
+        let lease = fencing_token_for_test(&pool, space).await.unwrap();
+        let permits = store.semaphore.available_permits();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let changed = Arc::new(Notify::new());
+
+        let write = store.write_lock.lock().await;
+        let first = spawn_append(
+            store.clone(),
+            "writer-order:first",
+            waiting.clone(),
+            changed.clone(),
+        );
+        wait_for_writers(&waiting, &changed, 1).await;
+        tokio::task::yield_now().await;
+        let second = spawn_append(
+            store.clone(),
+            "writer-order:second",
+            waiting.clone(),
+            changed.clone(),
+        );
+        wait_for_writers(&waiting, &changed, 2).await;
+        tokio::task::yield_now().await;
+
+        assert!(
+            !first.is_finished(),
+            "the first writer must wait for write_lock"
+        );
+        assert!(
+            !second.is_finished(),
+            "the second writer must wait for write_lock"
+        );
+        assert_eq!(
+            store.semaphore.available_permits(),
+            permits,
+            "writers queued on write_lock must not consume reader permits"
+        );
+        let count: i64 = tokio::time::timeout(
+            Duration::from_secs(5),
+            space_query_scalar(space, "SELECT COUNT(*) FROM events").fetch_one(&*pool),
+        )
+        .await
+        .expect("a reader must not wait for queued writers")
+        .unwrap();
+        assert_eq!(count, 0);
+
+        drop(write);
+        let first = first.await.unwrap().unwrap();
+        let second = second.await.unwrap().unwrap();
+        assert!(!first.existing);
+        assert!(!second.existing);
+        assert_eq!(first.events[0].seq, Seq::from_i64(1).unwrap());
+        assert_eq!(second.events[0].seq, Seq::from_i64(2).unwrap());
+        assert_eq!(store.last_seq().await.unwrap(), Seq::from_i64(2).unwrap());
+        assert_eq!(fencing_token_for_test(&pool, space).await.unwrap(), lease);
+        let page = reader.events_from(Seq::ZERO, 10).await.unwrap();
+        assert_eq!(page.events.len(), 2);
+        assert_eq!(page.next, Seq::from_i64(2).unwrap());
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_queued_append_leaves_the_record_unchanged() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!(
+                "skipping PostgreSQL writer-cancellation test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let reader = store.reader();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let changed = Arc::new(Notify::new());
+
+        let write = store.write_lock.lock().await;
+        let cancelled = spawn_append(
+            store.clone(),
+            "writer:cancelled",
+            waiting.clone(),
+            changed.clone(),
+        );
+        wait_for_writers(&waiting, &changed, 1).await;
+        tokio::task::yield_now().await;
+        cancelled.abort();
+        assert!(
+            matches!(cancelled.await, Err(error) if error.is_cancelled()),
+            "a queued append must be cancellable before it takes a permit"
+        );
+        assert_eq!(store.last_seq().await.unwrap(), Seq::ZERO);
+        assert!(
+            reader
+                .events_from(Seq::ZERO, 10)
+                .await
+                .unwrap()
+                .events
+                .is_empty()
+        );
+
+        drop(write);
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "writer:after-cancel",
+                vec![event()],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(store.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
         store.close().await.unwrap();
     }
 
