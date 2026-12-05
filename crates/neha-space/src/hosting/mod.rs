@@ -14,6 +14,7 @@ mod membership;
 mod routes;
 mod runtime;
 pub(crate) mod store;
+mod transport;
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -45,6 +46,8 @@ use crate::identity::MAX_DISPLAY_NAME_CHARS;
 use crate::proxy::ProxyConfig;
 use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
 use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
+
+pub(crate) use transport::SharedTransport;
 
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, HostAccount, HostError, HostInvitation, HostSession,
@@ -237,6 +240,7 @@ pub struct Hosting {
     account_changes: tokio::sync::Mutex<()>,
     directory_sync: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
+    shared_transport: Arc<SharedTransport>,
     max_spaces: Option<u32>,
     #[cfg(feature = "postgres")]
     cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
@@ -392,6 +396,7 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("a mail client");
+        let shared_transport = Arc::new(SharedTransport::new().expect("the shared HTTP pools"));
         Arc::new(Self {
             storage: config.storage.clone(),
             config,
@@ -412,6 +417,7 @@ impl Hosting {
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
+            shared_transport,
             max_spaces: None,
             #[cfg(feature = "postgres")]
             cluster_node: None,
@@ -592,6 +598,9 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        let shared_transport = Arc::new(SharedTransport::new().map_err(|_| {
+            HostingError::Message("the shared HTTP pools could not be built".to_owned())
+        })?);
         let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
             Ok(value) if !value.trim().is_empty() => {
                 let parsed = value.trim().parse::<u32>().map_err(|_| {
@@ -623,6 +632,7 @@ impl Hosting {
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
+            shared_transport,
             max_spaces,
             #[cfg(feature = "postgres")]
             cluster_node,
@@ -776,6 +786,9 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        let shared_transport = Arc::new(SharedTransport::new().map_err(|_| {
+            HostingError::Message("the shared HTTP pools could not be built".to_owned())
+        })?);
         let hosting = Arc::new(Self {
             storage: config.storage.clone(),
             config,
@@ -796,6 +809,7 @@ impl Hosting {
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
+            shared_transport,
             max_spaces: None,
             cluster_node: node,
             cluster_pool: Some(pool.clone()),

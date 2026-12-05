@@ -286,6 +286,49 @@ async fn a_subscription_survives_a_restart() {
 }
 
 #[tokio::test]
+async fn a_shared_pool_keeps_subscriptions_and_vapid_keys_per_space() {
+    let client = Arc::new(build_http_client());
+    let open = |name: &str| {
+        let client = Arc::clone(&client);
+        let name = name.to_owned();
+        async move {
+            let directory = tempfile::tempdir().unwrap();
+            let home = Home::open(directory.path()).unwrap();
+            let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+            let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+                .await
+                .unwrap();
+            let push = Push::with_http(
+                store,
+                &secrets,
+                format!("mailto:{name}@example.com"),
+                client,
+            )
+            .await;
+            (directory, push)
+        }
+    };
+    let (_first_directory, first) = open("first").await;
+    let (_second_directory, second) = open("second").await;
+    assert!(Arc::ptr_eq(first.http_for_test(), second.http_for_test()));
+    assert_ne!(first.status().unwrap().key, second.status().unwrap().key);
+
+    first
+        .subscribe(
+            Id::new(),
+            Id::new(),
+            "https://push.example.com/first".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.store.lock().await.subscriptions.len(), 1);
+    assert!(second.store.lock().await.subscriptions.is_empty());
+}
+
+#[tokio::test]
 async fn a_new_subscription_reclaims_dead_slots() {
     let (_directory, push) = push().await;
     {

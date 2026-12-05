@@ -74,6 +74,212 @@ fn multi_space_s3_uploads_are_isolated_by_space_prefix() {
     });
 }
 
+async fn catalog_document() -> impl axum::response::IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        r#"{
+            "fake": {
+                "id": "fake",
+                "name": "Fake",
+                "npm": "@ai-sdk/openai",
+                "env": ["FAKE_API_KEY"],
+                "models": {
+                    "fake-model": {
+                        "id": "fake-model",
+                        "name": "Fake Model",
+                        "attachment": false,
+                        "reasoning": false,
+                        "tool_call": true,
+                        "release_date": "2025-01-01",
+                        "limit": {"context": 128000, "output": 8192}
+                    }
+                }
+            }
+        }"#,
+    )
+}
+
+#[tokio::test]
+async fn hosted_spaces_share_only_their_http_pools() {
+    let worker_config = crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:9",
+        "supervisor-token",
+        false,
+        Duration::from_secs(1),
+    );
+    let fixture = Fixture::start_with(Some(worker_config)).await;
+    let hosting = Arc::clone(&fixture._running.hosting);
+    let account = hosting
+        .store
+        .create_account("shared-pools@example.com", "Owner", "hash", false, 10)
+        .await
+        .expect("an account");
+
+    let catalog_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a catalog listener");
+    let catalog_url = format!(
+        "http://{}/catalog.json",
+        catalog_listener.local_addr().expect("a catalog address")
+    );
+    let catalog_router = Router::new().route("/catalog.json", axum::routing::get(catalog_document));
+    tokio::spawn(async move {
+        let _ = axum::serve(catalog_listener, catalog_router).await;
+    });
+
+    let open = |address: &str, name: &str, refresh_hours: u64, query: &str| {
+        let hosting = Arc::clone(&hosting);
+        let account_id = account.id;
+        let address = address.to_owned();
+        let name = name.to_owned();
+        let catalog_url = catalog_url.clone();
+        let query = query.to_owned();
+        async move {
+            let space = hosting
+                .store
+                .reserve_space(Id::new(), &address, &name, account_id, 10, None)
+                .await
+                .expect("a reserved Space");
+            let home = hosting.space_path(space.id);
+            std::fs::create_dir_all(&home).expect("the Space home");
+            std::fs::write(
+                home.join("config.toml"),
+                format!(
+                    "[catalog]\nurl = \"{catalog_url}?{query}\"\nrefresh_hours = {refresh_hours}\n"
+                ),
+            )
+            .expect("the Space catalog config");
+            hosting
+                .store
+                .activate_space(space.id)
+                .await
+                .expect("the active Space");
+            hosting
+                .open_runtime(&space.address)
+                .await
+                .expect("the open Space")
+        }
+    };
+    let first = open("first", "First", 11, "space=first").await;
+    let second = open("second", "Second", 22, "space=second").await;
+
+    assert!(Arc::ptr_eq(&first.server.model, &second.server.model));
+    assert!(Arc::ptr_eq(
+        first.server.model.http_for_test(),
+        second.server.model.http_for_test()
+    ));
+    assert!(!Arc::ptr_eq(&first.server.catalog, &second.server.catalog));
+    assert!(Arc::ptr_eq(
+        first.server.catalog.http_for_test().unwrap(),
+        second.server.catalog.http_for_test().unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+        first.server.oauth.http_for_test(),
+        second.server.oauth.http_for_test()
+    ));
+    assert!(Arc::ptr_eq(
+        first.server.push.http_for_test(),
+        second.server.push.http_for_test()
+    ));
+    let first_workers = first.server.worker_runtime.as_ref().unwrap();
+    let second_workers = second.server.worker_runtime.as_ref().unwrap();
+    assert!(Arc::ptr_eq(
+        first_workers.http_for_test(),
+        second_workers.http_for_test()
+    ));
+
+    let pools = [
+        first.server.model.http_for_test(),
+        first.server.catalog.http_for_test().unwrap(),
+        first.server.oauth.http_for_test(),
+        first.server.push.http_for_test(),
+        first_workers.http_for_test(),
+    ];
+    for (index, pool) in pools.iter().enumerate() {
+        for other in &pools[index + 1..] {
+            assert!(!Arc::ptr_eq(pool, other), "different policies share a pool");
+        }
+    }
+
+    assert_eq!(first.server.catalog.refresh_hours(), 11);
+    assert_eq!(second.server.catalog.refresh_hours(), 22);
+    let first_cache = first.server.catalog.status().await.unwrap().cache_path;
+    let second_cache = second.server.catalog.status().await.unwrap().cache_path;
+    assert_ne!(first_cache, second_cache);
+    assert!(first.server.catalog.status().await.unwrap().builtin);
+    assert!(second.server.catalog.status().await.unwrap().builtin);
+    first.server.catalog.refresh().await.unwrap();
+    assert!(!first.server.catalog.status().await.unwrap().builtin);
+    assert!(
+        second.server.catalog.status().await.unwrap().builtin,
+        "one Space's catalog refresh populated another Space's cache"
+    );
+    assert_eq!(
+        first.server.catalog.status().await.unwrap().source,
+        format!("{catalog_url}?space=first")
+    );
+    second.server.catalog.refresh().await.unwrap();
+    assert_eq!(
+        second.server.catalog.status().await.unwrap().source,
+        format!("{catalog_url}?space=second")
+    );
+
+    let sign_in = Id::new();
+    first
+        .server
+        .oauth
+        .remember_nonce(
+            "shared-pool",
+            sign_in,
+            "first-nonce",
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    second
+        .server
+        .oauth
+        .remember_nonce(
+            "shared-pool",
+            sign_in,
+            "second-nonce",
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first.server.oauth.nonce("shared-pool", sign_in).await,
+        Some("first-nonce".to_owned())
+    );
+    assert_eq!(
+        second.server.oauth.nonce("shared-pool", sign_in).await,
+        Some("second-nonce".to_owned())
+    );
+    first
+        .server
+        .oauth
+        .forget_nonce("shared-pool", sign_in)
+        .await;
+    assert_eq!(first.server.oauth.nonce("shared-pool", sign_in).await, None);
+    assert_eq!(
+        second.server.oauth.nonce("shared-pool", sign_in).await,
+        Some("second-nonce".to_owned())
+    );
+
+    assert_ne!(
+        first.server.push.status().unwrap().key,
+        second.server.push.status().unwrap().key
+    );
+    let computer = Id::new();
+    first_workers.set_epoch(41);
+    first_workers.set_phase(computer, crate::workers::WorkerPhase::Awake);
+    assert_eq!(second_workers.epoch(), 0);
+    assert_eq!(
+        second_workers.phase(computer),
+        crate::workers::WorkerPhase::Asleep
+    );
+}
+
 #[tokio::test]
 async fn disabling_a_space_closes_it_and_restore_reopens_without_changing_quota() {
     let fixture = Fixture::start().await;

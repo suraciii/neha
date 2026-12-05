@@ -241,7 +241,7 @@ impl Default for RetryPolicy {
 
 /// A client for Model providers.
 pub struct ModelClient {
-    http: reqwest::Client,
+    http: Arc<reqwest::Client>,
     policy: RetryPolicy,
 }
 
@@ -260,12 +260,23 @@ impl ModelClient {
                     allow_loopback: false,
                 }));
         }
-        let http = builder.build().map_err(|_| ModelError::Transport)?;
+        let http = Arc::new(builder.build().map_err(|_| ModelError::Transport)?);
 
-        Ok(Self {
+        Ok(Self::with_http(http))
+    }
+
+    /// Builds a Model client around an existing connection pool.
+    pub(crate) fn with_http(http: Arc<reqwest::Client>) -> Self {
+        Self {
             http,
             policy: RetryPolicy::default(),
-        })
+        }
+    }
+
+    /// Returns the shared pool for hosting structure tests.
+    #[cfg(test)]
+    pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
+        &self.http
     }
 
     /// Opens one Provider request after checking an address literal.

@@ -81,6 +81,8 @@ const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 pub struct CatalogStore {
     cache: CatalogCache,
     config: CatalogConfig,
+    /// The Hosting-owned pool, or `None` for an independent standalone store.
+    http: Option<Arc<reqwest::Client>>,
     /// The loaded catalog and its cache metadata, filled on first use.
     loaded: Mutex<Option<Arc<Loaded>>>,
     /// Serializes fetches so two callers never write the cache at once.
@@ -116,9 +118,32 @@ impl CatalogStore {
         Self {
             cache,
             config: config.clone(),
+            http: None,
             loaded: Mutex::new(None),
             fetching: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Opens the catalog with an explicit cache and an existing connection pool.
+    #[must_use]
+    pub(crate) fn with_cache_and_http(
+        config: &CatalogConfig,
+        cache: CatalogCache,
+        http: Arc<reqwest::Client>,
+    ) -> Self {
+        Self {
+            cache,
+            config: config.clone(),
+            http: Some(http),
+            loaded: Mutex::new(None),
+            fetching: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Returns the injected pool for hosting structure tests.
+    #[cfg(test)]
+    pub(crate) fn http_for_test(&self) -> Option<&Arc<reqwest::Client>> {
+        self.http.as_ref()
     }
 
     /// Returns the catalog, preferring the cache over the seed once.
@@ -158,19 +183,13 @@ impl CatalogStore {
             .as_ref()
             .and_then(|metadata| metadata.etag.clone());
 
-        let mut builder = reqwest::Client::builder().timeout(FETCH_TIMEOUT);
-        if crate::hosting::is_multi_space() {
-            builder = builder
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .dns_resolver(Arc::new(crate::net::EgressResolver {
-                    allow_loopback: false,
-                }));
-        }
-        let client = builder.build().map_err(|source| CatalogError::Fetch {
-            url: self.config.url.clone(),
-            source,
-        })?;
+        let client = match &self.http {
+            Some(client) => Arc::clone(client),
+            None => Arc::new(build_http_client().map_err(|source| CatalogError::Fetch {
+                url: self.config.url.clone(),
+                source,
+            })?),
+        };
         let mut request = client.get(&self.config.url);
         if let Some(etag) = &known_etag {
             request = request.header(IF_NONE_MATCH, etag);
@@ -420,6 +439,20 @@ impl CatalogStore {
 
         Ok(())
     }
+}
+
+/// Builds the catalog pool with the standalone refresh policy.
+pub(crate) fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder().timeout(FETCH_TIMEOUT);
+    if crate::hosting::is_multi_space() {
+        builder = builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(crate::net::EgressResolver {
+                allow_loopback: false,
+            }));
+    }
+    builder.build()
 }
 
 /// The typed form of the cache file.

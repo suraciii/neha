@@ -601,6 +601,7 @@ impl Hosting {
                 cluster_node,
                 pool.clone(),
                 control.clone(),
+                Arc::clone(&self.shared_transport),
             )
             .await?
         } else {
@@ -614,6 +615,7 @@ impl Hosting {
                 space.id.to_string(),
                 Arc::clone(self) as Arc<dyn DelegatedAuth>,
                 cluster_node,
+                Arc::clone(&self.shared_transport),
             )
             .await?
         };
@@ -628,6 +630,7 @@ impl Hosting {
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn DelegatedAuth>,
             cluster_node,
+            Arc::clone(&self.shared_transport),
         )
         .await?;
         let server = Arc::new(server);

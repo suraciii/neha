@@ -156,7 +156,7 @@ impl std::fmt::Debug for SignInPlan {
 /// backend.
 pub struct OAuthClient {
     /// The one connection pool every request of a sign-in shares.
-    http: reqwest::Client,
+    http: std::sync::Arc<reqwest::Client>,
     /// The public clients registered for one issuer and redirect URI.
     registrations: Mutex<RegistrationCache>,
     /// The short-lived browser bindings for pending sign-ins.
@@ -226,20 +226,23 @@ impl OAuthClient {
     /// and one sign-in step thirty.
     #[must_use]
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
-            // A redirect could leave the address rule behind; a server answers
-            // where it was asked.
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(METADATA_TIMEOUT)
-            .timeout(STEP_TIMEOUT)
-            .build()
-            .expect("the OAuth HTTP client could not be built");
+        Self::with_http(std::sync::Arc::new(build_http_client()))
+    }
 
+    /// Builds OAuth state around an existing connection pool.
+    #[must_use]
+    pub(crate) fn with_http(http: std::sync::Arc<reqwest::Client>) -> Self {
         Self {
             http,
             registrations: Mutex::new(RegistrationCache::new()),
             nonces: crate::auth_state::local(),
         }
+    }
+
+    /// Returns the shared pool for hosting structure tests.
+    #[cfg(test)]
+    pub(crate) fn http_for_test(&self) -> &std::sync::Arc<reqwest::Client> {
+        &self.http
     }
 
     /// Remembers the browser binding for one pending sign-in.
@@ -729,6 +732,18 @@ impl Default for OAuthClient {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Builds the OAuth pool without changing its address or timeout policy.
+pub(crate) fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        // A redirect could leave the address rule behind; a server answers
+        // where it was asked.
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(METADATA_TIMEOUT)
+        .timeout(STEP_TIMEOUT)
+        .build()
+        .expect("the OAuth HTTP client could not be built")
 }
 
 /// An OAuth sign-in failed.
