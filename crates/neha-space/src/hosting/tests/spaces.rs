@@ -2144,3 +2144,271 @@ async fn a_pending_legacy_import_rejects_mutations_before_append() {
         .await
         .expect("read commands remain available");
 }
+
+#[test]
+fn expired_space_purge_removes_only_its_s3_objects() {
+    struct UploadedSpace {
+        id: Id,
+        address: String,
+        host: String,
+        cookie: String,
+    }
+
+    crate::blobs::test_s3::block_on(async {
+        let Some(storage) = crate::blobs::test_s3::storage() else {
+            return;
+        };
+        let fixture = Fixture::start_with_options(None, None, Storage::S3(storage.clone())).await;
+        let root_cookie = fixture.set_up().await;
+        let bytes = b"the same bytes in both Spaces";
+        let digest = crate::blobs::digest(bytes);
+        let mut expected = Vec::new();
+        let mut uploaded = Vec::new();
+
+        for name in ["Purge Me", "Keep Me"] {
+            let space = fixture.create_space(&root_cookie, name).await;
+            let id: Id = serde_json::from_value(space["id"].clone()).unwrap();
+            let address = space["address"].as_str().unwrap();
+            let (host, cookie) = fixture
+                .enter_space(&root_cookie, &id.to_string(), address)
+                .await;
+            let server = fixture
+                ._running
+                .hosting
+                .spaces
+                .lock()
+                .await
+                .get(&id)
+                .cloned()
+                .expect("the Space is open")
+                .server
+                .clone();
+            let owner = server
+                .identity
+                .owner_account()
+                .await
+                .unwrap()
+                .expect("the delegated Owner");
+            let created = execute_test_command(
+                &server,
+                &owner,
+                CommandCall::BotCreate(neha::surface::BotCreate {
+                    name: "Uploader".to_owned(),
+                    computer: None,
+                    thinking: None,
+                    model: None,
+                    picture: None,
+                }),
+            )
+            .await
+            .expect("the Bot");
+            let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+            let response = fixture
+                .client
+                .post(format!("{}/api/chats/{chat}/files", fixture.base))
+                .query(&[("name", "same.txt"), ("media_type", "text/plain")])
+                .header(reqwest::header::HOST, &host)
+                .header(reqwest::header::COOKIE, &cookie)
+                .header(reqwest::header::CONTENT_TYPE, "text/plain")
+                .body(bytes.to_vec())
+                .send()
+                .await
+                .expect("the upload response");
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            expected.push((
+                format!("spaces/{id}/{}/{}", &digest[..2], digest),
+                bytes.len() as u64,
+            ));
+            uploaded.push(UploadedSpace {
+                id,
+                address: address.to_owned(),
+                host,
+                cookie,
+            });
+        }
+        expected.sort();
+        assert_eq!(crate::blobs::test_s3::objects(&storage).await, expected);
+
+        let first = &uploaded[0];
+        let second = &uploaded[1];
+        assert_eq!(
+            fixture
+                .delete_space(&root_cookie, &first.id.to_string(), "Purge Me")
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            crate::blobs::test_s3::objects(&storage).await,
+            expected,
+            "cold retention keeps the deleted Space's objects"
+        );
+        assert!(
+            fixture
+                ._running
+                .hosting
+                .purge_expired_spaces()
+                .await
+                .expect("a purge before the retention ends")
+                .is_empty()
+        );
+        assert_eq!(
+            crate::blobs::test_s3::objects(&storage).await,
+            expected,
+            "a purge before the retention ends keeps the objects"
+        );
+        let old = neha::time::Timestamp::now().as_microseconds() - 8 * 24 * 60 * 60 * 1_000_000;
+        fixture
+            .set_space_deleted_at(&first.id.to_string(), old)
+            .await;
+
+        let purged = fixture
+            ._running
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .expect("the expired Space purge");
+        assert_eq!(purged, vec![(first.id, first.address.clone())]);
+        let remaining = vec![(
+            format!("spaces/{}/{}/{}", second.id, &digest[..2], digest),
+            bytes.len() as u64,
+        )];
+        assert_eq!(crate::blobs::test_s3::objects(&storage).await, remaining);
+        assert!(
+            fixture
+                ._running
+                .hosting
+                .store()
+                .space(first.id)
+                .await
+                .expect("the purged Space")
+                .is_none()
+        );
+        assert_eq!(
+            fixture
+                ._running
+                .hosting
+                .store()
+                .space(second.id)
+                .await
+                .expect("the retained Space")
+                .expect("the active row")
+                .status,
+            "active"
+        );
+        assert!(!fixture._running.hosting.space_path(first.id).exists());
+        assert!(fixture._running.hosting.space_path(second.id).is_dir());
+        assert_eq!(
+            fixture
+                .get("/api/me", &second.host, Some(&second.cookie))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert!(
+            fixture
+                ._running
+                .hosting
+                .purge_expired_spaces()
+                .await
+                .expect("the repeated purge")
+                .is_empty()
+        );
+        assert_eq!(crate::blobs::test_s3::objects(&storage).await, remaining);
+        fixture._running.shutdown().await;
+    });
+}
+
+#[test]
+fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
+    crate::blobs::test_s3::block_on(async {
+        let Some(storage) = crate::blobs::test_s3::storage() else {
+            return;
+        };
+        let mut unavailable = storage.clone();
+        unavailable.endpoint = "http://127.0.0.1:1".to_owned();
+        let fixture = Fixture::start_with_options(None, None, Storage::S3(unavailable)).await;
+        let root_cookie = fixture.set_up().await;
+        let space = fixture.create_space(&root_cookie, "Retry Purge").await;
+        let id: Id = serde_json::from_value(space["id"].clone()).unwrap();
+        let path = fixture._running.hosting.space_path(id);
+        assert!(path.is_dir());
+        let digest = crate::blobs::digest(b"retained");
+        crate::blobs::test_s3::write_object(&storage.for_space(id), &digest, b"retained").await;
+        let expected = [(format!("spaces/{id}/{}/{}", &digest[..2], digest), 8)];
+        assert_eq!(crate::blobs::test_s3::objects(&storage).await, expected);
+
+        assert_eq!(
+            fixture
+                .delete_space(&root_cookie, &id.to_string(), "Retry Purge")
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let old = neha::time::Timestamp::now().as_microseconds() - 8 * 24 * 60 * 60 * 1_000_000;
+        fixture.set_space_deleted_at(&id.to_string(), old).await;
+        assert!(
+            fixture
+                ._running
+                .hosting
+                .purge_expired_spaces()
+                .await
+                .expect("the failed purge")
+                .is_empty()
+        );
+        assert_eq!(
+            fixture
+                ._running
+                .hosting
+                .store()
+                .space(id)
+                .await
+                .expect("the retained Space")
+                .expect("the row remains for retry")
+                .status,
+            "deleted"
+        );
+        assert!(path.is_dir(), "the directory remains for the retry");
+        assert_eq!(crate::blobs::test_s3::objects(&storage).await, expected);
+
+        let root = fixture._directory.path().to_path_buf();
+        fixture._running.shutdown().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let recovered = Hosting::start(
+            Config {
+                root: root.clone(),
+                storage: Storage::S3(storage.clone()),
+                domain: DOMAIN.to_owned(),
+                origin: ORIGIN.to_owned(),
+                ui: Some(root.join("ui")),
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            listener,
+        )
+        .await
+        .expect("the deployment recovers");
+        // Starting Hosting awaits its first maintenance round; a later round
+        // must also be a no-op after that retry has finished.
+        recovered
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .expect("the recovered purge");
+        assert!(
+            recovered
+                .hosting
+                .store()
+                .space(id)
+                .await
+                .expect("the recovered Space")
+                .is_none()
+        );
+        assert!(!path.exists(), "the recovered purge removes the directory");
+        assert!(crate::blobs::test_s3::objects(&storage).await.is_empty());
+        recovered.shutdown().await;
+    });
+}
