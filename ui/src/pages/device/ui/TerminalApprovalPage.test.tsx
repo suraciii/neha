@@ -1,0 +1,221 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Account, Commands } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { FakeCommands, space } from "@/test/fakeSpace";
+import { button, element, useView } from "@/test/view";
+import TerminalApprovalPage from "./TerminalApprovalPage";
+
+const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+
+useView();
+
+beforeEach(() => {
+  history.replaceState({}, "", "/device?code=ABCD-2345");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function renderPage(code: string | null = "ABCD-2345") {
+  const commands = new FakeCommands() as unknown as Commands;
+  const onLeave = vi.fn();
+  const onOpenSessions = vi.fn();
+  const view = render(() => (
+    <TerminalApprovalPage
+      commands={commands}
+      account={account}
+      code={code}
+      onLeave={onLeave}
+      onOpenSessions={onOpenSessions}
+    />
+  ));
+  return { view, onLeave, onOpenSessions };
+}
+
+async function ready(view: ReturnType<typeof render>) {
+  await waitFor(() => expect(button(view, "Allow").disabled).toBe(false));
+  return button(view, "Allow");
+}
+
+describe("TerminalApprovalPage", () => {
+  it("allows on one press, announces approval, and opens Sessions", async () => {
+    const { view, onOpenSessions } = renderPage();
+    const allow = await ready(view);
+
+    expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345");
+    expect(document.activeElement).toBe(allow);
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("?code=ABCD-2345");
+
+    flush(() => fireEvent.click(allow));
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe("Terminal signed in"),
+    );
+    expect(space.asked.filter((name) => name === "device_approve")).toHaveLength(1);
+    expect(space.deviceApprovals).toEqual(["ABCD-2345"]);
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("");
+
+    flush(() => fireEvent.click(button(view, "Manage in Sessions")));
+    expect(onOpenSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables both actions and marks the region busy while allowing", async () => {
+    const release = space.holdCommand("device_approve");
+    const { view } = renderPage();
+    const allow = await ready(view);
+    flush(() => fireEvent.click(allow));
+
+    expect(element(view, ".terminal-approval").getAttribute("aria-busy")).toBe("true");
+    expect(button(view, "Allowing…").disabled).toBe(true);
+    expect(button(view, "Cancel").disabled).toBe(true);
+    expect(space.deviceApprovals).toEqual([]);
+
+    release();
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe("Terminal signed in"),
+    );
+    expect(space.deviceApprovals).toEqual(["ABCD-2345"]);
+  });
+
+  it("enters ready from a typed code and normalizes its case and spaces", async () => {
+    history.replaceState({}, "", "/device");
+    const { view } = renderPage(null);
+    const input = element<HTMLInputElement>(view, 'input[name="device_code"]');
+    expect(input.maxLength).toBe(16);
+    flush(() => fireEvent.input(input, { target: { value: " ab cd-2345 " } }));
+    expect(input.value).toBe("ABCD-2345");
+    await waitFor(() => expect(button(view, "Continue").disabled).toBe(false));
+    const form = input.closest("form");
+    if (!form) throw new Error("no terminal sign-in form");
+    flush(() => fireEvent.submit(form));
+
+    await ready(view);
+    expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345");
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("?code=ABCD-2345");
+  });
+
+  it("shows invalid for a certain refusal and returns to entry", async () => {
+    space.refuse.device_approve = new ProtocolError(
+      "invalid_argument",
+      "the device code is not usable",
+    );
+    const { view } = renderPage();
+    const allow = await ready(view);
+    flush(() => fireEvent.click(allow));
+
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "That code isn't valid or has expired",
+      ),
+    );
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("");
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+
+    flush(() => fireEvent.click(button(view, "Try another code")));
+    expect(element(view, ".terminal-approval__title").textContent).toBe(
+      "Enter the code from your terminal",
+    );
+    expect(element<HTMLInputElement>(view, 'input[name="device_code"]').value).toBe("");
+  });
+
+  it("keeps an uncertain transport failure in ready for a retry", async () => {
+    space.refuse.device_approve = new ProtocolError("network", "connection lost", false);
+    const { view } = renderPage();
+    const allow = await ready(view);
+    flush(() => fireEvent.click(allow));
+
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
+    expect(button(view, "Allow").disabled).toBe(false);
+    expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345");
+    expect(location.search).toBe("?code=ABCD-2345");
+  });
+
+  it("repeats a lost attempt's command id so a committed approval still answers", async () => {
+    const inner = new FakeCommands() as unknown as Commands;
+    const ids: (string | undefined)[] = [];
+    const commands = {
+      command: (name: never, args: never, timeoutMs?: number, commandId?: string) => {
+        if (name === "device_approve") ids.push(commandId);
+        return inner.command(name, args, timeoutMs);
+      },
+    } as unknown as Commands;
+    space.refuse.device_approve = new ProtocolError("network", "connection lost", false);
+    const view = render(() => (
+      <TerminalApprovalPage
+        commands={commands}
+        account={account}
+        code="ABCD-2345"
+        onLeave={vi.fn()}
+        onOpenSessions={vi.fn()}
+      />
+    ));
+
+    const allow = await ready(view);
+    flush(() => fireEvent.click(allow));
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Allow")));
+
+    await waitFor(() => expect(ids).toHaveLength(2));
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+  });
+
+  it("offers another deployment read instead of an Allow it cannot honour", async () => {
+    space.refuse.space_settings = new ProtocolError("unavailable", "the Space is busy");
+    const { view } = renderPage();
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".terminal-approval__unknown")).toBeTruthy(),
+    );
+    expect(view.container.querySelector(".terminal-approval__actions")).toBeNull();
+    expect(view.container.querySelector(".terminal-approval__unknown")?.textContent).toContain(
+      "could not be read",
+    );
+
+    space.refuse.space_settings = undefined;
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await ready(view);
+    expect(view.container.querySelector(".terminal-approval__unknown")).toBeNull();
+  });
+
+  it("leaves without approving when Cancel is pressed", async () => {
+    const { view, onLeave } = renderPage();
+    await ready(view);
+    flush(() => fireEvent.click(button(view, "Cancel")));
+
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(space.deviceApprovals).toEqual([]);
+    expect(location.search).toBe("?code=ABCD-2345");
+  });
+
+  it("treats Escape in ready as Cancel", async () => {
+    const { view, onLeave } = renderPage();
+    const allow = await ready(view);
+    flush(() => fireEvent.keyDown(allow, { key: "Escape" }));
+
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(space.deviceApprovals).toEqual([]);
+  });
+
+  it("shows the unavailable state on a hosted Space", async () => {
+    space.hosted = true;
+    const { view } = renderPage();
+
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "Terminal sign-in isn't available on this Space",
+      ),
+    );
+    expect(view.container.textContent).toContain(
+      "On a hosted Space, run neha login --email on the terminal instead.",
+    );
+    expect(view.queryByRole("button", { name: "Allow" })).toBeNull();
+  });
+});

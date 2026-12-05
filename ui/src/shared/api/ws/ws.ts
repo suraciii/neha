@@ -367,10 +367,24 @@ export class Commands {
    * Sends one command and resolves with its answer. A unit command names no
    * arguments; every other command names its object. `timeoutMs` is the wait
    * for that answer; a command whose Space-side work is slow names its own.
+   *
+   * `commandId` repeats a command whose answer was lost. The Space records the
+   * outcome against that id, so a retry after an uncertain timeout answers with
+   * the original result instead of running the command a second time.
    */
   async command<T>(name: UnitCommandName): Promise<T>;
-  async command<T>(name: ArgumentCommandName, args: object, timeoutMs?: number): Promise<T>;
-  async command<T>(name: CommandName, args?: unknown, timeoutMs = 20_000): Promise<T> {
+  async command<T>(
+    name: ArgumentCommandName,
+    args: object,
+    timeoutMs?: number,
+    commandId?: string,
+  ): Promise<T>;
+  async command<T>(
+    name: CommandName,
+    args?: unknown,
+    timeoutMs = 20_000,
+    commandId?: string,
+  ): Promise<T> {
     if (this.outdated) throw this.outdated;
     if (this.authLost) {
       throw new ProtocolError("unauthorized", "The Space ended this session.");
@@ -381,7 +395,7 @@ export class Commands {
       throw new ProtocolError("closed", "The Space connection is not open.");
     }
     await this.hello;
-    const id = uuidv7();
+    const id = commandId ?? uuidv7();
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.pending.delete(id);

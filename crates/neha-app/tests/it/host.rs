@@ -215,9 +215,14 @@ async fn a_deployment_login_lists_and_selects_spaces() {
     let listed = cli(&credential, &["space", "list"], None);
     assert!(String::from_utf8_lossy(&listed.stdout).contains("Team"));
 
+    let (standalone, _) = standalone_saved(&credential);
     let logout = cli(&credential, &["space", "logout"], None);
     assert!(logout.status.success());
     assert!(!credential.exists());
+    assert!(
+        !standalone.exists(),
+        "a full sign-out also removes the saved standalone copy"
+    );
     let state = credential.with_file_name(format!(
         "{}.deployment",
         credential.file_name().unwrap().to_string_lossy()
@@ -227,6 +232,84 @@ async fn a_deployment_login_lists_and_selects_spaces() {
         ticket.join("ticket").exists(),
         "a Local Computer ticket survives"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_login_forgets_only_deployment_derived_spaces() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(
+        axum::serve(
+            listener,
+            host_router(Host {
+                spaces: Arc::new(Mutex::new(Vec::new())),
+                space_base: String::new(),
+                origin: server.clone(),
+                invitations: Arc::new(Mutex::new(Vec::new())),
+                accounts: Arc::new(Mutex::new(Vec::new())),
+                admin_requests: Arc::new(Mutex::new(Vec::new())),
+                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
+            }),
+        )
+        .into_future(),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let credential = directory.path().join("credential.json");
+    let (standalone, standalone_bytes) = standalone_saved(&credential);
+    let state = credential.with_file_name("credential.json.deployment");
+    let spaces = state.join("spaces");
+    let mut old: serde_json::Value = serde_json::from_slice(&standalone_bytes).unwrap();
+    old["space_id"] = json!("old-deployment");
+    std::fs::write(
+        spaces.join("old-deployment.json"),
+        serde_json::to_vec(&old).unwrap(),
+    )
+    .unwrap();
+
+    let login = cli(
+        &credential,
+        &["login", "--server", &server, "--email", "owner@example.com"],
+        None,
+    );
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    assert!(!spaces.join("old-deployment.json").exists());
+    assert_eq!(std::fs::read(&standalone).unwrap(), standalone_bytes);
+    assert_eq!(std::fs::read(&credential).unwrap(), standalone_bytes);
+    assert_eq!(
+        std::fs::read_to_string(state.join("current-space")).unwrap(),
+        "standalone-saved"
+    );
+}
+
+/// Saves one standalone pairing in both the legacy file and the saved set.
+fn standalone_saved(credential: &Path) -> (PathBuf, Vec<u8>) {
+    let state = credential.with_file_name(format!(
+        "{}.deployment",
+        credential.file_name().unwrap().to_string_lossy()
+    ));
+    let spaces = state.join("spaces");
+    std::fs::create_dir_all(&spaces).unwrap();
+    let saved = spaces.join("standalone-saved.json");
+    let bytes = serde_json::to_vec(&json!({
+        "url": "https://standalone.example",
+        "token": "standalone-token",
+        "account": {
+            "id": Id::new().to_string(),
+            "display_name": "Standalone",
+            "is_admin": true,
+        },
+    }))
+    .unwrap();
+    std::fs::write(&saved, &bytes).unwrap();
+    std::fs::write(credential, &bytes).unwrap();
+    std::fs::write(state.join("current-space"), "standalone-saved").unwrap();
+    (saved, bytes)
 }
 
 fn cli(credential: &Path, arguments: &[&str], target: Option<&str>) -> std::process::Output {
@@ -2944,6 +3027,7 @@ async fn space_registration_cli_verifies_registers_and_saves_the_root_session() 
     let directory = tempfile::tempdir().expect("a new Account directory");
     let credential = directory.path().join("credential.json");
     let link = format!("{server}/space-invite#space-token");
+    let (standalone, standalone_bytes) = standalone_saved(&credential);
 
     let registered = space_registration_cli(
         &credential,
@@ -3020,6 +3104,12 @@ async fn space_registration_cli_verifies_registers_and_saves_the_root_session() 
         ]
     );
     let state = credential.with_file_name("credential.json.deployment");
+    assert_eq!(std::fs::read(&standalone).unwrap(), standalone_bytes);
+    assert_eq!(std::fs::read(&credential).unwrap(), standalone_bytes);
+    assert_eq!(
+        std::fs::read_to_string(state.join("current-space")).unwrap(),
+        "standalone-saved"
+    );
     let saved: Value = serde_json::from_slice(
         &std::fs::read(state.join("host.json")).expect("the saved deployment credential"),
     )

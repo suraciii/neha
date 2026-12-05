@@ -79,8 +79,6 @@ export interface SettingsState {
   // The Account section: the clients signed in as this User.
   sessions: Session[];
   sessionsStatus: SessionsStatus;
-  // The terminal code the User is approving in the Devices section.
-  deviceCode: string;
   // A management read or write is in flight.
   managing: boolean;
   // What the last failed management command said.
@@ -119,7 +117,6 @@ export function emptySettingsState(): SettingsState {
     vaultStatus: "idle",
     sessions: [],
     sessionsStatus: "idle",
-    deviceCode: "",
     managing: false,
     manageError: null,
   };

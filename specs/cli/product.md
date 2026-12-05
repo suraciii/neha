@@ -42,7 +42,11 @@ A command that names a `<user>` reads a display name first. If the argument is a
 
 `neha login --name <name>` signs in with a password.
 
-`neha login --device-code [--server <origin>]` signs in a terminal that cannot prompt for one: it prints a code and waits while a signed-in User approves it with `neha device approve <code>` or in the browser's Settings → Account.
+`neha login --device-code [--server <origin>]` signs in a terminal that cannot prompt for one. It prints the code on one line and the Space's `/device?code=<code>` link on the next, each with a fixed prefix, then one sentence naming what to do and the code's limits.
+
+The command then waits. While stdout is a terminal it reports the remaining lifetime once a minute; when piped it stays silent until the outcome. On approval it says it is signing in, then prints the sign-in.
+
+A User allows it in the browser at that link, or by entering the code at `/device`, or runs `neha device approve <code>` on a signed-in terminal.
 
 The terminal saves its session credential only after the approved token works for an authenticated command; a failed or cancelled sign-in leaves any saved session credential unchanged.
 
@@ -58,13 +62,19 @@ The terminal saves its session credential only after the approved token works fo
 
 | Command | What it does |
 | --- | --- |
-| `neha space list` | Prints the Spaces the Account belongs to and marks the selected one |
+| `neha space list` | Prints every saved Space, including standalone sign-ins, and marks the selected one |
 | `neha space create <name> [--address <prefix>]` | Creates a Space and makes the caller its Space Owner |
-| `neha space use <address>` | Opens one Space and saves its credential as the selected one |
+| `neha space use <address or URL>` | Selects a saved Space without signing in again; opens and saves a deployment Space that is not saved yet |
 | `neha space rename <address> <name>` | Changes the name; the address stays |
 | `neha space logout` | Ends the deployment session and forgets every saved Space |
 
-Each saved Space keeps its own credential. `neha --target <address>` or `NEHA_TARGET=<address>` uses that Space for one command without changing the selected one.
+Every sign-in, with a password or a device code, saves its credential as one saved Space and selects it. A sign-in never removes another saved Space; only a sign-out does.
+
+`neha space list` prints every saved Space and marks the selected one. `neha space use <address or URL>` selects one without signing in again, and `--target` or `NEHA_TARGET` uses one for a single command without changing the selection.
+
+When a command cannot reach the selected Space, the error names that Space and its Account and says how to list and select again.
+
+A CLI session's name is the machine name and the terminal or process name the CLI could read, so the Sessions list tells terminals on one machine apart.
 
 `neha logout` ends the selected Space's session and removes its saved credential. On a deployment it ends the deployment session too, so every Space that session opened loses access; `neha space logout` does the same without needing a selected Space.
 

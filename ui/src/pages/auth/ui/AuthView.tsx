@@ -6,12 +6,14 @@ import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Brand from "@/shared/ui/Brand";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import "./AuthView.css";
 
 type Mode = "join" | "login" | "missing-invite";
 
 interface AuthViewProps {
   mode: Mode;
   secret: string;
+  deviceCode?: string | null;
   onAuthed: (account: Account) => void;
 }
 
@@ -30,6 +32,16 @@ export default function AuthView(props: AuthViewProps) {
   const isJoin = () => props.mode === "join";
   const canUsePasskey = () => !isJoin() && !needsCode() && passkeySupported();
   const needsCode = () => challenge() !== null;
+
+  function restoreWorkspacePath(): void {
+    if ((props.deviceCode ?? "").trim() === "") {
+      history.replaceState(null, "", "/");
+    }
+  }
+
+  // A pending approval names itself above the form, so signing in from the
+  // terminal's link says why the User is being asked and where they will land.
+  const pendingDeviceCode = () => (props.deviceCode ?? "").trim();
 
   function backToPassword() {
     setChallenge(null);
@@ -74,7 +86,7 @@ export default function AuthView(props: AuthViewProps) {
         }
         account = result;
       }
-      history.replaceState(null, "", "/");
+      restoreWorkspacePath();
       props.onAuthed(account);
     } catch (reason) {
       setError(reason);
@@ -100,7 +112,7 @@ export default function AuthView(props: AuthViewProps) {
         started.challenge,
         credential,
       );
-      history.replaceState(null, "", "/");
+      restoreWorkspacePath();
       props.onAuthed(account);
     } catch (reason) {
       if (reason instanceof ApiError && reason.code === "not_found") {
@@ -186,6 +198,13 @@ export default function AuthView(props: AuthViewProps) {
                   ? t("auth.join.hint")
                   : t("auth.login.hint")}
             </p>
+            <Show when={pendingDeviceCode()}>
+              {(banner) => (
+                <div class="banner auth__banner" role="status">
+                  {t("device.signin.banner", { code: banner() })}
+                </div>
+              )}
+            </Show>
 
             <form class="form" onSubmit={submit}>
               <Show

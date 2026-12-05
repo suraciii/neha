@@ -1,6 +1,6 @@
 //! Pairing, tickets, and the configuration paths that protect their secrets.
 
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -500,6 +500,80 @@ pub(crate) fn machine_name() -> String {
     name.chars().take(64).collect()
 }
 
+/// Returns the name a CLI Session shows beside its machine.
+///
+/// The machine stays first so the Sessions list groups terminals together.
+/// `NEHA_SESSION_NAME` names the terminal or process when the caller knows it;
+/// otherwise a Unix terminal device or the process id distinguishes clients.
+pub(crate) fn cli_session_name() -> String {
+    let terminal = std::env::var("NEHA_SESSION_NAME")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(terminal_identifier);
+    session_name(&machine_name(), &terminal)
+}
+
+/// Joins and sanitises the two parts of a CLI Session name.
+fn session_name(machine: &str, terminal: &str) -> String {
+    let clean = |value: &str| {
+        value
+            .chars()
+            .filter(|character| !character.is_control())
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    let machine = clean(machine);
+    let terminal = clean(terminal);
+    let machine = if machine.is_empty() {
+        "Computer"
+    } else {
+        &machine
+    };
+    let terminal = if terminal.is_empty() {
+        "cli"
+    } else {
+        &terminal
+    };
+    let machine = truncate_session_part(machine, 128);
+    let terminal = truncate_session_part(terminal, 256 - machine.len() - " · ".len());
+    format!("{machine} · {terminal}")
+}
+
+/// Truncates one Session-name part without splitting a UTF-8 character.
+fn truncate_session_part(value: &str, maximum: usize) -> String {
+    if value.len() <= maximum {
+        return value.to_owned();
+    }
+    let mut end = maximum;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_owned()
+}
+
+/// Reads the terminal device when stdin is a terminal, falling back to pid.
+fn terminal_identifier() -> String {
+    #[cfg(target_os = "linux")]
+    if std::io::stdin().is_terminal() {
+        for descriptor in 0..=2 {
+            let path = format!("/proc/self/fd/{descriptor}");
+            if let Ok(target) = std::fs::read_link(path)
+                && let Some(name) = terminal_name_from_path(&target)
+            {
+                return name.to_owned();
+            }
+        }
+    }
+    format!("pid-{}", std::process::id())
+}
+
+/// Returns the terminal device name beneath `/dev`, when the path names one.
+fn terminal_name_from_path(path: &Path) -> Option<&str> {
+    let name = path.strip_prefix("/dev/").ok()?.to_str()?;
+    (name.starts_with("pts/") || name.starts_with("tty")).then_some(name)
+}
+
 /// Shows a pairing code the way a User types it.
 pub(crate) fn display_pairing_code(code: &str) -> String {
     let mut letters = code.chars();
@@ -509,6 +583,45 @@ pub(crate) fn display_pairing_code(code: &str) -> String {
         format!("{first}-{rest}")
     } else {
         code.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod session_name_tests {
+    use std::path::Path;
+
+    use super::{session_name, terminal_name_from_path};
+
+    #[test]
+    fn a_cli_session_name_keeps_the_machine_first() {
+        assert_eq!(session_name("pluto", "pts-2"), "pluto · pts-2");
+        assert_eq!(session_name("pluto", "dsh"), "pluto · dsh");
+    }
+
+    #[test]
+    fn a_cli_session_name_is_control_free_and_at_most_256_bytes() {
+        let name = session_name("plu\nto", "dsh\t2");
+        assert_eq!(name, "pluto · dsh2");
+        let name = session_name("pluto", &"終".repeat(200));
+        assert!(name.len() <= 256, "{} bytes", name.len());
+        assert!(!name.chars().any(char::is_control));
+        let name = session_name(&"機".repeat(100), "dsh");
+        assert!(name.len() <= 256, "{} bytes", name.len());
+        assert!(name.ends_with(" · dsh"), "{name}");
+    }
+
+    #[test]
+    fn a_terminal_path_names_the_device_under_dev() {
+        assert_eq!(
+            terminal_name_from_path(Path::new("/dev/pts/2")),
+            Some("pts/2")
+        );
+        assert_eq!(
+            terminal_name_from_path(Path::new("/dev/tty1")),
+            Some("tty1")
+        );
+        assert_eq!(terminal_name_from_path(Path::new("/dev/null")), None);
+        assert_eq!(terminal_name_from_path(Path::new("/tmp/pts/2")), None);
     }
 }
 

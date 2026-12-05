@@ -19,52 +19,6 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 useView();
 
 describe("App startup", () => {
-  it("opens Account with the terminal code from a one-step link", async () => {
-    history.replaceState({}, "", "/device?code=ABCD-EFGH");
-    const view = renderApp();
-    try {
-      await waitFor(() => expect(view.container.querySelector(".settings")).toBeTruthy());
-      expect(element(view, ".settings-section__title").textContent).toBe("Account");
-      expect(element<HTMLInputElement>(view, 'input[name="device_code"]').value).toBe("ABCD-EFGH");
-      expect(location.pathname).toBe("/");
-      expect(location.search).toBe("");
-      expect(space.deviceApprovals).toEqual([]);
-    } finally {
-      history.replaceState({}, "", "/");
-    }
-  });
-
-  it("keeps a signed-out browser's code until sign-in, including on a phone", async () => {
-    history.replaceState({}, "", "/device?code=ABCD-EFGH");
-    mobile();
-    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
-    vi.spyOn(api, "login").mockResolvedValue(space.account);
-    const view = render(() => <App />);
-    try {
-      await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
-      expect(view.container.querySelector(".settings")).toBeNull();
-      expect(location.pathname).toBe("/");
-      expect(location.search).toBe("");
-
-      flush(() => {
-        fireEvent.input(element(view, 'input[name="display_name"]'), {
-          target: { value: "Ada" },
-        });
-        fireEvent.input(element(view, 'input[name="password"]'), {
-          target: { value: "password1" },
-        });
-      });
-      flush(() => fireEvent.click(button(view, "Sign in")));
-
-      await waitFor(() => expect(view.container.querySelector(".settings")).toBeTruthy());
-      expect(element(view, ".settings-section__title").textContent).toBe("Account");
-      expect(element<HTMLInputElement>(view, 'input[name="device_code"]').value).toBe("ABCD-EFGH");
-      expect(space.deviceApprovals).toEqual([]);
-    } finally {
-      history.replaceState({}, "", "/");
-    }
-  });
-
   it("returns to Boot while a signed-in workspace is loading", async () => {
     vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
     vi.spyOn(api, "login").mockResolvedValue(space.account);

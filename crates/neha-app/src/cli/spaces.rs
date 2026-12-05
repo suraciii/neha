@@ -11,7 +11,7 @@ use crate::host::{self, HostCredential, HostSpace, HostSpaceInvitation, HostSpac
 
 #[derive(Subcommand)]
 pub(super) enum SpaceCommand {
-    /// List the Spaces this deployment Account belongs to.
+    /// List every saved Space and mark the selected one.
     List,
     /// Create a Space and make its owner Membership.
     Create {
@@ -23,7 +23,7 @@ pub(super) enum SpaceCommand {
     },
     /// Open a Space and keep its credential for other commands.
     Use {
-        /// The address, identifier, or name from `neha space list`.
+        /// The address, identifier, URL, or name from `neha space list`.
         space: String,
     },
     /// Create a one-time invitation to a Space you own or administer.
@@ -153,25 +153,74 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
 }
 
 async fn list() -> Result<()> {
-    let credential = HostCredential::load()?;
-    let spaces = host::spaces(&credential).await?;
-    if spaces.is_empty() {
-        println!("No Spaces yet. Run `neha space create <name>`.");
-        return Ok(());
-    }
+    let saved = client::saved_spaces()?;
     let current = client::current_space_id()?;
-    println!("{:<40} {:<24} NAME", "SPACE", "ADDRESS");
-    for space in spaces {
-        let selected = current.as_deref() == Some(space.id.as_str());
-        println!(
-            "{} {:<12} {:<24} {}",
-            if selected { "*" } else { " " },
-            space.id,
-            space.address,
-            space.name
-        );
+    match HostCredential::load() {
+        Ok(credential) => match host::spaces(&credential).await {
+            Ok(spaces) => {
+                if spaces.is_empty() && saved.is_empty() {
+                    println!("No Spaces yet. Run `neha space create <name>`.");
+                    return Ok(());
+                }
+                println!("{:<40} {:<24} NAME", "SPACE", "ADDRESS");
+                for space in &spaces {
+                    let selected = current.as_deref() == Some(space.id.as_str());
+                    println!(
+                        "{} {:<40} {:<24} {}",
+                        if selected { "*" } else { " " },
+                        space.id,
+                        space.address,
+                        space.name
+                    );
+                }
+                for (key, credential) in saved {
+                    let listed = spaces.iter().any(|space| {
+                        space.id == key
+                            || credential
+                                .address
+                                .as_deref()
+                                .is_some_and(|address| address == space.address)
+                    });
+                    if listed {
+                        continue;
+                    }
+                    let selected = current.as_deref() == Some(key.as_str());
+                    println!(
+                        "{} {:<40} {:<24} {} ({})",
+                        if selected { "*" } else { " " },
+                        key,
+                        "",
+                        credential.url,
+                        crate::cli::escape_text(&credential.account.display_name)
+                    );
+                }
+            }
+            Err(error) if saved.is_empty() => return Err(error),
+            Err(error) => {
+                eprintln!("warning: the deployment's Spaces could not be listed: {error:#}");
+                print_saved_spaces(&saved, current.as_deref());
+            }
+        },
+        Err(error) if saved.is_empty() => return Err(error),
+        Err(error) if client::host_path()?.exists() => return Err(error),
+        Err(_) => print_saved_spaces(&saved, current.as_deref()),
     }
     Ok(())
+}
+
+fn print_saved_spaces(saved: &[(String, client::Credential)], current: Option<&str>) {
+    println!("{:<40} {:<24} NAME", "SPACE", "ADDRESS");
+    for (key, credential) in saved {
+        let selected = current == Some(key.as_str());
+        println!(
+            "{} {:<40} {:<24} {} ({})",
+            if selected { "*" } else { " " },
+            key,
+            "",
+            credential.url,
+            crate::cli::escape_text(&credential.account.display_name)
+        );
+    }
 }
 
 async fn create(name: &str, address: Option<&str>) -> Result<()> {
@@ -185,6 +234,21 @@ async fn create(name: &str, address: Option<&str>) -> Result<()> {
 }
 
 async fn open(target: &str) -> Result<()> {
+    if let Ok(credential) = client::Credential::load_space(target) {
+        if credential.space_id.is_none() {
+            // Keep the legacy single file aligned with the selected standalone
+            // Space so older callers and a later logout see the same sign-in.
+            credential.save()?;
+        } else {
+            credential.save_space()?;
+        }
+        println!(
+            "Now using {} as {}.",
+            credential.url,
+            crate::cli::escape_text(&credential.account.display_name)
+        );
+        return Ok(());
+    }
     let credential = HostCredential::load()?;
     let spaces = host::spaces(&credential).await?;
     let space = pick(&spaces, target)?;
@@ -531,8 +595,8 @@ async fn register(
     );
     if let Some(credential) = credential {
         // The new root Session cannot use Space sessions from the previous
-        // Account, just as a fresh deployment sign-in cannot.
-        client::forget_all_spaces()?;
+        // Account, but standalone pairings keep their own Space tokens.
+        client::forget_deployment_spaces()?;
         credential.save()?;
         println!(
             "Signed in to {} as {}.",

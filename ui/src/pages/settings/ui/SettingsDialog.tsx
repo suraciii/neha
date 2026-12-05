@@ -140,8 +140,6 @@ export interface SettingsDialogState {
   spaceMuted: boolean;
   /** From SettingsState.inFlightMode. */
   inFlightMode: InFlightMode;
-  /** From SettingsState.deviceCode. */
-  deviceCode: string;
   /** From SettingsState.managing. */
   busy: boolean;
   /** From SettingsState.manageError, localized by SettingsPage. */
@@ -169,8 +167,6 @@ export interface SettingsDialogActions {
   onSpaceMuted: (muted: boolean) => Promise<boolean>;
   /** From createSettings().setInFlightMode. */
   onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
-  /** From createSettings().setDeviceCode. */
-  onDeviceCode: (code: string) => void;
   /** From SettingsPage's shell route close callback. */
   onClose: () => void;
   /** From createSettings().createComputer. */
@@ -197,8 +193,6 @@ export interface SettingsDialogActions {
   onAdd: (code: string) => Promise<boolean>;
   /** From createSettings().revokeComputer. */
   onRevoke: (computer: string) => Promise<boolean>;
-  /** From createSettings().approveDevice. */
-  onApproveDevice: (code: string) => Promise<boolean>;
   /** From createSettings().connectVendor. */
   onConnect: (input: {
     vendor: string;
@@ -621,9 +615,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 users={props.state.users}
                 sessions={props.state.sessions}
                 sessionsStatus={props.state.sessionsStatus}
-                deviceCode={props.state.deviceCode}
-                onDeviceCode={props.actions.onDeviceCode}
-                onApproveDevice={props.actions.onApproveDevice}
                 busy={props.state.busy}
                 error={props.state.error}
                 onAuthenticatorStart={props.actions.onAuthenticatorStart}

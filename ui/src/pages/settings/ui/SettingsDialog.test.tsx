@@ -146,14 +146,12 @@ function defaults(): Props {
       vaultStatus: "ready",
       spaceMuted: false,
       inFlightMode: "steer",
-      deviceCode: "",
       busy: false,
       error: null,
     },
     actions: {
       onSpaceMuted: async () => true,
       onInFlightMode: async () => true,
-      onDeviceCode: () => {},
       onClose: () => {},
       onCreate: async () => true,
       onRename: async () => true,
@@ -175,7 +173,6 @@ function defaults(): Props {
       onReset: async () => true,
       onAdd: async () => true,
       onRevoke: async () => true,
-      onApproveDevice: async () => true,
       onConnect: async () => true,
       onProvider: async () => true,
       onRefresh: async () => true,
@@ -230,24 +227,12 @@ function renderDialog(section: SettingsSection, overrides: DialogOverrides = {})
   const [current, setCurrent] = createSignal<SettingsSection | null>(section);
   const base = defaults();
   const state = mergeState(base.state, overrides.state ?? {});
-  const [deviceCode, setDeviceCode] = createSignal(state.deviceCode);
-  Object.defineProperty(state, "deviceCode", {
-    configurable: true,
-    enumerable: true,
-    get: () => deviceCode(),
-  });
   const actions = { ...base.actions, ...overrides.actions };
   const props = {
     ...base,
     ...overrides,
     state,
-    actions: {
-      ...actions,
-      onDeviceCode: (code: string) => {
-        actions.onDeviceCode(code);
-        setDeviceCode(code);
-      },
-    },
+    actions,
   };
   const view = render(() => (
     <SettingsDialog {...props} section={current()} onSection={setCurrent} />
@@ -661,10 +646,6 @@ describe("SettingsDialog section boundaries", () => {
 
   it("disarms destructive actions when the section changes", () => {
     const view = renderDialog("account");
-    type(field(view.container, "device_code"), "ABCD-2345");
-    fireEvent.click(button(view.container, "Approve sign-in"));
-    flush();
-    expect(button(view.container, "Approve sign-in?")).toBeTruthy();
     fireEvent.click(button(view.container, "Sign out everywhere"));
     flush();
     expect(button(view.container, "Sign out everywhere?")).toBeTruthy();
@@ -673,27 +654,6 @@ describe("SettingsDialog section boundaries", () => {
     view.open("account");
     expect(button(view.container, "Sign out everywhere")).toBeTruthy();
     expect(() => button(view.container, "Sign out everywhere?")).toThrow();
-    expect(button(view.container, "Approve sign-in")).toBeTruthy();
-    expect(() => button(view.container, "Approve sign-in?")).toThrow();
-  });
-
-  it("never approves a prefilled terminal code until the User confirms", async () => {
-    const onApproveDevice = vi.fn(async () => true);
-    const view = renderDialog("account", {
-      state: { deviceCode: "ABCD-2345" },
-      actions: { onApproveDevice },
-    });
-
-    expect(onApproveDevice).not.toHaveBeenCalled();
-    fireEvent.click(button(view.container, "Approve sign-in"));
-    flush();
-    expect(onApproveDevice).not.toHaveBeenCalled();
-    expect(view.container.querySelector(".inline-confirm__hint")?.textContent).toBe(
-      "Sign in the terminal using ABCD-2345 as Ada (Owner)?",
-    );
-
-    fireEvent.click(button(view.container, "Approve sign-in?"));
-    await waitFor(() => expect(onApproveDevice).toHaveBeenCalledWith("ABCD-2345"));
   });
 
   it("keeps Personal and Space Computer drafts separate and disarms both on navigation", () => {
@@ -764,24 +724,6 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
     expect(button(view.container, "Stop")).toBeTruthy();
     expect(() => button(view.container, "Stop this Desktop?")).toThrow();
-  });
-
-  it("disarms terminal approval on Escape without sending", () => {
-    const onApproveDevice = vi.fn(async () => true);
-    const view = renderDialog("account", {
-      state: { deviceCode: "ABCD-2345" },
-      actions: { onApproveDevice },
-    });
-    fireEvent.click(button(view.container, "Approve sign-in"));
-    flush();
-    const cancel = button(view.container, "Cancel");
-    cancel.focus();
-    fireEvent.keyDown(cancel, { key: "Escape" });
-    flush();
-
-    expect(button(view.container, "Approve sign-in")).toBeTruthy();
-    expect(() => button(view.container, "Approve sign-in?")).toThrow();
-    expect(onApproveDevice).not.toHaveBeenCalled();
   });
 
   it("puts the current password on its own row and the new passwords together", () => {
@@ -902,10 +844,6 @@ describe("SettingsDialog section boundaries", () => {
     type(field(view.container, "current_password"), "current");
     type(field(view.container, "new_password"), "next");
     type(field(view.container, "new_password_again"), "next");
-    type(field(view.container, "device_code"), "ABCD-2345");
-    fireEvent.click(button(view.container, "Approve sign-in"));
-    flush();
-    expect(button(view.container, "Approve sign-in?")).toBeTruthy();
 
     back(view.container);
     expect(view.container.querySelector(".settings__pane")).toBeNull();
@@ -914,8 +852,5 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.container, "current_password").value).toBe("current");
     expect(field(view.container, "new_password").value).toBe("next");
     expect(field(view.container, "new_password_again").value).toBe("next");
-    expect(field(view.container, "device_code").value).toBe("ABCD-2345");
-    expect(button(view.container, "Approve sign-in")).toBeTruthy();
-    expect(() => button(view.container, "Approve sign-in?")).toThrow();
   });
 });

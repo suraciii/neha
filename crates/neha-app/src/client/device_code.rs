@@ -9,7 +9,7 @@ use neha::id::Id;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use super::{SignedIn, accepted, text_field};
+use super::{SPACE_UNREACHABLE, SignedIn, accepted, text_field};
 
 /// One approval code's deadline and retry schedule.
 ///
@@ -38,6 +38,11 @@ impl PollBudget {
     /// How long a pending answer asks the caller to wait.
     pub(crate) fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// How much of the code's lifetime is still left.
+    pub(crate) fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
     }
 
     /// The next request's timeout, or `None` once the code has expired.
@@ -147,7 +152,7 @@ pub async fn start_pairing(
         }))
         .send()
         .await
-        .context("the Space could not be reached")?;
+        .context(SPACE_UNREACHABLE)?;
     let body: Value = accepted(response)
         .await?
         .json()
@@ -177,7 +182,7 @@ pub async fn poll_pairing(space_url: &str, device: &str, poll_secret: &str) -> R
         .json(&serde_json::json!({"secret": poll_secret}))
         .send()
         .await
-        .context("the Space could not be reached")?;
+        .context(SPACE_UNREACHABLE)?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(PairingPoll::Gone);
     }
@@ -214,7 +219,7 @@ pub async fn start_device_login(
         }))
         .send()
         .await
-        .context("the Space could not be reached")?;
+        .context(SPACE_UNREACHABLE)?;
     let body: Value = accepted(response)
         .await?
         .json()
@@ -245,7 +250,7 @@ pub async fn poll_device_login(
         .json(&serde_json::json!({"secret": poll_secret}))
         .send()
         .await
-        .context("the Space could not be reached")?;
+        .context(SPACE_UNREACHABLE)?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(DeviceLoginPoll::Gone);
     }

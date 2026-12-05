@@ -79,7 +79,6 @@ export default function SettingsPage(props: SettingsPageProps) {
       return props.onSpaceMuted;
     },
     onInFlightMode: settings.setInFlightMode,
-    onDeviceCode: settings.setDeviceCode,
     get onClose() {
       return props.onClose;
     },
@@ -109,7 +108,6 @@ export default function SettingsPage(props: SettingsPageProps) {
     onReset: settings.resetComputer,
     onAdd: settings.addComputer,
     onRevoke: settings.revokeComputer,
-    onApproveDevice: settings.approveDevice,
     onConnect: settings.connectVendor,
     onProvider: settings.connectProvider,
     onReplaceKey: settings.replaceProviderKey,
@@ -238,9 +236,6 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get inFlightMode() {
             return props.state.inFlightMode;
-          },
-          get deviceCode() {
-            return props.state.deviceCode;
           },
           get busy() {
             return props.state.managing;

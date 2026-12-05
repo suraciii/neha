@@ -1166,7 +1166,7 @@ pub async fn space_credential(
         .send()
         .await
         .map_err(reqwest::Error::without_url)
-        .context("the Space could not be reached")?;
+        .context(client::SPACE_UNREACHABLE)?;
     let cookie = space_cookie(&response, &space.id)
         .context("the Space did not accept the handoff; sign in again")?;
     let credential = Credential {

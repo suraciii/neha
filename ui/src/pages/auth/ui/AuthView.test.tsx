@@ -9,6 +9,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   setLocale("en-US");
+  history.replaceState(null, "", "/");
 });
 
 describe("AuthView", () => {
@@ -83,6 +84,48 @@ describe("AuthView", () => {
       }),
     );
   });
+
+  it("keeps a pending device code in the address bar after sign-in", async () => {
+    history.replaceState(null, "", "/device?code=ABCD-2345");
+    vi.spyOn(api, "login").mockResolvedValue(account);
+    const onAuthed = vi.fn();
+    const view = render(() => (
+      <AuthView mode="login" secret="" deviceCode="ABCD-2345" onAuthed={onAuthed} />
+    ));
+    const inputs = view.container.querySelectorAll("input");
+    flush(() => fireEvent.input(inputs[0]!, { target: { value: "Ada" } }));
+    flush(() => fireEvent.input(inputs[1]!, { target: { value: "correct horse battery" } }));
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() => expect(onAuthed).toHaveBeenCalledWith(account));
+    expect(view.container.querySelector('[role="status"]')?.textContent).toBe(
+      "Sign in to allow the terminal (code ABCD-2345)",
+    );
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("?code=ABCD-2345");
+  });
+
+  it.each(["/", "/device", "/invite#secret"])(
+    "returns to the workspace after ordinary sign-in from %s",
+    async (path) => {
+      history.replaceState(null, "", path);
+      const invited = path.startsWith("/invite");
+      vi.spyOn(api, invited ? "join" : "login").mockResolvedValue(account);
+      const onAuthed = vi.fn();
+      const view = render(() => (
+        <AuthView mode={invited ? "join" : "login"} secret="secret" onAuthed={onAuthed} />
+      ));
+      const inputs = view.container.querySelectorAll("input");
+      flush(() => fireEvent.input(inputs[0]!, { target: { value: "Ada" } }));
+      flush(() => fireEvent.input(inputs[1]!, { target: { value: "correct horse battery" } }));
+      flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+      await waitFor(() => expect(onAuthed).toHaveBeenCalledWith(account));
+      expect(location.pathname).toBe("/");
+      expect(location.search).toBe("");
+      expect(location.hash).toBe("");
+    },
+  );
 
   it("keeps the code step open and shows an inline error for a wrong code", async () => {
     const { view, fetchSpy } = await passwordStep();

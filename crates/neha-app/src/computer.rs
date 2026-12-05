@@ -24,7 +24,7 @@ use pairing::{
     Config, config_directory, denied_paths, hidden_roots, normalized_worker_url, refuse_workspace,
 };
 pub(crate) use pairing::{
-    credential_path, display_pairing_code, machine_name, migrate_legacy_credential,
+    cli_session_name, credential_path, display_pairing_code, migrate_legacy_credential,
     normalized_any_space_url,
 };
 
@@ -706,6 +706,11 @@ pub mod test_support {
     /// Returns the name this machine reports to a Space.
     pub fn machine_name() -> String {
         super::pairing::machine_name()
+    }
+
+    /// Returns the machine and terminal name a CLI Session shows.
+    pub fn cli_session_name() -> String {
+        super::pairing::cli_session_name()
     }
 
     /// Shows a pairing code the way a User types it.

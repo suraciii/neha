@@ -834,14 +834,31 @@ return the User to sign-in.
 A Delegated Space shows no Passkey, Authenticator, Sessions list, terminal
 approval, or password form.
 
-A Local or Standalone Space accepts the code a terminal shows after it starts
-device-code sign-in. Terminal sign-in shows a CommandSnippet for
-`neha login --server <origin> --device-code`, with `<origin>` replaced by the
-current Space origin.
+Terminal sign-in has its own page at `/device`, one centred column without the
+workspace shell. Arrived at by the link the terminal prints, its heading names
+the request: a terminal signing in as the Account's display name and role.
 
-Before approval, the Account section shows the signed-in Account's display name, current role, and entered code for review. [Identity](../identity/product.md#devices) covers the code.
+One line asks the User to match the code the terminal shows, and the code is the
+page's largest text. One line states what allowing grants and tells the User to
+cancel if they did not start it.
 
-Terminal approval uses the inline confirmation pattern above. The first press sends no command; Confirm approves that terminal as the Account. A refusal keeps the review visible and armed.
+**Allow** is the one primary action, with **Cancel** beside it. One press allows,
+and no inline confirmation follows.
+
+The allowed state says the terminal is signed in and that the User can return to
+the terminal and close the page, with a quiet link to the Sessions list. A code
+the Space refuses gets a heading that says so and one line on how to get a new
+code.
+
+Without a code, the page is an entry form: a heading that names the action, one
+code field, **Continue**, a one-line caution about untrusted codes, and a
+collapsed command for getting a code. The page keeps `/device?code=` in the
+address bar until a decision, then replaces it with `/device`.
+
+A signed-out browser shows the sign-in form with one line naming the pending code
+and returns to the approval page after sign-in. The Account section keeps the
+CommandSnippet and a quiet action that opens `/device`; it holds no code field
+and no approval control.
 
 A Local or Standalone Space shows the clients signed in as the User. Each Session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
 

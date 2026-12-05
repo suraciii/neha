@@ -135,9 +135,13 @@ A Delegated Space creates no Accounts and offers no invitation sign-in. Its Owne
 
 The CLI signing in shows a code.
 
-On a Local or Standalone Space, the terminal runs `neha login --device-code`, prints the code and a link, and waits. The link opens Settings → Account with the code entered; a signed-in User approves it there, or runs `neha device approve`. The CLI then joins the Space on that User's behalf and acts as the User.
+On a Local or Standalone Space, the terminal runs `neha login --device-code`, prints the code and a link, and waits. The link opens the terminal sign-in page, which names the Account the terminal would become. A signed-in User allows the sign-in there, and the CLI then acts as that User.
 
-A Delegated Space offers no terminal approval in Settings.
+The terminal prints that the code works once and lasts fifteen minutes. The page asks the User to match the code with the one the terminal shows. Allowing lets the terminal act as the User until the User signs that Session out, and a signed-out browser signs in first and returns to the page with its code intact.
+
+The page also accepts a typed code, and `neha device approve <code>` allows one from another signed-in terminal.
+
+A Delegated Space offers no terminal approval in Settings, and its terminal sign-in page says so.
 
 On a Local or Standalone Space, the code admits one terminal token once, expires after fifteen minutes, and never returns the token itself. The Space keeps only the token's hash, and the terminal saves its session credential only after the Space accepts it for an authenticated command.
 

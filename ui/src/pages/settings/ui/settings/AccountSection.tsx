@@ -56,9 +56,6 @@ export default function AccountSection(
     sessionsStatus: SessionsStatus;
     busy: boolean;
     error: string | null;
-    deviceCode: string;
-    onDeviceCode: (code: string) => void;
-    onApproveDevice: (code: string) => Promise<boolean>;
     onAuthenticatorStart: () => Promise<AuthenticatorStart | null>;
     onAuthenticatorConfirm: (code: string) => Promise<boolean>;
     onAuthenticatorRemove: (code: string) => Promise<boolean>;
@@ -85,7 +82,6 @@ export default function AccountSection(
     setPasswordChanged,
   } = props.state;
   const local = () => props.hosted === false;
-  const terminal = () => local() || (props.hosted === null && props.deviceCode !== "");
   const [desktopRoot, setDesktopRoot] = createSignal<string | null | undefined>(undefined);
   const [yourSpacesError, setYourSpacesError] = createSignal<string | null>(null);
   createEffect(
@@ -350,16 +346,8 @@ export default function AccountSection(
             />
           </div>
 
-          <Show when={terminal()}>
-            <TerminalLoginSection
-              state={props.state}
-              account={props.account}
-              busy={props.busy}
-              deviceCode={props.deviceCode}
-              onDeviceCode={props.onDeviceCode}
-              onApproveDevice={props.onApproveDevice}
-              onNote={props.onNote}
-            />
+          <Show when={local()}>
+            <TerminalLoginSection />
           </Show>
         </div>
 

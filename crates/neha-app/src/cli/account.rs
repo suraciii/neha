@@ -1,6 +1,7 @@
 //! Account lifecycle, sessions, and identity management commands.
 
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
@@ -191,8 +192,18 @@ pub(super) async fn login(
         "Signed in to {} as {}.",
         credential.url, credential.account.display_name
     );
+    print_credential_isolation_notice();
 
     Ok(())
+}
+
+/// Tells a captured sign-in how to keep its credential out of another terminal.
+fn print_credential_isolation_notice() {
+    if !std::io::stdout().is_terminal() && std::env::var_os("NEHA_CREDENTIAL").is_none() {
+        eprintln!(
+            "Other terminals keep their own sign-ins; run with NEHA_CREDENTIAL=<file> to isolate this one."
+        );
+    }
 }
 
 /// Signs in to the deployment root and selects a lone Space.
@@ -210,15 +221,15 @@ async fn login_deployment(server: &Option<String>, email: &str) -> Result<()> {
     // Read the new directory before touching the old state: a transient
     // failure leaves a working previous sign-in intact.
     let spaces = host::spaces(&credential).await?;
-    // A new root Session cannot use Space sessions from the previous one:
-    // every saved Space is bound to the old deployment Session. This also
-    // clears the selected Space.
-    client::forget_all_spaces()?;
+    // A new root Session cannot use Space sessions from the previous one,
+    // but a standalone pairing belongs to its own Space token and survives.
+    client::forget_deployment_spaces()?;
     credential.save()?;
     println!(
         "Signed in to {} as {}.",
         credential.url, credential.account.display_name
     );
+    print_credential_isolation_notice();
     let active: Vec<_> = spaces
         .iter()
         .filter(|space| space.status == "active")
@@ -256,7 +267,7 @@ async fn login_with_device_code(server: String) -> Result<()> {
     let poll_secret = client::random_secret();
     let started = client::start_device_login(
         &server,
-        &computer_runtime::machine_name(),
+        &computer_runtime::cli_session_name(),
         &token,
         &poll_secret,
     )
@@ -264,13 +275,23 @@ async fn login_with_device_code(server: String) -> Result<()> {
     .context("the device login could not start")?;
     let minutes = (started.expires_in / 60).max(1);
     let code = computer_runtime::display_pairing_code(&started.code);
+    let origin = server.trim_end_matches('/');
     println!(
-        "To sign in, open {server}/device?code={code} and approve, or enter code {code} under Settings → Account (expires in {minutes} minutes).",
+        "  Code  {code}\n  Open  {origin}/device?code={code}\n\n  Approve the sign-in there. The code works once and expires in {minutes} minutes.\n"
     );
-    println!("Waiting for approval...");
+    println!("Waiting for approval…");
+    std::io::stdout()
+        .flush()
+        .context("cannot write the device-login instructions")?;
 
-    let account =
-        wait_for_device_approval(&server, &started.device, &poll_secret, &started).await?;
+    let account = wait_for_device_approval(
+        &server,
+        &started.device,
+        &poll_secret,
+        &started,
+        std::io::stdout().is_terminal(),
+    )
+    .await?;
     let credential = Credential {
         url: server,
         token,
@@ -280,6 +301,10 @@ async fn login_with_device_code(server: String) -> Result<()> {
     };
     // The poll says a User approved this token; one authenticated command says
     // the Space accepts it. Only then replace the saved credential.
+    println!("Approved — signing in…");
+    std::io::stdout()
+        .flush()
+        .context("cannot write the device-login approval")?;
     client::command(&credential, CommandCall::ComputerList)
         .await
         .context("the approved session cannot reach the Space")?;
@@ -288,8 +313,38 @@ async fn login_with_device_code(server: String) -> Result<()> {
         "Signed in to {} as {}.",
         credential.url, credential.account.display_name
     );
+    print_credential_isolation_notice();
 
     Ok(())
+}
+
+const DEVICE_REPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Keeps terminal liveness reports on the code's elapsed-time schedule.
+struct DeviceLiveness {
+    started: std::time::Instant,
+    next_report: Duration,
+}
+
+impl DeviceLiveness {
+    fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            next_report: DEVICE_REPORT_INTERVAL,
+        }
+    }
+
+    /// Returns whether a report is due, skipping any intervals a slow poll passed.
+    fn due(&mut self, now: std::time::Instant) -> bool {
+        let elapsed = now.duration_since(self.started);
+        if elapsed < self.next_report {
+            return false;
+        }
+        while self.next_report <= elapsed {
+            self.next_report += DEVICE_REPORT_INTERVAL;
+        }
+        true
+    }
 }
 
 /// Waits for a User to approve one device login.
@@ -302,11 +357,21 @@ async fn wait_for_device_approval(
     device: &str,
     poll_secret: &str,
     started: &client::StartedDeviceLogin,
+    report_liveness: bool,
 ) -> Result<client::SignedIn> {
     let Some(mut budget) = client::PollBudget::new(started.expires_in, started.interval) else {
         bail!("the Space announced an unusable device-login lifetime");
     };
+    let mut liveness = DeviceLiveness::new();
     loop {
+        if report_liveness && liveness.due(std::time::Instant::now()) {
+            let minutes = budget.remaining().as_secs() / 60;
+            if minutes == 0 {
+                println!("… less than a minute left");
+            } else {
+                println!("… {minutes} minutes left");
+            }
+        }
         let Some(timeout) = budget.request_timeout() else {
             bail!(
                 "the device code expired before a User approved it; run \
@@ -830,4 +895,25 @@ pub(super) async fn device_command(command: DeviceCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod device_liveness_tests {
+    use std::time::Duration;
+
+    use super::{DEVICE_REPORT_INTERVAL, DeviceLiveness};
+
+    #[test]
+    fn a_slow_poll_does_not_move_the_next_liveness_deadline() {
+        let started = std::time::Instant::now();
+        let mut liveness = DeviceLiveness {
+            started,
+            next_report: DEVICE_REPORT_INTERVAL,
+        };
+        assert!(!liveness.due(started + DEVICE_REPORT_INTERVAL - Duration::from_secs(1)));
+        // The first report is late, but the next deadline stays at two minutes.
+        assert!(liveness.due(started + DEVICE_REPORT_INTERVAL + Duration::from_secs(15)));
+        assert!(!liveness.due(started + 2 * DEVICE_REPORT_INTERVAL - Duration::from_secs(1)));
+        assert!(liveness.due(started + 2 * DEVICE_REPORT_INTERVAL));
+    }
 }
