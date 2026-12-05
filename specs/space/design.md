@@ -89,13 +89,13 @@ A request that names a working directory carries its write authorization, so a c
 
 A client reads Events from a cursor and resumes from it after a reconnect. `Subscribe { tail: true }` starts at the current end of the record without reading history.
 
-The Space subscribes to live Events before it reads `last_seq`. It sends an empty `Snapshot` at that cursor, then sends later Events.
+For a tail subscription, the Space subscribes to live Events before it reads `last_seq`. It sends an empty `Snapshot` at that cursor, then sends later Events.
 
 The Space catches up a cursor gap of at most 2000 Events. A gap of 2001 Events is expired, and a future cursor starts at the current end.
 
 | Condition | Space response |
 | --- | --- |
-| `tail: true` | Empty `Snapshot` at `last_seq`, then live Events. |
+| `tail: true` takes precedence over `cursor` | Empty `Snapshot` at `last_seq`, then live Events. |
 | Cursor gap at most 2000 | Bounded catch-up `Snapshot` pages, then live Events. |
 | Cursor gap more than 2000 and caller names `cursor_expiry` | `Error` with no id and code `CursorExpired`; the socket stays open for a new `Subscribe`. |
 | Cursor gap more than 2000 and caller omits `cursor_expiry` | Empty `Snapshot` at `last_seq`, then live Events. |

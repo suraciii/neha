@@ -1593,6 +1593,31 @@ mod tests {
     }
 
     #[test]
+    fn recovery_observes_the_cursor_window_and_expiry_capability() {
+        let last = Seq::from_i64(5000).unwrap();
+        let capable = HashSet::from([CURSOR_EXPIRY_CAPABILITY.to_owned()]);
+        let legacy = HashSet::new();
+
+        assert_eq!(
+            recovery(Seq::from_i64(5001).unwrap(), last, &capable),
+            Recovery::Tail(last)
+        );
+        assert_eq!(recovery(last, last, &capable), Recovery::History);
+        assert_eq!(
+            recovery(Seq::from_i64(3000).unwrap(), last, &capable),
+            Recovery::History
+        );
+        assert_eq!(
+            recovery(Seq::from_i64(2999).unwrap(), last, &capable),
+            Recovery::Expired
+        );
+        assert_eq!(
+            recovery(Seq::from_i64(2999).unwrap(), last, &legacy),
+            Recovery::Tail(last)
+        );
+    }
+
+    #[test]
     fn run_access_names_no_client_even_its_acting_user() {
         // The reader acts for the Run and may read it, so every later rule
         // would admit the event: only the first rule keeps it out.

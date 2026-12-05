@@ -132,6 +132,25 @@ async fn a_tail_subscription_skips_history_and_streams_live_events() {
     assert!(events.is_empty());
     assert_eq!(cursor, last);
 
+    subscriber
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: Some(neha::seq::Seq::ZERO),
+                tail: true,
+                limit: Some(100),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber).await else {
+        panic!("tail takes precedence over a supplied cursor");
+    };
+    assert!(events.is_empty());
+    assert_eq!(cursor, last);
+
     let created = command(
         &mut writer,
         Id::new(),
