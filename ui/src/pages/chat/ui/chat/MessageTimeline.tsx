@@ -15,6 +15,7 @@ import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import Markdown from "@/shared/ui/Markdown";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import TaskCard from "@/shared/ui/TaskCard";
 import { isAudienceApproval } from "../../model/approvals";
@@ -459,7 +460,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
                         >
                           <Show when={message.text && !questionCard()}>
-                            <p class="chat__text">{message.text}</p>
+                            <Show
+                              when={isBot()}
+                              fallback={<p class="chat__text">{message.text}</p>}
+                            >
+                              <Markdown text={message.text} />
+                            </Show>
                           </Show>
                           <Show when={message.file}>
                             {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}

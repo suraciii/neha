@@ -171,6 +171,22 @@ describe("the Chat conversation surface", () => {
     expect(declaration(user, "color")).toBe("var(--bg)");
   });
 
+  it("renders Message Markdown inside the bubble's existing measure", () => {
+    expect(declaration(rule(view, ".chat__text--markdown"), "white-space")).toBe("normal");
+    const code = rule(view, ".md-code");
+    expect(declaration(code, "border-radius")).toBe("10px");
+    expect(declaration(code, "background")).toBe("var(--raised)");
+    const copy = rule(view, ".md-code__copy");
+    expect(declaration(copy, "width")).toBe("40px");
+    expect(declaration(copy, "height")).toBe("40px");
+    const table = rule(view, ".md-table");
+    expect(declaration(table, "overflow-x")).toBe("auto");
+    expect(declaration(table, "border-radius")).toBe("10px");
+    expect(declaration(rule(view, ".md-inline-code"), "font")).toContain("13px");
+    // Markdown never widens the Message: the bubble's shared measure remains.
+    expect(declaration(rule(view, ".chat__bubble"), "max-width")).toBe("79%");
+  });
+
   it("keeps the reading column and the reference's bubble share", () => {
     expect(view).toContain("--chat-read: 720px;");
     const row = view.slice(
