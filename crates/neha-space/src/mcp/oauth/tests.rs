@@ -486,6 +486,57 @@ async fn begin_carries_pkce_the_resource_the_state_and_the_scope() {
     assert_eq!(fake.challenged_metadata.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn a_shared_pool_keeps_registrations_and_nonces_per_client() {
+    let (base, fake) = serve(Fake::new).await;
+    let http = Arc::new(super::build_http_client());
+    let first = OAuthClient::with_http(Arc::clone(&http));
+    let second = OAuthClient::with_http(Arc::clone(&http));
+    assert!(Arc::ptr_eq(first.http_for_test(), second.http_for_test()));
+
+    first
+        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .await
+        .unwrap();
+    second
+        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.registrations.lock().unwrap().len(),
+        2,
+        "each OAuth client owns its registration cache"
+    );
+
+    let sign_in = neha::id::Id::new();
+    first
+        .remember_nonce(
+            "shared-pool",
+            sign_in,
+            "first",
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    second
+        .remember_nonce(
+            "shared-pool",
+            sign_in,
+            "second",
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first.nonce("shared-pool", sign_in).await,
+        Some("first".to_owned())
+    );
+    assert_eq!(
+        second.nonce("shared-pool", sign_in).await,
+        Some("second".to_owned())
+    );
+}
+
 #[test]
 fn issuer_key_is_stable_sixteen_lowercase_hex_and_distinguishes_issuers() {
     let issuer = "https://auth.example";

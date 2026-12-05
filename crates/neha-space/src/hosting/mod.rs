@@ -14,6 +14,7 @@ mod membership;
 mod routes;
 mod runtime;
 pub(crate) mod store;
+mod transport;
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -46,6 +47,8 @@ use crate::proxy::ProxyConfig;
 use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
 use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
 
+pub(crate) use transport::SharedTransport;
+
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, HostAccount, HostError, HostInvitation, HostSession,
     HostSpace, HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, HostStore,
@@ -74,6 +77,13 @@ static MULTI_SPACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 #[must_use]
 pub fn is_multi_space() -> bool {
     MULTI_SPACE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Applies the process-wide policy before any Hosting-owned HTTP pool is built.
+fn apply_multi_space_policy(config: &Config) {
+    if config.multi_space {
+        MULTI_SPACE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Sets the process-wide hosting observation inside an isolated test process.
@@ -237,6 +247,7 @@ pub struct Hosting {
     account_changes: tokio::sync::Mutex<()>,
     directory_sync: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
+    shared_transport: Arc<SharedTransport>,
     max_spaces: Option<u32>,
     #[cfg(feature = "postgres")]
     cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
@@ -385,6 +396,7 @@ impl Hosting {
     /// Builds hosting state without a listener for backend-boundary tests.
     #[cfg(test)]
     pub(crate) fn for_test(config: Config, store: HostStore) -> Arc<Self> {
+        apply_multi_space_policy(&config);
         let proxy = ProxyConfig::from_env(crate::config::DeploymentMode::Local)
             .expect("the local proxy policy");
         let mail_http = reqwest::Client::builder()
@@ -392,6 +404,7 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("a mail client");
+        let shared_transport = Arc::new(SharedTransport::new().expect("the shared HTTP pools"));
         Arc::new(Self {
             storage: config.storage.clone(),
             config,
@@ -412,6 +425,7 @@ impl Hosting {
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
+            shared_transport,
             max_spaces: None,
             #[cfg(feature = "postgres")]
             cluster_node: None,
@@ -436,9 +450,7 @@ impl Hosting {
         listener: TcpListener,
         role: Role,
     ) -> Result<RunningHosting, HostingError> {
-        if config.multi_space {
-            MULTI_SPACE.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        apply_multi_space_policy(&config);
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
         if !matches!(origin.scheme(), "http" | "https")
@@ -592,6 +604,9 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        let shared_transport = Arc::new(SharedTransport::new().map_err(|error| {
+            HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
+        })?);
         let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
             Ok(value) if !value.trim().is_empty() => {
                 let parsed = value.trim().parse::<u32>().map_err(|_| {
@@ -623,6 +638,7 @@ impl Hosting {
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
+            shared_transport,
             max_spaces,
             #[cfg(feature = "postgres")]
             cluster_node,
@@ -752,6 +768,7 @@ impl Hosting {
         gateway_secret: &str,
         trusted_proxies: &str,
     ) -> Result<RunningHosting, HostingError> {
+        apply_multi_space_policy(&config);
         let addr = listener.local_addr()?;
         Self::check_deployment_storage(&config.storage).await?;
         let proxy = ProxyConfig::cluster_for_test(gateway_secret, trusted_proxies)
@@ -776,6 +793,9 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        let shared_transport = Arc::new(SharedTransport::new().map_err(|error| {
+            HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
+        })?);
         let hosting = Arc::new(Self {
             storage: config.storage.clone(),
             config,
@@ -796,6 +816,7 @@ impl Hosting {
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
+            shared_transport,
             max_spaces: None,
             cluster_node: node,
             cluster_pool: Some(pool.clone()),

@@ -190,7 +190,7 @@ impl WorkerConfig {
 
 /// The small internal API the Supervisor exposes.
 struct SupervisorClient {
-    client: reqwest::Client,
+    client: Arc<reqwest::Client>,
     base: String,
     token: String,
     space_id: Option<String>,
@@ -283,13 +283,12 @@ impl std::fmt::Display for ResetError {
 impl std::error::Error for ResetError {}
 
 impl SupervisorClient {
+    #[cfg(test)]
     fn new(config: &WorkerConfig) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| "the worker Supervisor client cannot be built".to_owned())?;
+        Self::with_http(config, Arc::new(build_http_client()?))
+    }
 
+    fn with_http(config: &WorkerConfig, client: Arc<reqwest::Client>) -> Result<Self, String> {
         Ok(Self {
             client,
             base: config.supervisor_url.clone(),
@@ -299,6 +298,12 @@ impl SupervisorClient {
             image: config.image.clone(),
             reset_lost_window: config.reset_lost_window,
         })
+    }
+
+    /// Returns the shared pool for hosting structure tests.
+    #[cfg(test)]
+    fn http_for_test(&self) -> &Arc<reqwest::Client> {
+        &self.client
     }
 
     async fn create(
@@ -685,6 +690,7 @@ impl SupervisorClient {
 /// Stops and removes every worker that belongs to one Space.
 pub(crate) async fn stop_space_workers(
     config: &WorkerConfig,
+    http: Arc<reqwest::Client>,
     space_id: &str,
     keep_data: bool,
     epoch: u64,
@@ -692,7 +698,7 @@ pub(crate) async fn stop_space_workers(
     let space_id = space_id
         .parse::<Id>()
         .map_err(|_| "the Space is not an identifier".to_owned())?;
-    let client = SupervisorClient::new(config)?;
+    let client = SupervisorClient::with_http(config, http)?;
     let response = client
         .client
         .delete(format!("{}/v1/spaces/{space_id}/workers", client.base))
@@ -731,7 +737,15 @@ pub struct WorkerRuntime {
 impl WorkerRuntime {
     /// Builds the runtime for a worker-backed Space.
     pub fn new(config: WorkerConfig) -> Result<Arc<Self>, String> {
-        let client = SupervisorClient::new(&config)?;
+        Self::with_http(config, Arc::new(build_http_client()?))
+    }
+
+    /// Builds one Space's worker state around an existing connection pool.
+    pub(crate) fn with_http(
+        config: WorkerConfig,
+        http: Arc<reqwest::Client>,
+    ) -> Result<Arc<Self>, String> {
+        let client = SupervisorClient::with_http(&config, http)?;
         Ok(Arc::new(Self {
             config,
             client,
@@ -740,6 +754,12 @@ impl WorkerRuntime {
             phases: Mutex::new(HashMap::new()),
             held_until: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// Returns the shared pool for hosting structure tests.
+    #[cfg(test)]
+    pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
+        self.client.http_for_test()
     }
 
     /// Returns how many Desktops each User and the whole Space may hold.
@@ -1029,6 +1049,15 @@ impl WorkerRuntime {
             })
             .unwrap_or_default()
     }
+}
+
+/// Builds the Worker Supervisor pool with its standalone timeout policy.
+pub(crate) fn build_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "the worker Supervisor client cannot be built".to_owned())
 }
 
 /// A Supervisor failure without its display text.
@@ -1321,8 +1350,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ResetError, ResetPoll, ResetTracking, SupervisorClient, WorkerConfig, WorkerRuntime,
-        active_computers, stop_space_workers, workspace_path,
+        ResetError, ResetPoll, ResetTracking, SupervisorClient, WorkerConfig, WorkerPhase,
+        WorkerRuntime, active_computers, build_http_client, stop_space_workers, workspace_path,
     };
     use crate::screens::Screens;
     use crate::state::State;
@@ -1427,6 +1456,38 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_pool_keeps_epoch_and_phase_per_space() {
+        let http = Arc::new(build_http_client().unwrap());
+        let first = WorkerRuntime::with_http(
+            WorkerConfig::for_test(
+                "http://127.0.0.1:1",
+                "first-token",
+                false,
+                Duration::from_secs(1),
+            ),
+            Arc::clone(&http),
+        )
+        .unwrap();
+        let second = WorkerRuntime::with_http(
+            WorkerConfig::for_test(
+                "http://127.0.0.1:2",
+                "second-token",
+                false,
+                Duration::from_secs(1),
+            ),
+            http,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(first.http_for_test(), second.http_for_test()));
+
+        let computer = Id::new();
+        first.set_epoch(42);
+        first.set_phase(computer, WorkerPhase::Awake);
+        assert_eq!(second.epoch(), 0);
+        assert_eq!(second.phase(computer), WorkerPhase::Asleep);
+    }
+
+    #[test]
     fn a_late_reset_completion_cannot_clear_a_newer_operation() {
         let config = WorkerConfig::for_test(
             "http://127.0.0.1:1",
@@ -1515,14 +1576,25 @@ mod tests {
             false,
             std::time::Duration::from_secs(1),
         );
+        let http = Arc::new(build_http_client().unwrap());
         let space = "01a22190-0000-7000-8000-000000000000";
 
         status.store(204, Ordering::Relaxed);
-        stop_space_workers(&config, space, true, 7).await.unwrap();
+        stop_space_workers(&config, Arc::clone(&http), space, true, 7)
+            .await
+            .unwrap();
         status.store(404, Ordering::Relaxed);
-        assert!(stop_space_workers(&config, space, false, 7).await.is_err());
+        assert!(
+            stop_space_workers(&config, Arc::clone(&http), space, false, 7)
+                .await
+                .is_err()
+        );
         status.store(502, Ordering::Relaxed);
-        assert!(stop_space_workers(&config, space, true, 7).await.is_err());
+        assert!(
+            stop_space_workers(&config, http, space, true, 7)
+                .await
+                .is_err()
+        );
 
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 3);
@@ -1534,6 +1606,65 @@ mod tests {
         assert_eq!(calls[0].1, "keep_data=true");
         assert_eq!(calls[1].1, "keep_data=false");
         assert_eq!(calls[2].1, "keep_data=true");
+    }
+
+    struct CountingResolver {
+        calls: Arc<AtomicUsize>,
+        port: u16,
+    }
+
+    impl reqwest::dns::Resolve for CountingResolver {
+        fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.port));
+            Box::pin(async move {
+                let addresses = vec![address];
+                Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_space_workers_uses_the_injected_http_pool() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = Router::new().route(
+            "/v1/spaces/{space_id}/workers",
+            delete(|| async { reqwest::StatusCode::NO_CONTENT }),
+        );
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://worker.test:{port}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let resolutions = Arc::new(AtomicUsize::new(0));
+        let http = Arc::new(
+            reqwest::Client::builder()
+                .no_proxy()
+                .dns_resolver(Arc::new(CountingResolver {
+                    calls: Arc::clone(&resolutions),
+                    port,
+                }))
+                .build()
+                .unwrap(),
+        );
+
+        stop_space_workers(
+            &config,
+            http,
+            "01a22190-0000-7000-8000-000000000000",
+            true,
+            7,
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            resolutions.load(Ordering::SeqCst) > 0,
+            "the batch stop must use the injected client's resolver"
+        );
     }
 
     #[tokio::test]
@@ -2162,10 +2293,12 @@ mod tests {
             Duration::from_secs(1),
         );
         let mut client = SupervisorClient::new(&config).unwrap();
-        client.client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(25))
-            .build()
-            .unwrap();
+        client.client = Arc::new(
+            reqwest::Client::builder()
+                .timeout(Duration::from_millis(25))
+                .build()
+                .unwrap(),
+        );
 
         let error = tokio::time::timeout(Duration::from_secs(1), client.reset(computer, 0))
             .await
@@ -2205,10 +2338,12 @@ mod tests {
             Duration::from_secs(1),
         );
         let mut client = SupervisorClient::new(&config).unwrap();
-        client.client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(25))
-            .build()
-            .unwrap();
+        client.client = Arc::new(
+            reqwest::Client::builder()
+                .timeout(Duration::from_millis(25))
+                .build()
+                .unwrap(),
+        );
 
         let error = tokio::time::timeout(Duration::from_secs(1), client.reset(computer, 0))
             .await
@@ -2301,10 +2436,12 @@ mod tests {
             Duration::from_secs(1),
         );
         let mut client = SupervisorClient::new(&config).unwrap();
-        client.client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(25))
-            .build()
-            .unwrap();
+        client.client = Arc::new(
+            reqwest::Client::builder()
+                .timeout(Duration::from_millis(25))
+                .build()
+                .unwrap(),
+        );
 
         let error = client.reset(computer, 0).await.unwrap_err();
         assert!(matches!(error, ResetError::Unknown(_)), "{error:?}");

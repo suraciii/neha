@@ -238,7 +238,8 @@ async fn open_services(
     home: &Home,
     store: &Arc<Store>,
     public_url: Option<&str>,
-) -> Result<(Secrets, Arc<crate::push::Push>, ModelClient), ServerError> {
+    shared: Option<&crate::hosting::SharedTransport>,
+) -> Result<(Secrets, Arc<crate::push::Push>, Arc<ModelClient>), ServerError> {
     let secrets = Secrets::load(home, Arc::clone(store), store.space_scope().to_owned()).await?;
     if let Err(error) = crate::legacy::import(home, store, &secrets).await {
         if !store.legacy_import_done().await.unwrap_or(false) {
@@ -255,8 +256,22 @@ async fn open_services(
     let push_contact = public_url
         .map(str::to_owned)
         .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
-    let push = crate::push::Push::open(Arc::clone(store), &secrets, push_contact).await;
-    let model = ModelClient::new()?;
+    let push = match shared {
+        Some(shared) => {
+            crate::push::Push::with_http(
+                Arc::clone(store),
+                &secrets,
+                push_contact,
+                shared.push_http(),
+            )
+            .await
+        }
+        None => crate::push::Push::open(Arc::clone(store), &secrets, push_contact).await,
+    };
+    let model = match shared {
+        Some(shared) => shared.model_client(),
+        None => Arc::new(ModelClient::new()?),
+    };
 
     Ok((secrets, push, model))
 }
@@ -323,6 +338,7 @@ impl SpaceServer {
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
         cluster_node: Option<ClusterNodeHandle>,
+        shared: Arc<crate::hosting::SharedTransport>,
     ) -> Result<Self, ServerError> {
         let authority = public_url.as_deref().and_then(authority_of);
         let server = Self::open_with_ui_workers_with_clock_and_cluster(
@@ -339,6 +355,7 @@ impl SpaceServer {
             None,
             None,
             Some(storage),
+            Some(shared),
         )
         .await?;
         let authority = authority.unwrap_or_else(|| server.browser_host.clone());
@@ -372,6 +389,7 @@ impl SpaceServer {
         cluster_node: Option<ClusterNodeHandle>,
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
+        shared: Arc<crate::hosting::SharedTransport>,
     ) -> Result<Self, ServerError> {
         let space = space_id.parse::<Id>().map_err(|_| {
             ServerError::Config(crate::config::ConfigError::Invalid(
@@ -396,6 +414,7 @@ impl SpaceServer {
             Some(crate::postgres::Database::Postgres(pools)),
             Some(space),
             Some(storage),
+            Some(shared),
         )
         .await
     }
@@ -455,6 +474,7 @@ impl SpaceServer {
             Some(crate::postgres::Database::Postgres(pools)),
             Some(space_id),
             None,
+            None,
         )
         .await
     }
@@ -490,6 +510,7 @@ impl SpaceServer {
             None,
             None,
             None,
+            None,
         )
         .await
     }
@@ -509,6 +530,7 @@ impl SpaceServer {
         _database_override: DatabaseSelection,
         _space_id_override: Option<Id>,
         storage_override: Option<Storage>,
+        shared: Option<Arc<crate::hosting::SharedTransport>>,
     ) -> Result<Self, ServerError> {
         let deployment_mode = proxy.deployment();
         // Cluster policy tests predate the PostgreSQL requirement. Keep an
@@ -566,7 +588,14 @@ impl SpaceServer {
             DeploymentMode::Local => CatalogCache::local(home.root()),
             DeploymentMode::Standalone | DeploymentMode::Cluster => CatalogCache::Memory,
         };
-        let catalog = std::sync::Arc::new(CatalogStore::with_cache(&config.catalog, catalog_cache));
+        let catalog = std::sync::Arc::new(match shared.as_ref() {
+            Some(shared) => CatalogStore::with_cache_and_http(
+                &config.catalog,
+                catalog_cache,
+                shared.catalog_http(),
+            ),
+            None => CatalogStore::with_cache(&config.catalog, catalog_cache),
+        });
         let local = (!worker_backed && !deployment_mode.is_cluster())
             .then(|| LocalSandboxRoot::from_home(&home));
         #[cfg(feature = "postgres")]
@@ -666,14 +695,20 @@ impl SpaceServer {
             auth_mode.space_id(),
         )
         .await?;
-        let (secrets, push, model) = open_services(&home, &store, public_url.as_deref()).await?;
+        let (secrets, push, model) =
+            open_services(&home, &store, public_url.as_deref(), shared.as_deref()).await?;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
         let (stopping, _) = broadcast::channel(1);
         let worker_runtime = match worker_config {
             Some(config) => {
-                let runtime =
-                    crate::workers::WorkerRuntime::new(config).map_err(ServerError::Worker)?;
+                let runtime = match shared.as_ref() {
+                    Some(shared) => {
+                        crate::workers::WorkerRuntime::with_http(config, shared.worker_http())
+                    }
+                    None => crate::workers::WorkerRuntime::new(config),
+                }
+                .map_err(ServerError::Worker)?;
                 runtime.set_epoch(ownership.fencing_token());
                 Some(runtime)
             }
@@ -732,7 +767,10 @@ impl SpaceServer {
                 package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 signin_start: tokio::sync::Mutex::new(()),
-                oauth: crate::oauth::OAuthClient::new(),
+                oauth: match shared.as_ref() {
+                    Some(shared) => crate::oauth::OAuthClient::with_http(shared.oauth_http()),
+                    None => crate::oauth::OAuthClient::new(),
+                },
                 auth_mode,
                 browser_host,
                 public_url,
@@ -743,7 +781,7 @@ impl SpaceServer {
             joins: Mutex::new(LoginLimiter::default()),
             passkeys: None,
             auth_state,
-            model: Arc::new(model),
+            model,
             stopping,
             tool_timeout,
             pairs: Mutex::new(PairLimiter::default()),

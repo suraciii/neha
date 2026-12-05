@@ -143,7 +143,7 @@ pub(crate) struct Push {
     public: Option<String>,
     /// The VAPID contact URI: the public origin, or a local placeholder.
     contact: String,
-    client: reqwest::Client,
+    client: Arc<reqwest::Client>,
     /// The last event whose notifications finished, for deterministic tests.
     pub(crate) processed: AtomicU64,
     /// Forces account cleanup to fail without touching the stored subscriptions.
@@ -160,6 +160,16 @@ impl Push {
         database: Arc<DatabaseStore>,
         secrets: &Secrets,
         contact: String,
+    ) -> Arc<Self> {
+        Self::with_http(database, secrets, contact, Arc::new(build_http_client())).await
+    }
+
+    /// Loads this Space's push state around an existing connection pool.
+    pub(crate) async fn with_http(
+        database: Arc<DatabaseStore>,
+        secrets: &Secrets,
+        contact: String,
+        client: Arc<reqwest::Client>,
     ) -> Arc<Self> {
         let (store, storage_error, key) = if secrets.legacy_import_pending() {
             let message = "legacy auxiliary import is pending; repair or remove secrets/vapid.key and the other legacy files".to_owned();
@@ -252,17 +262,6 @@ impl Push {
             (store, storage_error, key)
         };
         let public = key.as_ref().and_then(vapid_public);
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            // A proxy would resolve the endpoint itself, outside the resolver
-            // below; the Space talks to the push service directly.
-            .no_proxy()
-            .dns_resolver(std::sync::Arc::new(PublicResolver {
-                allow_loopback: cfg!(any(test, feature = "test-support")),
-            }))
-            .build()
-            .expect("a push client");
 
         Arc::new(Self {
             database,
@@ -276,6 +275,12 @@ impl Push {
             #[cfg(feature = "test-support")]
             fail_account_cleanup: AtomicBool::new(false),
         })
+    }
+
+    /// Returns the shared pool for hosting structure tests.
+    #[cfg(test)]
+    pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
+        &self.client
     }
 
     /// Returns the public key when push is configured.
@@ -634,6 +639,21 @@ impl Push {
             .collect();
         self.database.save_push_subscriptions(subscriptions).await
     }
+}
+
+/// Builds the Web Push pool with its public-address resolver.
+pub(crate) fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        // A proxy would resolve the endpoint itself, outside the resolver
+        // below; the Space talks to the push service directly.
+        .no_proxy()
+        .dns_resolver(std::sync::Arc::new(PublicResolver {
+            allow_loopback: cfg!(any(test, feature = "test-support")),
+        }))
+        .build()
+        .expect("a push client")
 }
 
 /// Starts the task that turns new record events into notifications.

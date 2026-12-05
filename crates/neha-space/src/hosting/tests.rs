@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::routing::{delete, post};
+use axum::routing::{delete, get, post};
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use super::{Config, HostAccount, Hosting, Mailer, RunningHosting, Storage};
+use super::{Config, HostAccount, HostStore, Hosting, Mailer, RunningHosting, Storage};
 
 mod admin;
 mod identity;
@@ -118,6 +118,102 @@ async fn a_temporarily_unavailable_store_logs_no_response_body() {
             .any(|field| field.contains("REVIEW_PRIVATE_RESPONSE_SENTINEL")),
         "the store's response body leaked: {records:?}"
     );
+}
+
+#[test]
+fn test_support_hosting_applies_multi_space_before_building_pools() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "hosting::tests::strict_pool_child",
+            "--nocapture",
+        ])
+        .env("NEHA_TEST_HOSTING_STRICT_POOL_CHILD", "1")
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("ALL_PROXY")
+        .env_remove("NO_PROXY")
+        .env_remove("http_proxy")
+        .env_remove("https_proxy")
+        .env_remove("all_proxy")
+        .env_remove("no_proxy")
+        .output()
+        .expect("the strict-policy child process");
+    assert!(
+        output.status.success(),
+        "the strict-policy child failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn strict_pool_child() {
+    if std::env::var_os("NEHA_TEST_HOSTING_STRICT_POOL_CHILD").is_none() {
+        return;
+    }
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the host store");
+    let hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            domain: DOMAIN.to_owned(),
+            origin: ORIGIN.to_owned(),
+            ui: None,
+            multi_space: true,
+            storage: Storage::Local,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    assert!(super::is_multi_space());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback listener");
+    let port = listener.local_addr().expect("a loopback address").port();
+    let app = Router::new().route("/", get(|| async { "reachable" }));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let url = format!("http://localhost:{port}/");
+    let control = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("a permissive control client");
+    assert_eq!(
+        control
+            .get(&url)
+            .send()
+            .await
+            .expect("the loopback fixture is reachable")
+            .status(),
+        StatusCode::OK
+    );
+    assert!(
+        hosting
+            .shared_transport
+            .model_http_for_test()
+            .get(&url)
+            .send()
+            .await
+            .is_err(),
+        "the Model pool must refuse loopback after multi-Space policy is set"
+    );
+    assert!(
+        hosting
+            .shared_transport
+            .catalog_http_for_test()
+            .get(&url)
+            .send()
+            .await
+            .is_err(),
+        "the catalog pool must refuse loopback after multi-Space policy is set"
+    );
+    server.abort();
 }
 
 const DOMAIN: &str = "neha.test";

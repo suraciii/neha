@@ -558,7 +558,14 @@ impl Hosting {
         let Some(config) = &self.config.worker_config else {
             return Ok(());
         };
-        crate::workers::stop_space_workers(config, &id.to_string(), keep_data, epoch).await
+        crate::workers::stop_space_workers(
+            config,
+            self.shared_transport.worker_http(),
+            &id.to_string(),
+            keep_data,
+            epoch,
+        )
+        .await
     }
 
     async fn open_space(
@@ -601,6 +608,7 @@ impl Hosting {
                 cluster_node,
                 pool.clone(),
                 control.clone(),
+                Arc::clone(&self.shared_transport),
             )
             .await?
         } else {
@@ -614,6 +622,7 @@ impl Hosting {
                 space.id.to_string(),
                 Arc::clone(self) as Arc<dyn DelegatedAuth>,
                 cluster_node,
+                Arc::clone(&self.shared_transport),
             )
             .await?
         };
@@ -628,6 +637,7 @@ impl Hosting {
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn DelegatedAuth>,
             cluster_node,
+            Arc::clone(&self.shared_transport),
         )
         .await?;
         let server = Arc::new(server);
