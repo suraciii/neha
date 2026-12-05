@@ -4,7 +4,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 COPY apps ./apps
-RUN cargo build --locked --release -p neha-app --bin neha
+# Cluster images need the optional PostgreSQL and Gateway roles.
+RUN cargo build --locked --release -p neha-app --bin neha --features postgres
 
 FROM node:24-bookworm-slim AS ui-build
 WORKDIR /src/ui

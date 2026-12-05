@@ -12,6 +12,10 @@ fmt:
 clippy:
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+# The Cluster Gateway binary path builds PostgreSQL without test-only hooks.
+check-postgres-build:
+    cargo check --locked -p neha-app --features postgres
+
 # Run the workspace test suite. The integration binaries need the test-support
 # feature for the internals their fixtures reach.
 test:
@@ -98,7 +102,7 @@ check-specs-tests:
     python3 scripts/test_check_specs.py
 
 # The gate's fast half; none of it starts the sandbox or the S3 store.
-checks: check-python-cache check-python check-specs fmt clippy wire-types deny doc ui-check desktop-check android-lint test-deploy
+checks: check-python-cache check-python check-specs fmt check-postgres-build clippy wire-types deny doc ui-check desktop-check android-lint test-deploy
 
 # Check the container deployment's Supervisor request construction.
 test-deploy:

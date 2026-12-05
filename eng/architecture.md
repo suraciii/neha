@@ -117,6 +117,7 @@ crates/
   neha/           domain, record, and command-surface types; no I/O
   neha-loop/      the built-in Bot loop
   neha-space/     the server: HTTP, command surface, storage, MCP client
+  neha-gateway/   stateless Cluster HTTP and WebSocket router
   neha-computer/  the resident Computer
   neha-app/       the `neha` binary: serve, computer, and the CLI subcommands
   neha-wire/      generates the client's TypeScript wire types

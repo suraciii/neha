@@ -8,6 +8,8 @@ mod cli_grant;
 mod client;
 mod computer;
 mod deployment;
+#[cfg(feature = "postgres")]
+mod gateway;
 mod host;
 
 #[cfg(all(feature = "postgres", unix))]

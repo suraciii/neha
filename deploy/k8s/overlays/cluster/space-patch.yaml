@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-space
+  namespace: neha-system
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: space
+          args: ["--role", "space"]
+          env:
+            - name: NEHA_DEPLOYMENT_MODE
+              value: cluster
+            - name: NEHA_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neha-database
+                  key: runtime-url
+            - name: NEHA_PG_RUNTIME_ROLE
+              value: neha_runtime
+            - name: NEHA_PG_GATEWAY_ROLE
+              value: neha_gateway
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: NEHA_POD_ADDR
+              value: "$(POD_IP):7337"
+            - name: NEHA_GATEWAY_URL
+              value: http://neha-gateway.neha-system.svc.cluster.local:7337
+            - name: NEHA_BOT_SPACE_URL
+              value: http://neha-gateway.neha-system.svc.cluster.local:7337
+            - name: NEHA_GATEWAY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: neha-gateway-secret
+                  key: secret
+            - name: NEHA_HOST_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neha-host-key
+                  key: key
+            - name: NEHA_KEK
+              valueFrom:
+                secretKeyRef:
+                  name: neha-kek
+                  key: kek
+            - name: NEHA_TRUSTED_PROXIES
+              value: 10.42.0.0/16
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: neha-storage
+                  key: access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neha-storage
+                  key: secret-access-key
+          volumeMounts:
+            - name: config
+              mountPath: /data/config.toml
+              subPath: config.toml
+              readOnly: true
+      volumes:
+        - name: home
+          $patch: replace
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+        - name: config
+          configMap:
+            name: neha-space-config

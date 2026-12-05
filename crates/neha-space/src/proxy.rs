@@ -901,6 +901,30 @@ mod tests {
     }
 
     #[test]
+    fn the_gateway_crate_signs_requests_the_space_accepts() {
+        let secret = b"gateway secret";
+        let signer = neha_gateway::GatewaySignature::new(secret);
+        let method = Method::POST;
+        let uri =
+            Uri::from_static("/internal/spaces/01890a5d-ac96-774b-bcce-b302099a8057/wake?x=1");
+        let host = "gateway.internal:7337";
+        let signed = signer.sign(&method, uri.path_and_query().unwrap().as_str(), host);
+        let timestamp = signed
+            .split_once(',')
+            .and_then(|(timestamp, _)| timestamp.strip_prefix("t="))
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap();
+        let verifier = GatewayAuth::with_clock(secret, timestamp);
+        let mut headers = HeaderMap::new();
+        headers.insert(axum::http::header::HOST, HeaderValue::from_static(host));
+        headers.insert(
+            super::GATEWAY_SIGNATURE_HEADER,
+            HeaderValue::from_str(&signed).unwrap(),
+        );
+        assert!(verifier.verifies(&method, &uri, &headers));
+    }
+
+    #[test]
     fn worker_paths_never_use_forwarded_addresses() {
         let config = gateway_config(b"gateway secret", 1_000, "10.0.0.0/8");
         let method = Method::GET;

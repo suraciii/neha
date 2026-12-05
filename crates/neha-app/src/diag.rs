@@ -34,6 +34,10 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 pub enum Mode {
     /// `neha serve`: a long-lived Space.
     Serve,
+    /// `neha serve --role gateway`: a long-lived Cluster router.
+    Gateway,
+    /// `neha serve --role host`: the stateless root-domain control plane.
+    Host,
     /// `neha computer run` and `neha computer worker`: a long-lived daemon.
     Computer,
     /// Any one-shot command; its output is the result, not a log stream.
@@ -44,6 +48,8 @@ impl Mode {
     fn service(self) -> &'static str {
         match self {
             Self::Serve => "neha-space",
+            Self::Gateway => "neha-gateway",
+            Self::Host => "neha-host",
             Self::Computer => "neha-computer",
             Self::Cli => "neha-cli",
         }
@@ -51,7 +57,7 @@ impl Mode {
 
     fn default_level(self) -> &'static str {
         match self {
-            Self::Serve | Self::Computer => "info",
+            Self::Serve | Self::Gateway | Self::Host | Self::Computer => "info",
             Self::Cli => "warn",
         }
     }

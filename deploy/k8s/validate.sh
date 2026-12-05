@@ -18,7 +18,7 @@ command -v "$python_bin" >/dev/null || {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-for overlay in kind production; do
+for overlay in kind production cluster; do
   echo "==> render $overlay"
   "$kubectl_bin" kustomize "$root/overlays/$overlay" > "$tmp/$overlay.yaml"
 
@@ -40,7 +40,7 @@ for overlay in kind production; do
   fi
 done
 
-"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" <<'PY'
+"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" <<'PY'
 import sys
 
 import yaml
@@ -69,6 +69,7 @@ def env(container):
 
 kind = load(sys.argv[1])
 production = load(sys.argv[2])
+cluster = load(sys.argv[3])
 
 for documents in (kind, production):
     one(documents, "Namespace", "neha-system")
@@ -249,6 +250,143 @@ assert ingress["spec"]["tls"][0]["hosts"] == [
 ]
 one(production, "Certificate", "neha-space", "neha-system")
 one(production, "ClusterIssuer", "neha-letsencrypt-dns01")
+
+gateway = one(cluster, "Deployment", "neha-gateway", "neha-system")
+assert gateway["spec"]["replicas"] == 2
+gateway_pod = gateway["spec"]["template"]["spec"]
+gateway_container = gateway_pod["containers"][0]
+assert gateway_container["args"] == ["--role", "gateway"]
+gateway_settings = env(gateway_container)
+assert gateway_settings["NEHA_GATEWAY_ROOT_UPSTREAMS"] == (
+    "http://neha-host.neha-system.svc.cluster.local:7337"
+)
+assert gateway_settings["NEHA_PG_GATEWAY_ROLE"] == "neha_gateway"
+assert any(
+    entry["name"] == "NEHA_GATEWAY_SECRET"
+    and entry["valueFrom"]["secretKeyRef"] == {
+        "name": "neha-gateway-secret",
+        "key": "secret",
+    }
+    for entry in gateway_container["env"]
+)
+assert any(
+    entry["name"] == "NEHA_DATABASE_URL"
+    and entry["valueFrom"]["secretKeyRef"] == {
+        "name": "neha-database",
+        "key": "gateway-url",
+    }
+    for entry in gateway_container["env"]
+)
+one(cluster, "Service", "neha-gateway", "neha-system")
+
+host = one(cluster, "Deployment", "neha-host", "neha-system")
+assert host["spec"]["replicas"] == 2
+assert host["spec"]["template"]["spec"]["containers"][0]["args"] == ["--role", "host"]
+host_container = host["spec"]["template"]["spec"]["containers"][0]
+host_env = {entry["name"]: entry for entry in host_container["env"]}
+assert host_env["NEHA_KEK"]["valueFrom"]["secretKeyRef"] == {
+    "name": "neha-kek",
+    "key": "kek",
+}
+one(cluster, "Service", "neha-host", "neha-system")
+
+space = one(cluster, "Deployment", "neha-space", "neha-system")
+assert space["spec"]["replicas"] == 3
+assert space["spec"]["strategy"]["type"] == "RollingUpdate"
+space_container = space["spec"]["template"]["spec"]["containers"][0]
+assert space_container["args"] == ["--role", "space"]
+space_env = {entry["name"]: entry for entry in space_container["env"]}
+assert space_env["NEHA_DEPLOYMENT_MODE"]["value"] == "cluster"
+assert space_env["NEHA_BOT_SPACE_URL"]["value"] == (
+    "http://neha-gateway.neha-system.svc.cluster.local:7337"
+)
+assert space_env["NEHA_POD_ADDR"]["value"] == "$(POD_IP):7337"
+assert space_env["POD_IP"]["valueFrom"]["fieldRef"]["fieldPath"] == "status.podIP"
+assert space_env["NEHA_DATABASE_URL"]["valueFrom"]["secretKeyRef"]["name"] == "neha-database"
+assert not any(
+    document["kind"] == "PersistentVolumeClaim"
+    and document["metadata"]["name"] == "neha-space-home"
+    for document in cluster
+)
+
+ingress = one(cluster, "Ingress", "neha-gateway", "neha-system")
+assert {rule["host"] for rule in ingress["spec"]["rules"]} == {
+    "neha.example.com",
+    "*.neha.example.com",
+}
+for rule in ingress["spec"]["rules"]:
+    assert rule["http"]["paths"][0]["backend"]["service"]["name"] == "neha-gateway"
+for name in ("allow-ingress-controller", "allow-workers"):
+    policy = one(cluster, "NetworkPolicy", name, "neha-system")
+    assert policy["spec"]["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/name": "neha-gateway"
+    }
+worker_egress = one(cluster, "NetworkPolicy", "allow-space", "neha-workers")
+assert worker_egress["spec"]["egress"][0]["to"][0]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-gateway"
+}
+system_from_gateway = one(cluster, "NetworkPolicy", "allow-system-from-gateway", "neha-system")
+assert system_from_gateway["spec"]["ingress"][0]["from"][0]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-gateway"
+}
+gateway_to_system = one(cluster, "NetworkPolicy", "allow-gateway-to-system", "neha-system")
+assert gateway_to_system["spec"]["egress"][0]["to"][0]["podSelector"]["matchExpressions"][0]["values"] == [
+    "neha-space",
+    "neha-host",
+]
+host_to_space = one(cluster, "NetworkPolicy", "allow-host-to-space", "neha-system")
+assert host_to_space["spec"]["egress"][0]["to"][0]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-space"
+}
+space_from_host = one(cluster, "NetworkPolicy", "allow-space-from-host", "neha-system")
+assert space_from_host["spec"]["ingress"][0]["from"][0]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-host"
+}
+supervisor_to_gateway = one(cluster, "NetworkPolicy", "allow-supervisor-to-gateway", "neha-system")
+assert supervisor_to_gateway["spec"]["egress"][0]["to"][0]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-gateway"
+}
+gateway_from_supervisor = one(cluster, "NetworkPolicy", "allow-gateway-from-supervisor", "neha-system")
+assert gateway_from_supervisor["spec"]["ingress"][0]["from"][0]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-supervisor-k8s"
+}
+gateway_from_system = one(cluster, "NetworkPolicy", "allow-gateway-from-system", "neha-system")
+assert gateway_from_system["spec"]["ingress"][0]["from"][0]["podSelector"]["matchExpressions"][0]["values"] == [
+    "neha-space",
+    "neha-host",
+]
+assert gateway_from_system["spec"]["ingress"][0]["ports"] == [
+    {"protocol": "TCP", "port": 7337}
+]
+system_to_gateway = one(cluster, "NetworkPolicy", "allow-system-to-gateway", "neha-system")
+assert system_to_gateway["spec"]["podSelector"]["matchExpressions"][0]["values"] == [
+    "neha-space",
+    "neha-host",
+]
+assert system_to_gateway["spec"]["egress"][0]["to"][0]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-gateway"
+}
+assert system_to_gateway["spec"]["egress"][0]["ports"] == [
+    {"protocol": "TCP", "port": 7337}
+]
+cluster_postgres = one(cluster, "NetworkPolicy", "allow-cluster-postgres", "neha-system")
+assert cluster_postgres["spec"]["podSelector"]["matchExpressions"][0]["values"] == [
+    "neha-gateway",
+    "neha-space",
+    "neha-host",
+]
+assert cluster_postgres["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] == "192.0.2.20/32"
+assert cluster_postgres["spec"]["egress"][0]["ports"] == [
+    {"protocol": "TCP", "port": 5432}
+]
+cluster_object_store = one(cluster, "NetworkPolicy", "allow-cluster-object-store", "neha-system")
+assert cluster_object_store["spec"]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-space"
+}
+assert cluster_object_store["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] == "192.0.2.21/32"
+assert cluster_object_store["spec"]["egress"][0]["ports"] == [
+    {"protocol": "TCP", "port": 443}
+]
 
 print("Structural checks passed: single-active Deployments, scoped RBAC, deny-by-default policies, storage, and ingress.")
 PY

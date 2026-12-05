@@ -1,0 +1,159 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-host
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-host
+    app.kubernetes.io/part-of: neha
+spec:
+  replicas: 2
+  minReadySeconds: 5
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neha-host
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neha-host
+        app.kubernetes.io/part-of: neha
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        fsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: host
+          image: neha-space:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["--role", "host"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            privileged: false
+            readOnlyRootFilesystem: true
+          env:
+            - name: NEHA_HOME
+              value: /data
+            - name: NEHA_BIND
+              value: 0.0.0.0
+            - name: NEHA_DEPLOYMENT_MODE
+              value: cluster
+            - name: NEHA_MULTI_SPACE
+              value: "1"
+            - name: NEHA_DOMAIN
+              value: neha.example.com
+            - name: NEHA_PUBLIC_URL
+              value: https://neha.example.com
+            - name: NEHA_PUBLIC_HOST
+              value: neha.example.com
+            - name: NEHA_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neha-database
+                  key: runtime-url
+            - name: NEHA_PG_RUNTIME_ROLE
+              value: neha_runtime
+            - name: NEHA_HOST_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neha-host-key
+                  key: key
+            - name: NEHA_KEK
+              valueFrom:
+                secretKeyRef:
+                  name: neha-kek
+                  key: kek
+            - name: NEHA_GATEWAY_URL
+              value: http://neha-gateway.neha-system.svc.cluster.local:7337
+            - name: NEHA_GATEWAY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: neha-gateway-secret
+                  key: secret
+            - name: NEHA_TRUSTED_PROXIES
+              value: 10.42.0.0/16
+            - name: NEHA_LOG
+              value: info
+            - name: NEHA_LOG_FORMAT
+              value: json
+            - name: NEHA_ENV
+              value: production
+          ports:
+            - name: http
+              containerPort: 7337
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: neha.example.com
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: neha.example.com
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: neha.example.com
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 512Mi
+          volumeMounts:
+            - name: home
+              mountPath: /data
+            - name: config
+              mountPath: /data/config.toml
+              subPath: config.toml
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: home
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: config
+          configMap:
+            name: neha-space-config
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neha-host
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-host
+    app.kubernetes.io/part-of: neha
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: neha-host
+  ports:
+    - name: http
+      port: 7337
+      targetPort: http
+      protocol: TCP

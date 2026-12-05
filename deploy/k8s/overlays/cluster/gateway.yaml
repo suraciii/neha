@@ -1,0 +1,111 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-gateway
+    app.kubernetes.io/part-of: neha
+spec:
+  replicas: 2
+  minReadySeconds: 5
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neha-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neha-gateway
+        app.kubernetes.io/part-of: neha
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        fsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: neha-space:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["--role", "gateway"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            privileged: false
+            readOnlyRootFilesystem: true
+          env:
+            - name: NEHA_BIND
+              value: 0.0.0.0
+            - name: NEHA_DEPLOYMENT_MODE
+              value: cluster
+            - name: NEHA_DOMAIN
+              value: neha.example.com
+            - name: NEHA_GATEWAY_ROOT_UPSTREAMS
+              value: http://neha-host.neha-system.svc.cluster.local:7337
+            - name: NEHA_GATEWAY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: neha-gateway-secret
+                  key: secret
+            - name: NEHA_GATEWAY_TRUSTED_PROXIES
+              value: 10.42.0.0/16
+            - name: NEHA_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neha-database
+                  key: gateway-url
+            - name: NEHA_PG_GATEWAY_ROLE
+              value: neha_gateway
+            - name: NEHA_LOG
+              value: info
+            - name: NEHA_LOG_FORMAT
+              value: json
+            - name: NEHA_ENV
+              value: production
+          ports:
+            - name: http
+              containerPort: 7337
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-gateway
+    app.kubernetes.io/part-of: neha
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: neha-gateway
+  ports:
+    - name: http
+      port: 7337
+      targetPort: http
+      protocol: TCP

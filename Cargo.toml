@@ -4,6 +4,7 @@ members = [
     "crates/neha",
     "crates/neha-app",
     "crates/neha-computer",
+    "crates/neha-gateway",
     "crates/neha-loop",
     "crates/neha-space",
     "crates/neha-supervisor-k8s",

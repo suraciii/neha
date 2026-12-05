@@ -183,6 +183,18 @@ Use a dedicated runtime role with only `SELECT`, `INSERT`, `UPDATE`, and `DELETE
 
 The DBA must also pre-create the `neha_migrate_reader` role before the first schema initialization. Use `deploy/k8s/catalog-reader.sql` as the SQL source. The role is `LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`; it owns no Neha table and receives only schema `USAGE` and `SELECT` on the Space catalog tables. Neha adds a permissive `SELECT` policy for this role on those tables. Direct runtime queries still see zero rows without a Space scope. `migrate-db` connects through `NEHA_PG_CATALOG_DATABASE_URL` to enumerate target Space ids, including ids absent from the source.
 
+### Gateway routing role
+
+A Cluster Gateway uses a separate PostgreSQL role. Create it before schema initialization with a unique password:
+
+```sql
+CREATE ROLE neha_gateway LOGIN PASSWORD 'replace-with-a-secret';
+```
+
+Set `NEHA_PG_GATEWAY_ROLE` if the role has another name. The default is `neha_gateway`. Initialization grants that role `SELECT` only on `cluster_nodes`, `host_spaces`, and `space_leases`, and adds a `SELECT`-only row-level policy for `space_leases`. The role receives no privilege on `events` or any other Space table. The Gateway refuses a superuser, a role with `BYPASSRLS`, or a role that can read other Neha tables.
+
+Point the Gateway's `NEHA_DATABASE_URL` at this role. Keep the Space and Host runtime URL unchanged. Re-run schema initialization with `NEHA_PG_INIT_DATABASE_URL` after creating the routing role so the grants and policy exist before the Gateway starts.
+
 One process shares one business pool per database URL. `NEHA_PG_MAX_CONNECTIONS` sets the business pool size, must be at least 2, and defaults to 10. Each Space has a separate concurrency semaphore that leaves business headroom for other Spaces. Lease heartbeats and Hosting maintenance locks use a separate two-connection control pool, so business and Hosting queries cannot consume their connections. A Space takes a PostgreSQL lease before it reads the record; a second writer is refused until the lease is released or its 15-second heartbeat expires. Heartbeats run every 3 seconds.
 
 The pool disables named prepared statements by default for PgBouncer transaction pooling. `NEHA_PG_STATEMENT_CACHE` can raise the cache for a direct PostgreSQL connection. Do not use session-scoped advisory locks. Neha uses transaction-scoped advisory locks only for schema setup.

@@ -347,7 +347,11 @@ async fn run_command(cli: Cli) -> Result<()> {
 /// The service and default level a command runs under.
 fn mode_of(command: &Top) -> diag::Mode {
     match command {
-        Top::Serve(..) => diag::Mode::Serve,
+        Top::Serve(command) => match command.role {
+            space::Role::Gateway => diag::Mode::Gateway,
+            space::Role::All | space::Role::Space => diag::Mode::Serve,
+            space::Role::Host => diag::Mode::Host,
+        },
         Top::Computer {
             command: computer::ComputerCommand::Run { .. } | computer::ComputerCommand::Worker,
         } => diag::Mode::Computer,

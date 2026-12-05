@@ -502,7 +502,19 @@ impl Hosting {
             .map_err(|error| HostingError::Message(error.to_string()))?;
         let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
         #[cfg(feature = "postgres")]
-        let database = crate::postgres::startup_database(deployment, None)
+        let storage = if deployment.is_cluster() {
+            let home = crate::Home::resolve(config.root.clone())
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            Some(
+                crate::Config::load(&home)
+                    .map_err(|error| HostingError::Message(error.to_string()))?
+                    .storage,
+            )
+        } else {
+            None
+        };
+        #[cfg(feature = "postgres")]
+        let database = crate::postgres::startup_database(deployment, storage.as_ref())
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
         #[cfg(not(feature = "postgres"))]
@@ -1360,7 +1372,7 @@ impl Hosting {
                 let Ok(id) = id.parse::<Id>() else {
                     return StatusCode::BAD_REQUEST.into_response();
                 };
-                return match hosting.wake_space(id).await {
+                return match hosting.wake_space_local(id).await {
                     Ok(()) => StatusCode::NO_CONTENT.into_response(),
                     Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };

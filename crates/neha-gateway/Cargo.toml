@@ -1,0 +1,46 @@
+[package]
+name = "neha-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# What the integration fixtures need to inject a deterministic directory.
+test-support = []
+# PostgreSQL stays out of Local desktop builds.
+postgres = ["dep:sqlx"]
+
+[dependencies]
+axum = { version = "0.8", features = ["http1", "tokio", "ws"] }
+bytes = "1"
+futures-util.workspace = true
+hmac = "0.13"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "tokio"] }
+ipnet = "2"
+neha = { path = "../neha" }
+sha1 = "0.11"
+sha2 = "0.11"
+subtle = "2"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid"], optional = true }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { workspace = true, features = ["rustls", "stream"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["process"] }
+tokio-tungstenite = "0.30"
+
+[[test]]
+name = "it"
+required-features = ["test-support"]
+
+[lints]
+workspace = true

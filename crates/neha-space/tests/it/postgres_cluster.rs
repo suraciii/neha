@@ -25,14 +25,165 @@ use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::postgres as pg_test;
 use neha_space::workers::{WorkerConfig, WorkerRuntime};
 use neha_space::{AppendRequest, SpaceServer, StoreError};
-use sqlx::postgres::PgPool;
-use sqlx::postgres::PgRow;
-use sqlx::{AssertSqlSafe, Row};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow};
+use sqlx::{AssertSqlSafe, Connection as _, Row};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
 static SCANNER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_node_registration_uses_the_advertised_pod_address() {
+    let Some(url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+        eprintln!("skipping Pod address registration test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "postgres_cluster::cluster_node_env_child",
+            "--nocapture",
+        ])
+        .env("NEHA_TEST_DATABASE_URL", &url)
+        .env("NEHA_TEST_CLUSTER_ADDR_CHILD", "1")
+        .env("NEHA_POD_ADDR", "10.42.0.8:7337")
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Pod address child timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(status.success(), "Pod address child failed: {status}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_node_env_child() {
+    if std::env::var("NEHA_TEST_CLUSTER_ADDR_CHILD").as_deref() != Ok("1") {
+        return;
+    }
+    let url = std::env::var("NEHA_TEST_DATABASE_URL").unwrap();
+    let (pool, _schema) = pg_test::test_pool(&url).await.unwrap();
+    let node = pg_test::ClusterNode::start((*pool).clone(), "0.0.0.0:7337".to_owned())
+        .await
+        .unwrap();
+    let registered: String =
+        sqlx::query_scalar("SELECT pod_addr FROM cluster_nodes WHERE pod_id=$1")
+            .bind(node.pod_id())
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+    assert_eq!(registered, "10.42.0.8:7337");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gateway_role_reads_every_lease_but_cannot_read_space_events() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        eprintln!("skipping PostgreSQL Gateway role test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let mut connection = sqlx::postgres::PgConnection::connect(&url).await.unwrap();
+    let mut setup = connection.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(734_220_005)")
+        .execute(&mut *setup)
+        .await
+        .unwrap();
+    sqlx::query(
+        "DO $$ BEGIN \
+         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_gateway') THEN \
+         CREATE ROLE neha_gateway LOGIN PASSWORD 'neha_gateway'; \
+         END IF; \
+         END $$",
+    )
+    .execute(&mut *setup)
+    .await
+    .unwrap();
+    setup.commit().await.unwrap();
+    drop(connection);
+
+    let (pool, schema) = pg_test::test_pool(&url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&url, &schema).await.unwrap();
+    let spaces = [Id::new(), Id::new()];
+    for space in spaces {
+        let mut transaction = admin.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO space_leases (space_id) VALUES ($1)")
+            .bind(space.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+    }
+    let options = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .username("neha_gateway")
+        .password("neha_gateway")
+        .options([("search_path", format!("{schema},public"))]);
+    let gateway = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let leases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_leases")
+        .fetch_one(&gateway)
+        .await
+        .unwrap();
+    assert_eq!(leases, 2, "the SELECT policy crosses Space scopes");
+    let reads_events: bool =
+        sqlx::query_scalar("SELECT has_table_privilege(current_user, 'events', 'SELECT')")
+            .fetch_one(&gateway)
+            .await
+            .unwrap();
+    assert!(!reads_events);
+    assert!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM events")
+            .fetch_one(&gateway)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("UPDATE space_leases SET draining = true")
+            .execute(&gateway)
+            .await
+            .is_err()
+    );
+    let mut gateway_url = reqwest::Url::parse(&url).unwrap();
+    gateway_url.set_username("neha_gateway").unwrap();
+    gateway_url.set_password(Some("neha_gateway")).unwrap();
+    gateway_url
+        .query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema},public"));
+    let directory = neha_gateway::PostgresDirectory::connect(gateway_url.as_str())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO cluster_nodes(pod_id,pod_addr,last_heartbeat,draining) \
+         VALUES ($1,'0.0.0.0:7337',now(),false)",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .execute(&admin)
+    .await
+    .unwrap();
+    let snapshot = neha_gateway::ClusterDirectory::snapshot(&directory)
+        .await
+        .unwrap();
+    assert!(snapshot.spaces.is_empty());
+    assert!(snapshot.nodes.is_empty());
+    drop(pool);
+}
 
 struct Fixture {
     _directory: TempDir,

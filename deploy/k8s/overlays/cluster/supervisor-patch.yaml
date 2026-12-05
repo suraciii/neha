@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-supervisor
+  namespace: neha-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: supervisor
+          env:
+            - name: NEHA_SPACE_URL
+              value: http://neha-gateway.neha-system.svc.cluster.local:7337
+            - name: NEHA_WORKER_IMAGE
+              value: registry.example.com/neha/neha-worker:0.1.0
+            - name: NEHA_CLEANUP_IMAGE
+              value: registry.example.com/neha/neha-worker:0.1.0

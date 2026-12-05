@@ -1,0 +1,54 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - neha.example.com
+        - "*.neha.example.com"
+      secretName: neha-gateway-tls
+  rules:
+    - host: neha.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: neha-gateway
+                port:
+                  number: 7337
+    - host: "*.neha.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: neha-gateway
+                port:
+                  number: 7337
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+spec:
+  secretName: neha-gateway-tls
+  dnsNames:
+    - neha.example.com
+    - "*.neha.example.com"
+  issuerRef:
+    name: neha-letsencrypt-dns01
+    kind: ClusterIssuer
+    group: cert-manager.io

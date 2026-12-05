@@ -103,6 +103,22 @@ impl Hosting {
                 self.max_spaces,
             )
             .await?;
+        if self.role == Role::Host && self.proxy.deployment().is_cluster() {
+            if let Err(error) = self
+                .space_backend
+                .provision_cold(id, &self.subject(id, owner.id), &owner.display_name)
+                .await
+            {
+                let _ = self.store.forget_space(id).await;
+                return Err(error.into());
+            }
+            self.store.activate_space(id).await?;
+            return self
+                .store
+                .space(id)
+                .await?
+                .ok_or(HostingError::NotFound("no such Space"));
+        }
         let path = self.space_path(id);
         let existed = path.exists();
         match self.open_space(&space).await {
@@ -549,7 +565,15 @@ impl Hosting {
         self: &Arc<Self>,
         space: &HostSpace,
     ) -> Result<Arc<SpaceRuntime>, HostingError> {
-        let home = Home::resolve(self.space_path(space.id))?;
+        let space_path = self.space_path(space.id);
+        if self.proxy.deployment().is_cluster() {
+            tokio::fs::create_dir_all(&space_path).await?;
+            let deployment_config = self.config.root.join("config.toml");
+            if deployment_config.exists() {
+                tokio::fs::copy(deployment_config, space_path.join("config.toml")).await?;
+            }
+        }
+        let home = Home::resolve(space_path)?;
         let public_url = self.space_origin(&space.address);
         let public_host = public_authority(&public_url)
             .unwrap_or_else(|| format!("{}.{}", space.address, self.config.domain));
@@ -973,63 +997,76 @@ impl Hosting {
     }
 
     /// Wakes one active Space through the Gateway, or locally when none exists.
+    #[cfg(feature = "postgres")]
     pub(super) async fn wake_space(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
+        if let Some(gateway) = std::env::var("NEHA_GATEWAY_URL")
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_owned())
+            .filter(|value| !value.is_empty())
+        {
+            return self.wake_space_through_gateway(id, &gateway).await;
+        }
+        self.wake_space_local(id).await
+    }
+
+    /// Opens one active Space in this process without routing through the Gateway.
+    pub(super) async fn wake_space_local(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
         let Some(space) = self.store.space(id).await? else {
             return Ok(());
         };
         if space.deleted_at.is_some() || space.status != "active" {
             return Ok(());
         }
-        if let Some(gateway) = std::env::var("NEHA_GATEWAY_URL")
-            .ok()
-            .map(|value| value.trim().trim_end_matches('/').to_owned())
-            .filter(|value| !value.is_empty())
-        {
-            let url = reqwest::Url::parse(&format!("{gateway}/internal/spaces/{id}/wake"))
-                .map_err(|error| HostingError::Message(format!("the Gateway URL: {error}")))?;
-            let host = match (url.host_str(), url.port()) {
-                (Some(host), Some(port)) => format!("{host}:{port}"),
-                (Some(host), None) => host.to_owned(),
-                (None, _) => {
-                    return Err(HostingError::Message(
-                        "the Gateway URL has no host".to_owned(),
-                    ));
-                }
-            };
-            let path = url.path().to_owned();
-            let method = axum::http::Method::POST;
-            let uri = path.parse::<axum::http::Uri>().map_err(|_| {
-                HostingError::Message("the Gateway wake path is invalid".to_owned())
-            })?;
-            let signature = self
-                .proxy
-                .sign_internal(&method, &uri, &host)
-                .ok_or_else(|| {
-                    HostingError::Message("the Gateway secret is not configured".to_owned())
-                })?;
-            let response = self
-                .mail_http
-                .post(url)
-                .header("host", host)
-                .header("x-neha-gateway-signature", signature)
-                .timeout(Duration::from_secs(2))
-                .send()
-                .await
-                .map_err(|error| {
-                    HostingError::Message(format!("the Gateway wake failed: {error}"))
-                })?;
-            if !response.status().is_success() {
-                return Err(HostingError::Message(format!(
-                    "the Gateway wake returned {}",
-                    response.status()
-                )));
-            }
-            return Ok(());
-        }
-        let runtime = self.open_runtime(&space.address).await.map_err(|status| {
-            HostingError::Message(format!("the cold Space wake returned {status}"))
+        let runtime = self.space(&space.address).await.map_err(|status| {
+            HostingError::Unavailable(format!("the Space could not be woken locally ({status})"))
         })?;
         runtime.server.wake();
+        Ok(())
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn wake_space_through_gateway(
+        self: &Arc<Self>,
+        id: Id,
+        gateway: &str,
+    ) -> Result<(), HostingError> {
+        let url = reqwest::Url::parse(&format!("{gateway}/internal/spaces/{id}/wake"))
+            .map_err(|error| HostingError::Message(format!("the Gateway URL: {error}")))?;
+        let host = match (url.host_str(), url.port()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (Some(host), None) => host.to_owned(),
+            (None, _) => {
+                return Err(HostingError::Message(
+                    "the Gateway URL has no host".to_owned(),
+                ));
+            }
+        };
+        let path = url.path().to_owned();
+        let method = axum::http::Method::POST;
+        let uri = path
+            .parse::<axum::http::Uri>()
+            .map_err(|_| HostingError::Message("the Gateway wake path is invalid".to_owned()))?;
+        let signature = self
+            .proxy
+            .sign_internal(&method, &uri, &host)
+            .ok_or_else(|| {
+                HostingError::Message("the Gateway secret is not configured".to_owned())
+            })?;
+        let response = self
+            .mail_http
+            .post(url)
+            .header("host", host)
+            .header("x-neha-gateway-signature", signature)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .map_err(|error| HostingError::Message(format!("the Gateway wake failed: {error}")))?;
+        if !response.status().is_success() {
+            return Err(HostingError::Message(format!(
+                "the Gateway wake returned {}",
+                response.status()
+            )));
+        }
         Ok(())
     }
 

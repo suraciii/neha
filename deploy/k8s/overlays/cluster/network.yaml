@@ -1,0 +1,197 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-from-system
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-gateway
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["neha-space", "neha-host"]
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-system-to-gateway
+  namespace: neha-system
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["neha-space", "neha-host"]
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-gateway
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-to-system
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-gateway
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["neha-space", "neha-host"]
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-system-from-gateway
+  namespace: neha-system
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["neha-space", "neha-host"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-gateway
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-to-space
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-host
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-space
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-space-from-host
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-space
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-host
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-supervisor-to-gateway
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-supervisor-k8s
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-gateway
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-from-supervisor
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-gateway
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-supervisor-k8s
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-cluster-postgres
+  namespace: neha-system
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["neha-gateway", "neha-space", "neha-host"]
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.20/32
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-cluster-object-store
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-space
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.21/32
+      ports:
+        - protocol: TCP
+          port: 443
