@@ -1583,6 +1583,108 @@ async fn a_device_login_becomes_the_approvers_session_once() {
 }
 
 #[tokio::test]
+async fn a_device_login_preview_names_the_terminal_until_the_code_is_used() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, _session) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let started =
+        start_device_login(&identity, "", "pluto · pts-2", "cli-token", "poll-secret").await;
+
+    let preview = identity
+        .device_login_preview(&started.code)
+        .await
+        .unwrap()
+        .expect("a usable code describes its terminal");
+    assert_eq!(preview.client, "pluto · pts-2");
+    assert!(
+        preview.expires_in <= PAIRING_TTL_SECS as u64
+            && preview.expires_in + 5 >= PAIRING_TTL_SECS as u64,
+        "the answer states the code's lifetime: {}",
+        preview.expires_in
+    );
+
+    // Reading changes nothing: the code survives being described, however the
+    // User types it, and a wrong guess only gets the same empty answer.
+    assert!(
+        identity
+            .device_login_preview(&started.code.to_lowercase())
+            .await
+            .unwrap()
+            .is_some(),
+        "the code is read the way it was printed"
+    );
+    assert!(
+        identity
+            .device_login_preview("ZZZZ-ZZZZ")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    identity
+        .approve_device_login(&started.code, owner.id, Id::new())
+        .await
+        .unwrap();
+    assert!(
+        identity
+            .device_login_preview(&started.code)
+            .await
+            .unwrap()
+            .is_none(),
+        "a claimed code describes nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_device_login_preview_reads_nothing_the_code_would_spend() {
+    let (_dir, _home, identity) = identity().await;
+    let started = start_device_login(&identity, "", "laptop", "cli-token", "poll-secret").await;
+
+    // Reading the code is not an attempt: neither the try counter nor the
+    // record of a command moves, so asking twice costs the User nothing.
+    for _ in 0..3 {
+        assert!(
+            identity
+                .device_login_preview(&started.code)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    let tries: i64 = sqlx::query_scalar("SELECT tries FROM device_logins WHERE code_hash = ?")
+        .bind(neha_space::test_support::identity::digest(
+            &started.code.replace('-', ""),
+        ))
+        .fetch_one(pool(&identity))
+        .await
+        .unwrap();
+    assert_eq!(tries, 0, "a read leaves the attempt counter alone");
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM device_logins WHERE command IS NOT NULL")
+            .fetch_one(pool(&identity))
+            .await
+            .unwrap();
+    assert_eq!(recorded, 0, "a read records no command");
+
+    // An expired code describes nothing, and says so the way an unknown one
+    // does, so a guess learns only that it guessed wrong.
+    sqlx::query("UPDATE device_logins SET expires_at = 0")
+        .execute(pool(&identity))
+        .await
+        .unwrap();
+    assert!(
+        identity
+            .device_login_preview(&started.code)
+            .await
+            .unwrap()
+            .is_none(),
+        "an expired code describes nothing"
+    );
+}
+
+#[tokio::test]
 async fn a_device_login_token_already_in_use_does_not_claim_its_code() {
     let (_dir, _home, identity) = identity().await;
     let (owner, _session) = identity

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Commands } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { FakeCommands, space } from "@/test/fakeSpace";
-import { button, element, useView } from "@/test/view";
+import { button, drain, element, useView } from "@/test/view";
 import TerminalApprovalPage from "./TerminalApprovalPage";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -20,8 +20,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderPage(code: string | null = "ABCD-2345") {
-  const commands = new FakeCommands() as unknown as Commands;
+function renderPage(
+  code: string | null = "ABCD-2345",
+  commands: Commands = new FakeCommands() as unknown as Commands,
+) {
   const onLeave = vi.fn();
   const onOpenSessions = vi.fn();
   const view = render(() => (
@@ -36,12 +38,172 @@ function renderPage(code: string | null = "ABCD-2345") {
   return { view, onLeave, onOpenSessions };
 }
 
+type PreviewReply = { client: string; expires_in: number };
+
+function controlledPreviews() {
+  const inner = new FakeCommands() as unknown as Commands;
+  const pending = new Map<string, { resolve: (reply: PreviewReply) => void }>();
+  const commands = {
+    command: (name: never, args: never, timeoutMs?: number) => {
+      if (name === "device_preview") {
+        const code = (args as { code: string }).code;
+        return new Promise<PreviewReply>((resolve) => {
+          pending.set(code, { resolve });
+        });
+      }
+      return inner.command(name, args, timeoutMs);
+    },
+  } as unknown as Commands;
+  return { commands, pending };
+}
+
 async function ready(view: ReturnType<typeof render>) {
   await waitFor(() => expect(button(view, "Allow").disabled).toBe(false));
   return button(view, "Allow");
 }
 
 describe("TerminalApprovalPage", () => {
+  it("names the terminal when its preview answers", async () => {
+    const { view } = renderPage();
+    await ready(view);
+
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        'Terminal "pluto · pts-2" wants to sign in as Ada (Owner)',
+      ),
+    );
+    expect(space.frames).toContainEqual({
+      name: "device_preview",
+      args: { code: "ABCD-2345" },
+    });
+    expect(space.asked.filter((name) => name === "device_preview")).toHaveLength(1);
+  });
+
+  it("ignores an older code's preview that answers after the newer one", async () => {
+    const { commands, pending } = controlledPreviews();
+    const { view } = renderPage("ABCD-2345", commands);
+    await waitFor(() => expect(pending.has("ABCD-2345")).toBe(true));
+
+    space.refuse.device_approve = new ProtocolError(
+      "invalid_argument",
+      "the device code is not usable",
+    );
+    await ready(view);
+    flush(() => fireEvent.click(button(view, "Allow")));
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "That code isn't valid or has expired",
+      ),
+    );
+    flush(() => fireEvent.click(button(view, "Try another code")));
+    const input = element<HTMLInputElement>(view, 'input[name="device_code"]');
+    flush(() => fireEvent.input(input, { target: { value: "efgh-jklm" } }));
+    const form = input.closest("form");
+    if (!form) throw new Error("no terminal sign-in form");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(pending.has("EFGH-JKLM")).toBe(true));
+
+    const newer = pending.get("EFGH-JKLM");
+    if (!newer) throw new Error("no newer preview request");
+    newer.resolve({ client: "new · tty1", expires_in: 900 });
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        'Terminal "new · tty1" wants to sign in as Ada (Owner)',
+      ),
+    );
+
+    const older = pending.get("ABCD-2345");
+    if (!older) throw new Error("no older preview request");
+    older.resolve({ client: "old · pts-2", expires_in: 900 });
+    await drain();
+    expect(element(view, ".terminal-approval__title").textContent).toBe(
+      'Terminal "new · tty1" wants to sign in as Ada (Owner)',
+    );
+  });
+
+  it("does not consume a preview that answers after unmount", async () => {
+    const { commands, pending } = controlledPreviews();
+    const { view } = renderPage("ABCD-2345", commands);
+    await waitFor(() => expect(pending.has("ABCD-2345")).toBe(true));
+    const client = vi.fn(() => "late · tty1");
+
+    view.unmount();
+    const preview = pending.get("ABCD-2345");
+    if (!preview) throw new Error("no preview request");
+    preview.resolve({
+      get client() {
+        return client();
+      },
+      expires_in: 900,
+    });
+    await drain();
+    expect(client).not.toHaveBeenCalled();
+  });
+
+  it("keeps the generic heading and Allow when the preview refuses", async () => {
+    space.refuse.device_preview = new ProtocolError("unavailable", "the preview could not be read");
+    const { view } = renderPage();
+    const allow = await ready(view);
+    await waitFor(() => expect(space.asked).toContain("device_preview"));
+
+    expect(element(view, ".terminal-approval__title").textContent).toBe(
+      "A terminal wants to sign in as Ada (Owner)",
+    );
+    flush(() => fireEvent.click(allow));
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe("Terminal signed in"),
+    );
+    expect(space.deviceApprovals).toEqual(["ABCD-2345"]);
+    expect(space.asked.filter((name) => name === "device_preview")).toHaveLength(1);
+  });
+
+  it("clears the terminal name while a new code's preview is pending", async () => {
+    space.refuse.device_approve = new ProtocolError(
+      "invalid_argument",
+      "the device code is not usable",
+    );
+    const { view } = renderPage();
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        'Terminal "pluto · pts-2" wants to sign in as Ada (Owner)',
+      ),
+    );
+    flush(() => fireEvent.click(button(view, "Allow")));
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "That code isn't valid or has expired",
+      ),
+    );
+    flush(() => fireEvent.click(button(view, "Try another code")));
+
+    space.refuse.device_approve = undefined;
+    space.deviceClient = "other · tty1";
+    const release = space.holdCommand("device_preview");
+    try {
+      const input = element<HTMLInputElement>(view, 'input[name="device_code"]');
+      flush(() => fireEvent.input(input, { target: { value: "efgh-jklm" } }));
+      const form = input.closest("form");
+      if (!form) throw new Error("no terminal sign-in form");
+      flush(() => fireEvent.submit(form));
+      await waitFor(() => expect(space.holds.device_preview).toHaveLength(0));
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "A terminal wants to sign in as Ada (Owner)",
+      );
+    } finally {
+      release();
+    }
+
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        'Terminal "other · tty1" wants to sign in as Ada (Owner)',
+      ),
+    );
+    expect(space.frames.filter((frame) => frame.name === "device_preview")).toEqual([
+      { name: "device_preview", args: { code: "ABCD-2345" } },
+      { name: "device_preview", args: { code: "EFGH-JKLM" } },
+    ]);
+  });
+
   it("allows on one press, announces approval, and opens Sessions", async () => {
     const { view, onOpenSessions } = renderPage();
     const allow = await ready(view);
@@ -90,6 +252,7 @@ describe("TerminalApprovalPage", () => {
     flush(() => fireEvent.input(input, { target: { value: " ab cd-2345 " } }));
     expect(input.value).toBe("ABCD-2345");
     await waitFor(() => expect(button(view, "Continue").disabled).toBe(false));
+    expect(space.asked).not.toContain("device_preview");
     const form = input.closest("form");
     if (!form) throw new Error("no terminal sign-in form");
     flush(() => fireEvent.submit(form));

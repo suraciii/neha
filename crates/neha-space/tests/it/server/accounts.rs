@@ -1269,6 +1269,34 @@ async fn a_cli_device_login_is_approved_once_and_answers_its_polls() {
         .unwrap();
     assert_eq!(pending["state"], "pending");
 
+    // The page may describe the code before anyone decides: it names the
+    // terminal and the code's lifetime, and reading changes nothing.
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::DevicePreview { code: code.clone() },
+    )
+    .await;
+    assert_eq!(preview["client"], "laptop");
+    // The answer states what is left, so a whole second may already be gone.
+    let left = preview["expires_in"].as_u64().expect("seconds left");
+    assert!(
+        (895..=900).contains(&left),
+        "the code has {left} seconds left"
+    );
+    let wrong_preview = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::DevicePreview {
+            code: "ZZZZ-ZZZZ".to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(wrong_preview, Err((ErrorCode::InvalidArgument, _))),
+        "a wrong code describes nothing: {wrong_preview:?}"
+    );
+
     // A wrong code is refused with the same invalid-code answer, and does not
     // consume this command's future approval.
     let refused = try_command(
@@ -1324,6 +1352,30 @@ async fn a_cli_device_login_is_approved_once_and_answers_its_polls() {
         matches!(refused, Err((ErrorCode::InvalidArgument, _))),
         "a used or unknown code is invalid: {refused:?}"
     );
+
+    // Describing a code costs an attempt exactly as approving one does, so a
+    // wrong guess cannot be repeated for free through the preview.
+    let mut limited = false;
+    for _ in 0..12 {
+        match try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::DevicePreview {
+                code: "ZZZZ-ZZZZ".to_owned(),
+            },
+        )
+        .await
+        {
+            Ok(_) => panic!("a wrong code never describes a terminal"),
+            Err((ErrorCode::RateLimited, _)) => {
+                limited = true;
+                break;
+            }
+            Err((ErrorCode::InvalidArgument, _)) => {}
+            Err(other) => panic!("unexpected answer: {other:?}"),
+        }
+    }
+    assert!(limited, "previewing wrong codes is rate limited");
 
     socket.close(None).await.unwrap();
     running.shutdown().await;

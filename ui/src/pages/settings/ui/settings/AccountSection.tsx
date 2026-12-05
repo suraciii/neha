@@ -63,6 +63,7 @@ export default function AccountSection(
     onRefreshSessions: () => Promise<void>;
     onSignOut: () => void;
     onSessionExpired: () => void;
+    onEnterDeviceCode: () => void;
     onSignOutEverywhere: () => Promise<boolean>;
     onChangePassword: (current: string, next: string) => Promise<boolean>;
   },
@@ -347,7 +348,7 @@ export default function AccountSection(
           </div>
 
           <Show when={local()}>
-            <TerminalLoginSection />
+            <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
           </Show>
         </div>
 

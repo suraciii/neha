@@ -105,7 +105,24 @@ describe("AuthView", () => {
     expect(location.search).toBe("?code=ABCD-2345");
   });
 
-  it.each(["/", "/device", "/invite#secret"])(
+  it("keeps the device entry route after sign-in without a code", async () => {
+    history.replaceState(null, "", "/device");
+    vi.spyOn(api, "login").mockResolvedValue(account);
+    const onAuthed = vi.fn();
+    const view = render(() => (
+      <AuthView mode="login" secret="" deviceCode={null} onAuthed={onAuthed} />
+    ));
+    const inputs = view.container.querySelectorAll("input");
+    flush(() => fireEvent.input(inputs[0]!, { target: { value: "Ada" } }));
+    flush(() => fireEvent.input(inputs[1]!, { target: { value: "correct horse battery" } }));
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() => expect(onAuthed).toHaveBeenCalledWith(account));
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("");
+  });
+
+  it.each(["/", "/invite#secret"])(
     "returns to the workspace after ordinary sign-in from %s",
     async (path) => {
       history.replaceState(null, "", path);

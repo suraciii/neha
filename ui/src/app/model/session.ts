@@ -44,6 +44,9 @@ export interface SessionDeps {
   // The route the shell owns: forget the layers the surfaces registered and put
   // the route back on the Chats view when the workspace ends.
   resetRoute: () => void;
+  // The device page asks for an Account alone; the workspace loads when the
+  // User leaves it.
+  deviceRouteOwnsScreen: () => boolean;
 }
 
 export function createSession(deps: SessionDeps) {
@@ -69,6 +72,10 @@ export function createSession(deps: SessionDeps) {
     setOutdated(null);
     try {
       const account = await api.me();
+      if (deps.deviceRouteOwnsScreen()) {
+        enterDevice(account);
+        return;
+      }
       await enter(account);
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {
@@ -81,6 +88,11 @@ export function createSession(deps: SessionDeps) {
       setOffline(true);
       setReady(true);
     }
+  }
+
+  async function enterDevice(account: Account): Promise<void> {
+    setShell((draft) => Object.assign(draft, { account }));
+    setReady(true);
   }
 
   async function enter(account: Account) {
@@ -182,6 +194,7 @@ export function createSession(deps: SessionDeps) {
     setAuthMode,
     setAuthSecret,
     boot,
+    enterDevice,
     enter,
     leave,
     leaveSession: leave,

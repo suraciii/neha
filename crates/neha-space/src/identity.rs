@@ -34,7 +34,7 @@ pub use sqlite::account::{
     MAX_PASSKEY_NAME_CHARS, MAX_PASSKEYS, MIN_PASSWORD_BYTES, normalize_passkey_name,
 };
 pub(crate) use sqlite::account::{hash_password, password_matches};
-pub use sqlite::device_login::{DeviceLoginStart, DeviceLoginState};
+pub use sqlite::device_login::{DeviceLoginPreview, DeviceLoginStart, DeviceLoginState};
 pub use sqlite::invitations::{
     INVITATION_TTL_SECS, Invitation, InvitationCreated, InvitationRevoked,
     MAX_INVITATION_LABEL_CHARS,
@@ -301,6 +301,10 @@ pub trait IdentityBackend: Send + Sync {
         device: &'a str,
         poll_secret: &'a str,
     ) -> BoxFuture<'a, Result<Option<DeviceLoginState>, IdentityError>>;
+    fn device_login_preview<'a>(
+        &'a self,
+        code: &'a str,
+    ) -> BoxFuture<'a, Result<Option<DeviceLoginPreview>, IdentityError>>;
     fn approve_device_login<'a>(
         &'a self,
         code: &'a str,

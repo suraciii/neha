@@ -18,6 +18,9 @@ pub use crate::identity::sqlite::device_login::DeviceLoginStart;
 /// What a CLI learns when it polls its device login.
 pub use crate::identity::sqlite::device_login::DeviceLoginState;
 
+/// What the browser learns about a device code before a User decides.
+pub use crate::identity::sqlite::device_login::DeviceLoginPreview;
+
 impl PostgresIdentity {
     /// Starts a device login for a CLI without a session.
     ///
@@ -46,6 +49,46 @@ impl PostgresIdentity {
         poll_secret: &str,
     ) -> Result<Option<DeviceLoginState>, IdentityError> {
         self.device_login_at(now(), device, poll_secret).await
+    }
+
+    /// Describes the terminal a code stands for, before a User decides.
+    ///
+    /// Only a code that is still usable answers: an expired one, a claimed one,
+    /// and one nobody ever issued all read the same, so the answer says nothing
+    /// a wrong guess could learn. Reading changes nothing, not even the attempt
+    /// counter, so asking twice costs the code nothing.
+    pub async fn device_login_preview(
+        &self,
+        code: &str,
+    ) -> Result<Option<DeviceLoginPreview>, IdentityError> {
+        self.device_login_preview_at(now(), code).await
+    }
+
+    async fn device_login_preview_at(
+        &self,
+        now: i64,
+        code: &str,
+    ) -> Result<Option<DeviceLoginPreview>, IdentityError> {
+        let row = space_query(
+            self.space_id,
+            "SELECT client, expires_at FROM device_logins \
+             WHERE code_hash = ? AND owner IS NULL AND tries < ?",
+        )
+        .bind(digest(&normalize_code(code)).as_slice())
+        .bind(MAX_CODE_TRIES)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let expires_at: i64 = row.try_get("expires_at")?;
+        if now >= expires_at {
+            return Ok(None);
+        }
+        Ok(Some(DeviceLoginPreview {
+            client: row.try_get("client")?,
+            expires_in: u64::try_from((expires_at - now) / 1_000_000).unwrap_or_default(),
+        }))
     }
 
     /// Approves a CLI's device code as the signed-in User.

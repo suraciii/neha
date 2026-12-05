@@ -36,7 +36,13 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     normalizeCode(props.code ?? "") === "" ? "entry" : "ready",
   );
   const [code, setCode] = createSignal(normalizeCode(props.code ?? ""));
+  // Typing an entry is not a request to preview it; only a submitted code asks
+  // the Space which terminal is waiting.
+  const [codeDraft, setCodeDraft] = createSignal(normalizeCode(props.code ?? ""));
   const [hosted, setHosted] = createSignal<boolean | null>(null);
+  // The terminal's own name is optional context: a failed preview leaves the
+  // generic heading and never stands between the User and Allow.
+  const [previewClient, setPreviewClient] = createSignal<string | null>(null);
   // Whether this Space's deployment state is still unknown. A read that failed
   // must not become a promise that approval will work: a delegated Space would
   // refuse every attempt, so the page offers another read instead.
@@ -68,6 +74,25 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     () => readDeployment(props.commands),
   );
 
+  createEffect(code, (requested) => {
+    setPreviewClient(null);
+    if (requested === "") return;
+    let active = true;
+    void props.commands
+      .command<{ client: string; expires_in: number }>("device_preview", { code: requested })
+      .then(
+        (preview) => {
+          if (active && preview.client !== "") setPreviewClient(preview.client);
+        },
+        () => {
+          // The preview is a read, not a precondition for approval.
+        },
+      );
+    return () => {
+      active = false;
+    };
+  });
+
   createEffect(
     () => [state(), hosted()] as const,
     ([current, deployment]) => {
@@ -76,14 +101,22 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     },
   );
 
+  const approvalHeading = () => {
+    const client = previewClient();
+    const identity = {
+      name: props.account.display_name,
+      role: roleName(props.account),
+    };
+    return client === null
+      ? t("device.approval.title", identity)
+      : t("device.approval.titleNamed", { ...identity, client });
+  };
+
   const heading = () => {
     if (state() === "entry") return t("device.entry.title");
     if (state() === "approved") return t("device.approved.title");
     if (state() === "invalid") return t("device.invalid.title");
-    return t("device.approval.title", {
-      name: props.account.display_name,
-      role: roleName(props.account),
-    });
+    return approvalHeading();
   };
 
   const announcement = () => {
@@ -103,6 +136,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
 
   function retry(): void {
     setCode("");
+    setCodeDraft("");
     setError(null);
     approvalCommand = null;
     setState("entry");
@@ -166,7 +200,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
               class="terminal-approval__form"
               onSubmit={(event) => {
                 event.preventDefault();
-                enterCode(code());
+                enterCode(codeDraft());
               }}
             >
               <h1 class="terminal-approval__title">{t("device.entry.title")}</h1>
@@ -182,11 +216,15 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                   maxlength={16}
                   required
                   placeholder={t("device.entry.placeholder")}
-                  value={code()}
-                  onInput={(event) => setCode(normalizeCode(event.currentTarget.value))}
+                  value={codeDraft()}
+                  onInput={(event) => setCodeDraft(normalizeCode(event.currentTarget.value))}
                 />
               </label>
-              <button class="btn btn--primary btn--wide" type="submit" disabled={code() === ""}>
+              <button
+                class="btn btn--primary btn--wide"
+                type="submit"
+                disabled={codeDraft() === ""}
+              >
                 {t("device.entry.action")}
               </button>
               <p class="terminal-approval__caution">{t("device.entry.caution")}</p>
@@ -200,12 +238,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
           </Show>
 
           <Show when={state() === "ready" || state() === "approving"}>
-            <h1 class="terminal-approval__title">
-              {t("device.approval.title", {
-                name: props.account.display_name,
-                role: roleName(props.account),
-              })}
-            </h1>
+            <h1 class="terminal-approval__title">{heading()}</h1>
             <p class="terminal-approval__sub">{t("device.approval.sub")}</p>
             <div class="terminal-approval__code">{code()}</div>
             <p class="terminal-approval__note">{t("device.approval.note")}</p>

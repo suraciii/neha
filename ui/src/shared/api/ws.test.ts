@@ -53,6 +53,11 @@ describe("commandFrame", () => {
       id,
       command: { name: "authenticator_reset", args: { user: id } },
     });
+    expect(commandFrame(id, "device_preview", { code: "ABCD-2345" })).toStrictEqual({
+      type: "command",
+      id,
+      command: { name: "device_preview", args: { code: "ABCD-2345" } },
+    });
   });
 
   it("states an empty args object for a command whose fields are all optional", () => {

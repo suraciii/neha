@@ -34,7 +34,8 @@ export default function AuthView(props: AuthViewProps) {
   const needsCode = () => challenge() !== null;
 
   function restoreWorkspacePath(): void {
-    if ((props.deviceCode ?? "").trim() === "") {
+    // The prop's presence marks the device route, including its code-entry screen.
+    if (props.deviceCode === undefined) {
       history.replaceState(null, "", "/");
     }
   }

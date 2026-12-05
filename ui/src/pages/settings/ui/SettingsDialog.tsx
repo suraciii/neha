@@ -257,6 +257,8 @@ export interface SettingsDialogActions {
   onSignOut: () => void;
   /** From SettingsPage's shell-owned session-expired callback. */
   onSessionExpired: () => void;
+  /** From SettingsPage's shell-owned terminal sign-in page opener. */
+  onEnterDeviceCode: () => void;
   /** From SettingsPage's shell-owned sign-out-everywhere callback. */
   onSignOutEverywhere: () => Promise<boolean>;
   /** From createSettings().changePassword. */
@@ -624,6 +626,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onRefreshSessions={props.actions.onRefreshSessions}
                 onSignOut={props.actions.onSignOut}
                 onSessionExpired={props.actions.onSessionExpired}
+                onEnterDeviceCode={props.actions.onEnterDeviceCode}
                 onSignOutEverywhere={props.actions.onSignOutEverywhere}
                 onChangePassword={props.actions.onChangePassword}
                 onNote={showNote}

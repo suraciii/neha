@@ -197,6 +197,7 @@ function defaults(): Props {
       onRefreshSessions: async () => {},
       onSignOut: () => {},
       onSessionExpired: () => {},
+      onEnterDeviceCode: () => {},
       onSignOutEverywhere: async () => true,
       onChangePassword: async () => true,
       onVaultRemove: async () => true,

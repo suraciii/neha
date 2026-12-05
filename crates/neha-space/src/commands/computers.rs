@@ -887,11 +887,46 @@ pub(super) async fn computer_reset(
     }
 }
 
+/// Describes the terminal a device code belongs to, before a User decides.
+///
+/// The answer names the terminal and says how long the code stays usable, and
+/// nothing else. It takes a pairing attempt place exactly as an approval does,
+/// so a wrong guess costs the same, and it records no command because it writes
+/// nothing.
+pub(super) async fn device_preview(
+    context: &CommandContext<'_>,
+    account: &Account,
+    code: String,
+) -> Result<Outcome, ApiError> {
+    if !context.pairings.lock().await.reserve(account.id) {
+        return Err(rate_limited(
+            "too many pairing attempts; wait a minute and try again",
+        ));
+    }
+    let preview = context.identity.device_login_preview(&code).await;
+    let missing = matches!(preview, Ok(None));
+    context.pairings.lock().await.settle(account.id, missing);
+    let Some(preview) = preview.map_err(identity_error)? else {
+        return Err(ApiError::invalid_argument("the device code is not usable"));
+    };
+    Ok(Outcome {
+        committed: None,
+        result: json!({
+            "client": preview.client,
+            "expires_in": preview.expires_in,
+        }),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
 /// Approves a CLI's device code and binds the CLI's token to this account.
 ///
 /// The approval is one identity transaction: a code is claimed once, its
 /// token hash is inserted once, and a retry of the same command id answers the
 /// account already bound instead of approving a second device.
+///
+/// [`device_preview`] describes the same code before this decision is made.
 pub(super) async fn device_approve(
     context: &CommandContext<'_>,
     account: &Account,

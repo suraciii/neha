@@ -37,6 +37,7 @@ export interface SettingsPageProps {
   // Opens one Bot's Chat and Screen from its Desktop row.
   onOpenDesktop: (bot: string) => void;
   onSessionExpired: () => void;
+  onEnterDeviceCode: () => void;
   signOut: () => void;
   signOutEverywhere: () => Promise<boolean>;
   spaceMuted: boolean;
@@ -136,6 +137,9 @@ export default function SettingsPage(props: SettingsPageProps) {
     },
     get onSessionExpired() {
       return props.onSessionExpired;
+    },
+    get onEnterDeviceCode() {
+      return props.onEnterDeviceCode;
     },
     get onSignOutEverywhere() {
       return props.signOutEverywhere;

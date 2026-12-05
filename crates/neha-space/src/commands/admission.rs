@@ -99,6 +99,7 @@ pub(crate) fn changes_local_identity(command: &CommandCall) -> bool {
             | CommandCall::InvitationList
             | CommandCall::InvitationRevoke { .. }
             | CommandCall::DeviceApprove { .. }
+            | CommandCall::DevicePreview { .. }
     )
 }
 
@@ -109,6 +110,7 @@ fn command_is_read_only(command: &CommandCall) -> bool {
         command,
         CommandCall::NotificationList
             | CommandCall::PreferenceList
+            | CommandCall::DevicePreview { .. }
             | CommandCall::StandingWorkList { .. }
             | CommandCall::StandingWorkHistory { .. }
             | CommandCall::CatalogList
