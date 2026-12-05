@@ -137,6 +137,457 @@ fn an_old_record_without_a_queued_event_still_replays() {
 }
 
 #[test]
+fn a_finished_run_releases_replay_only_state_but_keeps_history() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    let (run, active) = (Id::new(), Id::new());
+    let (command, message) = (Id::new(), Id::new());
+    let (steer, active_steer) = (Id::new(), Id::new());
+    let (action, reply) = (Id::new(), Id::new());
+    let usage = neha::usage::Usage {
+        uncached_input: 10,
+        cache_read: 2,
+        cache_write: 1,
+        output: 3,
+        reasoning: 4,
+    };
+    let plan = serde_json::json!([
+        {"title": "Inspect the receipts", "state": "done"},
+        {"title": "Buy the pass", "state": "doing"},
+    ]);
+    let run_data = serde_json::json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": command,
+        "message": message,
+    });
+    let active_data = serde_json::json!({
+        "run": active,
+        "chat": chat,
+        "bot": bot,
+        "command": Id::new(),
+        "message": Id::new(),
+    });
+    let mut record = Vec::new();
+    let mut apply = |kind, author, data, seq| {
+        let event = acted_event(kind, author, owner, data, seq);
+        state.apply(&event).unwrap();
+        record.push(event);
+    };
+
+    apply(EventKind::RunQueued, Author::Bot(bot), run_data.clone(), 4);
+    apply(EventKind::RunStarted, Author::Bot(bot), run_data, 5);
+    apply(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": steer, "chat": chat, "text": "Use the train."}),
+        6,
+    );
+    apply(
+        EventKind::RunSteered,
+        Author::User(owner),
+        serde_json::json!({"run": run, "message": steer}),
+        7,
+    );
+    apply(
+        EventKind::RunReply,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": run,
+            "step": 1,
+            "content": "Working.",
+            "consumed_steers": [steer],
+            "calls": [
+                {"call": "plan-call", "tool": neha_loop::tools::PLAN, "arguments": {"entries": plan}},
+                {"call": "memory-call", "tool": neha_loop::tools::REMEMBER, "arguments": {"text": "note"}},
+                {"call": "vault-call", "tool": neha_loop::tools::LIST_VAULT, "arguments": {}},
+                {"call": "shell-call", "tool": "shell", "arguments": {"command": "true"}},
+            ],
+            "usage": usage,
+        }),
+        8,
+    );
+    apply(
+        EventKind::ActionStarted,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": run,
+            "step": 1,
+            "action": action,
+            "tool": "shell",
+            "arguments": {"command": "true"},
+        }),
+        9,
+    );
+    apply(
+        EventKind::ActionFinished,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": run,
+            "step": 1,
+            "action": action,
+            "tool": "shell",
+            "status": "succeeded",
+            "output": "ok",
+        }),
+        10,
+    );
+    apply(
+        EventKind::RunStep,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "step": 1, "tool_calls": 4}),
+        11,
+    );
+    apply(
+        EventKind::MemoryAnswered,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "step": 1, "call": "memory-call", "answer": "remembered"}),
+        12,
+    );
+    apply(
+        EventKind::VaultAnswered,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "step": 1, "call": "vault-call", "answer": "no entries"}),
+        13,
+    );
+    apply(
+        EventKind::RunPlanned,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "step": 1, "call": "plan-call", "entries": plan}),
+        14,
+    );
+    apply(
+        EventKind::RunWaiting,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "reason": "control"}),
+        15,
+    );
+
+    // A waiting Run does not hold its Bot's queue, so the next Run works
+    // while this one stands aside. Its replay state must survive the end.
+    apply(
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        active_data.clone(),
+        16,
+    );
+    apply(EventKind::RunStarted, Author::Bot(bot), active_data, 17);
+    apply(
+        EventKind::RunResumed,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": run,
+            "reason": "control",
+            "instruction": AFTER_CONTROL_NOTE,
+        }),
+        18,
+    );
+    apply(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": active_steer, "chat": chat, "text": "Keep going."}),
+        19,
+    );
+    apply(
+        EventKind::RunSteered,
+        Author::User(owner),
+        serde_json::json!({"run": active, "message": active_steer}),
+        20,
+    );
+    apply(
+        EventKind::RunReply,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": active,
+            "step": 1,
+            "content": "Next.",
+            "calls": [],
+            "consumed_steers": [active_steer],
+        }),
+        21,
+    );
+    apply(
+        EventKind::MemoryAnswered,
+        Author::Bot(bot),
+        serde_json::json!({"run": active, "step": 1, "call": "memory-call", "answer": "active memory"}),
+        22,
+    );
+    apply(
+        EventKind::VaultAnswered,
+        Author::Bot(bot),
+        serde_json::json!({"run": active, "step": 1, "call": "vault-call", "answer": "active vault"}),
+        23,
+    );
+    apply(
+        EventKind::MessageAdded,
+        Author::Bot(bot),
+        serde_json::json!({"message": reply, "chat": chat, "text": "Done.", "run": run}),
+        24,
+    );
+
+    assert_eq!(state.run_replies(run).len(), 1);
+    assert_eq!(state.run_steers[&run], [steer]);
+    assert_eq!(
+        state.memory_answer(run, 1, "memory-call"),
+        Some("remembered")
+    );
+    assert_eq!(state.vault_answer(run, 1, "vault-call"), Some("no entries"));
+    let mut expected_run = state.runs[&run].clone();
+    expected_run.status = RunStatus::Succeeded;
+    expected_run.reply = Some(reply);
+    expected_run.usage = Some(usage);
+    expected_run.usage_seq = Seq::from_i64(25).unwrap();
+
+    let finished = acted_event(
+        EventKind::RunFinished,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "run": run,
+            "status": "succeeded",
+            "reply": reply,
+            "usage": usage,
+        }),
+        25,
+    );
+    state.apply(&finished).unwrap();
+    record.push(finished);
+
+    assert!(!state.replies.contains_key(&run));
+    assert!(!state.run_steers.contains_key(&run));
+    assert_eq!(state.memory_answers.len(), 1);
+    assert_eq!(state.vault_answers.len(), 1);
+    assert_eq!(state.memory_answer(run, 1, "memory-call"), None);
+    assert_eq!(state.vault_answer(run, 1, "vault-call"), None);
+    assert_eq!(state.run_replies(active).len(), 1);
+    assert_eq!(state.run_steers[&active], [active_steer]);
+    assert_eq!(
+        state.memory_answer(active, 1, "memory-call"),
+        Some("active memory")
+    );
+    assert_eq!(
+        state.vault_answer(active, 1, "vault-call"),
+        Some("active vault")
+    );
+
+    assert_eq!(&state.runs[&run], &expected_run);
+    assert_eq!(state.run_usage(run), usage);
+    assert_eq!(
+        state
+            .bot_usage(bot, Timestamp::from_microseconds(0).unwrap())
+            .total,
+        usage,
+        "finished Run usage still contributes to BotUsage"
+    );
+    assert_eq!(
+        chat_projection(&state, chat),
+        (ChatStatus::Working, Some(active)),
+        "the Chat follows the Run that still works"
+    );
+    assert!(state.chats[&chat].waiting.is_none());
+    assert_eq!(state.chats[&chat].plan, None);
+    assert!(
+        state
+            .messages
+            .iter()
+            .any(|message| message.id == reply && message.run == Some(run)),
+        "the final Bot Message remains readable"
+    );
+
+    let mut replayed = State::default();
+    bot_chat(&mut replayed, owner, bot, chat, computer);
+    for event in &record {
+        replayed.apply(event).unwrap();
+    }
+    assert_eq!(
+        replayed, state,
+        "replay releases the same state at the same end"
+    );
+}
+
+#[test]
+fn pruning_finished_replay_state_keeps_active_runs_and_history() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let computer = state.bots[&bot].computer;
+    let usage = neha::usage::Usage {
+        uncached_input: 10,
+        cache_read: 2,
+        cache_write: 1,
+        output: 3,
+        reasoning: 4,
+    };
+    let mut seq = 4;
+    let mut runs = Vec::new();
+    for status in [
+        RunStatus::Succeeded,
+        RunStatus::Failed,
+        RunStatus::Cancelled,
+        RunStatus::Queued,
+        RunStatus::Running,
+        RunStatus::Waiting,
+    ] {
+        let run = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, seq);
+        seq += 1;
+        if status != RunStatus::Queued {
+            apply_run(
+                &mut state,
+                EventKind::RunStarted,
+                bot,
+                owner,
+                run_data(chat, bot, run),
+                seq,
+            );
+            seq += 1;
+        }
+
+        // A finished Run can still own historical Cards. Build them while the
+        // Run works, then leave them beside its terminal snapshot state.
+        if status == RunStatus::Succeeded {
+            apply_run(
+                &mut state,
+                EventKind::ApprovalRequested,
+                bot,
+                owner,
+                approval_requested(chat, bot, computer, owner, run, Id::new()),
+                seq,
+            );
+            seq += 1;
+            state.runs.get_mut(&run).unwrap().status = RunStatus::Running;
+            apply_run(
+                &mut state,
+                EventKind::VaultRequested,
+                bot,
+                owner,
+                vault_requested(Id::new(), run, chat, bot, owner, "site-api-key", None),
+                seq,
+            );
+            seq += 1;
+            state.runs.get_mut(&run).unwrap().status = RunStatus::Running;
+            let question = Id::new();
+            let card_message = Id::new();
+            apply_run(
+                &mut state,
+                EventKind::MessageAdded,
+                bot,
+                owner,
+                serde_json::json!({
+                    "message": card_message,
+                    "chat": chat,
+                    "text": "Continue?",
+                    "run": run,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": "Continue?"},
+                    },
+                }),
+                seq,
+            );
+            seq += 1;
+            apply_run(
+                &mut state,
+                EventKind::QuestionRequested,
+                bot,
+                owner,
+                serde_json::json!({
+                    "question": question,
+                    "message": card_message,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "question-call",
+                    "input": {"text": "Continue?"},
+                    "expires_at": null,
+                }),
+                seq,
+            );
+            seq += 1;
+        }
+
+        state.runs.get_mut(&run).unwrap().status = status;
+        state.replies.insert(
+            run,
+            vec![neha::record::RunReply {
+                run,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: Some("answer".to_owned()),
+                calls: Vec::new(),
+                usage: Some(usage),
+                decision: None,
+            }],
+        );
+        state.run_steers.insert(run, vec![Id::new()]);
+        state
+            .vault_answers
+            .insert((run, 1, "vault-call".to_owned()), "vault answer".to_owned());
+        state.memory_answers.insert(
+            (run, 1, "memory-call".to_owned()),
+            "memory answer".to_owned(),
+        );
+        state.record_run_reply_usage(run, 1, Some(usage));
+        state.refresh_run_usage(run, Seq::from_i64(seq).unwrap());
+        runs.push((run, status));
+    }
+
+    assert_eq!(state.approvals.len(), 1);
+    assert_eq!(state.questions.len(), 1);
+    assert_eq!(state.vault_requests.len(), 1);
+    let runs_before = state.runs.clone();
+    let approvals_before = state.approvals.clone();
+    let questions_before = state.questions.clone();
+    let vault_requests_before = state.vault_requests.clone();
+    state.prune_finished_replay_state();
+
+    for (run, status) in runs {
+        match status {
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
+                assert!(!state.replies.contains_key(&run));
+                assert!(!state.run_steers.contains_key(&run));
+                assert!(
+                    !state
+                        .vault_answers
+                        .keys()
+                        .any(|(owner, _, _)| *owner == run)
+                );
+                assert!(
+                    !state
+                        .memory_answers
+                        .keys()
+                        .any(|(owner, _, _)| *owner == run)
+                );
+            }
+            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
+                assert_eq!(state.run_replies(run).len(), 1);
+                assert_eq!(state.run_steers[&run].len(), 1);
+                assert_eq!(
+                    state.vault_answer(run, 1, "vault-call"),
+                    Some("vault answer")
+                );
+                assert_eq!(
+                    state.memory_answer(run, 1, "memory-call"),
+                    Some("memory answer")
+                );
+            }
+        }
+        assert_eq!(state.run_usage(run), usage);
+    }
+    assert_eq!(state.runs, runs_before, "pruning keeps every RunView");
+    assert_eq!(state.approvals, approvals_before);
+    assert_eq!(state.questions, questions_before);
+    assert_eq!(state.vault_requests, vault_requests_before);
+
+    let once = state.clone();
+    state.prune_finished_replay_state();
+    assert_eq!(state, once, "pruning is idempotent");
+}
+
+#[test]
 fn a_chat_projects_the_state_of_its_runs() {
     let owner = Id::new();
     let bot_id = Id::new();
