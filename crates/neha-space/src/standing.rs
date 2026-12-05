@@ -1683,6 +1683,35 @@ pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp>
     next
 }
 
+/// Returns the cold-migration wakeup, including stale queued Standing Runs.
+///
+/// Runtime scanning has a separate stale-run recovery path. An offline
+/// migration has no live scanner, so an already-stale queued Standing Run must
+/// become due immediately instead of disappearing from the wakeup table.
+#[cfg(feature = "postgres")]
+pub(crate) fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
+    let mut next = next_wakeup_at(state, now);
+    let mut overdue = false;
+    for run in state.runs.values() {
+        if run.origin == RunOrigin::StandingWork
+            && run.status == RunStatus::Queued
+            && run.started.is_none()
+            && let Some(at) = run.standing_scheduled_at
+        {
+            let stale =
+                Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
+                    .unwrap_or(Timestamp::UNIX_EPOCH);
+            overdue |= stale <= now;
+            next = Some(next.map_or(stale, |current| current.min(stale)));
+        }
+    }
+    if overdue {
+        Some(next.map_or(now, |current| current.min(now)))
+    } else {
+        next
+    }
+}
+
 impl SpaceServer {
     /// Builds the shared Standing Work operation seam.
     pub(crate) fn standing_ops(&self) -> StandingOps<'_> {

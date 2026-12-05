@@ -31,6 +31,13 @@ The production overlay assumes Kubernetes 1.33 or later, NGINX Ingress,
 cert-manager, the Kata RuntimeClass, and the EBS CSI driver. Replace the example
 registry, domain, email, and DNS solver for another platform.
 
+Before the first Space start, the PostgreSQL DBA must run `catalog-reader.sql`.
+It creates the `neha_migrate_reader` role used by `migrate-db` through
+`NEHA_PG_CATALOG_DATABASE_URL`. The role has no `BYPASSRLS`; Neha grants it
+read-only catalog access with an explicit SELECT policy. The Neha schema owner
+does not need `CREATEROLE`. The generated production overlay includes this SQL
+file.
+
 The Space and Supervisor Deployments each use one replica and `Recreate`. The
 Supervisor's 45-second termination grace period covers its 25-second operation
 drain with margin. Do not raise either replica count or use a rolling strategy

@@ -2454,6 +2454,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "uuid",
  "x11rb",
 ]
 

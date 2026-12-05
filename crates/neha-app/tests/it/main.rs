@@ -9,3 +9,6 @@ mod client;
 mod computer;
 mod deployment;
 mod host;
+
+#[cfg(all(feature = "postgres", unix))]
+mod migrate_db;

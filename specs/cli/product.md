@@ -577,6 +577,30 @@ It then clears Host and Space sessions, invitations, handoffs, Operator tokens, 
 
 Every Local Computer MUST pair again. External File-store bytes and Worker containers are handled separately.
 
+## Database migration
+
+`neha migrate-db --data <root> [--dry-run] [--resume]` migrates a stopped SQLite Home or multi-Space deployment to PostgreSQL. The server build MUST include the `postgres` feature. The command MUST refuse a Space whose `space.lock` is held and MUST name the required stop action.
+
+The command reads `NEHA_PG_INIT_DATABASE_URL` for the schema owner, `NEHA_DATABASE_URL` for the restricted runtime connection, and `NEHA_PG_RUNTIME_ROLE` for that connection's role. It MUST NOT use the owner connection for migrated row writes. It reads `NEHA_PG_CATALOG_DATABASE_URL` for the read-only target Space catalog.
+
+Each Space MUST migrate in one PostgreSQL transaction. The command MUST preserve its `meta.space_scope`, event sequence, explicit row identifiers, and ciphertext.
+
+For a single Space, the command MUST write the source identity to `state/postgres-space-id`.
+
+After replay, the command MUST rebuild `space_next_wakeups` from the projected Standing Work, queued Standing Work Runs, and pending expiries. A Space with no due work MUST have no row.
+
+It MUST set `min_reader_version` to the build's `SCHEMA_VERSION` and the Host baseline to the build's Host schema version.
+
+It MUST copy `space_master_keys` under the same KEK, or reseal the same master key under a different target KEK with the same associated data. When the target has no KEK, it MUST write the unchanged master key to an owner-only `secrets/master.key`. It MUST NOT generate a replacement master key or store plaintext in PostgreSQL.
+
+Migration MUST tighten an existing `secrets/master.key` to owner-only permissions. A dry run MUST leave those permissions unchanged.
+
+The command MUST skip transitional `space_snapshots` and ephemeral `space_leases`; replay rebuilds the projection and runtime startup creates ownership state. It MUST reject an unknown source table instead of skipping it.
+
+The command MUST report source and target row counts for every migrated table, each Space's maximum event sequence, and a full projection comparison. A mismatch MUST return a nonzero exit status.
+
+`--dry-run` MUST NOT write database rows or key files. It MUST hold the same source Home locks as a migration. A non-empty target MUST be refused unless `--resume` replaces the Host tables and the same source Spaces in their transactions.
+
 `neha space invite <address>` prints a one-time Space invitation link. `neha space invite <address> --list` prints invitation metadata and state without a token, and `neha space invite <address> --revoke <id>` revokes an unused invitation; the two flags are mutually exclusive.
 
 `neha space accept <link-or-token> [--name <local-name>]` shows the Space and inviter, accepts, and points to the deployment root where Your Spaces opens it. A name already used in the Space MUST be replaced with another local name.

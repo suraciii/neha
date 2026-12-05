@@ -69,6 +69,8 @@ pub use config::{
     Config, ConfigError, DeploymentMode, S3Storage, SpaceConfig, Storage, validate_startup_config,
 };
 pub use deployment::invalidate_restored_credentials;
+#[cfg(feature = "postgres")]
+pub use deployment::migrate::{MigrationError, MigrationReport, migrate_database};
 pub use home::{
     DATABASE_FILE as SPACE_DATABASE_FILE, Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION,
 };

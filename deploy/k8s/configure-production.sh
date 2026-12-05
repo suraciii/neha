@@ -119,3 +119,4 @@ print(f"configured domain={domain} registry={registry} trusted_proxies={proxies}
 PY
 
 printf 'Apply with: %s apply -k %s/overlays/production\n' "$kubectl_bin" "$output"
+printf 'Before first Space start, have the DBA run: psql -f %s/catalog-reader.sql\n' "$output"

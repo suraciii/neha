@@ -1,0 +1,2119 @@
+//! Offline logical migration from a SQLite deployment to PostgreSQL.
+//!
+//! The Operator stops every source Space first. The command reads SQLite
+//! through read-only connections, copies each Space in one PostgreSQL
+//! transaction, and compares row counts, the event cursor, and a full replay
+//! before it commits. `--resume` replaces a partial migration for the same
+//! source Spaces; it is not an online or reverse migration tool.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
+
+use neha::id::Id;
+use neha::seq::Seq;
+use neha::time::Timestamp;
+use sqlx::postgres::{PgArguments, PgConnection, PgPool};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Arguments as _, Connection, Row, SqliteConnection};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::home::{DATABASE_FILE, Home, HomeLock, HomeLockError};
+use crate::hosting::store::{
+    DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION,
+};
+use crate::kek::{self, EnvKek, FileKek, KekProvider};
+use crate::postgres::{self, PostgresError};
+use crate::schema::SCHEMA_VERSION;
+use crate::secrets::{self, SecretsError};
+use crate::state::State;
+use crate::store::{Projection, StoreError, postgres as postgres_store, sqlite};
+
+const SPACE_SOURCE_TABLES: [&str; 19] = [
+    "meta",
+    "events",
+    "commands",
+    "accounts",
+    "computer_codes",
+    "computer_tokens",
+    "computer_tickets",
+    "run_continuations",
+    "device_logins",
+    "invitations",
+    "invitation_notices",
+    "sessions",
+    "authenticators",
+    "vault_values",
+    "passkeys",
+    "account_identities",
+    "push_subscriptions",
+    "space_secrets",
+    "space_master_keys",
+];
+
+const SPACE_TARGET_ONLY_TABLES: [&str; 3] = ["tokens", "space_cursors", "space_next_wakeups"];
+const SPACE_SKIPPED_TABLES: [&str; 2] = ["space_snapshots", "space_leases"];
+
+const HOST_TABLE_MAP: [(&str, &str); 11] = [
+    ("accounts", "host_accounts"),
+    ("sessions", "host_sessions"),
+    ("spaces", "host_spaces"),
+    ("sealed_addresses", "sealed_addresses"),
+    ("space_sessions", "space_sessions"),
+    ("handoffs", "handoffs"),
+    ("operator_tokens", "operator_tokens"),
+    ("account_invitations", "account_invitations"),
+    ("email_codes", "email_codes"),
+    ("space_members", "space_members"),
+    ("space_invitations", "space_invitations"),
+];
+
+const COPY_BATCH_ROWS: usize = 500;
+const MIGRATE_READER_ROLE: &str = "neha_migrate_reader";
+const MIGRATE_CATALOG_TABLES: [&str; 5] = [
+    "space_cursors",
+    "space_leases",
+    "space_snapshots",
+    "space_master_keys",
+    "space_next_wakeups",
+];
+
+/// An offline migration failed or found inconsistent data.
+#[derive(Debug, Error)]
+pub enum MigrationError {
+    /// The source, target, or command options are invalid.
+    #[error("{0}")]
+    Invalid(String),
+    /// A database operation failed.
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+    /// A PostgreSQL pool or schema operation failed.
+    #[error("{0}")]
+    Postgres(#[from] PostgresError),
+    /// A source Home could not be used.
+    #[error("{0}")]
+    Home(#[from] crate::home::HomeError),
+    /// A filesystem operation failed.
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    /// A source record could not be replayed.
+    #[error("{0}")]
+    Store(#[from] StoreError),
+    /// A master key could not be read or sealed.
+    #[error("{0}")]
+    Secrets(#[from] SecretsError),
+    /// A PostgreSQL baseline schema is incompatible.
+    #[error("{0}")]
+    Schema(#[from] crate::schema::SchemaError),
+    /// A deployment key could not be loaded.
+    #[error("{0}")]
+    Kek(#[from] kek::KekError),
+}
+
+/// The completed migration and verification report.
+pub struct MigrationReport {
+    text: String,
+}
+
+impl std::fmt::Display for MigrationReport {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.text)
+    }
+}
+
+/// Migrates a stopped SQLite Home or deployment into PostgreSQL.
+///
+/// `NEHA_PG_INIT_DATABASE_URL` names the schema owner. `NEHA_DATABASE_URL` names
+/// the restricted runtime connection, and `NEHA_PG_RUNTIME_ROLE` must name that
+/// connection's role. `NEHA_KEK` or `NEHA_KEK_FILE` selects the target KEK.
+/// `NEHA_SOURCE_KEK` or `NEHA_SOURCE_KEK_FILE` overrides the source envelope KEK
+/// when it differs from the target KEK.
+pub async fn migrate_database(
+    data: &Path,
+    dry_run: bool,
+    resume: bool,
+) -> Result<MigrationReport, MigrationError> {
+    let started = Instant::now();
+    let config = MigrationConfig::from_env()?;
+    let roots = source_roots(data)?;
+    // Hold every source Home lock before opening a SQLite connection. A start
+    // cannot begin between the offline check and the final read. Dry runs use
+    // the same lock so their source snapshot cannot change underneath them.
+    let _locks = lock_roots(&roots)?;
+    let source = SourceLayout::load(data).await?;
+    migrate_locked(source, config, dry_run, resume, started).await
+}
+
+fn source_roots(data: &Path) -> Result<Vec<PathBuf>, MigrationError> {
+    let metadata = fs::symlink_metadata(data)
+        .map_err(|error| invalid(format!("cannot inspect source {}: {error}", data.display())))?;
+    require(
+        metadata.is_dir() && !metadata.file_type().is_symlink(),
+        || format!("source is not a real directory: {}", data.display()),
+    )?;
+    let root = fs::canonicalize(data)?;
+    let host_database = root.join("host").join(HOST_DATABASE_FILE);
+    if path_present(&host_database)? {
+        require(regular_file(&host_database)?, || {
+            format!(
+                "Host database is not a regular file: {}",
+                host_database.display()
+            )
+        })?;
+        return Ok(space_directories(&root)?.into_values().collect());
+    }
+    let spaces = root.join("spaces");
+    require(!path_present(&spaces)?, || {
+        "source has a spaces directory but no Host database".to_owned()
+    })?;
+    Ok(vec![root])
+}
+
+fn lock_roots(roots: &[PathBuf]) -> Result<Vec<HomeLock>, MigrationError> {
+    let mut locks = Vec::with_capacity(roots.len());
+    for root in roots {
+        let home = Home::resolve(root)?;
+        let lock = HomeLock::acquire(&home).map_err(|error| match error {
+            HomeLockError::Busy => invalid(format!(
+                "Space {} is running; stop the Space first",
+                root.display()
+            )),
+            other => invalid(format!("cannot lock Space {}: {other}", root.display())),
+        })?;
+        locks.push(lock);
+    }
+    Ok(locks)
+}
+
+async fn migrate_locked(
+    source: SourceLayout,
+    config: MigrationConfig,
+    dry_run: bool,
+    resume: bool,
+    started: Instant,
+) -> Result<MigrationReport, MigrationError> {
+    let owner = postgres::build_pool(&config.owner_url, None).await?;
+    let runtime = postgres::build_pool(&config.runtime_url, None).await?;
+    let catalog = postgres::build_pool(&config.catalog_url, None).await?;
+    verify_runtime_identity(&runtime, &config.runtime_role).await?;
+    verify_catalog_identity(&catalog).await?;
+    let mut owner_connection = owner.acquire().await?;
+    let owner_role: String = sqlx::query_scalar("SELECT current_user")
+        .fetch_one(&mut *owner_connection)
+        .await?;
+    require(owner_role != config.runtime_role, || {
+        "NEHA_PG_INIT_DATABASE_URL and NEHA_DATABASE_URL must use different owner and runtime roles"
+            .to_owned()
+    })?;
+    if !dry_run {
+        // Install additive catalog-reader DDL before the read-only preflight.
+        // Existing data is still checked before any row is migrated.
+        postgres::initialize(&owner).await?;
+        postgres::verify_runtime_role(&runtime).await?;
+    }
+    let source_ids = source
+        .spaces
+        .iter()
+        .map(|space| space.id)
+        .collect::<BTreeSet<_>>();
+    let mut preflight = owner_connection.begin().await?;
+    let initialized = target_initialized(&mut preflight).await?;
+    let target_ids = target_space_ids(&mut preflight, &catalog).await?;
+    let scoped_ids = source_ids
+        .union(&target_ids)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    ensure_target_not_running(&mut preflight, &scoped_ids).await?;
+    let has_data = target_has_data(&mut preflight, &scoped_ids).await?;
+    if !dry_run {
+        if has_data && !resume {
+            return Err(invalid(
+                "the PostgreSQL target already contains Neha data; use --resume only for a partial migration of the same source Spaces",
+            ));
+        }
+        if resume {
+            validate_resume_target(&mut preflight, &source, &catalog).await?;
+        }
+    } else if initialized {
+        verify_target_versions(&mut preflight).await?;
+        postgres::verify_runtime_role(&runtime).await?;
+    }
+    preflight.commit().await?;
+
+    let mut report = String::new();
+    writeln!(report, "Neha database migration").ok();
+    writeln!(report, "Source: {}", source.root.display()).ok();
+    writeln!(
+        report,
+        "Mode: {}",
+        if source.host.is_some() {
+            "multi-Space deployment"
+        } else {
+            "single Space"
+        }
+    )
+    .ok();
+    writeln!(report, "Target: PostgreSQL role {}", config.runtime_role).ok();
+    writeln!(report, "Dry run: {dry_run}").ok();
+    writeln!(report).ok();
+
+    if dry_run {
+        let mut transaction = owner_connection.begin().await?;
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+        validate_source_keys(&source, &config).await?;
+        let initialized = target_initialized(&mut transaction).await?;
+        let target_ids = target_space_ids(&mut transaction, &catalog).await?;
+        require(target_ids.is_subset(&source_ids), || {
+            "the PostgreSQL target contains Space ids absent from the source".to_owned()
+        })?;
+        let scoped_ids = source_ids
+            .union(&target_ids)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        let has_data = target_has_data(&mut transaction, &scoped_ids).await?;
+        if !initialized {
+            render_source_only(&mut report, &source)?;
+            writeln!(
+                report,
+                "Target schema is not initialized; dry run wrote nothing."
+            )
+            .ok();
+        } else {
+            verify_target_versions(&mut transaction).await?;
+            let host_plans = if source.host.is_some() {
+                build_host_plans(&mut transaction).await?
+            } else {
+                Vec::new()
+            };
+            let space_plans = build_space_plans(&mut transaction).await?;
+            if let Some(host) = &source.host {
+                for plan in &host_plans {
+                    validate_source_plan(plan, &host.columns)?;
+                }
+            }
+            for space in &source.spaces {
+                for plan in &space_plans {
+                    validate_source_plan(plan, &space.columns)?;
+                }
+            }
+            if has_data {
+                if let Some(host) = &source.host {
+                    verify_host_read_only(host, &host_plans, &mut transaction, &mut report).await?;
+                }
+                for space in &source.spaces {
+                    verify_space_read_only(
+                        space,
+                        &space_plans,
+                        &config,
+                        source.host.is_none(),
+                        &mut transaction,
+                        &mut report,
+                    )
+                    .await?;
+                }
+                writeln!(report, "Existing target verified; dry run wrote nothing.").ok();
+            } else {
+                render_planned(&mut report, &source)?;
+                writeln!(report, "Target is empty; dry run wrote nothing.").ok();
+            }
+        }
+        transaction.rollback().await?;
+    } else {
+        let host_plans = if source.host.is_some() {
+            build_host_plans(&mut owner_connection).await?
+        } else {
+            Vec::new()
+        };
+        let space_plans = build_space_plans(&mut owner_connection).await?;
+        if let Some(host) = &source.host {
+            for plan in &host_plans {
+                validate_source_plan(plan, &host.columns)?;
+            }
+        }
+        for space in &source.spaces {
+            for plan in &space_plans {
+                validate_source_plan(plan, &space.columns)?;
+            }
+        }
+        if let Some(host) = &source.host {
+            migrate_host(host, &host_plans, &runtime, resume, &mut report).await?;
+        }
+        for space in &source.spaces {
+            migrate_space(
+                space,
+                &space_plans,
+                &runtime,
+                &config,
+                resume,
+                source.host.is_none(),
+                &mut report,
+            )
+            .await?;
+        }
+        writeln!(report, "Migration and verification completed.").ok();
+    }
+
+    writeln!(report, "Elapsed: {} ms", started.elapsed().as_millis()).ok();
+    drop(owner_connection);
+    runtime.close().await;
+    catalog.close().await;
+    owner.close().await;
+    Ok(MigrationReport { text: report })
+}
+
+async fn validate_source_keys(
+    source: &SourceLayout,
+    config: &MigrationConfig,
+) -> Result<(), MigrationError> {
+    for space in &source.spaces {
+        let mut connection = open_sqlite(&space.root.join("db").join(DATABASE_FILE)).await?;
+        let key_plan = master_key_plan(space, config, &mut connection).await?;
+        let home = Home::resolve(&space.root)?;
+        if source.host.is_none() {
+            prepare_space_id_file(&home, space.id, false)?;
+        }
+        if let KeyTransfer::File(key) = &key_plan.transfer {
+            prepare_key_file(&home, *key, false)?;
+        }
+    }
+    Ok(())
+}
+
+struct MigrationConfig {
+    owner_url: String,
+    runtime_url: String,
+    catalog_url: String,
+    runtime_role: String,
+    source_kek_bytes: Option<[u8; 32]>,
+    target_kek_bytes: Option<[u8; 32]>,
+}
+
+impl MigrationConfig {
+    fn from_env() -> Result<Self, MigrationError> {
+        let owner_url = required_database_url("NEHA_PG_INIT_DATABASE_URL")?;
+        let runtime_url = required_database_url("NEHA_DATABASE_URL")?;
+        let catalog_url = required_database_url("NEHA_PG_CATALOG_DATABASE_URL")?;
+        let runtime_role = required_env("NEHA_PG_RUNTIME_ROLE")?;
+        let target_kek = load_kek("NEHA_KEK", "NEHA_KEK_FILE")?;
+        let source_kek =
+            load_kek("NEHA_SOURCE_KEK", "NEHA_SOURCE_KEK_FILE")?.or_else(|| target_kek.clone());
+        let target_kek_bytes = target_kek
+            .as_ref()
+            .map(|provider| provider.load())
+            .transpose()?;
+        let source_kek_bytes = source_kek
+            .as_ref()
+            .map(|provider| provider.load())
+            .transpose()?;
+        Ok(Self {
+            owner_url,
+            runtime_url,
+            catalog_url,
+            runtime_role,
+            source_kek_bytes,
+            target_kek_bytes,
+        })
+    }
+}
+
+fn required_env(name: &str) -> Result<String, MigrationError> {
+    match std::env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(value.trim().to_owned()),
+        Ok(_) => Err(invalid(format!("{name} is empty"))),
+        Err(std::env::VarError::NotPresent) => Err(invalid(format!("{name} is required"))),
+        Err(error) => Err(invalid(format!("{name} is not usable: {error}"))),
+    }
+}
+
+fn required_database_url(name: &str) -> Result<String, MigrationError> {
+    let value = required_env(name)?;
+    if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
+        return Err(invalid(format!(
+            "{name} must be a postgres:// or postgresql:// URL"
+        )));
+    }
+    Ok(value)
+}
+
+fn load_kek(environment: &str, file: &str) -> Result<Option<Arc<dyn KekProvider>>, MigrationError> {
+    if let Some(value) = std::env::var_os(environment) {
+        let text = value
+            .to_str()
+            .ok_or_else(|| invalid(format!("{environment} is not UTF-8")))?;
+        return Ok(Some(Arc::new(EnvKek::from_text(text)?)));
+    }
+    if let Some(value) = std::env::var_os(file) {
+        if value.is_empty() {
+            return Err(invalid(format!("{file} must name a file")));
+        }
+        return Ok(Some(Arc::new(FileKek::new(PathBuf::from(value)))));
+    }
+    Ok(None)
+}
+
+struct SourceLayout {
+    root: PathBuf,
+    host: Option<SourceHost>,
+    spaces: Vec<SourceSpace>,
+}
+
+struct SourceHost {
+    path: PathBuf,
+    counts: BTreeMap<String, i64>,
+    columns: BTreeMap<String, BTreeSet<String>>,
+    space_ids: BTreeSet<Id>,
+}
+
+struct SourceSpace {
+    root: PathBuf,
+    id: Id,
+    max_seq: Seq,
+    counts: BTreeMap<String, i64>,
+    columns: BTreeMap<String, BTreeSet<String>>,
+    state: State,
+}
+
+impl SourceLayout {
+    async fn load(data: &Path) -> Result<Self, MigrationError> {
+        let metadata = fs::symlink_metadata(data).map_err(|error| {
+            invalid(format!("cannot inspect source {}: {error}", data.display()))
+        })?;
+        require(
+            metadata.is_dir() && !metadata.file_type().is_symlink(),
+            || format!("source is not a real directory: {}", data.display()),
+        )?;
+        let root = fs::canonicalize(data)?;
+        let host_database = root.join("host").join(HOST_DATABASE_FILE);
+        if path_present(&host_database)? {
+            require(regular_file(&host_database)?, || {
+                format!(
+                    "Host database is not a regular file: {}",
+                    host_database.display()
+                )
+            })?;
+            let host = SourceHost::load(&host_database).await?;
+            let directories = space_directories(&root)?;
+            require(
+                directories.keys().copied().collect::<BTreeSet<_>>() == host.space_ids,
+                || "the Host space directory and spaces/<id> directories do not match".to_owned(),
+            )?;
+            let mut spaces = Vec::with_capacity(directories.len());
+            for (id, directory) in directories {
+                spaces.push(SourceSpace::load(&directory, Some(id)).await?);
+            }
+            return Ok(Self {
+                root,
+                host: Some(host),
+                spaces,
+            });
+        }
+
+        let spaces = root.join("spaces");
+        require(!path_present(&spaces)?, || {
+            "source has a spaces directory but no Host database".to_owned()
+        })?;
+        let database = root.join("db").join(DATABASE_FILE);
+        require(regular_file(&database)?, || {
+            format!("source Space database is missing: {}", database.display())
+        })?;
+        let space = SourceSpace::load(&root, None).await?;
+        Ok(Self {
+            root,
+            host: None,
+            spaces: vec![space],
+        })
+    }
+}
+
+fn space_directories(root: &Path) -> Result<BTreeMap<Id, PathBuf>, MigrationError> {
+    let spaces = root.join("spaces");
+    if !path_present(&spaces)? {
+        return Ok(BTreeMap::new());
+    }
+    require(fs::symlink_metadata(&spaces)?.is_dir(), || {
+        "spaces is not a real directory".to_owned()
+    })?;
+    let mut directories = BTreeMap::new();
+    for entry in fs::read_dir(&spaces)? {
+        let entry = entry?;
+        let metadata = fs::symlink_metadata(entry.path())?;
+        require(
+            metadata.is_dir() && !metadata.file_type().is_symlink(),
+            || {
+                format!(
+                    "spaces contains a non-directory or symlink: {}",
+                    entry.path().display()
+                )
+            },
+        )?;
+        let name = entry.file_name();
+        let name = name
+            .to_str()
+            .ok_or_else(|| invalid("a Space directory has no UTF-8 identifier"))?;
+        let id = parse_id(name)?;
+        require(directories.insert(id, entry.path()).is_none(), || {
+            format!("duplicate Space directory {id}")
+        })?;
+    }
+    Ok(directories)
+}
+
+impl SourceHost {
+    async fn load(path: &Path) -> Result<Self, MigrationError> {
+        let mut connection = open_sqlite(path).await?;
+        verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host").await?;
+        let tables = list_tables(&mut connection).await?;
+        for (source, _) in HOST_TABLE_MAP {
+            require(tables.contains(source), || {
+                format!("Host database is missing table {source}")
+            })?;
+        }
+        for table in &tables {
+            require(
+                HOST_TABLE_MAP.iter().any(|(source, _)| source == table)
+                    || table.starts_with("sqlite_"),
+                || {
+                    format!(
+                        "Host database has unknown table {table}; upgrade Neha before migrating"
+                    )
+                },
+            )?;
+        }
+        let mut columns = BTreeMap::new();
+        let mut counts = BTreeMap::new();
+        for (source, _) in HOST_TABLE_MAP {
+            columns.insert(
+                source.to_owned(),
+                table_columns(&mut connection, source).await?,
+            );
+            counts.insert(
+                source.to_owned(),
+                count_sqlite(&mut connection, source).await?,
+            );
+        }
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM spaces")
+            .fetch_all(&mut connection)
+            .await?;
+        let space_ids = ids
+            .into_iter()
+            .map(|id| parse_id(&id))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            counts,
+            columns,
+            space_ids,
+        })
+    }
+}
+
+impl SourceSpace {
+    async fn load(root: &Path, expected: Option<Id>) -> Result<Self, MigrationError> {
+        let database = root.join("db").join(DATABASE_FILE);
+        require(regular_file(&database)?, || {
+            format!("source Space database is missing: {}", database.display())
+        })?;
+        let mut connection = open_sqlite(&database).await?;
+        verify_source_version(&mut connection, SCHEMA_VERSION, "Space").await?;
+        let tables = list_tables(&mut connection).await?;
+        for table in SPACE_SOURCE_TABLES {
+            require(tables.contains(table), || {
+                format!("Space database is missing table {table}")
+            })?;
+        }
+        for table in &tables {
+            require(
+                SPACE_SOURCE_TABLES.contains(&table.as_str())
+                    || SPACE_SKIPPED_TABLES.contains(&table.as_str())
+                    || table.starts_with("sqlite_"),
+                || {
+                    format!(
+                        "Space database has unknown table {table}; upgrade Neha before migrating"
+                    )
+                },
+            )?;
+        }
+        let mut columns = BTreeMap::new();
+        let mut counts = BTreeMap::new();
+        for table in SPACE_SOURCE_TABLES {
+            columns.insert(
+                table.to_owned(),
+                table_columns(&mut connection, table).await?,
+            );
+            counts.insert(
+                table.to_owned(),
+                count_sqlite(&mut connection, table).await?,
+            );
+        }
+        for table in SPACE_SKIPPED_TABLES {
+            if tables.contains(table) {
+                counts.insert(
+                    table.to_owned(),
+                    count_sqlite(&mut connection, table).await?,
+                );
+            }
+        }
+
+        let scope: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'space_scope'")
+            .fetch_one(&mut connection)
+            .await
+            .map_err(|_| invalid("Space meta has no persistent space_scope"))?;
+        let id = parse_id(&scope)?;
+        if let Some(expected) = expected {
+            require(id == expected, || {
+                format!("Space directory {expected} does not match meta.space_scope {id}")
+            })?;
+        }
+        let minimum: String =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
+                .fetch_one(&mut connection)
+                .await
+                .map_err(|_| {
+                    invalid("Space meta has no min_reader_version; open it with this build first")
+                })?;
+        let minimum = minimum
+            .parse::<i64>()
+            .map_err(|_| invalid("Space meta has an invalid min_reader_version"))?;
+        require(minimum <= SCHEMA_VERSION, || {
+            format!("Space min_reader_version {minimum} is newer than this build {SCHEMA_VERSION}")
+        })?;
+        let maximum: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM events")
+            .fetch_one(&mut connection)
+            .await?;
+        let max_seq = Seq::from_i64(maximum)
+            .ok_or_else(|| invalid("Space events has a negative sequence"))?;
+        let last_seq: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
+            .fetch_one(&mut connection)
+            .await
+            .map_err(|_| invalid("Space meta has no last_seq"))?;
+        let last_seq = last_seq
+            .parse::<i64>()
+            .map_err(|_| invalid("Space meta has an invalid last_seq"))?;
+        require(last_seq == max_seq.as_i64(), || {
+            format!(
+                "Space meta.last_seq {last_seq} does not match max(seq) {}",
+                max_seq.as_i64()
+            )
+        })?;
+        let stored_master_scope: Option<String> =
+            sqlx::query_scalar("SELECT space_id FROM space_master_keys")
+                .fetch_optional(&mut connection)
+                .await?;
+        if let Some(stored) = stored_master_scope {
+            require(stored == scope, || {
+                "space_master_keys belongs to a different Space identity".to_owned()
+            })?;
+        }
+
+        let mut state = State::default();
+        let replayed = replay_sqlite(&mut connection, &mut state).await?;
+        require(replayed == max_seq, || {
+            format!(
+                "source replay reached {} but max(seq) is {}",
+                replayed.as_i64(),
+                max_seq.as_i64()
+            )
+        })?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            id,
+            max_seq,
+            counts,
+            columns,
+            state,
+        })
+    }
+}
+
+async fn open_sqlite(path: &Path) -> Result<SqliteConnection, MigrationError> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5));
+    Ok(SqliteConnection::connect_with(&options).await?)
+}
+
+async fn verify_source_version(
+    connection: &mut SqliteConnection,
+    expected: i64,
+    kind: &str,
+) -> Result<(), MigrationError> {
+    let found: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
+    require(found == expected, || {
+        format!(
+            "{kind} schema version {found} is not the required baseline {expected}; open it with this build before migrating"
+        )
+    })
+}
+
+async fn list_tables(
+    connection: &mut SqliteConnection,
+) -> Result<BTreeSet<String>, MigrationError> {
+    let rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .fetch_all(&mut *connection)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| row.get::<String, _>("name"))
+        .collect())
+}
+
+async fn table_columns(
+    connection: &mut SqliteConnection,
+    table: &str,
+) -> Result<BTreeSet<String>, MigrationError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA table_info({})",
+        quote_ident(table)
+    )))
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| row.get::<String, _>("name"))
+        .collect())
+}
+
+async fn count_sqlite(
+    connection: &mut SqliteConnection,
+    table: &str,
+) -> Result<i64, MigrationError> {
+    Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM {}",
+        quote_ident(table)
+    )))
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
+async fn replay_sqlite(
+    connection: &mut SqliteConnection,
+    projection: &mut dyn Projection,
+) -> Result<Seq, MigrationError> {
+    let mut cursor = Seq::ZERO;
+    loop {
+        let page = sqlite::read_events_from(connection, cursor, 1_024).await?;
+        for event in &page.events {
+            projection.apply(event).map_err(|reason| {
+                invalid(format!(
+                    "cannot replay source event {}: {reason}",
+                    event.seq.as_i64()
+                ))
+            })?;
+        }
+        if page.next == cursor {
+            break;
+        }
+        cursor = page.next;
+    }
+    Ok(cursor)
+}
+
+async fn replay_postgres(
+    connection: &mut PgConnection,
+    space: Id,
+    projection: &mut dyn Projection,
+) -> Result<Seq, MigrationError> {
+    let mut cursor = Seq::ZERO;
+    loop {
+        let page = postgres_store::read_events_from(connection, space, cursor, 1_024).await?;
+        for event in &page.events {
+            projection.apply(event).map_err(|reason| {
+                invalid(format!(
+                    "cannot replay target event {} for Space {space}: {reason}",
+                    event.seq.as_i64()
+                ))
+            })?;
+        }
+        if page.next == cursor {
+            break;
+        }
+        cursor = page.next;
+    }
+    Ok(cursor)
+}
+
+#[derive(Clone)]
+struct TargetColumn {
+    name: String,
+    data_type: String,
+}
+
+#[derive(Clone)]
+struct TablePlan {
+    source: String,
+    target: String,
+    columns: Vec<TargetColumn>,
+    space: bool,
+    synthetic: bool,
+}
+
+async fn build_space_plans(
+    connection: &mut PgConnection,
+) -> Result<Vec<TablePlan>, MigrationError> {
+    let mut plans = Vec::new();
+    for table in SPACE_SOURCE_TABLES
+        .into_iter()
+        .chain(SPACE_TARGET_ONLY_TABLES)
+    {
+        let columns = target_columns(connection, table).await?;
+        require(
+            columns
+                .first()
+                .is_some_and(|column| column.name == "space_id" && column.data_type == "uuid"),
+            || format!("PostgreSQL table {table} does not start with space_id UUID"),
+        )?;
+        let columns = columns
+            .into_iter()
+            .filter(|column| column.name != "space_id")
+            .collect();
+        plans.push(TablePlan {
+            source: table.to_owned(),
+            target: table.to_owned(),
+            columns,
+            space: true,
+            synthetic: SPACE_TARGET_ONLY_TABLES.contains(&table),
+        });
+    }
+    Ok(plans)
+}
+
+async fn build_host_plans(connection: &mut PgConnection) -> Result<Vec<TablePlan>, MigrationError> {
+    let mut plans = Vec::new();
+    for (source, target) in HOST_TABLE_MAP {
+        let columns = target_columns(connection, target).await?;
+        plans.push(TablePlan {
+            source: source.to_owned(),
+            target: target.to_owned(),
+            columns,
+            space: false,
+            synthetic: false,
+        });
+    }
+    Ok(plans)
+}
+
+async fn target_columns(
+    connection: &mut PgConnection,
+    table: &str,
+) -> Result<Vec<TargetColumn>, MigrationError> {
+    let rows = sqlx::query(
+        "SELECT column_name, data_type FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = $1 \
+         ORDER BY ordinal_position",
+    )
+    .bind(table)
+    .fetch_all(&mut *connection)
+    .await?;
+    require(!rows.is_empty(), || {
+        format!("PostgreSQL table {table} is missing")
+    })?;
+    Ok(rows
+        .into_iter()
+        .map(|row| TargetColumn {
+            name: row.get("column_name"),
+            data_type: row.get("data_type"),
+        })
+        .collect())
+}
+
+fn validate_source_plan(
+    plan: &TablePlan,
+    source_columns: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<(), MigrationError> {
+    if plan.synthetic {
+        return Ok(());
+    }
+    let source = source_columns
+        .get(&plan.source)
+        .ok_or_else(|| invalid(format!("source table {} was not inspected", plan.source)))?;
+    let source = if plan.space {
+        source
+            .iter()
+            .filter(|column| column.as_str() != "space_id")
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    } else {
+        source.clone()
+    };
+    let target = plan
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<BTreeSet<_>>();
+    require(source == target, || {
+        format!(
+            "table {} columns differ between SQLite and PostgreSQL; upgrade Neha before migrating",
+            plan.source
+        )
+    })
+}
+
+async fn target_initialized(connection: &mut PgConnection) -> Result<bool, MigrationError> {
+    Ok(table_exists(connection, "neha_schema").await?
+        && table_exists(connection, "host_schema").await?)
+}
+
+async fn verify_target_versions(connection: &mut PgConnection) -> Result<(), MigrationError> {
+    for (table, expected) in [
+        ("neha_schema", SCHEMA_VERSION),
+        ("host_schema", HOST_SCHEMA_VERSION),
+    ] {
+        let found: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT version FROM {}",
+            quote_ident(table)
+        )))
+        .fetch_one(&mut *connection)
+        .await?;
+        require(found == expected, || {
+            format!(
+                "PostgreSQL {table} version {found} is not the baseline {expected}; run migrate-db without --dry-run to initialize it"
+            )
+        })?;
+    }
+    Ok(())
+}
+
+async fn verify_runtime_identity(pool: &PgPool, expected_role: &str) -> Result<(), MigrationError> {
+    let current: String = sqlx::query_scalar("SELECT current_user")
+        .fetch_one(pool)
+        .await?;
+    require(current == expected_role, || {
+        format!(
+            "NEHA_PG_RUNTIME_ROLE is {expected_role}, but NEHA_DATABASE_URL connects as {current}"
+        )
+    })?;
+    let (superuser, bypass): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(pool)
+            .await?;
+    require(!superuser && !bypass, || {
+        "the PostgreSQL runtime role must not be a superuser or have BYPASSRLS".to_owned()
+    })
+}
+
+async fn verify_catalog_identity(pool: &PgPool) -> Result<(), MigrationError> {
+    let current: String = sqlx::query_scalar("SELECT current_user")
+        .fetch_one(pool)
+        .await?;
+    require(current == MIGRATE_READER_ROLE, || {
+        format!("NEHA_PG_CATALOG_DATABASE_URL must connect as {MIGRATE_READER_ROLE}, not {current}")
+    })?;
+    let role = sqlx::query(
+        "SELECT rolcanlogin, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole \
+         FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(pool)
+    .await?;
+    let login: bool = role.try_get("rolcanlogin")?;
+    let bypass: bool = role.try_get("rolbypassrls")?;
+    let superuser: bool = role.try_get("rolsuper")?;
+    let createdb: bool = role.try_get("rolcreatedb")?;
+    let createrole: bool = role.try_get("rolcreaterole")?;
+    require(
+        login && !bypass && !superuser && !createdb && !createrole,
+        || {
+            format!(
+                "{MIGRATE_READER_ROLE} must be LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE (login={login}, bypass={bypass}, superuser={superuser}, createdb={createdb}, createrole={createrole})"
+            )
+        },
+    )?;
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_tables \
+         WHERE schemaname = current_schema() AND tableowner = current_user)",
+    )
+    .fetch_one(pool)
+    .await?;
+    require(!owned, || {
+        format!("{MIGRATE_READER_ROLE} must not own Neha tables")
+    })?;
+    Ok(())
+}
+
+async fn table_exists(connection: &mut PgConnection, table: &str) -> Result<bool, MigrationError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_name = $1)",
+    )
+    .bind(table)
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
+async fn target_has_data(
+    connection: &mut PgConnection,
+    space_ids: &BTreeSet<Id>,
+) -> Result<bool, MigrationError> {
+    for (_, table) in HOST_TABLE_MAP {
+        if table_exists(connection, table).await? {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {}",
+                quote_ident(table)
+            )))
+            .fetch_one(&mut *connection)
+            .await?;
+            if count > 0 {
+                return Ok(true);
+            }
+        }
+    }
+    for space in space_ids {
+        set_space_scope(connection, *space).await?;
+        for table in SPACE_SOURCE_TABLES
+            .into_iter()
+            .chain(SPACE_TARGET_ONLY_TABLES)
+            .chain(SPACE_SKIPPED_TABLES)
+        {
+            if table_exists(connection, table).await? {
+                let count = count_target_space(connection, table, *space).await?;
+                if count > 0 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+async fn target_host_has_data(connection: &mut PgConnection) -> Result<bool, MigrationError> {
+    for (_, table) in HOST_TABLE_MAP {
+        if table_exists(connection, table).await? {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {}",
+                quote_ident(table)
+            )))
+            .fetch_one(&mut *connection)
+            .await?;
+            if count > 0 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+async fn ensure_target_not_running(
+    connection: &mut PgConnection,
+    space_ids: &BTreeSet<Id>,
+) -> Result<(), MigrationError> {
+    if table_exists(connection, "space_leases").await? {
+        for space in space_ids {
+            set_space_scope(connection, *space).await?;
+            let owners: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM space_leases \
+                 WHERE space_id = $1 AND owner_id IS NOT NULL",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            require(owners == 0, || {
+                "a PostgreSQL target Space is running; stop it before migration".to_owned()
+            })?;
+        }
+    }
+    Ok(())
+}
+
+async fn validate_resume_target(
+    connection: &mut PgConnection,
+    source: &SourceLayout,
+    runtime: &PgPool,
+) -> Result<(), MigrationError> {
+    let target_ids = target_space_ids(connection, runtime).await?;
+    let source_ids = source
+        .spaces
+        .iter()
+        .map(|space| space.id)
+        .collect::<BTreeSet<_>>();
+    require(target_ids.is_subset(&source_ids), || {
+        "the PostgreSQL target contains Space ids absent from the source".to_owned()
+    })?;
+    for space in &source_ids {
+        set_space_scope(connection, *space).await?;
+        for table in ["space_leases", "space_snapshots"] {
+            if table_exists(connection, table).await? {
+                let count = count_target_space(connection, table, *space).await?;
+                require(count == 0, || {
+                    format!(
+                        "target table {table} is not empty; --resume only repairs a partial migration before the target serves"
+                    )
+                })?;
+            }
+        }
+    }
+    if let Some(host) = &source.host {
+        require(target_ids.is_subset(&host.space_ids), || {
+            "the PostgreSQL Host contains Space ids absent from the source".to_owned()
+        })?;
+    } else {
+        require(!target_host_has_data(connection).await?, || {
+            "a single-Space migration cannot resume into a database that contains Host data"
+                .to_owned()
+        })?;
+    }
+    Ok(())
+}
+
+async fn target_space_ids(
+    connection: &mut PgConnection,
+    catalog: &PgPool,
+) -> Result<BTreeSet<Id>, MigrationError> {
+    let mut ids = BTreeSet::new();
+    if table_exists(connection, "host_spaces").await? {
+        let host_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces")
+            .fetch_all(&mut *connection)
+            .await?;
+        ids.extend(
+            host_ids
+                .into_iter()
+                .map(|id| parse_id(&id))
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+    }
+    if table_exists(connection, "neha_schema").await? {
+        let schema: String = sqlx::query_scalar("SELECT current_schema()")
+            .fetch_one(&mut *connection)
+            .await?;
+        let schema = quote_ident(&schema);
+        let query = MIGRATE_CATALOG_TABLES
+            .iter()
+            .map(|table| format!("SELECT space_id FROM {schema}.{table}"))
+            .collect::<Vec<_>>()
+            .join(" UNION ");
+        let values: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .fetch_all(catalog)
+            .await?;
+        for value in values {
+            ids.insert(Id::from_uuid(value).ok_or_else(|| {
+                invalid("the migration catalog returned an invalid Space identifier")
+            })?);
+        }
+    }
+    Ok(ids)
+}
+
+async fn set_space_scope(connection: &mut PgConnection, space: Id) -> Result<(), MigrationError> {
+    sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+        .bind(space.to_string())
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+async fn count_target_space(
+    connection: &mut PgConnection,
+    table: &str,
+    space: Id,
+) -> Result<i64, MigrationError> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM {} WHERE space_id = $1",
+        quote_ident(table)
+    )))
+    .bind(*space.as_uuid())
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
+async fn count_target_host(
+    connection: &mut PgConnection,
+    table: &str,
+) -> Result<i64, MigrationError> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM {}",
+        quote_ident(table)
+    )))
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
+async fn copy_table(
+    source: &mut SqliteConnection,
+    target: &mut PgConnection,
+    plan: &TablePlan,
+    space: Option<Id>,
+) -> Result<i64, MigrationError> {
+    if plan.synthetic {
+        return Ok(0);
+    }
+    let selected = plan
+        .columns
+        .iter()
+        .map(|column| quote_ident(&column.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let width = plan.columns.len() + usize::from(space.is_some());
+    let batch_rows = (65_535 / width.max(1)).clamp(1, COPY_BATCH_ROWS);
+    let target_columns = if space.is_some() {
+        format!("space_id, {selected}")
+    } else {
+        selected.clone()
+    };
+    let prefix = format!(
+        "INSERT INTO {} ({target_columns}) VALUES",
+        quote_ident(&plan.target)
+    );
+    let mut copied = 0_i64;
+    let mut last_rowid = None;
+    loop {
+        let rows = match last_rowid {
+            Some(rowid) => {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "SELECT _rowid_ AS migration_rowid, {selected} FROM {} \
+                 WHERE _rowid_ > ? ORDER BY _rowid_ LIMIT ?",
+                    quote_ident(&plan.source)
+                )))
+                .bind(rowid)
+                .bind(i64::try_from(batch_rows).unwrap_or(i64::MAX))
+                .fetch_all(&mut *source)
+                .await?
+            }
+            None => {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "SELECT _rowid_ AS migration_rowid, {selected} FROM {} \
+                 ORDER BY _rowid_ LIMIT ?",
+                    quote_ident(&plan.source)
+                )))
+                .bind(i64::try_from(batch_rows).unwrap_or(i64::MAX))
+                .fetch_all(&mut *source)
+                .await?
+            }
+        };
+        if rows.is_empty() {
+            break;
+        }
+        last_rowid = rows.last().map(|row| row.get::<i64, _>("migration_rowid"));
+        copied += i64::try_from(rows.len()).map_err(|_| invalid("too many migrated rows"))?;
+        let mut statement = prefix.clone();
+        let mut arguments = PgArguments::default();
+        let mut parameter = 1;
+        for (row_index, row) in rows.iter().enumerate() {
+            if row_index > 0 {
+                statement.push_str(", ");
+            }
+            statement.push('(');
+            for column_index in 0..width {
+                if column_index > 0 {
+                    statement.push_str(", ");
+                }
+                if space.is_some() && column_index == 0 {
+                    write!(statement, "${parameter}::uuid").ok();
+                } else {
+                    write!(statement, "${parameter}").ok();
+                }
+                parameter += 1;
+            }
+            statement.push(')');
+            if let Some(space) = space {
+                arguments
+                    .add(*space.as_uuid())
+                    .map_err(|error| invalid(format!("cannot encode Space id: {error}")))?;
+            }
+            for column in &plan.columns {
+                add_source_value(&mut arguments, row, column)?;
+            }
+        }
+        sqlx::query_with(sqlx::AssertSqlSafe(statement), arguments)
+            .execute(&mut *target)
+            .await?;
+    }
+    Ok(copied)
+}
+
+fn add_source_value(
+    arguments: &mut PgArguments,
+    row: &sqlx::sqlite::SqliteRow,
+    column: &TargetColumn,
+) -> Result<(), MigrationError> {
+    match column.data_type.as_str() {
+        "text" => {
+            let value = row.try_get::<Option<String>, _>(column.name.as_str())?;
+            arguments
+                .add(value)
+                .map_err(|error| invalid(format!("cannot encode {}: {error}", column.name)))?;
+        }
+        "bigint" | "integer" => {
+            let value = row.try_get::<Option<i64>, _>(column.name.as_str())?;
+            arguments
+                .add(value)
+                .map_err(|error| invalid(format!("cannot encode {}: {error}", column.name)))?;
+        }
+        "bytea" => {
+            let value = row.try_get::<Option<Vec<u8>>, _>(column.name.as_str())?;
+            arguments
+                .add(value)
+                .map_err(|error| invalid(format!("cannot encode {}: {error}", column.name)))?;
+        }
+        other => {
+            return Err(invalid(format!(
+                "unsupported PostgreSQL type {other} for column {}",
+                column.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn delete_space_rows(
+    target: &mut PgConnection,
+    plans: &[TablePlan],
+    space: Id,
+) -> Result<(), MigrationError> {
+    for plan in plans {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {} WHERE space_id = $1::uuid",
+            quote_ident(&plan.target)
+        )))
+        .bind(*space.as_uuid())
+        .execute(&mut *target)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn delete_host_rows(
+    target: &mut PgConnection,
+    plans: &[TablePlan],
+) -> Result<(), MigrationError> {
+    for plan in plans {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {}",
+            quote_ident(&plan.target)
+        )))
+        .execute(&mut *target)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn migrate_host(
+    source: &SourceHost,
+    plans: &[TablePlan],
+    runtime: &PgPool,
+    resume: bool,
+    report: &mut String,
+) -> Result<(), MigrationError> {
+    let mut source_connection = open_sqlite(&source.path).await?;
+    for plan in plans {
+        validate_source_plan(plan, &source.columns)?;
+    }
+    let mut transaction = runtime.begin().await?;
+    if resume {
+        delete_host_rows(&mut transaction, plans).await?;
+    }
+    for plan in plans {
+        copy_table(&mut source_connection, &mut transaction, plan, None).await?;
+    }
+    sqlx::query("INSERT INTO host_schema (version) VALUES ($1) ON CONFLICT (version) DO NOTHING")
+        .bind(HOST_SCHEMA_VERSION)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("DELETE FROM host_schema WHERE version <> $1")
+        .bind(HOST_SCHEMA_VERSION)
+        .execute(&mut *transaction)
+        .await?;
+    let mut counts = Vec::new();
+    for plan in plans {
+        let target = count_target_host(&mut transaction, &plan.target).await?;
+        let expected = source.counts[&plan.source];
+        require(target == expected, || {
+            format!(
+                "Host table {} row count differs: source {expected}, target {target}",
+                plan.target
+            )
+        })?;
+        counts.push((plan.target.clone(), expected, target));
+    }
+    transaction.commit().await?;
+    writeln!(report, "Host tables:").ok();
+    for (table, source, target) in counts {
+        writeln!(report, "  {table}: {source} -> {target}").ok();
+    }
+    writeln!(report, "  host_schema.version: {HOST_SCHEMA_VERSION}").ok();
+    writeln!(report).ok();
+    Ok(())
+}
+
+async fn migrate_space(
+    source: &SourceSpace,
+    plans: &[TablePlan],
+    runtime: &PgPool,
+    config: &MigrationConfig,
+    resume: bool,
+    persist_space_id: bool,
+    report: &mut String,
+) -> Result<(), MigrationError> {
+    let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
+    for plan in plans {
+        validate_source_plan(plan, &source.columns)?;
+    }
+    let key_plan = master_key_plan(source, config, &mut source_connection).await?;
+    let home = Home::resolve(&source.root)?;
+    secure_existing_master_key(&home, true)?;
+    let mut space_id_file = if persist_space_id {
+        prepare_space_id_file(&home, source.id, true)?
+    } else {
+        None
+    };
+    let mut key_file = match &key_plan.transfer {
+        KeyTransfer::File(key) => prepare_key_file(&home, *key, true)?,
+        _ => None,
+    };
+    let mut transaction = runtime.begin().await?;
+    set_space_scope(&mut transaction, source.id).await?;
+    if resume {
+        delete_space_rows(&mut transaction, plans, source.id).await?;
+    }
+    for plan in plans {
+        if plan.synthetic || plan.target == "space_master_keys" {
+            continue;
+        }
+        copy_table(
+            &mut source_connection,
+            &mut transaction,
+            plan,
+            Some(source.id),
+        )
+        .await?;
+    }
+    insert_master_key(&mut transaction, source.id, &key_plan).await?;
+    sqlx::query(
+        "INSERT INTO meta (space_id, key, value) VALUES ($1::uuid, 'min_reader_version', $2) \
+         ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .bind(*source.id.as_uuid())
+    .bind(SCHEMA_VERSION.to_string())
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1::uuid, $2)")
+        .bind(*source.id.as_uuid())
+        .bind(source.max_seq.as_i64())
+        .execute(&mut *transaction)
+        .await?;
+    let counts =
+        verify_space_in_transaction(source, plans, &key_plan, true, &mut transaction).await?;
+    transaction.commit().await?;
+    if let Some(guard) = &mut key_file {
+        guard.keep();
+    }
+    if let Some(guard) = &mut space_id_file {
+        guard.keep();
+    }
+    render_space(report, source, &counts, &key_plan.description)?;
+    Ok(())
+}
+
+async fn verify_space_read_only(
+    source: &SourceSpace,
+    plans: &[TablePlan],
+    config: &MigrationConfig,
+    persist_space_id: bool,
+    connection: &mut PgConnection,
+    report: &mut String,
+) -> Result<(), MigrationError> {
+    for plan in plans {
+        validate_source_plan(plan, &source.columns)?;
+    }
+    let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
+    let key_plan = master_key_plan(source, config, &mut source_connection).await?;
+    let home = Home::resolve(&source.root)?;
+    if persist_space_id {
+        prepare_space_id_file(&home, source.id, false)?;
+    }
+    if let KeyTransfer::File(key) = &key_plan.transfer {
+        // A dry run may report a planned 0600 write, but it never creates it.
+        prepare_key_file(&home, *key, false)?;
+    }
+    set_space_scope(connection, source.id).await?;
+    let counts = verify_space_in_transaction(source, plans, &key_plan, false, connection).await?;
+    render_space(report, source, &counts, &key_plan.description)?;
+    Ok(())
+}
+
+async fn verify_host_read_only(
+    source: &SourceHost,
+    plans: &[TablePlan],
+    connection: &mut PgConnection,
+    report: &mut String,
+) -> Result<(), MigrationError> {
+    for plan in plans {
+        validate_source_plan(plan, &source.columns)?;
+    }
+    let mut counts = Vec::new();
+    for plan in plans {
+        let source_count = source.counts[&plan.source];
+        let target = count_target_host(connection, &plan.target).await?;
+        require(target == source_count, || {
+            format!(
+                "Host table {} row count differs: source {source_count}, target {target}",
+                plan.target
+            )
+        })?;
+        counts.push((plan.target.clone(), source_count, target));
+    }
+    writeln!(report, "Host tables:").ok();
+    for (table, source_count, target) in counts {
+        writeln!(report, "  {table}: {source_count} -> {target}").ok();
+    }
+    writeln!(report, "  host_schema.version: {HOST_SCHEMA_VERSION}").ok();
+    writeln!(report).ok();
+    Ok(())
+}
+
+async fn verify_space_in_transaction(
+    source: &SourceSpace,
+    plans: &[TablePlan],
+    key_plan: &KeyPlan,
+    write_wakeup: bool,
+    connection: &mut PgConnection,
+) -> Result<Vec<(String, i64, i64)>, MigrationError> {
+    let maximum: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM events WHERE space_id = $1")
+            .bind(*source.id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+    require(maximum == source.max_seq.as_i64(), || {
+        format!(
+            "Space {} max(seq) differs: source {}, target {maximum}",
+            source.id,
+            source.max_seq.as_i64()
+        )
+    })?;
+    let mut state = State::default();
+    let replayed = replay_postgres(connection, source.id, &mut state).await?;
+    require(replayed == source.max_seq, || {
+        format!(
+            "Space {} target replay reached {}, expected {}",
+            source.id,
+            replayed.as_i64(),
+            source.max_seq.as_i64()
+        )
+    })?;
+    require(state == source.state, || {
+        format!("Space {} projection differs after replay", source.id)
+    })?;
+    let pg_now_micros: i64 =
+        sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+            .fetch_one(&mut *connection)
+            .await?;
+    let pg_now = Timestamp::from_microseconds(pg_now_micros)
+        .ok_or_else(|| invalid("PostgreSQL now() is outside the Timestamp range"))?;
+    let next_wakeup = crate::standing::next_wakeup_at_including_overdue(&state, pg_now);
+    if write_wakeup {
+        if let Some(next) = next_wakeup {
+            sqlx::query("INSERT INTO space_next_wakeups (space_id, next_due_at) VALUES ($1, $2)")
+                .bind(*source.id.as_uuid())
+                .bind(next.as_microseconds())
+                .execute(&mut *connection)
+                .await?;
+        } else {
+            sqlx::query("DELETE FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*source.id.as_uuid())
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
+    let mut counts = Vec::new();
+    for plan in plans {
+        let source_count = if plan.synthetic {
+            if plan.target == "space_cursors" { 1 } else { 0 }
+        } else {
+            source.counts[&plan.source]
+        };
+        let target = count_target_space(connection, &plan.target, source.id).await?;
+        let expected = if plan.target == "space_master_keys" {
+            match &key_plan.transfer {
+                KeyTransfer::Copy { .. } => source_count,
+                KeyTransfer::Seal { .. } => 1,
+                KeyTransfer::File(_) | KeyTransfer::None => 0,
+            }
+        } else if plan.target == "space_next_wakeups" {
+            i64::from(next_wakeup.is_some())
+        } else {
+            source_count
+        };
+        require(target == expected, || {
+            format!(
+                "Space {} table {} row count differs: source {source_count}, target {target}, expected {expected}",
+                source.id, plan.target
+            )
+        })?;
+        counts.push((plan.target.clone(), source_count, target));
+    }
+    Ok(counts)
+}
+
+fn render_space(
+    report: &mut String,
+    source: &SourceSpace,
+    counts: &[(String, i64, i64)],
+    key_description: &str,
+) -> Result<(), MigrationError> {
+    writeln!(report, "Space {}:", source.id).ok();
+    for (table, source_count, target_count) in counts {
+        writeln!(report, "  {table}: {source_count} -> {target_count}").ok();
+    }
+    writeln!(
+        report,
+        "  max(seq): {} -> {}",
+        source.max_seq.as_i64(),
+        source.max_seq.as_i64()
+    )
+    .ok();
+    writeln!(
+        report,
+        "  projection: match (users={}, bots={}, messages={})",
+        source.state.users.len(),
+        source.state.bots.len(),
+        source.state.messages.len()
+    )
+    .ok();
+    writeln!(report, "  master key: {key_description}").ok();
+    writeln!(report, "  space_next_wakeups: derived from replayed State").ok();
+    for table in SPACE_SKIPPED_TABLES {
+        let count = source.counts.get(table).copied().unwrap_or(0);
+        writeln!(
+            report,
+            "  {table}: skipped ({count} source rows; rebuilt or created at runtime)"
+        )
+        .ok();
+    }
+    writeln!(report).ok();
+    Ok(())
+}
+
+fn render_source_only(report: &mut String, source: &SourceLayout) -> Result<(), MigrationError> {
+    if let Some(host) = &source.host {
+        writeln!(report, "Host tables:").ok();
+        for (table, count) in &host.counts {
+            writeln!(report, "  {table}: {count} -> -").ok();
+        }
+        writeln!(report, "  host_schema.version: {HOST_SCHEMA_VERSION} -> -").ok();
+        writeln!(report).ok();
+    }
+    for space in &source.spaces {
+        writeln!(report, "Space {}:", space.id).ok();
+        for table in SPACE_SOURCE_TABLES {
+            writeln!(
+                report,
+                "  {table}: {} -> -",
+                space.counts.get(table).copied().unwrap_or(0)
+            )
+            .ok();
+        }
+        writeln!(report, "  tokens: 0 -> -").ok();
+        writeln!(report, "  space_cursors: 1 -> -").ok();
+        writeln!(report, "  space_next_wakeups: derived -> -").ok();
+        writeln!(report, "  max(seq): {} -> -", space.max_seq.as_i64()).ok();
+        writeln!(
+            report,
+            "  source projection: valid (users={}, bots={}, messages={})",
+            space.state.users.len(),
+            space.state.bots.len(),
+            space.state.messages.len()
+        )
+        .ok();
+        for table in SPACE_SKIPPED_TABLES {
+            writeln!(
+                report,
+                "  {table}: skipped ({} source rows)",
+                space.counts.get(table).copied().unwrap_or(0)
+            )
+            .ok();
+        }
+        writeln!(report).ok();
+    }
+    Ok(())
+}
+
+fn render_planned(report: &mut String, source: &SourceLayout) -> Result<(), MigrationError> {
+    render_source_only(report, source)?;
+    writeln!(
+        report,
+        "Target rows are empty; the lists above show source counts."
+    )
+    .ok();
+    Ok(())
+}
+
+enum KeyTransfer {
+    Copy {
+        ciphertext: Vec<u8>,
+        created_at: i64,
+        kek_version: i64,
+    },
+    Seal {
+        ciphertext: Vec<u8>,
+        created_at: i64,
+    },
+    File([u8; 32]),
+    None,
+}
+
+struct KeyPlan {
+    transfer: KeyTransfer,
+    description: String,
+}
+
+async fn master_key_plan(
+    source: &SourceSpace,
+    config: &MigrationConfig,
+    connection: &mut SqliteConnection,
+) -> Result<KeyPlan, MigrationError> {
+    let home = Home::resolve(&source.root)?;
+    if std::env::var_os("NEHA_MASTER_KEY").is_some()
+        && source
+            .root
+            .parent()
+            .is_some_and(|parent| parent.file_name().is_some_and(|name| name == "spaces"))
+    {
+        return Err(invalid(
+            "a multi-Space migration cannot use one NEHA_MASTER_KEY for every Space",
+        ));
+    }
+    let key_path = home.root().join("secrets").join("master.key");
+    if path_present(&key_path)? {
+        require(fs::symlink_metadata(&key_path)?.is_file(), || {
+            "secrets/master.key is not a regular file".to_owned()
+        })?;
+    }
+    let row: Option<(String, Vec<u8>, i64, i64)> = sqlx::query_as(
+        "SELECT space_id, ciphertext, created_at, kek_version FROM space_master_keys",
+    )
+    .fetch_optional(&mut *connection)
+    .await?;
+    if let Some((stored_scope, ciphertext, created_at, kek_version)) = row {
+        require(stored_scope == source.id.to_string(), || {
+            "space_master_keys belongs to a different Space identity".to_owned()
+        })?;
+        require(kek_version == 1, || {
+            "unsupported master-key kek_version".to_owned()
+        })?;
+        let source_kek = config.source_kek_bytes.ok_or_else(|| {
+            invalid(format!(
+                "Space {} has a KEK-sealed master key; set NEHA_SOURCE_KEK or NEHA_SOURCE_KEK_FILE (or use the same NEHA_KEK as the target)",
+                source.id
+            ))
+        })?;
+        let master_key = kek::open_master_key(&source_kek, &source.id.to_string(), &ciphertext)?;
+        if let Some(target_kek) = config.target_kek_bytes {
+            if source_kek == target_kek {
+                return Ok(KeyPlan {
+                    transfer: KeyTransfer::Copy {
+                        ciphertext,
+                        created_at,
+                        kek_version,
+                    },
+                    description: "KEK envelope -> same KEK (ciphertext copied)".to_owned(),
+                });
+            }
+            let sealed = kek::seal_master_key(&target_kek, &source.id.to_string(), &master_key)?;
+            return Ok(KeyPlan {
+                transfer: KeyTransfer::Seal {
+                    ciphertext: sealed,
+                    created_at,
+                },
+                description: "KEK envelope -> target KEK (resealed with the same AAD)".to_owned(),
+            });
+        }
+        if std::env::var_os("NEHA_MASTER_KEY").is_some() {
+            let provided = secrets::existing_master_key(&home)?
+                .ok_or_else(|| invalid("NEHA_MASTER_KEY could not be read"))?;
+            require(provided == master_key, || {
+                "NEHA_MASTER_KEY differs from the source master key".to_owned()
+            })?;
+        }
+        return Ok(KeyPlan {
+            transfer: KeyTransfer::File(master_key),
+            description: "KEK envelope -> 0600 secrets/master.key".to_owned(),
+        });
+    }
+
+    let existing = secrets::existing_master_key(&home)?;
+    if let Some(master_key) = existing {
+        if let Some(target_kek) = config.target_kek_bytes {
+            let ciphertext =
+                kek::seal_master_key(&target_kek, &source.id.to_string(), &master_key)?;
+            return Ok(KeyPlan {
+                transfer: KeyTransfer::Seal {
+                    ciphertext,
+                    created_at: Timestamp::now().as_microseconds(),
+                },
+                description: "file/env master key -> target KEK (sealed)".to_owned(),
+            });
+        }
+        return Ok(KeyPlan {
+            transfer: KeyTransfer::File(master_key),
+            description: "file/env master key -> 0600 secrets/master.key".to_owned(),
+        });
+    }
+
+    let encrypted: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM vault_values) + (SELECT COUNT(*) FROM space_secrets)",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    require(encrypted == 0, || {
+        format!(
+            "Space {} has encrypted rows but no master key; restore the original key before migrating",
+            source.id
+        )
+    })?;
+    Ok(KeyPlan {
+        transfer: KeyTransfer::None,
+        description: "no existing master key; target initializes one on first use".to_owned(),
+    })
+}
+
+async fn insert_master_key(
+    target: &mut PgConnection,
+    space: Id,
+    plan: &KeyPlan,
+) -> Result<(), MigrationError> {
+    let (ciphertext, created_at, kek_version) = match &plan.transfer {
+        KeyTransfer::Copy {
+            ciphertext,
+            created_at,
+            kek_version,
+        } => (ciphertext, *created_at, *kek_version),
+        KeyTransfer::Seal {
+            ciphertext,
+            created_at,
+        } => (ciphertext, *created_at, 1),
+        KeyTransfer::File(_) | KeyTransfer::None => return Ok(()),
+    };
+    sqlx::query(
+        "INSERT INTO space_master_keys (space_id, ciphertext, created_at, kek_version) \
+         VALUES ($1::uuid, $2, $3, $4)",
+    )
+    .bind(*space.as_uuid())
+    .bind(ciphertext.as_slice())
+    .bind(created_at)
+    .bind(kek_version)
+    .execute(&mut *target)
+    .await?;
+    Ok(())
+}
+
+struct KeyFileGuard {
+    path: PathBuf,
+    keep: bool,
+}
+
+struct SpaceIdFileGuard {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl SpaceIdFileGuard {
+    fn keep(&mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for SpaceIdFileGuard {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn prepare_space_id_file(
+    home: &Home,
+    space: Id,
+    write: bool,
+) -> Result<Option<SpaceIdFileGuard>, MigrationError> {
+    let directory = home.root().join("state");
+    let path = directory.join("postgres-space-id");
+    let expected = format!("{space}\n");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            require(
+                metadata.is_file() && !metadata.file_type().is_symlink(),
+                || "state/postgres-space-id is not a regular file".to_owned(),
+            )?;
+            let existing = fs::read_to_string(&path)?;
+            require(existing.trim() == space.to_string(), || {
+                "state/postgres-space-id differs from the source Space identity".to_owned()
+            })?;
+            return Ok(None);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if !write {
+        return Ok(None);
+    }
+    if !path_present(&directory)? {
+        fs::create_dir_all(&directory)?;
+    }
+    require(fs::symlink_metadata(&directory)?.is_dir(), || {
+        "state is not a real directory".to_owned()
+    })?;
+    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+    let temporary = directory.join(format!(
+        ".postgres-space-id.{}.{}",
+        std::process::id(),
+        NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let result = (|| -> Result<(), MigrationError> {
+        let mut file = options.open(&temporary)?;
+        file.write_all(expected.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, &path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    Ok(Some(SpaceIdFileGuard { path, keep: false }))
+}
+
+impl KeyFileGuard {
+    fn keep(&mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for KeyFileGuard {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn prepare_key_file(
+    home: &Home,
+    key: [u8; 32],
+    write: bool,
+) -> Result<Option<KeyFileGuard>, MigrationError> {
+    let directory = home.root().join("secrets");
+    let path = directory.join("master.key");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            require(
+                metadata.is_file() && !metadata.file_type().is_symlink(),
+                || "secrets/master.key is not a regular file".to_owned(),
+            )?;
+            let existing = fs::read(&path)?;
+            require(existing == key, || {
+                "secrets/master.key differs from the source master key".to_owned()
+            })?;
+            #[cfg(unix)]
+            if write {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            }
+            return Ok(None);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if !write {
+        return Ok(None);
+    }
+    if !path_present(&directory)? {
+        fs::create_dir_all(&directory)?;
+    }
+    require(fs::symlink_metadata(&directory)?.is_dir(), || {
+        "secrets is not a real directory".to_owned()
+    })?;
+    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+    let temporary = directory.join(format!(
+        ".master.key.{}.{}",
+        std::process::id(),
+        NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let result = (|| -> Result<(), MigrationError> {
+        let mut file = options.open(&temporary)?;
+        file.write_all(&key)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, &path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    Ok(Some(KeyFileGuard { path, keep: false }))
+}
+
+fn secure_existing_master_key(home: &Home, write: bool) -> Result<(), MigrationError> {
+    let path = home.root().join("secrets").join("master.key");
+    if !path_present(&path)? {
+        return Ok(());
+    }
+    require(fs::symlink_metadata(&path)?.is_file(), || {
+        "secrets/master.key is not a regular file".to_owned()
+    })?;
+    #[cfg(unix)]
+    if write {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = write;
+    Ok(())
+}
+
+fn path_present(path: &Path) -> Result<bool, MigrationError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn regular_file(path: &Path) -> Result<bool, MigrationError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_file() && !metadata.file_type().is_symlink()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn quote_ident(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+fn parse_id(text: &str) -> Result<Id, MigrationError> {
+    text.parse()
+        .map_err(|error| invalid(format!("invalid Space identifier {text}: {error}")))
+}
+
+fn invalid(message: impl Into<String>) -> MigrationError {
+    MigrationError::Invalid(message.into())
+}
+
+fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), MigrationError> {
+    if condition {
+        Ok(())
+    } else {
+        Err(invalid(message()))
+    }
+}

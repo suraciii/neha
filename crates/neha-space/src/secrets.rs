@@ -439,7 +439,7 @@ async fn load_enveloped_master_key(
     Ok(kek::open_master_key(&kek, space_scope, &sealed)?)
 }
 
-fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
+pub(crate) fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
     match std::env::var("NEHA_MASTER_KEY") {
         Ok(text) => {
             if crate::hosting::is_multi_space() {

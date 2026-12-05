@@ -1540,13 +1540,23 @@ async fn read_events(
     cursor: Seq,
     limit: usize,
 ) -> Result<EventPage, StoreError> {
+    let mut connection = pool.acquire().await?;
+    read_events_from(&mut connection, cursor, limit).await
+}
+
+/// Reads one event page without opening a writer or migrating the database.
+pub(crate) async fn read_events_from(
+    connection: &mut SqliteConnection,
+    cursor: Seq,
+    limit: usize,
+) -> Result<EventPage, StoreError> {
     let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{EVENTS} WHERE seq > ? ORDER BY seq LIMIT ?"
     )))
     .bind(cursor.as_i64())
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(&mut *connection)
     .await?;
 
     let mut events = Vec::with_capacity(rows.len());

@@ -15,8 +15,8 @@ use neha::id::Id;
 use neha::record::{Author, Event, EventDataError, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgPool, PgRow};
+use sqlx::{Acquire as _, Row};
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::ownership::OwnershipGuard;
@@ -1414,6 +1414,20 @@ async fn read_events(
     cursor: Seq,
     limit: usize,
 ) -> Result<EventPage, StoreError> {
+    let mut connection = pool.acquire().await?;
+    let mut transaction = connection.begin().await?;
+    let page = read_events_from(&mut transaction, space_id, cursor, limit).await?;
+    transaction.commit().await?;
+    Ok(page)
+}
+
+/// Reads one scoped event page without taking a lease or writing a snapshot.
+pub(crate) async fn read_events_from(
+    connection: &mut PgConnection,
+    space_id: Id,
+    cursor: Seq,
+    limit: usize,
+) -> Result<EventPage, StoreError> {
     let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
     let rows = space_query(
         space_id,
@@ -1421,7 +1435,7 @@ async fn read_events(
     )
     .bind(cursor.as_i64())
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(connection)
     .await?;
     let mut events = Vec::with_capacity(rows.len());
     let mut next = cursor;

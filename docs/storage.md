@@ -181,6 +181,8 @@ The first start creates the full PostgreSQL baseline schema. It does not replay 
 
 Use a dedicated runtime role with only `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the Neha schema. Run schema creation and upgrades as a separate owner role through `NEHA_PG_INIT_DATABASE_URL`; set `NEHA_PG_RUNTIME_ROLE` to the runtime role name so initialization grants the required privileges. The service refuses a superuser, a role with `BYPASSRLS`, or a role that owns Neha tables. It also refuses a Host or Space baseline newer than this build before it serves or runs maintenance. Neha forces row-level security on every Space table, and every query also carries an explicit `space_id` predicate. An insert whose explicit `space_id` differs from the transaction scope is rejected.
 
+The DBA must also pre-create the `neha_migrate_reader` role before the first schema initialization. Use `deploy/k8s/catalog-reader.sql` as the SQL source. The role is `LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`; it owns no Neha table and receives only schema `USAGE` and `SELECT` on the Space catalog tables. Neha adds a permissive `SELECT` policy for this role on those tables. Direct runtime queries still see zero rows without a Space scope. `migrate-db` connects through `NEHA_PG_CATALOG_DATABASE_URL` to enumerate target Space ids, including ids absent from the source.
+
 One process shares one business pool per database URL. `NEHA_PG_MAX_CONNECTIONS` sets the business pool size, must be at least 2, and defaults to 10. Each Space has a separate concurrency semaphore that leaves business headroom for other Spaces. Lease heartbeats and Hosting maintenance locks use a separate two-connection control pool, so business and Hosting queries cannot consume their connections. A Space takes a PostgreSQL lease before it reads the record; a second writer is refused until the lease is released or its 15-second heartbeat expires. Heartbeats run every 3 seconds.
 
 The pool disables named prepared statements by default for PgBouncer transaction pooling. `NEHA_PG_STATEMENT_CACHE` can raise the cache for a direct PostgreSQL connection. Do not use session-scoped advisory locks. Neha uses transaction-scoped advisory locks only for schema setup.
@@ -197,6 +199,83 @@ cargo test --locked -p neha-space --all-features store::contract::postgres
 ```
 
 For a transaction-pooling PgBouncer endpoint, also set `NEHA_TEST_DATABASE_SHARED_SCHEMA=1` and run with `--test-threads=1`. Shared-schema clients send `search_path=neha_contract,public` as a startup option and keep Hosting rows separate. Point PgBouncer at a test database with the same default `search_path`, and restart the pooler after that setting changes.
+
+## Migrate from SQLite to PostgreSQL
+
+`neha migrate-db` copies a stopped SQLite Home or multi-Space deployment into PostgreSQL. It does not replace a backup. Keep a verified `neha deployment backup` and the original KEK before you start.
+
+The command moves database records only. Keep the Space home, `config.toml`, File-store objects, Hosted Computer Workspaces, and `host/host.key` or `NEHA_HOST_KEY`. A Local Computer keeps its own pairing and Bot directories on its machine.
+
+### Prepare the target
+
+Build the server with PostgreSQL support:
+
+```bash
+cargo build --locked -p neha-app --features postgres
+```
+
+Create a schema owner and a restricted runtime role. The owner creates the baseline schema and grants privileges. The runtime role must not be a superuser, have `BYPASSRLS`, or own Neha tables.
+
+Set these variables for the migration:
+
+| Variable | Meaning |
+| --- | --- |
+| `NEHA_PG_INIT_DATABASE_URL` | PostgreSQL URL for the schema owner. |
+| `NEHA_DATABASE_URL` | PostgreSQL URL for the restricted runtime role. |
+| `NEHA_PG_CATALOG_DATABASE_URL` | PostgreSQL URL for the read-only `neha_migrate_reader` role. |
+| `NEHA_PG_RUNTIME_ROLE` | Name of the runtime role. |
+| `NEHA_KEK` or `NEHA_KEK_FILE` | Target deployment KEK, when the target uses one. |
+| `NEHA_SOURCE_KEK` or `NEHA_SOURCE_KEK_FILE` | Source envelope KEK when it differs from the target KEK. |
+
+`NEHA_SOURCE_KEK` defaults to `NEHA_KEK`. Set only the source override when you rotate the KEK. Do not put either key on the command line.
+
+### Run the migration
+
+1. Stop the Space or the complete multi-Space deployment.
+2. Verify a backup while the source is stopped.
+3. If the SQLite database is older than this build, open it once with this build while it is stopped, then stop it again. `migrate-db` does not run historical SQLite migrations.
+4. Run a dry run:
+
+   ```bash
+   NEHA_PG_INIT_DATABASE_URL=postgres://owner:secret@db/neha \
+   NEHA_DATABASE_URL=postgres://runtime:secret@db/neha \
+   NEHA_PG_RUNTIME_ROLE=neha_runtime \
+   ./target/debug/neha migrate-db --data /var/lib/neha --dry-run
+   ```
+
+5. Run the migration without `--dry-run`.
+6. Read the report. It lists every table's source and target row counts, each Space's `max(seq)`, and a full replay comparison. A nonzero exit status means that the migration or verification failed.
+7. Start the Space with the same `NEHA_HOME`, the target `NEHA_DATABASE_URL`, and the same File-store configuration. Sign in and read historical Chats, Files, Vault entries, and auxiliary secrets before you retire the SQLite source.
+
+A single Space uses its Home directly. A multi-Space deployment uses the Hosting root: the command migrates `host/host.db` and every `spaces/<id>/db/neha.sqlite3`. The Host and each Space commit independently. If a later Space fails, earlier transactions remain complete; fix the cause and rerun with `--resume`.
+
+For a single Space, the command also writes the source `meta.space_scope` to `state/postgres-space-id`. The first PostgreSQL start then reuses the migrated identity instead of generating a different one.
+
+After the full replay, the command rebuilds `space_next_wakeups` from Standing Work, queued Standing Work Runs, and pending expiries. A Space with no due work has no row.
+
+The target must be empty on the first run. `--resume` deletes and recopies the source Space identifiers and all Host tables inside their transactions. It refuses unknown target Spaces and refuses a target that has lease or snapshot rows, because that target has already served. Do not start the target until every Space has migrated.
+
+### Master keys
+
+The command never generates a replacement master key and never writes plaintext to PostgreSQL. It preserves the source Space identity, so the existing Vault and auxiliary-secret associated data stays valid.
+
+| Source | Target | Result |
+| --- | --- | --- |
+| File key or `NEHA_MASTER_KEY` | KEK | Seal the unchanged master key under the target KEK. |
+| KEK envelope | Same KEK | Copy the sealed row after opening it to verify the key. |
+| KEK envelope | Different KEK | Open with the source KEK and seal the same master key with the same AAD under the target KEK. |
+| KEK envelope | No KEK | Open with the source KEK and write the unchanged key to `secrets/master.key` with mode 0600. |
+| File key or `NEHA_MASTER_KEY` | No KEK | Keep the file key, or write the environment key to `secrets/master.key` with mode 0600. |
+
+A multi-Space migration rejects a shared `NEHA_MASTER_KEY`; each Space must keep its own key. Back up the target KEK separately from PostgreSQL.
+
+Migration tightens an existing `secrets/master.key` to mode 0600. A dry run leaves its permissions unchanged.
+
+### Verify or roll back
+
+After migration, rerun the same command with `--dry-run`. It compares the existing PostgreSQL target with the stopped SQLite source and exits nonzero on a missing row, sequence mismatch, or projection difference. A dry run writes no database rows or key files. It holds the same source Home locks as a migration, so `space.lock` is created when absent.
+
+To roll back, stop the PostgreSQL Space, unset `NEHA_DATABASE_URL` or set it to SQLite, and start from the unchanged SQLite Home. If the source used a KEK envelope, restore the source KEK variables for that start. Keep the PostgreSQL backup until the rollback is no longer needed.
 
 ## Backup
 

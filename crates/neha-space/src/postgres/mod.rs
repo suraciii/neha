@@ -254,7 +254,10 @@ pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PostgresError> {
         .await?)
 }
 
-async fn build_pool(url: &str, options: Option<PgConnectOptions>) -> Result<PgPool, PostgresError> {
+pub(crate) async fn build_pool(
+    url: &str,
+    options: Option<PgConnectOptions>,
+) -> Result<PgPool, PostgresError> {
     let max_connections = match std::env::var("NEHA_PG_MAX_CONNECTIONS") {
         Ok(value) => value.trim().parse::<u32>().map_err(|_| {
             PostgresError::Config("NEHA_PG_MAX_CONNECTIONS must be a positive integer".to_owned())
