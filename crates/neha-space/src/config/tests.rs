@@ -1,7 +1,21 @@
+use std::path::Path;
 use std::time::Duration;
 
-use super::{Config, ConfigError, PluginsConfig, Storage};
+use neha::id::Id;
+
+use super::{
+    Config, ConfigError, PluginsConfig, S3Storage, Storage, StorageSettings, host_config_storage,
+};
 use crate::home::Home;
+
+const S3_ENV: [(&str, &str); 3] = [
+    ("NEHA_STORAGE_BUCKET", " neha "),
+    ("NEHA_STORAGE_REGION", " eu-central-1 "),
+    (
+        "NEHA_STORAGE_ENDPOINT",
+        " https://s3.eu-central-1.amazonaws.com ",
+    ),
+];
 
 fn home_with(document: &str) -> (tempfile::TempDir, Home) {
     let dir = tempfile::tempdir().unwrap();
@@ -11,8 +25,46 @@ fn home_with(document: &str) -> (tempfile::TempDir, Home) {
     (dir, home)
 }
 
+fn env_lookup<'a>(values: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    move |name| {
+        values
+            .iter()
+            .find_map(|(key, value)| (*key == name).then(|| (*value).to_owned()))
+    }
+}
+
+fn storage_from_values(values: &[(&str, &str)]) -> Result<Option<Storage>, ConfigError> {
+    StorageSettings::from_env_lookup(env_lookup(values))
+}
+
+fn load_without_env(home: &Home) -> Result<Config, ConfigError> {
+    Config::load_with_storage_lookup(home, None, || Ok(None))
+}
+
+fn load_with_env(home: &Home, values: &[(&str, &str)]) -> Result<Config, ConfigError> {
+    Config::load_with_storage_lookup(home, None, || storage_from_values(values))
+}
+
+fn write_host_config(root: &Path, document: &str) {
+    let host = root.join("host");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::write(host.join("config.toml"), document).unwrap();
+}
+
+fn base_s3(prefix: &str) -> S3Storage {
+    S3Storage {
+        bucket: "neha".to_owned(),
+        region: "eu-central-1".to_owned(),
+        prefix: prefix.to_owned(),
+        endpoint: "https://s3.eu-central-1.amazonaws.com".to_owned(),
+        profile: Some("org-sso".to_owned()),
+        virtual_host: true,
+        sse_kms_key_id: Some("arn:aws:kms:key/1".to_owned()),
+    }
+}
+
 fn s3_storage(home: &Home) -> super::S3Storage {
-    let config = Config::load(home).unwrap();
+    let config = load_without_env(home).unwrap();
     let Storage::S3(storage) = config.storage else {
         panic!("expected the S3 store, got the local one");
     };
@@ -25,7 +77,7 @@ fn an_absent_file_is_the_local_store() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
 
-    let config = Config::load(&home).unwrap();
+    let config = load_without_env(&home).unwrap();
 
     assert!(matches!(config.storage, Storage::Local));
     assert_eq!(config.storage.to_string(), "a directory in this Space");
@@ -35,7 +87,7 @@ fn an_absent_file_is_the_local_store() {
 fn local_refuses_the_fields_of_s3() {
     let (_dir, home) = home_with("[storage]\nbackend = \"local\"\nbucket = \"neha\"\n");
 
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
 
     assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
     assert!(error.to_string().contains("storage.bucket"), "{error}");
@@ -44,11 +96,11 @@ fn local_refuses_the_fields_of_s3() {
 #[test]
 fn s3_requires_a_bucket_and_a_region() {
     let (_dir, home) = home_with("[storage]\nbackend = \"s3\"\nregion = \"us-east-1\"\n");
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
     assert!(error.to_string().contains("storage.bucket"), "{error}");
 
     let (_dir, home) = home_with("[storage]\nbackend = \"s3\"\nbucket = \"neha\"\n");
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
     assert!(error.to_string().contains("storage.region"), "{error}");
 }
 
@@ -57,7 +109,7 @@ fn s3_requires_an_endpoint() {
     let (_dir, home) =
         home_with("[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"us-east-1\"\n");
 
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
 
     assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
     assert!(error.to_string().contains("storage.endpoint"), "{error}");
@@ -71,7 +123,7 @@ fn an_endpoint_must_be_a_url() {
                  endpoint = \"{endpoint}\"\n"
         ));
 
-        let error = Config::load(&home).unwrap_err();
+        let error = load_without_env(&home).unwrap_err();
 
         assert!(
             error.to_string().contains("storage.endpoint"),
@@ -97,7 +149,7 @@ fn a_parse_error_names_the_position_without_the_secret() {
     let (_dir, home) =
         home_with("[storage]\nbackend = \"local\"\nsecret_access_key = \"REVIEW_SECRET_MARKER\"\n");
 
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
 
     let message = error.to_string();
     assert!(!message.contains("REVIEW_SECRET_MARKER"), "{message}");
@@ -127,12 +179,12 @@ fn s3_reads_the_store_it_names() {
 #[test]
 fn an_unknown_key_is_refused() {
     let (_dir, home) = home_with("[storage]\nbackend = \"local\"\nroot = \"/tmp\"\n");
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
     assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
     assert!(error.to_string().contains("root"), "{error}");
 
     let (_dir, home) = home_with("[record]\npath = \"db\"\n");
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
     assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
     assert!(error.to_string().contains("record"), "{error}");
 }
@@ -141,7 +193,7 @@ fn an_unknown_key_is_refused() {
 fn an_unknown_backend_is_refused() {
     let (_dir, home) = home_with("[storage]\nbackend = \"ftp\"\n");
 
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
 
     assert!(error.to_string().contains("storage.backend"), "{error}");
     assert!(error.to_string().contains("local"), "{error}");
@@ -158,7 +210,7 @@ fn a_prefix_cannot_leave_its_space() {
                  endpoint = \"https://s3.example.com\"\nprefix = '{prefix}'\n"
         ));
 
-        let error = Config::load(&home).unwrap_err();
+        let error = load_without_env(&home).unwrap_err();
 
         assert!(
             error.to_string().contains("storage.prefix"),
@@ -176,7 +228,7 @@ fn display_names_the_store() {
              prefix = \"spaces/acme\"\nendpoint = \"https://s3.eu-central-1.amazonaws.com\"\n",
     );
     assert_eq!(
-        Config::load(&home).unwrap().storage.to_string(),
+        load_without_env(&home).unwrap().storage.to_string(),
         "s3://neha/spaces/acme at https://s3.eu-central-1.amazonaws.com"
     );
 
@@ -185,9 +237,245 @@ fn display_names_the_store() {
              endpoint = \"https://s3.eu-central-1.amazonaws.com\"\n",
     );
     assert_eq!(
-        Config::load(&home).unwrap().storage.to_string(),
+        load_without_env(&home).unwrap().storage.to_string(),
         "s3://neha at https://s3.eu-central-1.amazonaws.com"
     );
+}
+
+#[test]
+fn storage_env_without_values_leaves_the_choice_open() {
+    assert!(storage_from_values(&[]).unwrap().is_none());
+}
+
+#[test]
+fn storage_env_builds_a_normalized_s3_store() {
+    for (value, expected) in [
+        ("1", true),
+        ("true", true),
+        (" TrUe ", true),
+        ("0", false),
+        ("false", false),
+    ] {
+        let mut values = S3_ENV.to_vec();
+        values.extend([
+            ("NEHA_STORAGE_PREFIX", " spaces/acme/// "),
+            ("NEHA_STORAGE_PROFILE", " org-sso "),
+            ("NEHA_STORAGE_VIRTUAL_HOST", value),
+            ("NEHA_STORAGE_SSE_KMS_KEY_ID", " arn:aws:kms:key/1 "),
+        ]);
+
+        let Storage::S3(storage) = storage_from_values(&values).unwrap().unwrap() else {
+            panic!("expected the S3 store");
+        };
+
+        assert_eq!(storage.bucket, "neha");
+        assert_eq!(storage.region, "eu-central-1");
+        assert_eq!(storage.prefix, "spaces/acme");
+        assert_eq!(storage.endpoint, "https://s3.eu-central-1.amazonaws.com");
+        assert_eq!(storage.profile.as_deref(), Some("org-sso"));
+        assert_eq!(storage.virtual_host, expected, "{value:?}");
+        assert_eq!(storage.sse_kms_key_id.as_deref(), Some("arn:aws:kms:key/1"));
+    }
+}
+
+#[test]
+fn storage_env_requires_each_s3_field_and_any_value_selects_s3() {
+    for (missing, field) in [
+        ("NEHA_STORAGE_BUCKET", "bucket"),
+        ("NEHA_STORAGE_REGION", "region"),
+        ("NEHA_STORAGE_ENDPOINT", "endpoint"),
+    ] {
+        let values = S3_ENV
+            .into_iter()
+            .filter(|(name, _)| *name != missing)
+            .collect::<Vec<_>>();
+        let error = storage_from_values(&values).unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("storage.{field}")),
+            "{error}"
+        );
+    }
+
+    for (name, field) in [
+        ("NEHA_STORAGE_BUCKET", "bucket"),
+        ("NEHA_STORAGE_REGION", "region"),
+        ("NEHA_STORAGE_ENDPOINT", "endpoint"),
+    ] {
+        let values = S3_ENV
+            .into_iter()
+            .map(|(key, value)| (key, if key == name { "" } else { value }))
+            .collect::<Vec<_>>();
+        let error = storage_from_values(&values).unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("storage.{field}")),
+            "{error}"
+        );
+    }
+
+    let error = storage_from_values(&[("NEHA_STORAGE_PROFILE", "org-sso")]).unwrap_err();
+    assert!(error.to_string().contains("storage.bucket"), "{error}");
+}
+
+#[test]
+fn storage_env_refuses_an_invalid_virtual_host() {
+    for value in ["yes", "2", ""] {
+        let mut values = S3_ENV.to_vec();
+        values.push(("NEHA_STORAGE_VIRTUAL_HOST", value));
+        let error = storage_from_values(&values).unwrap_err();
+        assert!(
+            error.to_string().contains("NEHA_STORAGE_VIRTUAL_HOST"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn storage_env_refuses_a_prefix_that_could_leave_its_space() {
+    for prefix in ["/spaces/acme", "spaces/../acme", r"spaces\acme"] {
+        let mut values = S3_ENV.to_vec();
+        values.push(("NEHA_STORAGE_PREFIX", prefix));
+        let error = storage_from_values(&values).unwrap_err();
+        assert!(error.to_string().contains("storage.prefix"), "{error}");
+    }
+}
+
+#[test]
+fn for_space_scopes_each_space_under_the_base_prefix() {
+    let first = "01890a5d-ac96-774b-bcce-b302099a8057"
+        .parse::<Id>()
+        .unwrap();
+    let second = "01890a5d-ac96-774b-bcce-b302099a8058"
+        .parse::<Id>()
+        .unwrap();
+    for (base_prefix, expected_first, expected_second) in [
+        ("", format!("spaces/{first}"), format!("spaces/{second}")),
+        (
+            "tenants/acme",
+            format!("tenants/acme/spaces/{first}"),
+            format!("tenants/acme/spaces/{second}"),
+        ),
+    ] {
+        let base = base_s3(base_prefix);
+        let first_store = base.for_space(first);
+        let second_store = base.for_space(second);
+
+        assert_eq!(first_store.prefix, expected_first);
+        assert_eq!(second_store.prefix, expected_second);
+        assert_ne!(first_store.prefix, second_store.prefix);
+        assert_eq!(first_store.bucket, base.bucket);
+        assert_eq!(first_store.region, base.region);
+        assert_eq!(first_store.endpoint, base.endpoint);
+        assert_eq!(first_store.profile, base.profile);
+        assert_eq!(first_store.virtual_host, base.virtual_host);
+        assert_eq!(first_store.sse_kms_key_id, base.sse_kms_key_id);
+
+        let Storage::S3(wrapped) = Storage::S3(base).for_space(first) else {
+            panic!("expected the S3 store");
+        };
+        assert_eq!(wrapped.prefix, first_store.prefix);
+    }
+
+    assert!(matches!(Storage::Local.for_space(first), Storage::Local));
+}
+
+#[test]
+fn storage_env_overrides_the_file_and_an_incomplete_override_is_not_ignored() {
+    let (_dir, home) = home_with(
+        "[storage]\nbackend = \"s3\"\nbucket = \"file-bucket\"\nregion = \"us-east-1\"\n\
+         endpoint = \"https://s3.example.com\"\n",
+    );
+
+    let Storage::S3(storage) = load_with_env(&home, &S3_ENV).unwrap().storage else {
+        panic!("expected the environment's S3 store");
+    };
+    assert_eq!(storage.bucket, "neha");
+    assert_eq!(storage.region, "eu-central-1");
+    assert_eq!(storage.endpoint, "https://s3.eu-central-1.amazonaws.com");
+
+    let Storage::S3(storage) = load_with_env(&home, &[]).unwrap().storage else {
+        panic!("expected the file's S3 store");
+    };
+    assert_eq!(storage.bucket, "file-bucket");
+
+    let error = load_with_env(&home, &[("NEHA_STORAGE_BUCKET", "env-bucket")]).unwrap_err();
+    assert!(error.to_string().contains("storage.region"), "{error}");
+}
+
+#[test]
+fn an_explicit_store_skips_file_storage_validation_and_keeps_other_sections() {
+    let (_dir, home) = home_with(
+        "[storage]\nbackend = \"local\"\nbucket = \"ignored\"\n\
+         [catalog]\nurl = \"https://catalog.example.com/api.json\"\nrefresh_hours = 6\n\
+         [skills]\ninstructions_only = true\n\
+         [plugins]\nbuiltin_index = false\nindexes = [\"https://packages.example.com/team/\"]\n\
+         [limits]\nrun_max_actions = 321\n",
+    );
+
+    let config = Config::load_with_storage(&home, Some(Storage::Local)).unwrap();
+
+    assert!(matches!(config.storage, Storage::Local));
+    assert_eq!(config.catalog.url, "https://catalog.example.com/api.json");
+    assert_eq!(config.catalog.refresh_hours, 6);
+    assert!(config.skills.instructions_only);
+    assert!(!config.plugins.builtin_index);
+    assert_eq!(
+        config.plugins.indexes,
+        ["https://packages.example.com/team"]
+    );
+    assert_eq!(config.limits.run_max_actions, 321);
+}
+
+#[test]
+fn an_absent_host_configuration_has_no_deployment_store() {
+    let dir = tempfile::tempdir().unwrap();
+
+    assert!(host_config_storage(dir.path()).unwrap().is_none());
+}
+
+#[test]
+fn a_host_configuration_without_storage_is_local() {
+    let dir = tempfile::tempdir().unwrap();
+    write_host_config(dir.path(), "");
+
+    assert!(matches!(
+        host_config_storage(dir.path()).unwrap(),
+        Some(Storage::Local)
+    ));
+}
+
+#[test]
+fn a_host_configuration_reads_the_s3_store() {
+    let dir = tempfile::tempdir().unwrap();
+    write_host_config(
+        dir.path(),
+        "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"eu-central-1\"\n\
+         endpoint = \"https://s3.eu-central-1.amazonaws.com\"\nprefix = \"tenants/acme/\"\n",
+    );
+
+    let Storage::S3(storage) = host_config_storage(dir.path()).unwrap().unwrap() else {
+        panic!("expected the S3 store");
+    };
+    assert_eq!(storage.bucket, "neha");
+    assert_eq!(storage.region, "eu-central-1");
+    assert_eq!(storage.endpoint, "https://s3.eu-central-1.amazonaws.com");
+    assert_eq!(storage.prefix, "tenants/acme");
+}
+
+#[test]
+fn a_host_configuration_refuses_other_sections_and_unknown_storage_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    for (document, key) in [
+        (
+            "[catalog]\nurl = \"https://catalog.example.com\"\n",
+            "catalog",
+        ),
+        ("[storage]\nroot = \"/tmp\"\n", "root"),
+    ] {
+        write_host_config(dir.path(), document);
+        let error = host_config_storage(dir.path()).unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+        assert!(error.to_string().contains(key), "{error}");
+    }
 }
 
 #[test]
@@ -195,7 +483,7 @@ fn an_absent_catalog_section_is_the_public_catalog() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
 
-    let config = Config::load(&home).unwrap();
+    let config = load_without_env(&home).unwrap();
 
     assert_eq!(config.catalog.url, crate::catalog::DEFAULT_URL);
     assert_eq!(config.catalog.refresh_hours, 24);
@@ -207,7 +495,7 @@ fn unattended_expiry_defaults_to_thirty_minutes_and_accepts_durations() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     assert_eq!(
-        Config::load(&home).unwrap().limits.unattended_expiry,
+        load_without_env(&home).unwrap().limits.unattended_expiry,
         Duration::from_secs(30 * 60)
     );
     for (text, seconds) in [
@@ -219,7 +507,7 @@ fn unattended_expiry_defaults_to_thirty_minutes_and_accepts_durations() {
     ] {
         let (_dir, home) = home_with(&format!("[limits]\nunattended_expiry = \"{text}\"\n"));
         assert_eq!(
-            Config::load(&home).unwrap().limits.unattended_expiry,
+            load_without_env(&home).unwrap().limits.unattended_expiry,
             Duration::from_secs(seconds),
             "{text}"
         );
@@ -231,13 +519,13 @@ fn unattended_expiry_rejects_unknown_keys_and_out_of_range_durations() {
     for text in ["59s", "31d", "0m", "daily", "1.5h", "-1m", "1w"] {
         let (_dir, home) = home_with(&format!("[limits]\nunattended_expiry = \"{text}\"\n"));
         assert!(
-            matches!(Config::load(&home), Err(ConfigError::Invalid(_))),
+            matches!(load_without_env(&home), Err(ConfigError::Invalid(_))),
             "{text}"
         );
     }
     let (_dir, home) = home_with("[limits]\nunattended_expiry_seconds = 60\n");
     assert!(matches!(
-        Config::load(&home),
+        load_without_env(&home),
         Err(ConfigError::Parse { .. })
     ));
 }
@@ -247,7 +535,7 @@ fn run_wall_clock_defaults_to_one_day_and_accepts_its_bounds() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     assert_eq!(
-        Config::load(&home).unwrap().limits.run_wall_clock,
+        load_without_env(&home).unwrap().limits.run_wall_clock,
         Duration::from_secs(24 * 60 * 60)
     );
     for (text, seconds) in [
@@ -257,7 +545,7 @@ fn run_wall_clock_defaults_to_one_day_and_accepts_its_bounds() {
     ] {
         let (_dir, home) = home_with(&format!("[limits]\nrun_wall_clock = \"{text}\"\n"));
         assert_eq!(
-            Config::load(&home).unwrap().limits.run_wall_clock,
+            load_without_env(&home).unwrap().limits.run_wall_clock,
             Duration::from_secs(seconds),
             "{text}"
         );
@@ -268,7 +556,7 @@ fn run_wall_clock_defaults_to_one_day_and_accepts_its_bounds() {
 fn run_wall_clock_rejects_out_of_range_values_and_names_the_key() {
     for text in ["59s", "31d", "0m", "daily", "1.5h", "-1m", "1w"] {
         let (_dir, home) = home_with(&format!("[limits]\nrun_wall_clock = \"{text}\"\n"));
-        let error = Config::load(&home).unwrap_err();
+        let error = load_without_env(&home).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -278,7 +566,7 @@ fn run_wall_clock_rejects_out_of_range_values_and_names_the_key() {
     }
     let (_dir, home) = home_with("[limits]\nrun_wall_seconds = 60\n");
     assert!(matches!(
-        Config::load(&home),
+        load_without_env(&home),
         Err(ConfigError::Parse { .. })
     ));
 }
@@ -287,10 +575,16 @@ fn run_wall_clock_rejects_out_of_range_values_and_names_the_key() {
 fn run_max_actions_defaults_to_two_thousand_and_accepts_its_bounds() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
-    assert_eq!(Config::load(&home).unwrap().limits.run_max_actions, 2_000);
+    assert_eq!(
+        load_without_env(&home).unwrap().limits.run_max_actions,
+        2_000
+    );
     for value in [1, 100_000] {
         let (_dir, home) = home_with(&format!("[limits]\nrun_max_actions = {value}\n"));
-        assert_eq!(Config::load(&home).unwrap().limits.run_max_actions, value);
+        assert_eq!(
+            load_without_env(&home).unwrap().limits.run_max_actions,
+            value
+        );
     }
 }
 
@@ -298,7 +592,7 @@ fn run_max_actions_defaults_to_two_thousand_and_accepts_its_bounds() {
 fn run_max_actions_rejects_out_of_range_values_and_names_the_key() {
     for value in [0_u32, 100_001] {
         let (_dir, home) = home_with(&format!("[limits]\nrun_max_actions = {value}\n"));
-        let error = Config::load(&home).unwrap_err();
+        let error = load_without_env(&home).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -312,7 +606,7 @@ fn run_max_actions_rejects_out_of_range_values_and_names_the_key() {
 fn standing_work_limits_have_bounded_defaults_and_strict_keys() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
-    let limits = Config::load(&home).unwrap().limits;
+    let limits = load_without_env(&home).unwrap().limits;
     assert_eq!(limits.standing_work_per_bot, 50);
     assert_eq!(limits.standing_work_concurrent, 3);
     assert_eq!(limits.standing_work_per_hour, 60);
@@ -326,7 +620,7 @@ fn standing_work_limits_have_bounded_defaults_and_strict_keys() {
     let (_dir, home) = home_with(
         "[limits]\nstanding_work_per_bot = 10\nstanding_work_concurrent = 2\nstanding_work_per_hour = 30\nstanding_work_wall_clock = \"2h\"\nstanding_work_max_actions = 20\nstanding_work_auto_pause_failures = 3\n",
     );
-    let limits = Config::load(&home).unwrap().limits;
+    let limits = load_without_env(&home).unwrap().limits;
     assert_eq!(limits.standing_work_per_bot, 10);
     assert_eq!(limits.standing_work_concurrent, 2);
     assert_eq!(limits.standing_work_per_hour, 30);
@@ -344,7 +638,7 @@ fn standing_work_limits_have_bounded_defaults_and_strict_keys() {
         "[limits]\nstanding_work_limits = 3\n",
     ] {
         let (_dir, home) = home_with(document);
-        assert!(Config::load(&home).is_err(), "{document}");
+        assert!(load_without_env(&home).is_err(), "{document}");
     }
 }
 
@@ -353,7 +647,7 @@ fn the_catalog_section_names_its_source_and_interval() {
     let (_dir, home) =
         home_with("[catalog]\nurl = \"https://catalog.example.com/api.json\"\nrefresh_hours = 0\n");
 
-    let config = Config::load(&home).unwrap();
+    let config = load_without_env(&home).unwrap();
 
     assert_eq!(config.catalog.url, "https://catalog.example.com/api.json");
     assert_eq!(config.catalog.refresh_hours, 0);
@@ -364,7 +658,7 @@ fn a_catalog_url_must_be_a_web_address() {
     for url in ["", "models.dev/api.json", "ftp://models.dev/api.json"] {
         let (_dir, home) = home_with(&format!("[catalog]\nurl = \"{url}\"\n"));
 
-        let error = Config::load(&home).unwrap_err();
+        let error = load_without_env(&home).unwrap_err();
 
         assert!(matches!(error, ConfigError::Invalid(_)), "{url:?}: {error}");
         assert!(
@@ -378,7 +672,7 @@ fn a_catalog_url_must_be_a_web_address() {
 fn an_unknown_catalog_key_is_refused() {
     let (_dir, home) = home_with("[catalog]\nrefresh_minutes = 5\n");
 
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
 
     assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
     assert!(error.to_string().contains("refresh_minutes"), "{error}");
@@ -389,7 +683,7 @@ fn a_malformed_catalog_refresh_interval_is_refused() {
     for value in ["\"daily\"", "-1", "1.5"] {
         let (_dir, home) = home_with(&format!("[catalog]\nrefresh_hours = {value}\n"));
 
-        let error = Config::load(&home).unwrap_err();
+        let error = load_without_env(&home).unwrap_err();
 
         assert!(
             matches!(error, ConfigError::Parse { .. }),
@@ -400,7 +694,7 @@ fn a_malformed_catalog_refresh_interval_is_refused() {
 
 /// Reads the `[plugins]` section of one configuration.
 fn plugins(home: &Home) -> PluginsConfig {
-    Config::load(home).unwrap().plugins
+    load_without_env(home).unwrap().plugins
 }
 
 #[test]
@@ -408,7 +702,7 @@ fn an_absent_plugins_section_names_no_indexes() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
 
-    let config = Config::load(&home).unwrap().plugins;
+    let config = load_without_env(&home).unwrap().plugins;
     assert!(config.indexes.is_empty());
     assert!(config.builtin_index);
     assert!(PluginsConfig::default().builtin_index);
@@ -434,7 +728,7 @@ fn the_builtin_index_defaults_on_and_can_be_disabled() {
 fn an_unknown_plugins_key_is_still_refused() {
     let (_dir, home) = home_with("[plugins]\nbuiltin = true\n");
 
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
 
     assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
     assert!(error.to_string().contains("builtin"), "{error}");
@@ -474,7 +768,7 @@ fn plugins_indexes_names_each_index_once() {
             pair[0], pair[1]
         ));
 
-        let error = Config::load(&home).unwrap_err();
+        let error = load_without_env(&home).unwrap_err();
 
         assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
         let message = error.to_string();
@@ -531,7 +825,7 @@ fn plugins_indexes_names_at_most_eight_indexes() {
         .join(", ");
     let (_dir, home) = home_with(&format!("[plugins]\nindexes = [{indexes}]\n"));
 
-    let error = Config::load(&home).unwrap_err();
+    let error = load_without_env(&home).unwrap_err();
 
     assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
     assert!(error.to_string().contains("plugins.indexes"), "{error}");
@@ -548,7 +842,7 @@ fn a_plugins_index_must_be_an_https_url() {
     ] {
         let (_dir, home) = home_with(&format!("[plugins]\nindexes = [\"{url}\"]\n"));
 
-        let error = Config::load(&home).unwrap_err();
+        let error = load_without_env(&home).unwrap_err();
 
         assert!(matches!(error, ConfigError::Invalid(_)), "{url:?}: {error}");
         assert!(
@@ -571,7 +865,7 @@ fn a_plugins_index_carries_no_query_or_fragment() {
     ] {
         let (_dir, home) = home_with(&format!("[plugins]\nindexes = [\"{url}\"]\n"));
 
-        let error = Config::load(&home).unwrap_err();
+        let error = load_without_env(&home).unwrap_err();
 
         assert!(
             error.to_string().contains("plugins.indexes"),
