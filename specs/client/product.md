@@ -440,6 +440,22 @@ The first span of a day opens under the day's own label; a new time group opens 
 
 A Bot Message records the User the Bot acted for. The Chat adds no separate acting mark: the Message is the Bot's own.
 
+### Bot Message Markdown
+
+A Bot Message MAY render the supported Markdown subset. A User's Message and a Question Card stay literal text.
+
+The composer offers no Markdown, and the Card is a form.
+
+The subset is GFM minus raw HTML and images: headings, paragraphs and single line breaks, emphasis, strikethrough, ordered and unordered lists and task lists, quotes, horizontal rules, links and autolinks, inline code, fenced and indented code, and tables.
+
+Code carries a language label and a Copy control; a table scrolls inside the Message when it cannot fit.
+
+Raw HTML is shown as text, an image shows its alt text, and remote resources are never fetched.
+
+A link opens only an `https:` address, or an `http:` address on `localhost` or `127.0.0.1`, following the Card link policy. The shell opens an accepted address outside the Space in a new context. Other schemes, relative addresses, and URLs carrying credentials are not links.
+
+A Bot Message keeps the bubble width in the conversation table. A code block or table scrolls inside that width; it does not widen the Message. Markdown is not rendered in Search results, roster previews, or notification bodies: those keep the Message's source text.
+
 Every User who reads the Chat sees a marker where a compacted part ends, and it says that earlier Messages were compacted. The marker starts collapsed and shows no summary; choosing it expands the summary that stands in for that part, and choosing it again closes the summary.
 
 The Chat still shows every Message. The marker and its summary come from the record, so a reload shows them again in the same place.

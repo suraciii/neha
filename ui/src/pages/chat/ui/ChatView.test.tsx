@@ -730,6 +730,25 @@ describe("ChatView", () => {
     expect(screen.container.querySelectorAll(".chat__turn .bav")).toHaveLength(0);
   });
 
+  it("renders Markdown for the Bot and leaves the User's text literal", () => {
+    const screen = view({
+      messages: [
+        message("**not bold**", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        message("# Plan\n\n- one\n\n`code`", "bot", "2026-01-01T09:00:01.000Z", "m2"),
+      ],
+    });
+
+    const user = element<HTMLElement>(screen.container, '[data-message="m1"] .chat__text');
+    expect(user.querySelector("strong")).toBeNull();
+    expect(user.textContent).toContain("**not bold**");
+
+    const bot = element<HTMLElement>(screen.container, '[data-message="m2"] .chat__text');
+    expect(bot.className).toContain("chat__text--markdown");
+    expect(bot.querySelector("h2")?.textContent).toBe("Plan");
+    expect(bot.querySelector("li")?.textContent).toContain("one");
+    expect(bot.querySelector(".md-inline-code")?.textContent).toBe("code");
+  });
+
   it("draws a Question Card as the Message, without a second copy in a bubble", () => {
     // The Card renders the Message's own words, so a bubble above it would say
     // the same thing twice.

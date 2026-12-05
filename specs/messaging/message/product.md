@@ -22,6 +22,8 @@ A Message carries text, and it can carry a File or a Card.
 | `question` Card | A rendered Question Card | The Bot-owned question, optional options, and optional supporting text |
 | `task` Card | A Task on a Group Thread Root | The Task named by the Card |
 
+The text is stored as the author wrote it. A client MAY render a Bot Message's text as the supported Markdown subset; the record stores no rendered HTML.
+
 A Card has a kind. [Messaging](../product.md#cards) states the kinds Neha provides and who owns each, and a Plugin can add more.
 
 The Bot owns a `question` Card's data. [Bot product](../../bot/product.md#questions) owns its behavior.
