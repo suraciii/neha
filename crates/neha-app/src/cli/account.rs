@@ -386,6 +386,10 @@ async fn wait_for_device_approval(
         let wait = match outcome {
             Ok(Ok(client::DeviceLoginPoll::Pending)) => budget.interval(),
             Ok(Ok(client::DeviceLoginPoll::Approved { account })) => return Ok(account),
+            Ok(Ok(client::DeviceLoginPoll::Denied)) => bail!(
+                "a User declined this sign-in; run `neha login --server {server} --device-code` \
+                 again to ask once more"
+            ),
             Ok(Ok(client::DeviceLoginPoll::Gone)) => bail!(
                 "the device code expired or was replaced before a User approved it; run \
                  `neha login --server {server} --device-code` again"

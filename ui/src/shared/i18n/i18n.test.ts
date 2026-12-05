@@ -452,10 +452,15 @@ describe("i18n", () => {
       }),
     ).toBe('Terminal "pluto · pts-2" wants to sign in as Nova (Owner)');
     expect(t("device.approval.allow")).toBe("Allow");
-    expect(t("device.approval.cancel")).toBe("Cancel");
+    expect(t("device.approval.decline")).toBe("Decline");
     expect(t("device.approval.allowing")).toBe("Allowing…");
+    expect(t("device.approval.declining")).toBe("Declining…");
+    expect(t("device.approval.note")).toContain("decline");
     expect(t("device.approved.title")).toBe("Terminal signed in");
     expect(t("device.approved.sessions")).toBe("Manage in Sessions");
+    expect(t("device.declined.title")).toBe("Cancelled. The terminal will not sign in");
+    expect(t("device.declined.sub")).toBe("The terminal has been told.");
+    expect(t("device.declined.back")).toBe("Back to Neha");
     expect(t("device.invalid.sub")).toContain("15 minutes");
     expect(t("device.signin.banner", { code: "ABCD-EFGH" })).toBe(
       "Sign in to allow the terminal (code ABCD-EFGH)",
@@ -483,10 +488,15 @@ describe("i18n", () => {
       }),
     ).toBe("终端「pluto · pts-2」请求以 Nova（所有者）身份登录");
     expect(t("device.approval.allow")).toBe("同意登录");
-    expect(t("device.approval.cancel")).toBe("取消");
+    expect(t("device.approval.decline")).toBe("拒绝");
     expect(t("device.approval.allowing")).toBe("正在同意…");
+    expect(t("device.approval.declining")).toBe("正在拒绝…");
+    expect(t("device.approval.note")).toContain("请拒绝");
     expect(t("device.approved.title")).toBe("终端已登录");
     expect(t("device.approved.sessions")).toBe("在「会话」中管理");
+    expect(t("device.declined.title")).toBe("已取消，终端不会登录");
+    expect(t("device.declined.sub")).toBe("终端已收到这次结果。");
+    expect(t("device.declined.back")).toBe("返回 Neha");
     expect(t("device.invalid.sub")).toContain("15 分钟");
     expect(t("device.signin.banner", { code: "ABCD-EFGH" })).toBe(
       "登录后即可同意终端登录（码 ABCD-EFGH）",

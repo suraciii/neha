@@ -305,6 +305,16 @@ pub trait IdentityBackend: Send + Sync {
         &'a self,
         code: &'a str,
     ) -> BoxFuture<'a, Result<Option<DeviceLoginPreview>, IdentityError>>;
+    fn deny_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        command: Id,
+    ) -> BoxFuture<'a, Result<(), IdentityError>>;
+    fn device_denial_for_command<'a>(
+        &'a self,
+        command: Id,
+        code: &'a str,
+    ) -> BoxFuture<'a, Result<bool, IdentityError>>;
     fn approve_device_login<'a>(
         &'a self,
         code: &'a str,

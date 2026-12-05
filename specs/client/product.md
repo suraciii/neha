@@ -877,15 +877,19 @@ The page reads nothing from the workspace and appears before it loads.
 
 One line asks the User to match the code the terminal shows, and the code is the
 page's largest text. One line states what allowing grants and tells the User to
-cancel if they did not start it.
+decline a sign-in they did not start.
 
-**Allow** is the one primary action, with **Cancel** beside it. One press allows,
-and no inline confirmation follows.
+**Allow** and **Decline** are the two actions. One press decides, and no inline
+confirmation follows.
 
 The allowed state says the terminal is signed in and that the User can return to
 the terminal and close the page, with a quiet link to the Sessions list. A code
 the Space refuses gets a heading that says so and one line on how to get a new
 code.
+
+Declining says the terminal will not sign in and has been told, and offers no
+action but a quiet return to the workspace. A code that was already used or has
+expired leaves the page, because there is nothing left to decline.
 
 Without a code, the page is an entry form: a heading that names the action, one
 code field, **Continue**, a one-line caution about untrusted codes, and a

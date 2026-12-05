@@ -1235,6 +1235,77 @@ async fn a_device_approval_recovers_only_for_its_owner_and_code() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_declined_device_login_never_signs_the_terminal_in() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let client = reqwest::Client::new();
+
+    let started: serde_json::Value = client
+        .post(format!("{}/api/devices/login", running.url()))
+        .json(&json!({
+            "client": "laptop",
+            "token_hash": hash_of(&machine_token()),
+            "poll_hash": hash_of(&machine_poll()),
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let device = started["device"].as_str().unwrap().to_owned();
+    let code = started["code"].as_str().unwrap().to_owned();
+
+    let command_id = Id::new();
+    let denied = command(
+        &mut socket,
+        command_id,
+        CommandCall::DeviceDeny { code: code.clone() },
+    )
+    .await;
+    assert_eq!(denied["denied"], true);
+    let replay = command(
+        &mut socket,
+        command_id,
+        CommandCall::DeviceDeny { code: code.clone() },
+    )
+    .await;
+    assert_eq!(replay, denied, "the command id replays its answer");
+
+    // The terminal learns the decision on its next poll and stops waiting.
+    let answered: serde_json::Value = client
+        .post(format!("{}/api/devices/login/{device}", running.url()))
+        .json(&json!({"secret": machine_poll()}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(answered["state"], "denied");
+
+    // A declined code admits nothing, by either route.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::DeviceApprove { code: code.clone() },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+        "a declined code is not approvable: {refused:?}"
+    );
+    let refused = try_command(&mut socket, Id::new(), CommandCall::DeviceDeny { code }).await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+        "a declined code is not deniable twice: {refused:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cli_device_login_is_approved_once_and_answers_its_polls() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

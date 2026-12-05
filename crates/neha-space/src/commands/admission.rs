@@ -100,6 +100,7 @@ pub(crate) fn changes_local_identity(command: &CommandCall) -> bool {
             | CommandCall::InvitationRevoke { .. }
             | CommandCall::DeviceApprove { .. }
             | CommandCall::DevicePreview { .. }
+            | CommandCall::DeviceDeny { .. }
     )
 }
 

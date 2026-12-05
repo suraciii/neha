@@ -234,7 +234,7 @@ describe("TerminalApprovalPage", () => {
 
     expect(element(view, ".terminal-approval").getAttribute("aria-busy")).toBe("true");
     expect(button(view, "Allowing…").disabled).toBe(true);
-    expect(button(view, "Cancel").disabled).toBe(true);
+    expect(button(view, "Decline").disabled).toBe(true);
     expect(space.deviceApprovals).toEqual([]);
 
     release();
@@ -348,23 +348,119 @@ describe("TerminalApprovalPage", () => {
     expect(view.container.querySelector(".terminal-approval__unknown")).toBeNull();
   });
 
-  it("leaves without approving when Cancel is pressed", async () => {
-    const { view, onLeave } = renderPage();
+  it("declines once, shows the result, and leaves from its quiet action", async () => {
+    const { view, onLeave, onOpenSessions } = renderPage();
     await ready(view);
-    flush(() => fireEvent.click(button(view, "Cancel")));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Decline" })));
 
-    expect(onLeave).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "Cancelled. The terminal will not sign in",
+      ),
+    );
+    expect(space.asked.filter((name) => name === "device_deny")).toHaveLength(1);
+    expect(space.deviceDenials).toEqual(["ABCD-2345"]);
     expect(space.deviceApprovals).toEqual([]);
-    expect(location.search).toBe("?code=ABCD-2345");
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("");
+    expect(element(view, ".terminal-approval__sub").textContent).toBe(
+      "The terminal has been told.",
+    );
+    expect(view.queryAllByRole("button")).toHaveLength(1);
+    expect(onLeave).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Back to Neha" })));
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(onOpenSessions).not.toHaveBeenCalled();
   });
 
-  it("treats Escape in ready as Cancel", async () => {
+  it("treats Escape in ready as Decline", async () => {
     const { view, onLeave } = renderPage();
     const allow = await ready(view);
     flush(() => fireEvent.keyDown(allow, { key: "Escape" }));
 
-    expect(onLeave).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "Cancelled. The terminal will not sign in",
+      ),
+    );
+    expect(onLeave).not.toHaveBeenCalled();
+    expect(space.asked.filter((name) => name === "device_deny")).toHaveLength(1);
+    expect(space.deviceDenials).toEqual(["ABCD-2345"]);
     expect(space.deviceApprovals).toEqual([]);
+  });
+
+  it("leaves without an error when the code cannot be declined", async () => {
+    space.refuse.device_deny = new ProtocolError(
+      "invalid_argument",
+      "the device code is not usable",
+    );
+    const { view, onLeave } = renderPage();
+    await ready(view);
+    flush(() => fireEvent.click(button(view, "Decline")));
+
+    await waitFor(() => expect(onLeave).toHaveBeenCalledTimes(1));
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("Cancelled. The terminal will not sign in");
+    expect(space.deviceDenials).toEqual([]);
+  });
+
+  it("keeps a failed decline ready and repeats its command id", async () => {
+    const inner = new FakeCommands() as unknown as Commands;
+    const ids: (string | undefined)[] = [];
+    const commands = {
+      command: (name: never, args: never, timeoutMs?: number, commandId?: string) => {
+        if (name === "device_deny") ids.push(commandId);
+        return inner.command(name, args, timeoutMs);
+      },
+    } as unknown as Commands;
+    space.refuse.device_deny = new ProtocolError("network", "connection lost", false);
+    const { view, onLeave } = renderPage("ABCD-2345", commands);
+    await ready(view);
+    flush(() => fireEvent.click(button(view, "Decline")));
+
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
+    expect(button(view, "Allow").disabled).toBe(false);
+    expect(button(view, "Decline").disabled).toBe(false);
+    expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345");
+    expect(location.search).toBe("?code=ABCD-2345");
+    expect(onLeave).not.toHaveBeenCalled();
+
+    space.refuse.device_deny = undefined;
+    flush(() => fireEvent.click(button(view, "Decline")));
+    await waitFor(() => expect(ids).toHaveLength(2));
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "Cancelled. The terminal will not sign in",
+      ),
+    );
+    expect(space.deviceDenials).toEqual(["ABCD-2345"]);
+  });
+
+  it("disables both actions and marks the region busy while declining", async () => {
+    const release = space.holdCommand("device_deny");
+    const { view } = renderPage();
+    await ready(view);
+    try {
+      flush(() => fireEvent.click(button(view, "Decline")));
+
+      expect(element(view, ".terminal-approval").getAttribute("aria-busy")).toBe("true");
+      expect(view.queryByRole("button", { name: "Allowing…" })).toBeNull();
+      expect(button(view, "Declining…").disabled).toBe(true);
+      expect(button(view, "Allow").disabled).toBe(true);
+      expect(space.deviceDenials).toEqual([]);
+    } finally {
+      release();
+    }
+
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__title").textContent).toBe(
+        "Cancelled. The terminal will not sign in",
+      ),
+    );
+    expect(space.deviceDenials).toEqual(["ABCD-2345"]);
   });
 
   it("shows the unavailable state on a hosted Space", async () => {

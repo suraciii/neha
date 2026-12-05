@@ -389,6 +389,11 @@ pub enum CommandCall {
         /// The device code the CLI showed, or the one the User typed.
         code: String,
     },
+    /// Declines a CLI's device code as the signed-in User.
+    DeviceDeny {
+        /// The device code the CLI showed, or the one the User typed.
+        code: String,
+    },
     /// Creates a Bot with its Computer and Chat.
     BotCreate(BotCreate),
     /// Changes a Bot's file access.

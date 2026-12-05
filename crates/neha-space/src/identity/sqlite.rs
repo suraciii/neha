@@ -793,6 +793,20 @@ impl IdentityBackend for SqliteIdentity {
     ) -> BoxFuture<'a, Result<Option<DeviceLoginPreview>, IdentityError>> {
         Box::pin(self.device_login_preview(code))
     }
+    fn deny_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        command: Id,
+    ) -> BoxFuture<'a, Result<(), IdentityError>> {
+        Box::pin(self.deny_device_login(code, command))
+    }
+    fn device_denial_for_command<'a>(
+        &'a self,
+        command: Id,
+        code: &'a str,
+    ) -> BoxFuture<'a, Result<bool, IdentityError>> {
+        Box::pin(self.device_denial_for_command(command, code))
+    }
     fn approve_device_login<'a>(
         &'a self,
         code: &'a str,

@@ -34,6 +34,23 @@ async fn connection() -> SqliteConnection {
         .unwrap()
 }
 
+/// Removes what version 35 adds, so a forged older version replays it.
+///
+/// These tests build a current database, take something away, and set the
+/// version back so `migrate` runs the newer steps again. A column an index
+/// mentions leaves only after its index does.
+async fn forget_device_denials(connection: &mut SqliteConnection) {
+    for statement in [
+        "DROP INDEX IF EXISTS device_logins_unclaimed_code",
+        "ALTER TABLE device_logins DROP COLUMN denied_at",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+}
+
 async fn user_version(connection: &mut SqliteConnection) -> i64 {
     sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
@@ -69,6 +86,7 @@ async fn a_version_twenty_seven_database_gains_delegated_identities() {
         .execute(&mut connection)
         .await
         .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 27")
         .execute(&mut connection)
         .await
@@ -937,6 +955,7 @@ async fn upgrades_a_version_twenty_four_database_for_questions_and_expiry() {
         .execute(&mut connection)
         .await
         .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 24")
         .execute(&mut connection)
         .await
@@ -983,6 +1002,7 @@ async fn upgrades_a_version_thirty_one_database_and_keeps_unnamed_passkeys() {
     .execute(&mut connection)
     .await
     .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 31")
         .execute(&mut connection)
         .await
@@ -1038,6 +1058,7 @@ async fn an_old_database_without_the_key_falls_back_to_user_version() {
         .execute(&mut connection)
         .await
         .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 32")
         .execute(&mut connection)
         .await
@@ -1057,6 +1078,7 @@ async fn an_existing_min_reader_version_survives_migration() {
         .execute(&mut connection)
         .await
         .unwrap();
+    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 32")
         .execute(&mut connection)
         .await

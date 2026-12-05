@@ -14,7 +14,14 @@ export interface TerminalApprovalPageProps {
   onOpenSessions: () => void;
 }
 
-type ApprovalState = "entry" | "ready" | "approving" | "approved" | "invalid";
+type ApprovalState =
+  | "entry"
+  | "ready"
+  | "approving"
+  | "approved"
+  | "declining"
+  | "declined"
+  | "invalid";
 
 function normalizeCode(value: string): string {
   return value.replace(/\s+/g, "").toUpperCase().slice(0, 16);
@@ -24,6 +31,11 @@ function refusesCode(reason: unknown): boolean {
   if (reason instanceof ApiError) {
     return reason.status === 400 || reason.status === 404 || reason.code === "invalid_argument";
   }
+  return reason instanceof ProtocolError && reason.certain && reason.code === "invalid_argument";
+}
+
+function nothingToDecline(reason: unknown): boolean {
+  if (reason instanceof ApiError) return reason.code === "invalid_argument";
   return reason instanceof ProtocolError && reason.certain && reason.code === "invalid_argument";
 }
 
@@ -48,11 +60,12 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
   // refuse every attempt, so the page offers another read instead.
   const [deploymentUnknown, setDeploymentUnknown] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  // One command id per code and Account, kept across a retry. The Space records
-  // the approval against it, so a retry after a lost answer reports the result
-  // of the attempt that was already committed rather than refusing a consumed
-  // code.
+  // One command id per action, code, and Account, kept across a retry. The Space
+  // records the answer against it, so a retry after a lost answer reports the
+  // result of the attempt that was already committed rather than refusing a
+  // consumed code.
   let approvalCommand: string | null = null;
+  let declineCommand: string | null = null;
   let allowButton: HTMLButtonElement | undefined;
   let codeInput: HTMLInputElement | undefined;
 
@@ -115,13 +128,18 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
   const heading = () => {
     if (state() === "entry") return t("device.entry.title");
     if (state() === "approved") return t("device.approved.title");
+    if (state() === "declined") return t("device.declined.title");
     if (state() === "invalid") return t("device.invalid.title");
     return approvalHeading();
   };
 
+  const busy = () => state() === "approving" || state() === "declining";
+
   const announcement = () => {
     if (hosted() === true) return t("device.unavailable.title");
-    return state() === "approving" ? t("device.approval.allowing") : heading();
+    if (state() === "approving") return t("device.approval.allowing");
+    if (state() === "declining") return t("device.approval.declining");
+    return heading();
   };
 
   function enterCode(value: string): void {
@@ -130,6 +148,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     setCode(next);
     setError(null);
     approvalCommand = null;
+    declineCommand = null;
     setState("ready");
     history.replaceState({}, "", `/device?code=${encodeURIComponent(next)}`);
   }
@@ -139,6 +158,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     setCodeDraft("");
     setError(null);
     approvalCommand = null;
+    declineCommand = null;
     setState("entry");
     queueMicrotask(() => codeInput?.focus());
   }
@@ -166,18 +186,36 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     setState("approved");
   }
 
-  function cancel(): void {
-    if (state() === "ready") props.onLeave();
+  async function decline(): Promise<void> {
+    if (state() !== "ready" || hosted() === null || hosted() || code() === "") return;
+    setError(null);
+    setState("declining");
+    declineCommand ??= uuidv7();
+    try {
+      await props.commands.command("device_deny", { code: code() }, undefined, declineCommand);
+    } catch (reason) {
+      if (nothingToDecline(reason)) {
+        declineCommand = null;
+        props.onLeave();
+      } else {
+        setError(messageFor(reason));
+        setState("ready");
+      }
+      return;
+    }
+    declineCommand = null;
+    history.replaceState({}, "", "/device");
+    setState("declined");
   }
 
   return (
     <main
       class="terminal-approval"
-      aria-busy={state() === "approving" ? "true" : "false"}
+      aria-busy={busy() ? "true" : "false"}
       onKeyDown={(event) => {
         if (event.key === "Escape" && state() === "ready") {
           event.preventDefault();
-          cancel();
+          void decline();
         }
       }}
     >
@@ -237,7 +275,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
             </form>
           </Show>
 
-          <Show when={state() === "ready" || state() === "approving"}>
+          <Show when={state() === "ready" || busy()}>
             <h1 class="terminal-approval__title">{heading()}</h1>
             <p class="terminal-approval__sub">{t("device.approval.sub")}</p>
             <div class="terminal-approval__code">{code()}</div>
@@ -269,7 +307,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                   ref={allowButton}
                   class="btn btn--primary"
                   type="button"
-                  disabled={state() === "approving" || hosted() === null}
+                  disabled={busy() || hosted() === null}
                   onClick={() => void allow()}
                 >
                   {state() === "approving"
@@ -279,10 +317,12 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                 <button
                   class="btn btn--quiet"
                   type="button"
-                  disabled={state() === "approving"}
-                  onClick={cancel}
+                  disabled={busy()}
+                  onClick={() => void decline()}
                 >
-                  {t("device.approval.cancel")}
+                  {state() === "declining"
+                    ? t("device.approval.declining")
+                    : t("device.approval.decline")}
                 </button>
               </div>
             </Show>
@@ -300,6 +340,14 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
               onClick={props.onOpenSessions}
             >
               {t("device.approved.sessions")}
+            </button>
+          </Show>
+
+          <Show when={state() === "declined"}>
+            <h1 class="terminal-approval__title">{t("device.declined.title")}</h1>
+            <p class="terminal-approval__sub">{t("device.declined.sub")}</p>
+            <button class="btn btn--quiet" type="button" onClick={props.onLeave}>
+              {t("device.declined.back")}
             </button>
           </Show>
 
