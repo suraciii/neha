@@ -689,7 +689,6 @@ describe("the phone Page viewer", () => {
     // Neither surface has a header inset of its own: both render inside .app,
     // so the shell's padding is their only and authoritative avoidance.
     expect(rule(styles, ".setup")).not.toMatch(/safe-area-inset/);
-    expect(rule(styles, ".library__back")).not.toMatch(/safe-area-inset/);
     expect(rule(styles, ".library__head")).not.toMatch(/safe-area-inset/);
     expect(rule(styles, ".group-sheet__form")).not.toMatch(/safe-area-inset/);
     expect(rule(chat, ".composer")).not.toMatch(/safe-area-inset/);

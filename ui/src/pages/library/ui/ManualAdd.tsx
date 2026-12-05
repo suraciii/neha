@@ -24,9 +24,13 @@ export interface ManualAddProps {
     scripts: { name: string; content: string }[];
   }) => Promise<boolean>;
   onPreviewSource: (source: string) => Promise<boolean>;
+  kind: ManualKind;
+  onKind: (kind: ManualKind) => void;
+  source: string;
+  onSource: (source: string) => void;
 }
 
-type ManualKind = "mcp" | "skill" | "source";
+export type ManualKind = "mcp" | "skill" | "source";
 
 interface ScriptDraft {
   id: number;
@@ -319,13 +323,17 @@ function CustomSkill(props: {
   );
 }
 
-function SourceInstall(props: { busy: boolean; onPreview: ManualAddProps["onPreviewSource"] }) {
-  const [source, setSource] = createSignal("");
-  const ready = () => source().trim() !== "";
+function SourceInstall(props: {
+  busy: boolean;
+  source: string;
+  onSource: (source: string) => void;
+  onPreview: ManualAddProps["onPreviewSource"];
+}) {
+  const ready = () => props.source.trim() !== "";
   function submit(event: SubmitEvent) {
     event.preventDefault();
     if (props.busy || !ready()) return;
-    void props.onPreview(source().trim()).catch(() => undefined);
+    void props.onPreview(props.source.trim()).catch(() => undefined);
   }
   return (
     <form data-form="source-install" onSubmit={submit}>
@@ -337,8 +345,8 @@ function SourceInstall(props: { busy: boolean; onPreview: ManualAddProps["onPrev
           inputmode="url"
           placeholder="https://github.com/example/plugin@<commit>"
           required
-          value={source()}
-          onInput={(event) => setSource(event.currentTarget.value)}
+          value={props.source}
+          onInput={(event) => props.onSource(event.currentTarget.value)}
         />
         <span class="field__hint">{t("plugins.manual.source.hint")}</span>
       </label>
@@ -354,7 +362,7 @@ function SourceInstall(props: { busy: boolean; onPreview: ManualAddProps["onPrev
 // Manual add is a quiet inline panel. Members keep their own MCP and Bot Skill
 // creation; only an Admin sees package installation from a repository or URL.
 export default function ManualAdd(props: ManualAddProps) {
-  const [kind, setKind] = createSignal<ManualKind>("mcp");
+  const kind = () => props.kind;
   return (
     <section class="plugin-manual" data-manual-add>
       <div class="library__head">
@@ -366,7 +374,7 @@ export default function ManualAdd(props: ManualAddProps) {
           class={`chip chip--button${kind() === "mcp" ? " is-active" : ""}`}
           type="button"
           aria-pressed={kind() === "mcp" ? "true" : "false"}
-          onClick={() => setKind("mcp")}
+          onClick={() => props.onKind("mcp")}
         >
           {t("plugins.customMcp.title")}
         </button>
@@ -374,7 +382,7 @@ export default function ManualAdd(props: ManualAddProps) {
           class={`chip chip--button${kind() === "skill" ? " is-active" : ""}`}
           type="button"
           aria-pressed={kind() === "skill" ? "true" : "false"}
-          onClick={() => setKind("skill")}
+          onClick={() => props.onKind("skill")}
         >
           {t("plugins.customSkill.title")}
         </button>
@@ -383,7 +391,7 @@ export default function ManualAdd(props: ManualAddProps) {
             class={`chip chip--button${kind() === "source" ? " is-active" : ""}`}
             type="button"
             aria-pressed={kind() === "source" ? "true" : "false"}
-            onClick={() => setKind("source")}
+            onClick={() => props.onKind("source")}
           >
             {t("plugins.manual.source.title")}
           </button>
@@ -408,7 +416,12 @@ export default function ManualAdd(props: ManualAddProps) {
         />
       </Show>
       <Show when={kind() === "source" && props.isAdmin}>
-        <SourceInstall busy={props.busy} onPreview={props.onPreviewSource} />
+        <SourceInstall
+          busy={props.busy}
+          source={props.source}
+          onSource={props.onSource}
+          onPreview={props.onPreviewSource}
+        />
       </Show>
     </section>
   );

@@ -3,12 +3,13 @@ import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { Account, Bot, Commands, IndexEntryView, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
 import { createInstallFlow } from "../model/installFlow";
 import { createLibrary, type LibrarySection, type PluginsTab } from "../model/library";
 import { packageServerIds, updateEntry } from "../model/selectors";
 import AddedView from "./AddedView";
 import AddFlowView from "./AddFlowView";
-import ManualAdd from "./ManualAdd";
+import ManualAdd, { type ManualKind } from "./ManualAdd";
 import PackageDetailView from "./PackageDetailView";
 import PluginBrowseView from "./PluginBrowseView";
 
@@ -60,12 +61,36 @@ export default function LibraryPage(props: LibraryPageProps) {
     setBots: (...args) => untrack(() => actions.setPackageForBots(...args)),
   });
   const [manualOpen, setManualOpen] = createSignal(false);
+  const [manualKind, setManualKind] = createSignal<ManualKind>("mcp");
+  const [manualSource, setManualSource] = createSignal("");
+  const [browseFilter, setBrowseFilter] = createSignal<BrowseFilter>(browseFilterStart);
   const [scope, setScope] = createSignal<"space" | "user">("user");
   const noop = async () => {};
   const noopScript = async () => "";
   const noopWrite = async () => true;
   let disposed = false;
   let navigationGeneration = 0;
+  // A detail or preview replaces the list, so the control that opened it is
+  // gone from the DOM until Back. Remember its stable selector and put focus
+  // back there instead of dropping the reader on the document body.
+  let returnFocus: string | null = null;
+  const attribute = (value: string) =>
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(value)
+      : value.replace(/["\\]/g, "\\$&");
+  const remember = (selector: string) => {
+    returnFocus = selector;
+  };
+  const restoreFocus = () => {
+    const selector = returnFocus;
+    returnFocus = null;
+    queueMicrotask(() => {
+      const target =
+        (selector === null ? null : document.querySelector<HTMLElement>(selector)) ??
+        document.querySelector<HTMLElement>("[data-plugins-back]");
+      target?.focus();
+    });
+  };
 
   createEffect(
     () => [section(), props.tab(), manualOpen(), flow.active()] as const,
@@ -97,6 +122,43 @@ export default function LibraryPage(props: LibraryPageProps) {
     library.packages().length +
     library.servers().filter((server) => server.plugin == null).length +
     library.skills().filter((skill) => skill.plugin == null).length;
+  // One surface at a time. A detail, preview, add flow, or Manual add replaces
+  // the list, so the page-level Back leaves that surface before it leaves the
+  // page and the list's tabs do not compete with it.
+  const nested = () =>
+    library.sourcePreview() !== null ||
+    library.browsePreview() !== null ||
+    library.packageDetail() !== null ||
+    flow.active() ||
+    manualOpen();
+  const closeNested = () => {
+    const source = library.sourcePreview();
+    if (source !== null) {
+      actions.closeSourcePreview();
+      setManualOpen(true);
+      restoreFocus();
+      return;
+    }
+    if (library.browsePreview() !== null) {
+      actions.closeBrowsePreview();
+      restoreFocus();
+      return;
+    }
+    if (library.packageDetail() !== null) {
+      actions.closePackageDetail();
+      restoreFocus();
+      return;
+    }
+    if (flow.active()) {
+      flow.actions.finish();
+      restoreFocus();
+      return;
+    }
+    if (manualOpen()) {
+      setManualOpen(false);
+      restoreFocus();
+    }
+  };
   const detailServers = (page: PackageView) => {
     const ids = new Set(packageServerIds(page));
     return library.servers().filter((server) => ids.has(server.server));
@@ -119,6 +181,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       setManualOpen(false);
       return;
     }
+    remember("[data-plugins-manual-add]");
     flow.actions.finish();
     actions.closePackageDetail();
     actions.closeBrowsePreview();
@@ -189,7 +252,6 @@ export default function LibraryPage(props: LibraryPageProps) {
         updateAvailable={detailUpdateAvailable(page)}
         scope={scope()}
         onScopeChange={setScope}
-        onBack={actions.closePackageDetail}
         onEnabled={(enabled) =>
           page.plugin === null
             ? Promise.resolve(false)
@@ -249,15 +311,6 @@ export default function LibraryPage(props: LibraryPageProps) {
         updateAvailable={updateAvailable}
         scope={scope()}
         onScopeChange={setScope}
-        onBack={
-          source
-            ? () => {
-                actions.closeSourcePreview();
-                setManualOpen(true);
-              }
-            : actions.closeBrowsePreview
-        }
-        backLabel={source ? t("plugins.manual.source.back") : t("browse.back")}
         onConnect={noop}
         onSignIn={noop}
         onRetry={noop}
@@ -317,10 +370,34 @@ export default function LibraryPage(props: LibraryPageProps) {
             members={props.members}
             bots={bots()}
             busy={library.libraryBusy()}
-            onAddIntegration={actions.addIntegration}
+            onAddIntegration={async (input) => {
+              const added = await actions.addIntegration(input);
+              if (added) {
+                setManualOpen(false);
+                props.setTab("added");
+                queueMicrotask(() =>
+                  document.querySelector<HTMLElement>('[data-plugins-tab-button="added"]')?.focus(),
+                );
+              }
+              return added;
+            }}
             onSignIn={actions.startSignIn}
-            onAddSkill={actions.addSkill}
+            onAddSkill={async (input) => {
+              const added = await actions.addSkill(input);
+              if (added) {
+                setManualOpen(false);
+                props.setTab("added");
+                queueMicrotask(() =>
+                  document.querySelector<HTMLElement>('[data-plugins-tab-button="added"]')?.focus(),
+                );
+              }
+              return added;
+            }}
             onPreviewSource={previewSource}
+            kind={manualKind()}
+            onKind={setManualKind}
+            source={manualSource()}
+            onSource={setManualSource}
           />
         </>
       );
@@ -340,7 +417,10 @@ export default function LibraryPage(props: LibraryPageProps) {
           error={library.libraryError()}
           scope={scope()}
           onScopeChange={setScope}
-          onPackageOpen={actions.openPackageDetail}
+          onPackageOpen={async (plugin) => {
+            remember(`[data-package="${attribute(plugin)}"] .plugin-row__action`);
+            await actions.openPackageDetail(plugin);
+          }}
           onServerConnect={async (server, token, scope) => {
             await actions.connectServer(server, token, scope);
           }}
@@ -374,11 +454,16 @@ export default function LibraryPage(props: LibraryPageProps) {
         isAdmin={isAdmin()}
         packagesLoaded={library.packagesLoaded()}
         onRefresh={() => actions.loadBrowse(true)}
-        onDetails={actions.openBrowsePreview}
+        onDetails={async (entry) => {
+          remember(`[data-browse-open="${attribute(entry.name)}"]`);
+          await actions.openBrowsePreview(entry);
+        }}
         onInstall={installDirectoryEntry}
         onUpdate={async (entry) => {
           await actions.updateEntry(entry);
         }}
+        filter={browseFilter()}
+        onFilter={setBrowseFilter}
       />
     );
   }
@@ -389,44 +474,48 @@ export default function LibraryPage(props: LibraryPageProps) {
         <button
           class="btn btn--quiet library__back-button"
           type="button"
-          aria-label={t("chat.back")}
-          title={t("chat.back")}
-          onClick={() => onNavigate("chats")}
+          title={t("common.back")}
+          onClick={() => (nested() ? closeNested() : onNavigate("chats"))}
+          aria-label={t("common.back")}
+          data-plugins-back
         >
           <Icon name="chevron-left" size="sm" />
         </button>
         <h1>{t("plugins.title")}</h1>
-        {/* biome-ignore lint/a11y/useSemanticElements: these are tab chips, not a form fieldset. */}
-        <div class="library__tabs" role="group" aria-label={t("plugins.tabs")}>
+        <Show when={!nested()}>
+          {/* biome-ignore lint/a11y/useSemanticElements: these are tab chips, not a form fieldset. */}
+          <div class="library__tabs" role="group" aria-label={t("plugins.tabs")}>
+            <button
+              class={`chip chip--button${props.tab() === "discover" ? " is-active" : ""}`}
+              type="button"
+              data-plugins-tab-button="discover"
+              aria-pressed={props.tab() === "discover" ? "true" : "false"}
+              onClick={() => selectTab("discover")}
+            >
+              {t("plugins.tab.discover")}
+            </button>
+            <button
+              class={`chip chip--button${props.tab() === "added" ? " is-active" : ""}`}
+              type="button"
+              data-plugins-tab-button="added"
+              aria-pressed={props.tab() === "added" ? "true" : "false"}
+              onClick={() => selectTab("added")}
+            >
+              {t("plugins.tab.added")}
+              <span class="chip__count">{addedCount()}</span>
+            </button>
+          </div>
           <button
-            class={`chip chip--button${props.tab() === "discover" ? " is-active" : ""}`}
+            class="btn plugin-manual-add"
             type="button"
-            data-plugins-tab-button="discover"
-            aria-pressed={props.tab() === "discover" ? "true" : "false"}
-            onClick={() => selectTab("discover")}
+            data-plugins-manual-add
+            aria-expanded={manualOpen() ? "true" : "false"}
+            onClick={openManual}
           >
-            {t("plugins.tab.discover")}
+            <Icon name="plus" size="sm" />
+            {t("plugins.manual.add")}
           </button>
-          <button
-            class={`chip chip--button${props.tab() === "added" ? " is-active" : ""}`}
-            type="button"
-            data-plugins-tab-button="added"
-            aria-pressed={props.tab() === "added" ? "true" : "false"}
-            onClick={() => selectTab("added")}
-          >
-            {t("plugins.tab.added")}
-            <span class="chip__count">{addedCount()}</span>
-          </button>
-        </div>
-        <button
-          class="btn btn--quiet plugin-manual-add"
-          type="button"
-          aria-expanded={manualOpen() ? "true" : "false"}
-          onClick={openManual}
-        >
-          <Icon name="plus" size="sm" />
-          {t("plugins.manual.add")}
-        </button>
+        </Show>
       </header>
 
       <Show when={library.signInFallback()}>

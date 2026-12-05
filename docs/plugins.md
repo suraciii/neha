@@ -253,7 +253,7 @@ base is named once.
 
 The Plugins page opens on Discover by default. Discover lists the built-in
 official index before configured external indexes and provides search and
-category filters.
+category filters. Built-in category names follow the interface language.
 
 Every signed-in User can browse Discover and read installed package details. An
 Admin sees Add or Update; another User sees “Added by an Admin.”
@@ -262,8 +262,9 @@ Added lists installed packages and any custom MCP servers or Skills. A package
 row shows its connection state and how many Bots use it.
 
 Package details list the Tools of each connected MCP server by name and
-description. Before connection, the page asks the User to connect the server to
-view its tools.
+description. A long description shows two lines and expands in place. Before
+connection, the page asks the User to connect the server to view its tools.
+The page head's Back returns to the list; the list tabs stay on the list.
 
 The Skills section shows each Skill's body, reference and asset file names, and
 script contents as read-only content. Package Skills stay read-only.

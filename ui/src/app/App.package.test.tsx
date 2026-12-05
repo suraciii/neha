@@ -62,7 +62,15 @@ describe("installed package details", () => {
     expect(view.container.querySelector('[data-connection-server="s2"]')).toBeTruthy();
 
     click(button(view, "Use access token"));
-    type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "member-token");
+    const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
+    await waitFor(() => expect(document.activeElement).toBe(token));
+    expect(element<HTMLButtonElement>(view, "form.plugin-connections__token button").disabled).toBe(
+      true,
+    );
+    type(token, "member-token");
+    expect(element<HTMLButtonElement>(view, "form.plugin-connections__token button").disabled).toBe(
+      false,
+    );
     flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
     await waitFor(() => expect(space.asked).toContain("mcp_connect"));
     expect(space.sent.at(-1)).toEqual({ server: "s2", credential: "member-token" });
@@ -334,6 +342,7 @@ describe("installed package details", () => {
     space.mcpTools.s2 = [{ name: "recovered_report", description: "Build a recovered report." }];
     const view = renderApp();
     await openDetails(view);
+    expect(view.container.querySelector('[data-plugins-tab-button="discover"]')).toBeNull();
     await waitFor(() =>
       expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
         "Sign in to view this server's tools.",
@@ -346,8 +355,12 @@ describe("installed package details", () => {
     space.servers = space.servers.map((server) =>
       server.server === "s2" ? { ...server, connected: true, reason: undefined } : server,
     );
-    click(button(view, "Back to Plugins"));
+    click(element(view, "[data-plugins-back]"));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
+    expect(view.container.querySelector('[data-plugins-tab-button="discover"]')).toBeTruthy();
+    await waitFor(() =>
+      expect((document.activeElement as HTMLElement | null)?.textContent?.trim()).toBe("Manage"),
+    );
     const manage = [...element(view, '[data-package="g1"]').querySelectorAll("button")].find(
       (known) => known.textContent?.trim() === "Manage",
     );

@@ -4,6 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
+import { setLocale } from "@/shared/i18n";
 import { indexEntry, indexPreview, space } from "@/test/fakeSpace";
 import {
   button,
@@ -53,6 +54,33 @@ function rowButton(within: HTMLElement, label: string): HTMLButtonElement {
 }
 
 describe("Plugins Discover", () => {
+  it("searches the localized description a Chinese reader sees", async () => {
+    const view = await boot();
+    flush(() => setLocale("zh-CN"));
+    type(element<HTMLInputElement>(view, 'input[name="browse_search"]'), "代码示例");
+    expect(row(view, "context7")).toBeTruthy();
+    expect(view.container.querySelector('[data-browse-name="github"]')).toBeNull();
+  });
+
+  it("keeps the search, category, and trigger after a preview closes", async () => {
+    const view = await boot();
+    const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
+    type(search, "context7");
+    click(button(view, "Tools"));
+    expect(row(view, "context7")).toBeTruthy();
+
+    click(rowButton(row(view, "context7"), "context7"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    click(element(view, "[data-plugins-back]"));
+
+    await waitFor(() => expect(row(view, "context7")).toBeTruthy());
+    expect(search.value).toBe("context7");
+    expect(button(view, "Tools").getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-browse-open")).toBe("context7"),
+    );
+  });
+
   it("lets a Member read the directory and preview a package without write controls", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
@@ -61,7 +89,7 @@ describe("Plugins Discover", () => {
     expect(space.asked).toContain("plugin_browse");
     expect(row(view, "context7").textContent).toContain("Added by an Admin");
     expect(row(view, "context7").querySelector("button.btn--primary")).toBeNull();
-    expect(row(view, "reports").textContent).toContain("Added by an Admin");
+    expect(row(view, "reports").textContent).toContain("Update available");
     expect(row(view, "reports").querySelector("button.btn--primary")).toBeNull();
 
     click(rowButton(row(view, "github"), "github"));
@@ -143,9 +171,7 @@ describe("Plugins Discover", () => {
     click(rowButton(row(view, "search"), "Add"));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
     expect(space.asked).not.toContain("plugin_install_index");
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
-      "Back to Discover",
-    );
+    expect(view.container.querySelector("[data-plugins-back]")).toBeTruthy();
 
     click(button(view, "Install"));
     click(button(view, "Confirm"));
@@ -165,7 +191,11 @@ describe("Plugins Discover", () => {
     const installedDigest = space.packages.find((pkg) => pkg.plugin === "g1")?.digest;
     click(rowButton(row(view, "reports"), "Update"));
 
-    await waitFor(() => expect(row(view, "reports").textContent).toContain("Installed 1.3.0"));
+    await waitFor(() => {
+      const text = row(view, "reports").textContent ?? "";
+      expect(text).toContain("1.3.0");
+      expect(text).toContain("Installed");
+    });
     expect(maybeButton(view, "Update")).toBeNull();
     expect(space.packages.find((pkg) => pkg.plugin === "g1")?.version).toBe("1.3.0");
     expect(space.frames.find((frame) => frame.name === "plugin_preview_index")?.args).toEqual({
@@ -395,7 +425,7 @@ describe("Plugins Discover", () => {
       click(button(view, "Confirm"));
       await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
 
-      click(button(view, "Back to Discover"));
+      click(element(view, "[data-plugins-back]"));
       click(rowButton(row(view, "github"), "github"));
       await waitFor(() =>
         expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
@@ -425,7 +455,7 @@ describe("Plugins Discover", () => {
       click(button(view, "Confirm"));
       await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
 
-      click(button(view, "Back to Discover"));
+      click(element(view, "[data-plugins-back]"));
       release();
       await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
       await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "search")).toBe(true));

@@ -83,7 +83,6 @@ const localTools: McpToolsResult = {
 };
 
 function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
-  const onBack = vi.fn();
   const onEnabled = vi.fn(async () => true);
   const onRemove = vi.fn(async () => true);
   const onConnect = vi.fn(async () => {});
@@ -105,7 +104,6 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     updateAvailable: false,
     scope: "space",
     onScopeChange: vi.fn(),
-    onBack,
     onEnabled,
     onRemove,
     onConnect,
@@ -132,7 +130,6 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   const view = render(() => <PackageDetailView {...props} />);
   return {
     view,
-    onBack,
     onEnabled,
     onRemove,
     onConnect,
@@ -259,6 +256,33 @@ describe("PackageDetailView", () => {
     const tools = element(view, '[data-group="tools"]');
     expect(tools.textContent).toContain("write_report");
     expect(tools.textContent).toContain("Write the weekly report.");
+  });
+
+  it("clamps a long tool description and expands it on demand", () => {
+    const description = "A long tool description. ".repeat(20);
+    const { view } = renderPage({
+      serverTools: {
+        s3: {
+          status: "ready",
+          result: {
+            server: "s3",
+            connected: true,
+            tools: [{ name: "long_tool", description }],
+          },
+          error: null,
+        },
+      },
+    });
+    const text = element(view, '[data-tool-server="s3"] .package-detail__tool-text');
+    expect(text.classList.contains("is-open")).toBe(false);
+    flush(() => fireEvent.click(button(view, "Show more")));
+    expect(text.classList.contains("is-open")).toBe(true);
+    expect(button(view, "Show less")).toBeTruthy();
+  });
+
+  it("hides the Bot section when the owner has no Bots", () => {
+    const { view } = renderPage({ bots: [] });
+    expect(view.container.querySelector('[data-group="bots"]')).toBeNull();
   });
 
   it("shows Skill instructions, file names, and read-only scripts without Edit", () => {
