@@ -87,12 +87,35 @@ Space** asks for a name and, optionally, the address:
 The row opens the Space at its address. Renaming changes the name the list
 shows, not the address.
 
+**Join a Space** is on Your Spaces for every signed-in Account. Paste a Space
+invitation link (`/space-invite#<token>`) or an Account invitation link
+(`/invite#<token>`) from this deployment; the relative path alone works too.
+The page opens that invitation in place. Any other address is refused with one
+line that says where an invitation comes from.
+
+**Make a Space** appears only while the Account's Space quota has room. With no
+quota the page says so and points at **Join a Space**; with the whole quota
+used it states the count and offers deletion instead of a form the Space would
+refuse.
+
+Inside a Space, the roster's Space chip leads the same way forward: the Space's
+name, host, and the User's role, then **Your Spaces**, **Join a Space**, and
+**Space settings**. A browser, an installed window, and the Android app show
+the same chip with the name the deployment directory gives the Space; a Space
+that cannot read the name shows its host.
+
 The desktop app's **Spaces** picker also lists hosted Spaces saved on this
 computer. Opening it asks each deployment root the Account has visited for the
 active Spaces it can open. **Sync deployments** repeats that read and reports
 whether the Space list changed; a root with no session leaves the saved list
 alone. A Space added by address does not record a root origin, because cookies
 ignore the port and an inferred origin could receive another origin's Session.
+
+**Add a Space** in that picker takes a Space address, or an invitation link
+that Space itself serves. An invitation from a deployment root — the
+`/space-invite#<token>` or `/invite#<token>` page — belongs in **Your Spaces**,
+which the picker's foot opens once this app knows a root. That page keeps the
+one-time handoff in the root view, where the shell can follow it.
 
 ## Use it from the CLI
 
@@ -266,6 +289,11 @@ creates the Space's delegated Member, and hands the browser to the Space. If the
 person chooses another name for this Space; the deployment Account keeps its
 own name. A person who already belongs to the Space joins without using
 the invitation. The link does not grant a Space quota.
+
+An Account already signed in to the deployment can paste the same link into
+**Join a Space** on Your Spaces, or into the Space chip's menu while inside
+another Space. Both read it with the same rule and open its invitation page at
+the deployment root.
 
 The link admits one Account, existing or new. A new Account starts with no
 Space quota; the deployment's Space limit still applies to every Member.

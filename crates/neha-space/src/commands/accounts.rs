@@ -1027,14 +1027,17 @@ pub(super) async fn space_quotas_update(
 
 /// Reads the Space settings a client may see.
 pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
-    let (hosted, your_spaces_url) = match context.auth_mode.delegated() {
+    let (hosted, your_spaces_url, space_name) = match context.auth_mode.delegated() {
         Some((space_id, auth)) => {
             let root_origin = auth.root_origin(space_id).await.map_err(|message| {
                 ApiError::internal(format!("delegated authentication failed: {message}"))
             })?;
-            (true, root_origin)
+            // The name only labels the page, so a directory read failure falls
+            // back to `null` instead of failing the settings the form needs.
+            let space_name = auth.space_name(space_id).await.ok().flatten();
+            (true, root_origin, space_name)
         }
-        None => (false, None),
+        None => (false, None, None),
     };
 
     read(context.state, |state| {
@@ -1050,6 +1053,7 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
             "default_thinking_preference": state.default_thinking,
             "hosted": hosted,
             "your_spaces_url": your_spaces_url,
+            "space_name": space_name,
         }))
     })
 }

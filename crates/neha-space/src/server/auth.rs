@@ -82,6 +82,10 @@ pub trait DelegatedAuth: Send + Sync {
         space_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<String>, String>>;
 
+    /// Returns the display name the hosting directory gives this Space.
+    fn space_name<'a>(&'a self, space_id: &'a str)
+    -> BoxFuture<'a, Result<Option<String>, String>>;
+
     /// Ends one host session, and with it every Space it reached.
     fn revoke_session<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<(), String>>;
 

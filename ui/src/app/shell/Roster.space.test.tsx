@@ -5,8 +5,11 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Chat, Group } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
 import { space } from "@/test/fakeSpace";
 import Roster from "./Roster";
+
+const locationDescriptor = Object.getOwnPropertyDescriptor(window, "location");
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 
@@ -81,8 +84,53 @@ function chip(view: ReturnType<typeof render>): HTMLButtonElement {
   return found;
 }
 
+// The browser's replacement for a navigation jsdom cannot do: the test reads
+// where the page tried to go.
+function hostedLocation(hostname = "work.neha.test") {
+  const assign = vi.fn();
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    value: { hostname, host: hostname, assign },
+  });
+  return assign;
+}
+
+// A roster on a Hosted Space: its deployment root, the directory's name, and
+// the way into Settings.
+function hostedRoster(options: { name?: string | null; onSettings?: () => void } = {}) {
+  return roster({
+    hostedSpace: {
+      name: options.name === undefined ? "Work" : options.name,
+      yourSpacesUrl: "https://neha.test",
+    },
+    onSpaceSettings: options.onSettings,
+  });
+}
+
+function hostedChip(view: ReturnType<typeof render>): HTMLButtonElement {
+  const found = view.container.querySelector<HTMLButtonElement>(".spacechip-wrap .spacechip");
+  if (!found) throw new Error("no Hosted Space chip in the roster");
+  return found;
+}
+
+function hostedMenu(view: ReturnType<typeof render>): HTMLElement {
+  const found = view.container.querySelector<HTMLElement>(".spacechip__menu");
+  if (!found) throw new Error("no Hosted Space menu in the roster");
+  return found;
+}
+
+function menuItem(view: ReturnType<typeof render>, label: string): HTMLElement {
+  const found = [...hostedMenu(view).querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!found) throw new Error(`no ${label} item in the Hosted Space menu`);
+  return found;
+}
+
 afterEach(() => {
   cleanup();
+  forgetShortcutLayers();
+  if (locationDescriptor) Object.defineProperty(window, "location", locationDescriptor);
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   flush(() => setLocale("en-US"));
   vi.restoreAllMocks();
@@ -160,6 +208,120 @@ describe("the roster's Space chip", () => {
 
     view.unmount();
     expect(shell.stop).toHaveBeenCalled();
+  });
+});
+
+// A browser reaches one Hosted Space: the chip names it and opens a quiet menu
+// that leads to the deployment, to Settings, or to a second Space through an
+// invitation link the deployment issued.
+describe("the roster's Hosted Space chip", () => {
+  it("names the Space, its host, and the reader's role", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    expect(hostedChip(view).textContent).toContain("Work");
+    expect(hostedChip(view).querySelector(".spacemark")?.textContent).toBe("W");
+    expect(hostedChip(view).getAttribute("aria-haspopup")).toBe("menu");
+    expect(hostedChip(view).getAttribute("aria-label")).toBe("Work, Space menu");
+
+    flush(() => fireEvent.click(hostedChip(view)));
+    expect(hostedChip(view).getAttribute("aria-expanded")).toBe("true");
+    expect(hostedMenu(view).textContent).toContain("work.neha.test · Owner");
+    // Your Spaces leads to this deployment's root, not to a list the page
+    // could read from another origin.
+    expect(menuItem(view, "Your Spaces").getAttribute("href")).toBe("https://neha.test");
+    // The menu opens on its first action.
+    await waitFor(() => expect(document.activeElement).toBe(menuItem(view, "Your Spaces")));
+  });
+
+  it("falls back to the host before the directory answers", () => {
+    hostedLocation();
+    const view = render(() => hostedRoster({ name: null }));
+    expect(hostedChip(view).textContent).toContain("work.neha.test");
+  });
+
+  it("opens Settings on the Space group", () => {
+    hostedLocation();
+    const onSettings = vi.fn();
+    const view = render(() => hostedRoster({ onSettings }));
+    flush(() => fireEvent.click(hostedChip(view)));
+    flush(() => fireEvent.click(menuItem(view, "Space settings")));
+    expect(onSettings).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector(".spacechip__menu")).toBeNull();
+  });
+
+  it("accepts a same-deployment invitation and leaves for it", async () => {
+    const assign = hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    flush(() => fireEvent.click(menuItem(view, "Join a Space")));
+    const field = view.container.querySelector<HTMLInputElement>(".spacejoin__input");
+    const form = view.container.querySelector<HTMLFormElement>(".spacejoin");
+    if (!field || !form) throw new Error("no invitation form");
+    await waitFor(() => expect(document.activeElement).toBe(field));
+
+    flush(() => fireEvent.input(field, { target: { value: "/space-invite#secret" } }));
+    flush(() => fireEvent.submit(form));
+    expect(assign).toHaveBeenCalledWith("https://neha.test/space-invite#secret");
+  });
+
+  it("refuses a link from another origin and stays in the Space", async () => {
+    const assign = hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    flush(() => fireEvent.click(menuItem(view, "Join a Space")));
+    const field = view.container.querySelector<HTMLInputElement>(".spacejoin__input");
+    const form = view.container.querySelector<HTMLFormElement>(".spacejoin");
+    if (!field || !form) throw new Error("no invitation form");
+
+    flush(() =>
+      fireEvent.input(field, { target: { value: "https://evil.example/space-invite#secret" } }),
+    );
+    flush(() => fireEvent.submit(form));
+    expect(assign).not.toHaveBeenCalled();
+    expect(view.container.querySelector(".spacejoin__error")?.textContent).toBe(
+      "Paste a Space or Account invitation link from neha.test.",
+    );
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(view.container.querySelector(".spacechip__menu")).not.toBeNull();
+  });
+
+  it("leaves the invitation field before it closes the menu on Escape", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    flush(() => fireEvent.click(menuItem(view, "Join a Space")));
+    expect(view.container.querySelector(".spacejoin")).not.toBeNull();
+
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    await waitFor(() => expect(view.container.querySelector(".spacejoin")).toBeNull());
+    expect(view.container.querySelector(".spacechip__menu")).not.toBeNull();
+    await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe("Join a Space"));
+
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    expect(view.container.querySelector(".spacechip__menu")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(hostedChip(view)));
+  });
+
+  it("keeps the menu when a focused node is removed, and closes when focus leaves", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    const first = menuItem(view, "Your Spaces");
+    await waitFor(() => expect(document.activeElement).toBe(first));
+
+    // Removing the focused node, or a window that loses focus, reports no
+    // related target. That is not the reader tabbing out of the menu.
+    flush(() => fireEvent.focusOut(first, { relatedTarget: null }));
+    expect(view.container.querySelector(".spacechip__menu")).not.toBeNull();
+
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    try {
+      flush(() => fireEvent.focusOut(first, { relatedTarget: outside }));
+      expect(view.container.querySelector(".spacechip__menu")).toBeNull();
+    } finally {
+      outside.remove();
+    }
   });
 });
 

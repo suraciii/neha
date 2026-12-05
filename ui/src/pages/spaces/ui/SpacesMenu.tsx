@@ -18,6 +18,7 @@ export default function SpacesMenu() {
   const [loading, setLoading] = createSignal(false);
   const [listed, setListed] = createSignal(false);
   const [loadError, setLoadError] = createSignal<string | null>(null);
+  const [root, setRoot] = createSignal<string | null>(null);
 
   // The row whose body is a field or a confirmation, and the Space on its way.
   const [renaming, setRenaming] = createSignal<string | null>(null);
@@ -33,6 +34,7 @@ export default function SpacesMenu() {
   const [startingLocal, setStartingLocal] = createSignal(false);
   const [syncing, setSyncing] = createSignal(false);
   const [syncNote, setSyncNote] = createSignal<string | null>(null);
+  const [openingRoot, setOpeningRoot] = createSignal(false);
 
   // A Space that starts or stops waiting while the list is open changes the
   // number on its row; the shell says so, and the picker reads the list again.
@@ -42,7 +44,7 @@ export default function SpacesMenu() {
     return stop;
   });
 
-  let root: HTMLDivElement | undefined;
+  let rootElement: HTMLDivElement | undefined;
   let addButton: HTMLButtonElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   let addInput: HTMLInputElement | undefined;
@@ -60,6 +62,14 @@ export default function SpacesMenu() {
     try {
       const answer = await api.list();
       setSpaces(answer.spaces);
+      // A sync can record a deployment root while the picker is open, so the
+      // foot follows the shell's current answer rather than the first one.
+      try {
+        const value = await api.hostedRoot?.();
+        setRoot(value ?? null);
+      } catch {
+        setRoot(null);
+      }
     } catch {
       setLoadError(t("spaces.list.failed"));
     } finally {
@@ -81,7 +91,7 @@ export default function SpacesMenu() {
         closeButton?.focus();
         return;
       }
-      const first = root?.querySelector<HTMLButtonElement>(".spacelist__open");
+      const first = rootElement?.querySelector<HTMLButtonElement>(".spacelist__open");
       (first ?? addButton)?.focus();
     },
   );
@@ -207,6 +217,23 @@ export default function SpacesMenu() {
     }
   }
 
+  async function openYourSpaces() {
+    if (!api || openingRoot()) return;
+    setOpeningRoot(true);
+    setRowError(null);
+    setSyncNote(null);
+    try {
+      const result = await api.openYourSpaces();
+      if (result.ok === false) {
+        setRowError(result.message || t("spaces.add.yourSpacesFailed"));
+      }
+    } catch {
+      setRowError(t("spaces.add.yourSpacesFailed"));
+    } finally {
+      setOpeningRoot(false);
+    }
+  }
+
   function startAdd() {
     setSyncNote(null);
     setAddError(null);
@@ -248,7 +275,7 @@ export default function SpacesMenu() {
   }
 
   return (
-    <div class="spaces" ref={root}>
+    <div class="spaces" ref={rootElement}>
       <Show when={api} fallback={<p class="spaces__note">{t("desktop.unavailable")}</p>}>
         <header class="spaces__head">
           <h1 class="spaces__title">{t("spaces.title")}</h1>
@@ -357,7 +384,7 @@ export default function SpacesMenu() {
                   ref={addInput}
                   onInput={(event) => setUrl(event.currentTarget.value)}
                 />
-                <span class="field__hint">{t("desktop.remote.hint")}</span>
+                <span class="field__hint">{t("spaces.add.hint")}</span>
               </label>
               <div class="spaces__add-actions">
                 <button
@@ -382,6 +409,18 @@ export default function SpacesMenu() {
                 </p>
               </Show>
             </form>
+          </Show>
+          <Show when={root()}>
+            <div class="spaces__foot">
+              <button
+                class="link-btn"
+                type="button"
+                disabled={openingRoot()}
+                onClick={() => void openYourSpaces()}
+              >
+                {t("spaces.add.yourSpaces")}
+              </button>
+            </div>
           </Show>
         </div>
       </Show>

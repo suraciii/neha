@@ -101,6 +101,11 @@ The shell exposes these methods only to a page whose origin belongs to a saved
 Space. A Space page learns no other Space's name or address. Until the saved
 list loads, `getSpaceLabel()` resolves the Space's host.
 
+The trusted Spaces picker also reads the deployment root it can open and opens
+that root in the root view. Its current Space's root comes first; a root the
+shell recorded earlier is the fallback. Both answers come from the shell's
+saved model, never from a claim a renderer makes.
+
 The root view shares the Electron session, so one host-only root Session serves
 that deployment's root pages and catalog reads. The root view never becomes a
 saved Space or the last Space.
@@ -128,10 +133,12 @@ A root view MUST stay on its deployment-root origin. Its only cross-origin
 navigation is a same-deployment Space `/__auth` URL with exactly one nonempty
 `code`, no fragment, no userinfo, and the same validated deployment root.
 
-A Space page MUST NOT navigate outside its Space's origin, except the narrow
-loopback-to-canonical-`*.localhost` redirect a local Space uses for its browser
-host, and the deployment root's `/login` page that names that Space. The shell
-opens that root page in the root view rather than in the Space view.
+A Space page MUST NOT navigate outside its Space's origin. The exceptions are
+the narrow loopback-to-canonical-`*.localhost` redirect, the deployment root's
+`/login` page that names that Space, the root's Your Spaces page, and an
+invitation page the User pasted after the check below.
+
+The shell opens that root page in the root view rather than in the Space view.
 
 A validated handoff opens the saved Space at its `/__auth` URL. The saved entry
 keeps the Space's root URL, and the code enters neither the saved model nor
@@ -164,13 +171,34 @@ server. Delegated means sign-in belongs to a multi-Space deployment root.
 | --- | --- | --- | --- |
 | `hosted` | boolean | `false` | `true` |
 | `your_spaces_url` | string or null | `null` | The root origin from `DelegatedAuth::root_origin(space_id)`, or `null` when unavailable |
+| `space_name` | string or null | `null` | The display name the hosting directory holds for this Space, or `null` when the directory cannot answer |
 
 The client selects Settings behavior from `hosted` and MUST NOT infer it from
 the hostname. The Account shape and `/api/me` stay unchanged.
 
+The client shows `space_name` where it names the Space on screen and in the
+window title, and falls back to the host while the name is absent. A refused
+directory read MUST yield `null` rather than failing `space_settings`: the
+name is decoration, and the policies the command also carries MUST still load.
+
 When `your_spaces_url` is `null`, browser guidance states that Your Spaces is
 unavailable and renders no link. The desktop shell MAY still open a root it
 derives for the saved Space.
+
+## Navigating a Hosted Space to its deployment
+
+A Hosted Space page learns its deployment root from `space_settings`; it reads
+no other Space's name or list. The page MAY leave its own origin for that root
+in exactly three cases: **Your Spaces**, the root's `/login` page that names
+this Space, and an invitation page the User pasted after the client checked it.
+
+One rule checks pasted invitations, and the Space menu and Your Spaces both
+call it. It accepts only an `http(s)` URL on the deployment root, with the path
+`/space-invite` or `/invite` and a nonempty fragment token, and completes a
+relative path with the root.
+
+A query, a foreign origin, or an unknown path is refused in the page with one
+actionable line. The client never navigates to a foreign origin.
 
 ## Sessions
 

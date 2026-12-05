@@ -58,3 +58,16 @@ export function inviteTokenFromLocation(): string {
 export function spaceInviteTokenFromLocation(): string {
   return isSpaceInviteLocation() ? hashTokenFromLocation() : "";
 }
+
+/**
+ * Shows a checked invitation page without loading the page again.
+ *
+ * The address bar takes the invitation's own path and token, and the Host App
+ * reads its route again the way it does for a browser Back. The token stays in
+ * the fragment, so it never reaches the deployment's server logs.
+ */
+export function enterInvitationRoute(url: string): void {
+  const next = new URL(url);
+  window.history.pushState(null, "", `${next.pathname}${next.search}${next.hash}`);
+  window.dispatchEvent(new Event("popstate"));
+}

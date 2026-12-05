@@ -32,9 +32,21 @@ Bot pictures float above the mark and below the form as decoration hidden from a
 
 A multi-Space deployment serves its root domain as the Your Spaces page. The Account signs in there, sees the Spaces it belongs to, and makes, renames, or opens one.
 
+Every signed-in Account sees **Join a Space** on Your Spaces, whatever its Space quota and however many Spaces it belongs to. The field takes a Space invitation link (`/space-invite#<token>`) or an Account invitation link (`/invite#<token>`) from this deployment, and accepts the relative path alone.
+
+An accepted link opens that invitation page in place, without loading the page again. Any other address shows one line that says where an invitation comes from and does not leave the page.
+
+**Make a Space** appears only while the Account's Space quota has room. An Account with no quota reads one quiet line instead of a form that would be refused, and so does an Account that has used its whole quota; both point to **Join a Space** or to deleting a Space.
+
 Each Space opens at its own address, so the browser treats it as its own origin. The deployment page keeps its own host-only session cookie and registers no Service Worker.
 
 Opening a Space hands the browser a one-time code at that address; the Space exchanges it for its own host-only cookie and opens the Space.
+
+Inside a Space on a browser, an installed window, or the Android app, the roster's Space chip names the Space from the display name its deployment directory gives it. Until that name arrives, or when the directory cannot answer, it names the Space by its host.
+
+The chip opens a quiet menu with the Space's name, host, and the User's role, then **Your Spaces**, **Join a Space**, and **Space settings**. A pasted link is read by the same rule Your Spaces uses. The page reads its own Space's name and deployment root through `space_settings` and no other Space's name or list.
+
+The window title names the Space: `{name} — Neha`, and `({n}) {name} — Neha` while n Bots in the Space wait on the User. A Local Space keeps its host as the name.
 
 A Space with no session sends its page to the deployment root's `/login`, naming that Space. After sign-in the root page returns the browser to the same Space without asking the User to choose it again. A failed return shows an error and stops rather than retrying indefinitely.
 
@@ -108,7 +120,7 @@ lists. The root visit does not replace the last Space.
 | **Sync deployments** | **Spaces** | Asks every saved deployment root again and reports whether the Space list changed |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
 | **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it signs this computer out when the Space answers, and that it does not leave or delete the Space |
-| **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation link, and opens that Space's sign-in page or invitation page |
+| **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation page that Space serves, and opens that Space's sign-in page or invitation page. An invitation on a deployment root belongs in **Your Spaces**, which follows its handoff in the root view |
 | **This computer** | **Your Spaces** and **Spaces**, while this computer has no Local Space | Starts a Local Space on this computer and opens its invitation or sign-in page |
 
 A loopback `http://` address is accepted for development.
@@ -144,7 +156,10 @@ root view permits only its own origin and a same-deployment
 `/__auth?code=…` handoff.
 
 The window title names the Space's label: `{label} — Neha`. While n Bots in the
-Space wait on the User, the title is `({n}) {label} — Neha`.
+Space wait on the User, the title is `({n}) {label} — Neha`. A Hosted Space in a
+browser, an installed window, or the Android app uses the deployment
+directory's name in place of the desktop label, and its host until the
+directory answers.
 
 A Space that cannot be reached keeps every other Space usable.
 
@@ -1121,7 +1136,6 @@ A failed command keeps the record the client already shows. The client retries n
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
 - **Spaces** belongs to one computer: another device adds its Spaces again.
-- A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.
 - The deployment page opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.
 - A User cannot hide a Bot from the roster yet.
 - A Group's member sheet opens no Bot details panel yet.

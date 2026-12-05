@@ -137,7 +137,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Provider connection | One card with Built-in catalog and Custom endpoint choices; vendor and key, or address, protocol, key, and Model; quiet Advanced and end-aligned actions | Chosen way, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Default Model picker | Default Model trigger, search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
-| Roster | The desktop app's Space chip, the New menu behind the plus, Search entry, Chat rows followed by a quiet Groups heading and Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
+| Roster | The Space chip (the desktop app's picker trigger, or the Hosted Space's quiet menu), the New menu behind the plus, Search entry, Chat rows followed by a quiet Groups heading and Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread; Hosted menu closed, open, joining | [Roster.tsx](../../ui/src/app/shell/Roster.tsx), [HostedSpaceChip.tsx](../../ui/src/app/shell/HostedSpaceChip.tsx) |
 | Roster row | Bot picture, name, the time or the quiet **…** control that hover or keyboard focus reveals in its place, and one line: the Chat's state or the latest Message's preview; a long press opens the row's menu; a row that is no longer available offers neither the … nor a menu | Idle, selected, waiting, working, unread, no longer available | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot row menu | Details, Mute or Unmute, Set as Primary Bot, a hairline, then Delete in the danger ink | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Plugins view | One full-width 56px head whose inner column takes the wide measure and names the surface on screen (Plugins, the package, Manual add, or the install step); quiet Discover/Added tab pills and quiet Manual add on the list; Discover is a two-column directory of light bordered cards with a shared 40px icon slot and a two-line description; Added is a hairline list whose rows share that slot; a Member sees one quiet read-only note at the top | Discover, added, manual add, update available, sign-in required, connection failed, Member read-only, Admin managing | [LibraryPage.tsx](../../ui/src/pages/library/ui/LibraryPage.tsx), [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx), [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx), [AddedView.tsx](../../ui/src/pages/library/ui/AddedView.tsx) |
@@ -175,7 +175,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Computer panel | Compact head, screen frame, centred caption, quiet section labels, hairline rows, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx) |
 | Search | Query field, Bot or Group narrowing, File and time narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/pages/search/ui/SearchDialog.tsx) |
 | Boards | One 960px list measure for empty, loading, Board, and All Tasks states; a Board list beside its detail on wide screens and a labelled selector on a phone | Loading, empty, populated, attaching, deleting, failed | [BoardsPage.tsx](../../ui/src/pages/boards/ui/BoardsPage.tsx) |
-| Spaces home | Open and Invite actions with Members, Invitations, Rename, and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a paused Space keeps its disabled state | Active, paused, Owner, Admin, Member, busy | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
+| Spaces home | Open and Invite actions with Members, Invitations, Rename, and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a paused Space keeps its disabled state; one **Join a Space** card reads an invitation link, and **Make a Space** shows its form only while the quota has room | Active, paused, Owner, Admin, Member, busy; quota room, quota full, no quota; join ready, refused | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
 | Admin | Shared tab pills over metadata-only tables; Disable, Resume, and Restore use inline confirmation | Invitations, Accounts, Spaces, busy, refused | [AdminView.tsx](../../ui/src/pages/hosting/ui/AdminView.tsx) |
 | Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
 | Group Approval | The standard Approval Card; Post and Manage readers receive Allow once and Deny, while Read-only readers see details without answer controls | Waiting for you, waiting for another, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
@@ -254,17 +254,36 @@ The command uses Geist Mono and stays selectable. Copy sits beside it with a 40p
 
 #### The Space chip
 
-The Space chip sits beside the account in the desktop app. It names the Space on screen and opens **Spaces**. The Neha mark belongs to the sign-in page.
+The Space chip sits between the account and the plus in the roster's top row.
+It appears on every client that can reach more than its own Space, and it
+names the Space on screen. In the desktop app it opens **Spaces**; in a
+browser, an installed window, or the Android app it opens a quiet menu of its
+own.
+
+The Neha mark belongs to the sign-in page.
 
 | Part | What it shows |
 | --- | --- |
 | Space mark | A rounded square carrying the first letter of the label; it is ink on the Space on screen and sunken on every other Space |
-| Label | The Space's label, cut to one line before the caret |
+| Label | The Space's label, or the Hosted Space's directory name and then its host, cut to one line before the caret |
 | Caret | The fold that says the chip opens a list |
-| Count | The number of Bots waiting in the other Spaces, as one ink pill; it is absent while none waits |
+| Count | The desktop app's number of Bots waiting in the other Spaces, as one ink pill; it is absent while none waits, and a Hosted Space shows no count because the page cannot read the other Spaces |
 
 The chip is one control for a pointer and a keyboard, and its accessible name
-gives the Space's label and the waits in the other Spaces.
+is the Space's label and, in the desktop app, the waits in the other Spaces.
+
+The Hosted menu is the account menu's popover at up to 288px. It shows the
+Space's name over its host and the User's role, a hairline, then **Your
+Spaces**, **Join a Space**, and **Space settings**.
+
+**Join a Space** folds one 40px field (44px on a phone) out under itself, with
+**Continue** before **Cancel**; its error is a quiet danger line under the
+field. The menu holds Escape: the first press leaves the field, the second
+closes the menu and gives the chip its focus back. No row is a heavy form.
+
+The chip appears only when the page knows a deployment root for the Space. A
+Local Space and a single-Space self-hosted Space in a browser keep the roster
+as it was, without a chip or its menu.
 
 #### Conversation geometry
 
@@ -320,7 +339,7 @@ The reference's roster values the client applies:
 | Roster picture | Neha's d20, with its cream numeral: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
-| Roster top | One row with the account avatar at the left and the plus that opens the New menu at the right; the menu is the account menu's popover, aligned to the plus. The desktop Space chip sits between them. Search follows directly below |
+| Roster top | One row with the account avatar at the left and the plus that opens the New menu at the right; the menu is the account menu's popover, aligned to the plus. The Space chip sits between them: the desktop app's picker trigger, or the Hosted Space's quiet menu. Search follows directly below |
 | Roster foot | Boards, All Tasks, and Plugins foot rows |
 
 The reference's phone composition values the client applies at 900px and narrower:

@@ -40,6 +40,7 @@ import BotAvatar, {
 import BotColourPicker from "@/shared/ui/BotColourPicker";
 import Icon from "@/shared/ui/Icon";
 import { GroupRow, NewGroupSheet } from "./Groups";
+import HostedSpaceChip from "./HostedSpaceChip";
 
 // What the main area shows beside the roster: Chats, a Bot's details panel, the
 // unified Plugins page, or the task boards. Settings is a surface of its own.
@@ -137,6 +138,12 @@ interface RosterProps {
   onBoards?: () => void;
   onAllTasks?: () => void;
   onSettings: () => void;
+  // The Hosted Space this browser serves, when its deployment gave the client
+  // a Your Spaces page. Absent in the desktop shell, which reads its own list,
+  // and in a Local Space, which has no deployment.
+  hostedSpace?: { name: string | null; yourSpacesUrl: string } | null;
+  // Opens Settings on this Space's Space group, from the Hosted chip.
+  onSpaceSettings?: () => void;
   onSignOut: () => void;
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -900,6 +907,16 @@ export default function Roster(props: RosterProps) {
               <span class="spacechip__count">{otherWaiting()}</span>
             </Show>
           </button>
+        </Show>
+        <Show when={!spaces && props.hostedSpace}>
+          {(hosted) => (
+            <HostedSpaceChip
+              name={hosted().name}
+              yourSpacesUrl={hosted().yourSpacesUrl}
+              role={roleLabel()}
+              onSettings={() => props.onSpaceSettings?.()}
+            />
+          )}
         </Show>
         <Show when={newActions() > 0 && !naming()}>
           <div

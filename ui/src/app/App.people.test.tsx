@@ -146,8 +146,11 @@ describe("Settings Members and Invitations", () => {
   });
 
   it("shows a loading state until the Space policies arrive", async () => {
-    const release = space.holdCommand("space_settings");
     const view = renderApp();
+    // The client reads the Space's identity at startup; let that read finish
+    // so the held call is the General section's own.
+    await waitFor(() => expect(space.asked).toContain("space_settings"));
+    const release = space.holdCommand("space_settings");
     await openSettingsSection(view, "General");
 
     expect(panelText(view, "General")).toContain("Loading");

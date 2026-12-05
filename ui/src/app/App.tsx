@@ -46,8 +46,10 @@ import {
   type Computer,
   computerOffersScreen,
   type InFlightMode,
+  type SpaceSettings,
   type TaskView,
 } from "@/shared/api";
+import { spacePageBridge } from "@/shared/desktop";
 import { messageFor } from "@/shared/lib/errors";
 import { shortcutLayerCount } from "@/shared/lib/shortcuts";
 
@@ -133,6 +135,32 @@ export default function App() {
     });
     settleInFlightMode(token, answer.in_flight_mode);
   }
+  // The Hosted Space reads its own identity once per signed-in Account. The
+  // name is decoration: a refused read leaves the roster without a Space chip
+  // and the title on the host, rather than holding the client on Boot.
+  let hostedSpaceRead = 0;
+  async function readHostedSpace(): Promise<void> {
+    const read = ++hostedSpaceRead;
+    // The desktop shell names its Space from its own saved list, so the
+    // directory is not read there.
+    if (spacePageBridge() !== null) {
+      setHostedSpace(null);
+      return;
+    }
+    try {
+      const space = await commands.command<SpaceSettings>("space_settings");
+      if (read !== hostedSpaceRead) return;
+      const root = space.your_spaces_url;
+      if (space.hosted !== true || !root) {
+        setHostedSpace(null);
+        return;
+      }
+      setHostedSpace({ name: space.space_name ?? null, yourSpacesUrl: root });
+    } catch {
+      if (read !== hostedSpaceRead) return;
+      setHostedSpace(null);
+    }
+  }
 
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let session!: ReturnType<typeof createSession>;
@@ -143,6 +171,13 @@ export default function App() {
     undefined,
   );
   const [pendingDeleteBot, setPendingDeleteBot] = createSignal<Bot | null>(null);
+  // The Hosted Space this browser serves: the directory's name and the
+  // deployment root it belongs to. The roster names it and the window title
+  // follows it; a Local Space leaves this null and keeps the roster quiet.
+  const [hostedSpace, setHostedSpace] = createSignal<{
+    name: string | null;
+    yourSpacesUrl: string;
+  } | null>(null);
 
   // The device route owns the address bar until a decision. Reading it from the
   // URL on every history change keeps Back, Forward and a refresh on the page
@@ -166,6 +201,7 @@ export default function App() {
     chat: () => chatRuntime,
     chatState,
     shell: shellState,
+    hostedSpaceName: () => hostedSpace()?.name ?? null,
     updateChat,
     updateSettings,
     ready: () => session?.ready() ?? false,
@@ -400,6 +436,22 @@ export default function App() {
       void readInFlightMode().catch(() => {
         // A failed read keeps the default the composer already shows.
       });
+    },
+  );
+
+  // The same entry reads the Hosted Space, so the roster names it before the
+  // reader opens Settings. Signing out forgets the Space with the session.
+  createEffect(
+    () => (pendingDeviceCode() === undefined ? (shellState.account?.id ?? null) : null),
+    (account) => {
+      if (account === null) {
+        // A read that started for the Account that just left must not answer
+        // for the next one.
+        hostedSpaceRead += 1;
+        setHostedSpace(null);
+        return;
+      }
+      void readHostedSpace();
     },
   );
 
@@ -692,6 +744,11 @@ export default function App() {
                         onBoards={() => selectView("boards")}
                         onAllTasks={() => selectView("all-tasks")}
                         onSettings={() => openSettings()}
+                        onSpaceSettings={() => {
+                          openSettings();
+                          chooseSettingsSection("general");
+                        }}
+                        hostedSpace={hostedSpace()}
                         onSignOut={() => signOut()}
                         notificationMuted={notificationMuted}
                         notificationBusy={notificationBusy}

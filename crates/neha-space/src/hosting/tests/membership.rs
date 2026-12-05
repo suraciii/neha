@@ -174,6 +174,7 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
         assert_eq!(settings["standing_work_paused"], standing_work_paused);
         assert_eq!(settings["hosted"], true);
         assert_eq!(settings["your_spaces_url"], ORIGIN);
+        assert_eq!(settings["space_name"], "Settings");
     };
     let owner_settings = execute_test_command(server, &owner_local, CommandCall::SpaceSettings)
         .await
@@ -202,6 +203,22 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
         .expect("the Member settings after the update");
     assert_settings(&owner_after, false, true);
     assert_settings(&member_after, false, true);
+
+    // The page reads the directory's current name, so a rename shows up
+    // without reopening the Space.
+    let renamed = fixture
+        .patch(
+            &format!("/api/host/spaces/{space_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"name": "Settings Renamed"}),
+        )
+        .await;
+    assert_eq!(renamed.status(), StatusCode::OK);
+    let owner_renamed = execute_test_command(server, &owner_local, CommandCall::SpaceSettings)
+        .await
+        .expect("the Owner settings after the rename");
+    assert_eq!(owner_renamed["space_name"], "Settings Renamed");
 }
 
 #[tokio::test]

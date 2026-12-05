@@ -1,7 +1,7 @@
 // The window's title names the Space the page shows and counts what waits for
 // the User there, in the one shape the desktop shell parses. The browser client
 // names the host it was opened on.
-import { waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -112,5 +112,59 @@ describe("the window title", () => {
       for (const listener of listeners) listener({ waiting: 0, label: "Renamed Studio" });
     });
     await waitFor(() => expect(document.title).toBe("Renamed Studio — Neha"));
+  });
+
+  it("names the Hosted Space in the browser, from the deployment directory", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    space.spaceName = "Work";
+    await openChat();
+    await waitFor(() => expect(document.title).toBe("Work — Neha"));
+  });
+
+  it("falls back to the host while the directory has no name", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    await openChat();
+    await waitFor(() => expect(document.title).toBe("localhost — Neha"));
+  });
+});
+
+describe("the Hosted Space chip", () => {
+  it("names the Space the browser serves without a desktop shell", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    space.spaceName = "Work";
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.container.querySelector(".spacechip-wrap")?.textContent).toContain("Work"),
+    );
+  });
+
+  it("keeps the roster quiet on a Local Space", async () => {
+    const view = await openChat();
+    expect(view.container.querySelector(".spacechip-wrap")).toBeNull();
+  });
+
+  it("opens Settings on the Space group from the Hosted chip", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    space.spaceName = "Work";
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.container.querySelector(".spacechip-wrap .spacechip")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLElement>(".spacechip-wrap .spacechip")!),
+    );
+    const item = [...view.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (known) => known.textContent?.trim() === "Space settings",
+    );
+    if (!item) throw new Error("no Space settings item");
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeTruthy());
+    expect(
+      view.container.querySelector('[data-section="general"]')?.getAttribute("aria-current"),
+    ).toBe("page");
   });
 });

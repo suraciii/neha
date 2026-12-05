@@ -2468,6 +2468,26 @@ impl DelegatedAuth for Hosting {
         Box::pin(async move { Ok(Some(self.public_origin())) })
     }
 
+    fn space_name<'a>(
+        &'a self,
+        space_id: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(None);
+            };
+            let Some(space) = self
+                .store
+                .space(space_id)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(space.name))
+        })
+    }
+
     fn revoke_session<'a>(
         &'a self,
         session: Id,
