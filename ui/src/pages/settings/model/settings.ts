@@ -7,7 +7,6 @@ import type { Accessor, StoreSetter } from "solid-js";
 import { createEffect, onCleanup } from "solid-js";
 import type {
   Account,
-  AuthenticatorStart,
   CatalogPreview,
   CatalogRefreshResult,
   CatalogStatus,
@@ -22,16 +21,15 @@ import type {
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
-  Session,
   SpaceSettings,
   ThinkingLevel,
   User,
-  VaultReplaceResult,
-  VaultUpdate,
-  VaultUpdateResult,
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
+import { createPreferencesSection } from "./sections/preferences";
+import { createSessionSection } from "./sections/session";
+import { createVaultSection } from "./sections/vault";
 import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
@@ -238,13 +236,6 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  // Every whole-Vault read goes through the shell's runtime, including record
-  // events. The runtime exclusively publishes Vault status; Settings only
-  // awaits the read so a newer event's loading state cannot be overwritten.
-  async function refreshVaultRead(): Promise<void> {
-    await refreshVault();
-  }
-
   async function loadSettings() {
     const request = ++settingsRequest;
     patch({ managing: true, manageError: null });
@@ -253,7 +244,7 @@ export function createSettings(deps: SettingsDeps) {
     // delay their data or Retry state; managing still covers the whole opening.
     const policies = refreshSpacePolicies();
     const users = refreshUsers();
-    void refreshVaultRead();
+    void vault.refreshVaultRead();
     // Users do not wait for General. Only a confirmed Local Space may read the
     // invitation list, after both the deployment and the reader's role landed.
     const invitations = Promise.all([policies, users]).then(([known]) => {
@@ -334,46 +325,24 @@ export function createSettings(deps: SettingsDeps) {
     ]);
   }
 
-  // A section change or a retry can start another read before the first answer
-  // lands. Only the newest answer may replace the list or its status.
-  let sessionsRequest = 0;
-  let sessionsFailure: unknown | null = null;
-  onCleanup(() => {
-    sessionsRequest += 1;
+  const vault = createVaultSection({ commands, patch, refreshVault });
+  const preferences = createPreferencesSection({
+    commands,
+    patch,
+    state,
+    // Read through deps at call time, as the closures here always did, so a
+    // caller that replaces either function after this model was built is heard.
+    readInFlightMode: () => deps.readInFlightMode(),
+    writeInFlightMode: (mode) => deps.writeInFlightMode(mode),
   });
-
-  async function refreshSessions(): Promise<void> {
-    const request = ++sessionsRequest;
-    if (state.hosted !== false) {
-      const failed = state.manageError === sessionsFailure;
-      sessionsFailure = null;
-      patch({
-        sessions: [],
-        sessionsStatus: "idle",
-        ...(failed ? { manageError: null } : {}),
-      });
-      return;
-    }
-    patch({ sessionsStatus: "loading" });
-    try {
-      const sessions = await commands.command<Session[]>("session_list");
-      if (request !== sessionsRequest) return;
-      patch({
-        sessions,
-        sessionsStatus: "ready",
-        // A successful retry clears the failure this read owns, not a newer
-        // refusal another Settings command wrote.
-        ...(state.manageError === sessionsFailure ? { manageError: null } : {}),
-      });
-      sessionsFailure = null;
-    } catch (reason) {
-      if (request !== sessionsRequest) return;
-      // A failed read keeps the list the page already shows. A refused session
-      // leaves the workspace through the page's own check.
-      sessionsFailure = reason;
-      patch({ sessionsStatus: "error", manageError: reason });
-    }
-  }
+  const session = createSessionSection({
+    commands,
+    patch,
+    state,
+    setState,
+    account,
+    refreshPeople,
+  });
 
   async function refreshProviders(): Promise<void> {
     const request = ++providersRequest;
@@ -693,139 +662,6 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  // Reads how this User's Messages behave while a Run works. The section
-  // reads it when it opens, so the rest of the dialog never waits for it.
-  async function refreshSendingPreference(): Promise<void> {
-    try {
-      await deps.readInFlightMode();
-    } catch {
-      // A failed read keeps the value the page already shows.
-    }
-  }
-
-  async function setInFlightMode(mode: InFlightMode): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      // The shell arbitrates the answer: a newer streamed change wins.
-      await deps.writeInFlightMode(mode);
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
-  async function setStandingWorkPaused(value: boolean): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      const answer = await commands.command<SpaceSettings>("space_update", {
-        welcome_bot: state.welcomeBot,
-        standing_work_paused: value,
-      });
-      patch({
-        welcomeBot: answer.welcome_bot,
-        standingWorkPaused: answer.standing_work_paused,
-        managing: false,
-      });
-      return true;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
-  // Authenticator writes change the caller's flag in the directory. The command
-  // answers first; the read that follows keeps every other row current too.
-  async function startAuthenticator(): Promise<AuthenticatorStart | null> {
-    patch({ managing: true, manageError: null });
-    try {
-      const answer = await commands.command<AuthenticatorStart>("authenticator_start");
-      patch({ managing: false });
-      return answer;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return null;
-    }
-  }
-
-  function authenticatorRefusal(reason: unknown): unknown {
-    if (reason instanceof ProtocolError && reason.code === "unauthorized") {
-      return { key: "settings.account.authenticator.invalid" };
-    }
-    if (reason instanceof ProtocolError && reason.code === "rate_limited") {
-      return { key: "settings.account.authenticator.tooMany" };
-    }
-    return reason;
-  }
-
-  async function confirmAuthenticator(code: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command<{ enabled: boolean }>("authenticator_confirm", { code });
-      setState((draft) => {
-        draft.users = draft.users.map((known) =>
-          known.id === account()?.id ? { ...known, authenticator: true } : known,
-        );
-      });
-      await refreshPeople();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: authenticatorRefusal(reason), managing: false });
-      return false;
-    }
-  }
-
-  async function removeAuthenticator(code: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command<{ enabled: boolean }>("authenticator_remove", { code });
-      setState((draft) => {
-        draft.users = draft.users.map((known) =>
-          known.id === account()?.id ? { ...known, authenticator: false } : known,
-        );
-      });
-      await refreshPeople();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: authenticatorRefusal(reason), managing: false });
-      return false;
-    }
-  }
-
-  async function resetAuthenticator(user: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command<{ user: string; enabled: boolean }>("authenticator_reset", { user });
-      setState((draft) => {
-        draft.users = draft.users.map((known) =>
-          known.id === user ? { ...known, authenticator: false } : known,
-        );
-      });
-      await refreshPeople();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
-  async function revokeSession(session: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command("session_revoke", { session });
-      await refreshSessions();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // A create or delete changes the quota; a failed read keeps the last answer,
   // because the command itself already succeeded.
   async function refreshDesktopCapability(): Promise<void> {
@@ -869,19 +705,6 @@ export function createSettings(deps: SettingsDeps) {
   // Space Computers is open, the Admin's inventory.
   async function refreshComputerLists(): Promise<void> {
     await Promise.all([refreshComputers(), refreshAdminComputers()]);
-  }
-
-  async function changePassword(current: string, next: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command("password_change", { current, new: next });
-      await refreshSessions();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return false;
-    }
   }
 
   async function resetComputer(computer: string): Promise<boolean> {
@@ -1038,45 +861,6 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function removeVaultEntry(entry: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command("vault_remove", { entry });
-      await refreshVaultRead();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
-  async function updateVaultEntry(input: VaultUpdate): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command<VaultUpdateResult>("vault_update", input);
-      await refreshVaultRead();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
-  async function replaceVaultValue(entry: string, value: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command<VaultReplaceResult>("vault_replace", { entry, value });
-      await refreshVaultRead();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // The Account section reads the clients signed in as this User when it opens:
   // the list is about sessions, not about the Space's configuration, and it
   // changes whenever another client signs in or out.
@@ -1086,7 +870,7 @@ export function createSettings(deps: SettingsDeps) {
       hosted: state.hosted,
     }),
     ({ shown }) => {
-      if (shown === "account") void refreshSessions();
+      if (shown === "account") void session.refreshSessions();
     },
   );
 
@@ -1104,7 +888,7 @@ export function createSettings(deps: SettingsDeps) {
   createEffect(
     () => deps.open() && (deps.section() === null || deps.section() === "preferences"),
     (shown) => {
-      if (shown) void refreshSendingPreference();
+      if (shown) void preferences.refreshSendingPreference();
     },
   );
 
@@ -1164,7 +948,7 @@ export function createSettings(deps: SettingsDeps) {
     refreshSpacePolicies,
     refreshGeneral,
     refreshInvitations,
-    refreshVaultRead,
+    refreshVaultRead: vault.refreshVaultRead,
     refreshProviders,
     createComputer,
     renameComputer,
@@ -1194,18 +978,18 @@ export function createSettings(deps: SettingsDeps) {
     setUserRole,
     transferSpace,
     setWelcomeBot,
-    setStandingWorkPaused,
-    refreshSendingPreference,
-    setInFlightMode,
-    startAuthenticator,
-    confirmAuthenticator,
-    removeAuthenticator,
-    resetAuthenticator,
-    revokeSession,
-    refreshSessions,
-    removeVaultEntry,
-    updateVaultEntry,
-    replaceVaultValue,
-    changePassword,
+    setStandingWorkPaused: preferences.setStandingWorkPaused,
+    refreshSendingPreference: preferences.refreshSendingPreference,
+    setInFlightMode: preferences.setInFlightMode,
+    startAuthenticator: session.startAuthenticator,
+    confirmAuthenticator: session.confirmAuthenticator,
+    removeAuthenticator: session.removeAuthenticator,
+    resetAuthenticator: session.resetAuthenticator,
+    revokeSession: session.revokeSession,
+    refreshSessions: session.refreshSessions,
+    removeVaultEntry: vault.removeVaultEntry,
+    updateVaultEntry: vault.updateVaultEntry,
+    replaceVaultValue: vault.replaceVaultValue,
+    changePassword: session.changePassword,
   };
 }
