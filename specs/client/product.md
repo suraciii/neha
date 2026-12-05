@@ -120,7 +120,7 @@ lists. The root visit does not replace the last Space.
 | **Sync deployments** | **Spaces** | Asks every saved deployment root again and reports whether the Space list changed |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
 | **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it signs this computer out when the Space answers, and that it does not leave or delete the Space |
-| **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation link, and opens that Space's sign-in page or invitation page |
+| **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation page that Space serves, and opens that Space's sign-in page or invitation page. An invitation on a deployment root belongs in **Your Spaces**, which follows its handoff in the root view |
 | **This computer** | **Your Spaces** and **Spaces**, while this computer has no Local Space | Starts a Local Space on this computer and opens its invitation or sign-in page |
 
 A loopback `http://` address is accepted for development.

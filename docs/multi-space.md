@@ -106,9 +106,11 @@ whether the Space list changed; a root with no session leaves the saved list
 alone. A Space added by address does not record a root origin, because cookies
 ignore the port and an inferred origin could receive another origin's Session.
 
-**Add a Space** in that picker takes a Space address or the invitation link a
-person received. When this app knows a deployment root, the picker's foot
-offers **Your Spaces** to create or manage Spaces at that root.
+**Add a Space** in that picker takes a Space address, or an invitation link
+that Space itself serves. An invitation from a deployment root — the
+`/space-invite#<token>` or `/invite#<token>` page — belongs in **Your Spaces**,
+which the picker's foot opens once this app knows a root. That page keeps the
+one-time handoff in the root view, where the shell can follow it.
 
 ## Use it from the CLI
 

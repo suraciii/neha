@@ -246,7 +246,7 @@ describe("the Spaces picker", () => {
 
     expect(api.add).not.toHaveBeenCalled();
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "Enter a Space address such as https://space.example.com, or paste the invitation link you were sent.",
+      "Enter a Space address such as https://space.example.com.",
     );
   });
 
@@ -258,7 +258,7 @@ describe("the Spaces picker", () => {
     flush(() => fireEvent.click(button(view, "Add a Space…")));
     const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
     expect(view.container.querySelector(".field__hint")?.textContent).toBe(
-      "Paste a Space address or the invitation link you were sent.",
+      "Paste a Space address, or the invitation link that Space sent. For another Space on this deployment, open Your Spaces below.",
     );
     flush(() => fireEvent.input(field!, { target: { value: "https://new.example" } }));
     flush(() => fireEvent.click(button(view, "Connect")));

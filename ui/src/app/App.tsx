@@ -138,7 +138,9 @@ export default function App() {
   // The Hosted Space reads its own identity once per signed-in Account. The
   // name is decoration: a refused read leaves the roster without a Space chip
   // and the title on the host, rather than holding the client on Boot.
+  let hostedSpaceRead = 0;
   async function readHostedSpace(): Promise<void> {
+    const read = ++hostedSpaceRead;
     // The desktop shell names its Space from its own saved list, so the
     // directory is not read there.
     if (spacePageBridge() !== null) {
@@ -147,6 +149,7 @@ export default function App() {
     }
     try {
       const space = await commands.command<SpaceSettings>("space_settings");
+      if (read !== hostedSpaceRead) return;
       const root = space.your_spaces_url;
       if (space.hosted !== true || !root) {
         setHostedSpace(null);
@@ -154,6 +157,7 @@ export default function App() {
       }
       setHostedSpace({ name: space.space_name ?? null, yourSpacesUrl: root });
     } catch {
+      if (read !== hostedSpaceRead) return;
       setHostedSpace(null);
     }
   }
@@ -441,6 +445,9 @@ export default function App() {
     () => (pendingDeviceCode() === undefined ? (shellState.account?.id ?? null) : null),
     (account) => {
       if (account === null) {
+        // A read that started for the Account that just left must not answer
+        // for the next one.
+        hostedSpaceRead += 1;
         setHostedSpace(null);
         return;
       }

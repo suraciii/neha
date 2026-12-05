@@ -969,7 +969,7 @@ code,
 }
 
 .spacechip-wrap .roster__menu {
-  width: min(288px, calc(100vw - var(--sp-8)));
+  width: min(288px, calc(100vw - 96px));
   max-height: calc(100vh - 96px);
   overflow-y: auto;
 }

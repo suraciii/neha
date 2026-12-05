@@ -175,7 +175,7 @@ describe("DesktopLauncher", () => {
 
     expect(shell.connectRemote).not.toHaveBeenCalled();
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "Enter a Space address such as https://space.example.com, or paste the invitation link you were sent.",
+      "Enter a Space address such as https://space.example.com.",
     );
   });
 

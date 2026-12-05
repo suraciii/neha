@@ -155,7 +155,17 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
   }
 
   return (
-    <div class="spacechip-wrap" ref={wrap}>
+    <div
+      class="spacechip-wrap"
+      ref={wrap}
+      onFocusOut={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        setOpen(false);
+        setJoining(false);
+        setError(null);
+      }}
+    >
       <button
         class="spacechip"
         type="button"
