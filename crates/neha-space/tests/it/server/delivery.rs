@@ -158,6 +158,8 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 picture: None,
                 response_mode: neha::surface::BotResponseMode::Mentions,
                 usage: Default::default(),
+
+                instructions: None,
             },
         );
         state.chats.insert(
@@ -367,6 +369,8 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 picture: None,
                 response_mode: neha::surface::BotResponseMode::Mentions,
                 usage: Default::default(),
+
+                instructions: None,
             },
         );
         state.chats.insert(
@@ -578,6 +582,8 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 picture: None,
                 response_mode: neha::surface::BotResponseMode::Mentions,
                 usage: Default::default(),
+
+                instructions: None,
             },
         );
         state.chats.insert(

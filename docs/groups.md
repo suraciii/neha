@@ -140,9 +140,9 @@ A Bot can hand work to another Bot member by sending an ordinary addressed Messa
 
 One request has at most four handoffs, and a chain cannot return to a Bot it already visited. The source Bot can end its stage silently after the send; the Space does not stop its Run for it.
 
+Group memory and Group compaction are available in a Group. [Memory](memory.md) covers what the Bot keeps and when it compacts.
+
 ## What this does not do yet
 
 - Group working directories are not available; `chat send --group` refuses `--cwd`.
 - Sharing a Page with a Group is not available. [Pages](pages.md#share-a-page) covers the available sharing choices.
-
-Group memory and Group compaction are available in a Group. [Memory](memory.md) covers what the Bot keeps and when it compacts.

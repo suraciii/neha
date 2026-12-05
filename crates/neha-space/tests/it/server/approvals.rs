@@ -930,6 +930,9 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;
@@ -1783,6 +1786,9 @@ async fn an_always_allow_of_a_bare_relative_file_covers_relative_paths() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;

@@ -33,7 +33,11 @@ model?: string | null,
  * picture recorded before the dice engine derives its result from the
  * name.
  */
-picture?: BotPicture | null, };
+picture?: BotPicture | null, 
+/**
+ * The lasting instructions its owner gives it.
+ */
+instructions?: string | null, };
 
 /**
  * A Bot's picture: one of the product's shapes and colours, and the d20
@@ -164,7 +168,15 @@ response_mode?: BotResponseMode | null,
  * Only the owner changes this capability. A Bot's Space management tools
  * never carry it.
  */
-manage_bots?: boolean | null, };
+manage_bots?: boolean | null, 
+/**
+ * Its new instructions; absent leaves them unchanged.
+ */
+instructions?: string | null, 
+/**
+ * Whether it goes back to having no instructions.
+ */
+clear_instructions?: boolean, };
 
 /**
  * A frame a client sends.
@@ -2202,4 +2214,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 20;
+export const PROTOCOL_VERSION = 21;

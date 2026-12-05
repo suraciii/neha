@@ -11,9 +11,9 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// The largest `rule` text one Bot keeps, in UTF-8 bytes.
+/// The largest `rule` text one scope of one Bot keeps, in UTF-8 bytes.
 pub const MAX_RULE_BYTES: usize = 4 * 1024;
-/// The largest `note` text one Bot keeps, in UTF-8 bytes.
+/// The largest `note` text one scope of one Bot keeps, in UTF-8 bytes.
 pub const MAX_NOTE_BYTES: usize = 16 * 1024;
 
 /// What a memory entry is for.
@@ -40,7 +40,7 @@ impl MemoryKind {
         }
     }
 
-    /// Returns the bytes of this kind one Bot may hold.
+    /// Returns the bytes of this kind one scope of one Bot may hold.
     #[must_use]
     pub const fn limit(self) -> usize {
         match self {
@@ -67,9 +67,9 @@ impl FromStr for MemoryKind {
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryScope {
-    /// Every Chat of the Bot's owner.
+    /// The Bot owner's own Chat.
     Owner,
-    /// The Chat where it was written.
+    /// One other User's Chat with the Bot.
     User,
     /// The Group where it was written.
     Group,

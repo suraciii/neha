@@ -167,6 +167,9 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;
@@ -191,6 +194,9 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;

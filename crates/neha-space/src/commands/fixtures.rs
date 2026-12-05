@@ -646,6 +646,7 @@ pub(super) fn bot_view() -> BotView {
         access: neha::record::BotAccess::OwnerOnly,
         manage_bots: false,
         name: "Scout".to_owned(),
+        instructions: None,
         computer: Id::new(),
         chat: Id::new(),
         created: neha::time::Timestamp::UNIX_EPOCH,

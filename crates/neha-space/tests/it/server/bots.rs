@@ -19,6 +19,8 @@ async fn a_created_bot_keeps_the_chosen_picture() {
                 colour: neha::surface::BotPictureColour::Violet,
                 value: Some(20),
             }),
+
+            instructions: None,
         }),
     )
     .await;
@@ -49,6 +51,8 @@ async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;
@@ -87,6 +91,8 @@ async fn a_bot_picture_result_outside_the_d20_is_refused() {
                     colour: neha::surface::BotPictureColour::Violet,
                     value: Some(value),
                 }),
+
+                instructions: None,
             }),
         )
         .await;

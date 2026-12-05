@@ -502,6 +502,7 @@ export class Commands {
             "bot_picture_update",
             "bot_response",
             "bot_management",
+            "bot_instructions",
             "vault",
             "vault_update",
             "page",

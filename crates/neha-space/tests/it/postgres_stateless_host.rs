@@ -641,6 +641,8 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
             thinking: None,
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await

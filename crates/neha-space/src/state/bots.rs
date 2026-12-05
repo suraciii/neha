@@ -39,6 +39,7 @@ pub(super) fn apply_created(
             access: BotAccess::OwnerOnly,
             manage_bots: data.manage_bots,
             name: data.name,
+            instructions: data.instructions,
             computer: data.computer,
             chat: data.chat,
             created: event.at,
@@ -132,6 +133,11 @@ pub(super) fn apply_updated(state: &mut State, data: BotUpdated) -> Result<(), S
     }
     if let Some(manage_bots) = data.manage_bots {
         bot.manage_bots = manage_bots;
+    }
+    if data.clear_instructions {
+        bot.instructions = None;
+    } else if let Some(instructions) = data.instructions {
+        bot.instructions = Some(instructions);
     }
     Ok(())
 }

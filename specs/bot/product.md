@@ -22,7 +22,7 @@ The Space offers the same Bot when it first gains a default Model, and to a User
 
 A Space without a default Model has no New Bot in its roster: a Bot made there would follow that default. Its setup asks for a Provider first. A Bot with a Model of its own still runs.
 
-The owner gives the Bot its job and its rules in that Chat, and asks it to remember them.
+The owner gives the Bot its instructions in its details, and its rules in that Chat.
 
 A Bot works once its Model is connected and can call tools.
 
@@ -46,12 +46,12 @@ The Space offers these tools only for a Run that passes both conditions:
 
 | Tool | Kind | What it exposes or changes |
 | --- | --- | --- |
-| `space_list_bots` | Read | Metadata for the owner's Bots: identity, name, owner, Primary and management flags, Computer and online state, Model, thinking, access, owner rules, enabled Skills and MCP servers, and Run status |
+| `space_list_bots` | Read | Metadata for the owner's Bots: identity, name, owner, Primary and management flags, Computer and online state, Model, thinking, instructions, access, enabled Skills and MCP servers, and Run status |
 | `space_list_computers` | Read | The owner's Computers and their online state |
 | `space_list_groups` | Read | Groups the owner MAY read, with members, roles, and Bot subscriptions |
 | `space_list_capabilities` | Read | Available Models, enabled Skills, and MCP servers |
 | `space_create_bot` | Write | Creates an owned Bot on the Space Computer, or on a Computer the owner names, with `manage_bots` off |
-| `space_update_bot` | Write | Changes an owned Bot's name, Model, or thinking level |
+| `space_update_bot` | Write | Changes an owned Bot's name, Model, thinking level, or instructions |
 | `space_delete_bot` | Write | Deletes an owned Bot other than the Bot running the call |
 | `space_create_group` | Write | Creates a Group with initial Users and Bots |
 | `space_add_group_member` | Write | Adds a User or Bot to a Group the owner manages |
@@ -60,11 +60,11 @@ The Space offers these tools only for a Run that passes both conditions:
 | `space_revoke_group_grant` | Write | Revokes a User, Bot, or Everyone role in a Group the owner manages |
 | `space_subscribe_group_bot` | Write | Sets a Group Bot's `mentions` or `new_threads` subscription |
 
-The read tools need no Approval. They return metadata only: they never return another Bot's private Chat Messages, `note` Memory, or another User's `user` Memory. Owner-scoped `rule` Memory, including the Bot's job, is part of the permitted Bot metadata.
+The read tools need no Approval. They return metadata only: they never return another Bot's private Chat Messages or `note` and `user` Memory. A Bot's instructions are part of the permitted metadata.
 
 Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot or Group and the intended change. Deny ends the Run and writes no management event.
 
-Deleting a Bot and changing its Model or thinking level always require one Allow. The Space refuses a lasting answer for these actions. Other writes MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting rule.
+Deleting a Bot and changing its Model, thinking level, or instructions always require one Allow. The Space refuses a lasting answer for these actions. Other writes MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting rule.
 
 No management tool changes `manage_bots`, sharing, file access, a Computer, enabled Skills, or MCP servers. The owner changes those settings directly. This boundary prevents a Bot from granting itself or a new Bot management authority.
 
@@ -123,20 +123,24 @@ The Library tab lists the Pages the Bot authored and the Files it delivered, as 
 
 A Page shared to a User who cannot use the Bot stays reachable from its Page Card, but not from this Bot's Library.
 
+## Instructions
+
+The owner MAY set the Bot's instructions in its details. The instructions apply in every Chat and Group, carry no Memory capacity, and only the owner changes them. A management tool that changes them asks for a fresh Allow each time.
+
 ## Memory
 
 A Bot keeps what it learns as Memory entries of two kinds.
 
 | Kind | What it is | What starts it |
 | --- | --- | --- |
-| `rule` | A lasting instruction; the Bot's job is the earliest `rule` in `owner` scope that still applies | A User's words, never the Bot on its own |
+| `rule` | A lasting instruction | A User's words, never the Bot on its own |
 | `note` | What the Bot noticed, kept as data | The Bot, with its memory tool |
 
-The conversation decides the scope; a Chat entry belongs to that Chat's User, and a Group entry belongs to the Group.
+The conversation decides the scope: the owner's own Chat keeps an owner entry, a Chat entry belongs to that Chat's User, and a Group entry belongs to the Group.
 
 | Scope | Applies in | Who reads it | Who clears it |
 | --- | --- | --- | --- |
-| Owner | The owner's Chats | The owner | The owner |
+| Owner | The owner's own Chat | The owner | The owner |
 | User | One other User's Chat | That User | That User, and the owner |
 | Group | The Group where it was learned | Every User with Group `Read` | Its author, and the owner |
 
@@ -144,13 +148,15 @@ When a User asks a Bot to remember something, it keeps the entry at the scope of
 
 The owner can audit every entry's scope, author, and source without reading a User entry's content. A User sees and clears the entries that are theirs, including the `note` entries the Bot wrote while acting for that User.
 
-The Bot merges or removes its own `note` entries. In a Group, that includes a note another member's turn wrote when the acting User MAY post. A Bot's memory holds at most 4 KiB of `rule` text and 16 KiB of `note` text, counted in UTF-8 bytes.
+The Bot merges or removes its own `note` entries. In a Group, that includes a note another member's turn wrote when the acting User MAY post.
+
+Each `(Bot, scope, scope_id)` holds at most 4 KiB of `rule` text and 16 KiB of `note` text, counted in UTF-8 bytes, because one request injects one scope.
 
 A write that passes a limit changes nothing, and the Bot says that its memory is full. A write that makes room clears or changes entries in the same request, and the request changes everything or nothing.
 
 A memory write needs no approval, and no Ask or Allow rule covers it.
 
-A template copy carries the Bot's `owner` rules that still apply, including its job, and no `note`, `user`, or `group` entry.
+A template copy carries the Bot's `owner` rules that still apply, and no `note`, `user`, or `group` entry.
 
 Memory has no on or off switch.
 
@@ -452,14 +458,14 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 | A copy carries | A copy leaves behind |
 | --- | --- |
 | Name and picture | Its `note`, `user`, and `group` entries |
-| The Bot's job and its `owner` rules that still apply | Its Chats |
+| The Bot's `owner` rules that still apply | Its Chats |
 | The skills the Bot itself wrote | Its Computer and credentials |
 | | Its Standing Work |
 
 ## Gaps
 
 - Cancelling an approval is not yet available.
-- A management tool does not attach Skills or MCP servers, set a job rule, or name a Board; the owner changes those directly.
+- A management tool does not attach Skills or MCP servers or name a Board; the owner changes those directly.
 - The built-in approval triggers other than the first use of a Local Computer and the first use of a screen are not yet available.
 - A Hosted Computer asks before the first use of its screen and no other action it runs.
 - The Bot's details panel does not show approvals yet.

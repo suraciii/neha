@@ -3,7 +3,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { MemoryEntry, PlanEntry, Rule } from "@/shared/api";
+import { formatBytes, type MemoryEntry, type PlanEntry, type Rule } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf, space, usageOf } from "@/test/fakeSpace";
 import {
@@ -516,15 +516,20 @@ describe("the Bot details panel", () => {
 
   it("lists the rules and the memory the Bot keeps under Rules & memory", async () => {
     space.rules = [askRule()];
-    space.memories = { b1: [memoryOf("Remember the release train.")] };
+    const memory = memoryOf("Remember the release train.");
+    space.memories = { b1: [memory] };
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "rules");
 
-    expect(panelText(view, "Ask and Allow rules")).toContain("Ask");
-    expect(panelText(view, "Ask and Allow rules")).toContain("git");
+    expect(panelText(view, "Approval rules")).toContain("Ask");
+    expect(panelText(view, "Approval rules")).toContain("git");
     await waitFor(() => expect(panelText(view, "Memory")).toContain("Remember the release train."));
+    expect(panelText(view, "Memory")).toContain("Memory rules");
     expect(panelText(view, "Memory")).toContain("Owner");
+    expect(element(view, ".memory__scope .memory__capacity").textContent).toBe(
+      `${formatBytes(memory.size)} / ${formatBytes(space.memoryLimits.rule)}`,
+    );
   });
 });
 

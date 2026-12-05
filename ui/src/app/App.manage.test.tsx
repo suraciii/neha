@@ -123,6 +123,38 @@ describe("App management", () => {
     await waitFor(() => expect(button(view, "Save name").disabled).toBe(true));
   });
 
+  it("saves and clears a Bot's instructions from Info", async () => {
+    space.bot.instructions = "Keep answers brief.";
+    const view = await openBots();
+    await openBotTab(view, "info");
+    const instructions = field<HTMLTextAreaElement>(view, "bot_instructions");
+    expect(instructions.value).toBe("Keep answers brief.");
+    expect(button(view, "Save instructions").disabled).toBe(true);
+
+    type(view, "bot_instructions", "Keep answers brief.\nUse one example.");
+    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(false));
+    press(view, "Save instructions");
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "bot_update").at(-1)).toEqual({
+        name: "bot_update",
+        args: { bot: "b1", instructions: "Keep answers brief.\nUse one example." },
+      }),
+    );
+    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(true));
+
+    type(view, "bot_instructions", "");
+    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(false));
+    press(view, "Save instructions");
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "bot_update").at(-1)).toEqual({
+        name: "bot_update",
+        args: { bot: "b1", clear_instructions: true },
+      }),
+    );
+    await waitFor(() => expect(instructions.value).toBe(""));
+    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(true));
+  });
+
   it("saves the Model a Bot uses and how much it thinks", async () => {
     space.providers = [
       { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
@@ -413,16 +445,14 @@ describe("App management", () => {
     space.rules = [{ ...askRule(), command_prefix: null, effect: "allow" }];
     const view = await openBots();
 
-    expect(anyPanelText(view, "Ask and Allow rules")).toContain("Allow");
-    expect(anyPanelText(view, "Ask and Allow rules")).toContain("shell");
+    expect(anyPanelText(view, "Approval rules")).toContain("Allow");
+    expect(anyPanelText(view, "Approval rules")).toContain("shell");
     // A rule that names no prefix covers every action of its tool.
     expect(element(view, ".rows .row__meta").textContent).toBe("Every shell action");
 
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".row__remove")));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
-    await waitFor(() =>
-      expect(anyPanelText(view, "Ask and Allow rules")).toContain("No rule is set."),
-    );
+    await waitFor(() => expect(anyPanelText(view, "Approval rules")).toContain("No rule is set."));
 
     // A new rule names its effect, its tool, and what it covers. The tool comes
     // from the set every Bot has, so the page cannot name one the Space would
@@ -441,7 +471,7 @@ describe("App management", () => {
       command_prefix: null,
     });
     await waitFor(() => expect(element(view, ".rows .row__name").textContent).toBe("write_file"));
-    expect(anyPanelText(view, "Ask and Allow rules")).toContain("Ask");
+    expect(anyPanelText(view, "Approval rules")).toContain("Ask");
     expect(element(view, ".rows .row__meta").textContent).toContain("/data");
   });
 
@@ -466,9 +496,7 @@ describe("App management", () => {
       ),
     );
     expect(element(view, ".rows .row__name").textContent).toBe("run_skill_script");
-    expect(anyPanelText(view, "Ask and Allow rules")).not.toContain(
-      "Every run_skill_script action",
-    );
+    expect(anyPanelText(view, "Approval rules")).not.toContain("Every run_skill_script action");
   });
 
   it("keeps two servers' rules for the same tool apart", async () => {
@@ -523,7 +551,7 @@ describe("App management", () => {
     const memory = () => memoryPanel(view).textContent ?? "";
     // The two kinds sit in one list, rules first, each with the room it has
     // left: what its entries use, against the kind's limit.
-    expect(memory().indexOf("Rules")).toBeLessThan(memory().indexOf("Notes"));
+    expect(memory().indexOf("Memory rules")).toBeLessThan(memory().indexOf("Notes"));
     expect(memory()).toContain("Always answer briefly.");
     expect(memory()).toContain("The project runs on Node 22.");
     expect(memory()).toContain(
@@ -571,39 +599,69 @@ describe("App management", () => {
   });
 
   it("groups memory by kind and then by the scope it applies in", async () => {
+    const userRule = memoryOf({
+      memory: "mem5",
+      scope: "user",
+      scope_id: "h9",
+      text: "Keep replies short.",
+    });
+    const secondUserRule = memoryOf({
+      memory: "mem9",
+      scope: "user",
+      scope_id: "h10",
+      text: "Prefer short answers.",
+    });
+    const ownerRule = memoryOf({ memory: "mem6", text: "Always answer briefly." });
+    const secondOwnerRule = memoryOf({ memory: "mem8", text: "Use metric units." });
+    const ownerNote = memoryOf({
+      memory: "mem7",
+      kind: "note",
+      author: "b1",
+      author_bot: true,
+      text: "Project uses Node 22.",
+    });
     space.memories = {
-      b1: [
-        // The Space lists a Chat's entry before the owner's here, so the page
-        // is what puts the scopes in their fixed order.
-        memoryOf({
-          memory: "mem5",
-          scope: "user",
-          scope_id: "h9",
-          text: "Keep replies short.",
-        }),
-        memoryOf({ memory: "mem6", text: "Always answer briefly." }),
-        memoryOf({
-          memory: "mem7",
-          kind: "note",
-          author: "b1",
-          author_bot: true,
-          text: "Project uses Node 22.",
-        }),
-      ],
+      // The Space lists a Chat's entry before the owner's here, so the page is
+      // what puts the scopes in their fixed order.
+      b1: [userRule, secondUserRule, ownerRule, secondOwnerRule, ownerNote],
     };
     const view = await openBots();
 
     const memory = () => memoryPanel(view).textContent ?? "";
+    const scopeCapacity = (title: string) =>
+      [...memoryPanel(view).querySelectorAll<HTMLElement>(".memory__scope")]
+        .find((scope) =>
+          scope.querySelector(".memory__scope-title")?.textContent?.startsWith(title),
+        )
+        ?.querySelector(".memory__capacity")?.textContent ?? "";
     // Inside a kind, the owner's entries come before the ones that apply in one
     // Chat.
-    expect(memory().indexOf("Rules · Owner")).toBeGreaterThanOrEqual(0);
-    expect(memory().indexOf("Rules · User")).toBeGreaterThanOrEqual(0);
-    expect(memory().indexOf("Rules · Owner")).toBeLessThan(memory().indexOf("Rules · User"));
-    // The Notes kind follows the Rules kind, and names its own scope.
-    expect(memory().indexOf("Rules · User")).toBeLessThan(memory().indexOf("Notes · Owner"));
+    expect(memory().indexOf("Memory rules · Owner")).toBeGreaterThanOrEqual(0);
+    expect(memory().indexOf("Memory rules · User")).toBeGreaterThanOrEqual(0);
+    expect(memory().indexOf("Memory rules · Owner")).toBeLessThan(
+      memory().indexOf("Memory rules · User"),
+    );
+    // The Notes kind follows the Memory rules kind, and names its own scope.
+    expect(memory().indexOf("Memory rules · User")).toBeLessThan(memory().indexOf("Notes · Owner"));
+    // Two Chats are two independent budgets, not one sum against the limit.
+    expect(memory()).toContain("Memory rules · User (h9)");
+    expect(memory()).toContain("Memory rules · User (h10)");
     // A scope the kind holds no entry in shows no group.
-    expect(memory()).not.toContain("Rules · Group");
+    expect(memory()).not.toContain("Memory rules · Group");
     expect(memory()).not.toContain("Notes · User");
+    // Each scope counts the entries it groups against its kind's limit.
+    expect(scopeCapacity("Memory rules · Owner")).toBe(
+      `${formatBytes(ownerRule.size + secondOwnerRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
+    );
+    expect(scopeCapacity("Memory rules · User")).toBe(
+      `${formatBytes(userRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
+    );
+    expect(scopeCapacity("Memory rules · User (h10)")).toBe(
+      `${formatBytes(secondUserRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
+    );
+    expect(scopeCapacity("Notes · Owner")).toBe(
+      `${formatBytes(ownerNote.size)} / ${formatBytes(space.memoryLimits.note)}`,
+    );
     // Each row still names its own scope too.
     expect(memoryRow(view, "Always answer briefly.").textContent).toContain("Owner");
     expect(memoryRow(view, "Keep replies short.").textContent).toContain("User");
@@ -665,7 +723,7 @@ describe("App management", () => {
     // that adds or changes one: a User does that in a Chat.
     const memory = memoryPanel(view).textContent ?? "";
     expect(memory).toContain("Ask the Bot in a Chat to remember something.");
-    expect(memory).toContain("Rules");
+    expect(memory).toContain("Memory rules");
     expect(memory).toContain("Notes");
     // An empty memory still names the room each kind has left.
     expect(memory).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.rule)}`);
@@ -2397,11 +2455,11 @@ describe("App management", () => {
     const view = await openBots();
 
     // The rules the Bot still holds are listed, and can be taken away.
-    expect(anyPanelText(view, "Ask and Allow rules")).toContain("shell");
+    expect(anyPanelText(view, "Approval rules")).toContain("shell");
 
     // The page says which rules a Hosted Computer takes, and offers no form
     // for the Computer-action rules it would refuse.
-    const rules = anyPanelText(view, "Ask and Allow rules");
+    const rules = anyPanelText(view, "Approval rules");
     expect(rules).toContain("takes only rules for actions the Space answers");
     expect(rules).toContain("skills and MCP tools");
     expect(rules).not.toContain("applies no Ask or Allow rule");
@@ -2763,7 +2821,7 @@ describe("App management", () => {
     await drain();
     expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill");
     expect(element(view, ".rows .row__name").textContent).toBe("write_file");
-    expect(anyPanelText(view, "Ask and Allow rules")).not.toContain("No rule is set.");
+    expect(anyPanelText(view, "Approval rules")).not.toContain("No rule is set.");
     await drain();
   });
 

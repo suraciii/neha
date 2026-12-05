@@ -5,6 +5,7 @@
 //! Model read the same entry representation and text-visibility check.
 
 use neha::id::Id;
+use neha::memory::MemoryScope;
 use neha::record::{Author, EventDraft, EventKind};
 use serde_json::{Value, json};
 
@@ -26,10 +27,18 @@ pub(super) fn memory_list(state: &State, bot: &BotView, viewer: Id) -> Result<Va
         .filter(|entry| viewer == bot.owner || state.reads_memory(entry, viewer))
         .map(|entry| memory_entry_json(state, entry, viewer, false))
         .collect();
+    let (scope, scope_id) = if viewer == bot.owner {
+        (MemoryScope::Owner, None)
+    } else {
+        (
+            MemoryScope::User,
+            state.chat_with(bot.id, viewer).map(|chat| chat.id),
+        )
+    };
 
     Ok(json!({
         "entries": entries,
-        "used": memory_used_json(state, bot.id),
+        "used": memory_used_json(state, bot.id, scope, scope_id),
         "limits": memory_limits_json(),
     }))
 }

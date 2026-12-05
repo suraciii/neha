@@ -638,6 +638,8 @@ mod tests {
                 picture: None,
                 response_mode: neha::surface::BotResponseMode::Mentions,
                 usage: Default::default(),
+
+                instructions: None,
             },
             computer,
             acting: user,

@@ -1289,6 +1289,8 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 thinking: None,
                 model: None,
                 picture: None,
+
+                instructions: None,
             }),
         )
         .await

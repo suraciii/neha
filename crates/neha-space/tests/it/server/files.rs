@@ -628,6 +628,8 @@ async fn a_file_stays_with_the_account_of_its_chat() {
 
             model: None,
             picture: None,
+
+            instructions: None,
         }),
     )
     .await;

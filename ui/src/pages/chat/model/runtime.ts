@@ -3712,6 +3712,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     name: string,
     computer?: string,
     picture?: BotPicture,
+    instructions?: string,
   ): Promise<string | null> {
     // A Space with no Provider has no Model for a Bot to work with, so the
     // client makes none.
@@ -3723,6 +3724,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         name,
         ...(computer === undefined ? {} : { computer }),
         ...(picture === undefined ? {} : { picture }),
+        ...(instructions === undefined || instructions.trim() === "" ? {} : { instructions }),
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.
@@ -4135,6 +4137,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     await botPage.updateBot({ name });
   }
 
+  async function saveBotInstructions(text: string): Promise<boolean> {
+    return botPage.updateBot(
+      text.trim() === "" ? { clear_instructions: true } : { instructions: text },
+    );
+  }
+
   async function saveBotPicture(picture: BotPicture): Promise<boolean> {
     return botPage.updateBot({ picture });
   }
@@ -4519,6 +4527,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     removeRule: botPage.removeRule,
     removeStandingWork: standingWork.remove,
     renameBot,
+    saveBotInstructions,
     saveBotPicture,
     resetSession,
     resetWorkspace,

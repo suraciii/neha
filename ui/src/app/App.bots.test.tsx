@@ -211,6 +211,7 @@ describe("App bots", () => {
       name: "Nova",
       picture: { value: 1 },
     });
+    expect(frames("bot_create")[0]?.args).not.toHaveProperty("instructions");
     expect(space.creates[0]).toMatchObject({ name: "Nova" });
     // The Space records the create as its own events, and the client reads the
     // workspace again for each of them.
@@ -231,6 +232,23 @@ describe("App bots", () => {
       Array.from(view.container.querySelectorAll(".roster__name")).map((row) => row.textContent);
     await waitFor(() => expect(names()).toEqual(["Nova", "Scout"]));
     await drain();
+  });
+
+  it("creates a Bot with optional instructions", async () => {
+    const view = await openBotsList();
+    await openNewBot(view);
+    type(view, "bot_instructions", "Keep answers brief.\nUse one example.");
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      instructions: "Keep answers brief.\nUse one example.",
+    });
+    expect(space.creates[0]).toMatchObject({
+      name: "Nova",
+      instructions: "Keep answers brief.\nUse one example.",
+    });
   });
 
   it("gives a new Bot a Local Computer the User picks", async () => {

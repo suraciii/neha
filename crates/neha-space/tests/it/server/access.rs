@@ -1515,6 +1515,9 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
         thinking: None,
         response_mode: None,
         manage_bots: None,
+
+        instructions: None,
+        clear_instructions: false,
     });
     let first = command(&mut socket, command_id, update.clone()).await;
     assert_eq!(first["full_access"], json!(true));
@@ -1565,6 +1568,9 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;
@@ -1627,6 +1633,9 @@ async fn turning_full_access_on_needs_the_current_answer() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         })
     };
 
@@ -1719,6 +1728,9 @@ async fn a_bot_owner_renames_its_bot() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         })
     };
 
@@ -1798,6 +1810,9 @@ async fn a_bot_owner_renames_its_bot() {
             thinking: Some(ThinkingLevel::Low),
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;
@@ -1877,6 +1892,9 @@ async fn only_a_bots_owner_renames_it() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;
@@ -1912,6 +1930,9 @@ async fn only_a_bots_owner_renames_it() {
             thinking: None,
             response_mode: None,
             manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;

@@ -258,6 +258,7 @@ describe("who may use a Bot", () => {
 
   it("reads a Bot shared with a Member as read-only and sends no owner command", async () => {
     memberSpace();
+    space.sharedBot.instructions = "Answer in short paragraphs.";
     space.chats = [space.chat, sharedChat()];
     const view = await openChat();
 
@@ -276,6 +277,9 @@ describe("who may use a Bot", () => {
     expect(panelText(view, "Identity")).not.toContain("Primary Bot");
     expect(panelText(view, "Identity")).not.toContain("Manage Bots & Groups");
     expect(panelText(view, "Access")).toContain("Named Users: Ada");
+    expect(panelText(view, "Instructions")).toContain("Answer in short paragraphs.");
+    expect(view.container.querySelector('textarea[name="bot_instructions"]')).toBeNull();
+    expect(() => button(view, "Save instructions")).toThrow();
     // The Model and thinking level are read-only: the rows state what the Bot
     // uses and no chooser opens from them.
     expect(view.container.querySelector(".bot-model__trigger")).toBeNull();
@@ -297,7 +301,7 @@ describe("who may use a Bot", () => {
     // Rules & memory keeps the reader's own memory and drops the rules and the
     // owner's library reads.
     await openBotTab(view, "rules");
-    expect(() => anyPanelText(view, "Ask and Allow rules")).toThrow();
+    expect(() => anyPanelText(view, "Approval rules")).toThrow();
     await waitFor(() => expect(panelText(view, "Memory")).toBeTruthy());
 
     // A shared Bot's page never asks for the owner-only reads or writes.
@@ -323,6 +327,8 @@ describe("who may use a Bot", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     await openBotPanel(view);
     await openBotTab(view, "info");
+    expect(panelText(view, "Instructions")).toContain("No instructions.");
+    expect(view.container.querySelector('textarea[name="bot_instructions"]')).toBeNull();
     expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain("Atlas");
     expect(element(view, '.bot-section[aria-label="Model"]').textContent).not.toContain(
       "No longer available",

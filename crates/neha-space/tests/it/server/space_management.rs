@@ -91,6 +91,9 @@ impl Fixture {
                 reset_thinking: false,
                 response_mode: None,
                 manage_bots: Some(manage_bots),
+
+                instructions: None,
+                clear_instructions: false,
             }),
         )
         .await;
@@ -125,6 +128,9 @@ impl Fixture {
                 reset_thinking: false,
                 response_mode: None,
                 manage_bots: None,
+
+                instructions: None,
+                clear_instructions: false,
             }),
         )
         .await;
@@ -245,6 +251,8 @@ async fn the_owner_gets_the_management_offer_and_reads_metadata_without_approval
     let bot = &listed["bots"][0];
     assert_eq!(bot["id"], json!(fixture.bot));
     assert_eq!(bot["manage_bots"], true);
+    assert!(bot.get("instructions").is_some());
+    assert!(bot.get("owner_rules").is_none());
     for private in ["chat", "messages", "memories", "note", "user"] {
         assert!(
             bot.get(private).is_none(),
@@ -715,6 +723,9 @@ async fn a_local_run_also_waits_for_management_approval() {
             reset_thinking: false,
             response_mode: None,
             manage_bots: Some(true),
+
+            instructions: None,
+            clear_instructions: false,
         }),
     )
     .await;
@@ -770,6 +781,87 @@ async fn changing_model_or_thinking_has_no_lasting_scope() {
     );
     decide_approval(&mut fixture.socket, id, false, false).await;
     assert_eq!(wait_run(&mut fixture.socket, run).await["status"], "failed");
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_instructions_has_no_lasting_scope() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOT,
+                json!({"bot": fixture.bot, "instructions": "Keep answers short."}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "be brief", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(
+        approval["lasting_scope"],
+        Value::Null,
+        "instructions always ask once"
+    );
+    assert!(
+        approval["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Keep answers short."),
+        "the card names the instructions: {approval}"
+    );
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
+    assert_eq!(bots[0]["instructions"], "Keep answers short.");
+
+    fixture
+        .reprovide(vec![tool(SPACE_LIST_BOTS, json!({})), text("done")])
+        .await;
+    let list_run = run_of(&submit(&mut fixture.socket, fixture.chat, "list the Bots", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, list_run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let listed = action_output(&events, list_run, SPACE_LIST_BOTS);
+    assert!(listed.contains("Keep answers short."), "{listed}");
+    assert!(!listed.contains("owner_rules"), "{listed}");
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn denying_an_instruction_change_writes_nothing() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOT,
+                json!({"bot": fixture.bot, "instructions": "Keep answers short."}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "be brief", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, id, false, false).await;
+    assert_eq!(wait_run(&mut fixture.socket, run).await["status"], "failed");
+    assert!(
+        !fixture
+            .events()
+            .await
+            .iter()
+            .any(|event| event.kind == EventKind::BotUpdated
+                && (event.data.get("instructions").is_some()
+                    || event.data.get("clear_instructions").is_some())),
+        "a denied change writes no update"
+    );
     fixture.shutdown().await;
 }
 

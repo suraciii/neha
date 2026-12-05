@@ -2552,7 +2552,7 @@ mod prompt_tests {
     }
 
     #[test]
-    fn a_group_prompt_keeps_the_bots_job_and_group_memory_without_private_memory() {
+    fn a_group_prompt_keeps_group_memory_without_private_memory() {
         use std::sync::Mutex;
 
         use crate::state::{ChatStatus, MemoryView, State};
@@ -2718,17 +2718,14 @@ mod prompt_tests {
             .iter()
             .filter_map(|entry| entry["text"].as_str())
             .collect::<Vec<_>>();
-        assert!(texts.contains(&"be careful"));
+        assert!(!texts.contains(&"be careful"));
         assert!(texts.contains(&"shared note"));
         assert!(!texts.contains(&"private"));
         assert!(!texts.contains(&"extra owner rule"));
         assert!(!texts.contains(&"owner note"));
         let prompt = crate::runs::memory_prompt_for(&Mutex::new(state), bot, group, member);
-        assert_eq!(
-            prompt.job.as_ref().map(|entry| entry.text.as_str()),
-            Some("be careful")
-        );
         assert!(prompt.notes.iter().any(|note| note.text == "shared note"));
+        assert!(!prompt.rules.iter().any(|rule| rule.text == "be careful"));
         assert!(!prompt.rules.iter().any(|rule| rule.text == "private"));
         assert!(
             !prompt

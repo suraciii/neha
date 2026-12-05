@@ -346,6 +346,7 @@ export default function App() {
     removeMemory,
     removeRule,
     renameBot,
+    saveBotInstructions,
     saveBotPicture,
     updateBotAccess,
     resetSession,
@@ -699,8 +700,8 @@ export default function App() {
                         computers={chatState.computers}
                         canCreateBot={canCreateBot()}
                         mobile={isMobile()}
-                        onCreateBot={(name, computer, picture) =>
-                          createBot(name, computer, picture)
+                        onCreateBot={(name, computer, picture, instructions) =>
+                          createBot(name, computer, picture, instructions)
                         }
                         onPrimaryBot={(bot) => setPrimaryBot(bot)}
                         onDetails={(bot) => void openBotDetails(bot)}
@@ -811,6 +812,7 @@ export default function App() {
                             error={manageErrorText()}
                             onClose={closeBotPanel}
                             onRename={(name) => renameBot(name)}
+                            onInstructions={saveBotInstructions}
                             onPicture={saveBotPicture}
                             onAccess={(access) => updateBotAccess(access)}
                             onPrimaryBot={(bot) => setPrimaryBot(bot)}

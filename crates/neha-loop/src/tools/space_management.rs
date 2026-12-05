@@ -71,17 +71,19 @@ pub fn is_space_management_read(name: &str) -> bool {
 
 /// Returns the lasting scope a management Approval may offer.
 ///
-/// Deletion and Model or thinking changes always ask once. Every other write
-/// may become a tool-wide Allow rule. Read calls never ask and have no scope.
+/// Deletion, Model or thinking changes, and instructions always ask once.
+/// Every other write may become a tool-wide Allow rule. Read calls never ask
+/// and have no scope.
 #[must_use]
 pub fn space_management_lasting_scope(tool: &str, arguments: &Value) -> Option<ApprovalScope> {
     if !is_space_management(tool) || is_space_management_read(tool) || tool == SPACE_DELETE_BOT {
         return None;
     }
     let sensitive = tool == SPACE_UPDATE_BOT
-        && ["model", "thinking"]
+        && (["model", "thinking", "instructions"]
             .into_iter()
-            .any(|field| arguments.get(field).is_some_and(|value| !value.is_null()));
+            .any(|field| arguments.get(field).is_some_and(|value| !value.is_null()))
+            || arguments.get("clear_instructions").and_then(Value::as_bool) == Some(true));
     if sensitive {
         return None;
     }
@@ -173,6 +175,12 @@ pub struct UpdateBotArguments {
     /// Its new thinking level.
     #[serde(default)]
     pub thinking: Option<ThinkingLevel>,
+    /// Its new instructions.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// Whether it goes back to having no instructions.
+    #[serde(default)]
+    pub clear_instructions: bool,
 }
 
 /// The arguments of a Group member write.
@@ -295,11 +303,18 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_UPDATE_BOT.to_owned(),
-            description: "Change a Bot you own: its name, Model, or thinking level. This cannot change sharing, file access, Computer, Skills, MCP servers, or management capability."
+            description: "Change a Bot you own: its name, Model, thinking level, or instructions. This cannot change sharing, file access, Computer, Skills, MCP servers, or management capability."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
-                "properties": {"bot": bot(), "name": {"type": "string", "minLength": 1, "maxLength": 80}, "model": model(), "thinking": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "max"]}},
+                "properties": {
+                    "bot": bot(),
+                    "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "model": model(),
+                    "thinking": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "max"]},
+                    "instructions": {"type": "string", "maxLength": 4096},
+                    "clear_instructions": {"type": "boolean"}
+                },
                 "required": ["bot"],
                 "additionalProperties": false
             }),
@@ -402,9 +417,16 @@ pub fn parse(name: &str, arguments: &str) -> Result<SpaceManagementCall, String>
         SpaceManagementCall::UpdateBot(arguments)
             if arguments.name.is_none()
                 && arguments.model.is_none()
-                && arguments.thinking.is_none() =>
+                && arguments.thinking.is_none()
+                && arguments.instructions.is_none()
+                && !arguments.clear_instructions =>
         {
-            return Err("a Bot update needs a name, Model, or thinking level".to_owned());
+            return Err("a Bot update needs a change".to_owned());
+        }
+        SpaceManagementCall::UpdateBot(arguments)
+            if arguments.instructions.is_some() && arguments.clear_instructions =>
+        {
+            return Err("a Bot update sets or clears its instructions, not both".to_owned());
         }
         _ => {}
     }
@@ -477,6 +499,21 @@ mod tests {
             space_management_lasting_scope(
                 SPACE_UPDATE_BOT,
                 &json!({"bot": Id::new(), "thinking":"high"})
+            )
+            .is_none()
+        );
+        assert!(
+            space_management_lasting_scope(
+                SPACE_UPDATE_BOT,
+                &json!({"bot": Id::new(), "instructions": "Keep answers short."})
+            )
+            .is_none(),
+            "instructions always ask, even with a tool-wide Allow"
+        );
+        assert!(
+            space_management_lasting_scope(
+                SPACE_UPDATE_BOT,
+                &json!({"bot": Id::new(), "clear_instructions": true})
             )
             .is_none()
         );
