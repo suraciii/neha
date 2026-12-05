@@ -27,7 +27,7 @@ futures-util = "0.3"
 # two established crates for each, both MIT/Apache-2.0 and neither a wrapper
 # around a single author's tool.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-x11rb = { version = "0.13", features = ["xtest"] }
+x11rb = { version = "0.14", features = ["xtest"] }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
 reqwest = { version = "0.13", default-features = false }
 serde = "1"
