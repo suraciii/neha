@@ -79,6 +79,13 @@ pub fn is_multi_space() -> bool {
     MULTI_SPACE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Applies the process-wide policy before any Hosting-owned HTTP pool is built.
+fn apply_multi_space_policy(config: &Config) {
+    if config.multi_space {
+        MULTI_SPACE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Sets the process-wide hosting observation inside an isolated test process.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -389,6 +396,7 @@ impl Hosting {
     /// Builds hosting state without a listener for backend-boundary tests.
     #[cfg(test)]
     pub(crate) fn for_test(config: Config, store: HostStore) -> Arc<Self> {
+        apply_multi_space_policy(&config);
         let proxy = ProxyConfig::from_env(crate::config::DeploymentMode::Local)
             .expect("the local proxy policy");
         let mail_http = reqwest::Client::builder()
@@ -442,9 +450,7 @@ impl Hosting {
         listener: TcpListener,
         role: Role,
     ) -> Result<RunningHosting, HostingError> {
-        if config.multi_space {
-            MULTI_SPACE.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        apply_multi_space_policy(&config);
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
         if !matches!(origin.scheme(), "http" | "https")
@@ -598,8 +604,8 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
-        let shared_transport = Arc::new(SharedTransport::new().map_err(|_| {
-            HostingError::Message("the shared HTTP pools could not be built".to_owned())
+        let shared_transport = Arc::new(SharedTransport::new().map_err(|error| {
+            HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
         })?);
         let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
             Ok(value) if !value.trim().is_empty() => {
@@ -762,6 +768,7 @@ impl Hosting {
         gateway_secret: &str,
         trusted_proxies: &str,
     ) -> Result<RunningHosting, HostingError> {
+        apply_multi_space_policy(&config);
         let addr = listener.local_addr()?;
         Self::check_deployment_storage(&config.storage).await?;
         let proxy = ProxyConfig::cluster_for_test(gateway_secret, trusted_proxies)
@@ -786,8 +793,8 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
-        let shared_transport = Arc::new(SharedTransport::new().map_err(|_| {
-            HostingError::Message("the shared HTTP pools could not be built".to_owned())
+        let shared_transport = Arc::new(SharedTransport::new().map_err(|error| {
+            HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
         })?);
         let hosting = Arc::new(Self {
             storage: config.storage.clone(),

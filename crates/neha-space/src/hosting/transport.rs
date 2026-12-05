@@ -11,6 +11,20 @@ use reqwest::Client;
 
 use crate::model::{ModelClient, ModelError};
 
+/// A failure to build one process-owned HTTP pool.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SharedTransportError {
+    /// The Model provider pool could not be built.
+    #[error("the Model HTTP pool could not be built: {0}")]
+    Model(#[from] ModelError),
+    /// The catalog pool could not be built.
+    #[error("the catalog HTTP pool could not be built: {0}")]
+    Catalog(#[from] reqwest::Error),
+    /// The Worker Supervisor pool could not be built.
+    #[error("the Worker Supervisor HTTP pool could not be built: {0}")]
+    Worker(String),
+}
+
 /// The HTTP pools one Hosting instance shares with every Space it opens.
 pub(crate) struct SharedTransport {
     model: Arc<ModelClient>,
@@ -22,14 +36,13 @@ pub(crate) struct SharedTransport {
 
 impl SharedTransport {
     /// Builds each pool once, after the process-wide hosting policy is set.
-    pub(crate) fn new() -> Result<Self, ModelError> {
+    pub(crate) fn new() -> Result<Self, SharedTransportError> {
         let model = Arc::new(ModelClient::new()?);
-        let catalog =
-            Arc::new(crate::catalog::build_http_client().map_err(|_| ModelError::Transport)?);
+        let catalog = Arc::new(crate::catalog::build_http_client()?);
         let oauth = Arc::new(crate::oauth::build_http_client());
         let push = Arc::new(crate::push::build_http_client());
         let worker =
-            Arc::new(crate::workers::build_http_client().map_err(|_| ModelError::Transport)?);
+            Arc::new(crate::workers::build_http_client().map_err(SharedTransportError::Worker)?);
 
         Ok(Self {
             model,
@@ -63,6 +76,18 @@ impl SharedTransport {
     /// Returns the Worker Supervisor pool with its own timeout.
     pub(crate) fn worker_http(&self) -> Arc<Client> {
         Arc::clone(&self.worker)
+    }
+
+    /// Returns the Model pool for strict-policy tests.
+    #[cfg(test)]
+    pub(crate) fn model_http_for_test(&self) -> &Arc<Client> {
+        self.model.http_for_test()
+    }
+
+    /// Returns the catalog pool for strict-policy tests.
+    #[cfg(test)]
+    pub(crate) fn catalog_http_for_test(&self) -> &Arc<Client> {
+        &self.catalog
     }
 }
 
