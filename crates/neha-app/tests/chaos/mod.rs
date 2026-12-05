@@ -601,7 +601,10 @@ async fn wait_for_first_step(
     replies_before: i64,
     actions_before: i64,
 ) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(30), async {
+    // Setup budget, not a latency assertion: the Worker, the mock Model, and
+    // the approval loop share a loaded CI runner. The first hosted runs needed
+    // up to 45 s here.
+    tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             approve_pending(cluster).await?;
             if cluster.count_events("neha.action.finished", "").await? > actions_before
@@ -650,7 +653,9 @@ async fn approve_pending(cluster: &Cluster) -> Result<()> {
 }
 
 async fn wait_for_run_success(cluster: &Cluster, run: &Id, marker: &str) -> Result<usize> {
-    let result = tokio::time::timeout(Duration::from_secs(45), async {
+    // Resume budget for the same reason as the first-step wait; the take-over
+    // itself is bounded by RTO_GATE.
+    let result = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let finished: Option<(String,)> = sqlx::query_as(
                 "SELECT data::text FROM events \
