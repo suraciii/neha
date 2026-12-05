@@ -332,27 +332,7 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             computer,
             thinking,
             model,
-        } => {
-            let computer = computer.as_deref().map(parse_bot_computer).transpose()?;
-            let result = client::command(
-                &credential,
-                CommandCall::BotCreate(BotCreate {
-                    name: name.clone(),
-                    computer,
-                    thinking,
-                    model,
-                    picture: None,
-                }),
-            )
-            .await?;
-            println!("Created Bot {} ({name}).", id_of(&result["bot"], "id")?);
-            println!("  Chat: {}", id_of(&result["chat"], "id")?);
-            println!("  Computer: {}", id_of(&result["computer"], "id")?);
-            println!(
-                "Say hello with: neha chat send --bot {} \"hello\"",
-                id_of(&result["bot"], "id")?
-            );
-        }
+        } => create(&credential, name, computer, thinking, model).await?,
         BotCommand::Set {
             bot,
             model,
@@ -361,327 +341,38 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             reset_thinking,
             manage_bots,
         } => {
-            if model.is_none()
-                && thinking.is_none()
-                && !reset_model
-                && !reset_thinking
-                && manage_bots.is_none()
-            {
-                bail!(
-                    "a Bot update names --model, --thinking, --reset-model, --reset-thinking, or --manage-bots"
-                );
-            }
-            let result = client::command(
+            set(
                 &credential,
-                CommandCall::BotUpdate(BotUpdate {
-                    model,
-                    thinking,
-                    reset_model,
-                    reset_thinking,
-                    manage_bots,
-                    ..access_update(bot)
-                }),
+                bot,
+                model,
+                thinking,
+                reset_model,
+                reset_thinking,
+                manage_bots,
             )
-            .await?;
-            println!("Updated Bot {}.", id_of(&result, "id")?);
-            match result["model"].as_str() {
-                Some(model) => println!("  model: {model}"),
-                None if reset_model => println!("  model: Space default"),
-                None => {}
-            }
-            match result["thinking"].as_str() {
-                Some(thinking) => println!("  thinking: {thinking}"),
-                None if reset_thinking => println!("  thinking: Space default"),
-                None => {}
-            }
-            if let Some(manage_bots) = manage_bots {
-                println!(
-                    "  manage Bots and Groups: {}",
-                    if manage_bots { "on" } else { "off" }
-                );
-            }
+            .await?
         }
-        BotCommand::Primary { command } => match command {
-            Some(BotPrimaryCommand::Set { bot }) => {
-                let result = client::command(
-                    &credential,
-                    CommandCall::UserPrimaryBotSet { bot: Some(bot) },
-                )
-                .await?;
-                let bot = result["primary_bot"]
-                    .as_str()
-                    .context("the answer names no Primary Bot")?;
-                println!("Primary Bot set: {bot}.");
-            }
-            Some(BotPrimaryCommand::Clear) => {
-                client::command(&credential, CommandCall::UserPrimaryBotSet { bot: None }).await?;
-                println!("Primary Bot cleared.");
-            }
-            None => {
-                let result = client::command(&credential, CommandCall::BotList).await?;
-                let bots = result.as_array().context("no Bots in the answer")?;
-                match bots
-                    .iter()
-                    .find(|bot| bot["primary"].as_bool() == Some(true))
-                {
-                    Some(bot) => println!(
-                        "Primary Bot: {} ({})",
-                        id_of(bot, "id")?,
-                        text_of(bot, "name")?
-                    ),
-                    None => println!("No Primary Bot."),
-                }
-            }
-        },
-        BotCommand::Move { bot, computer } => {
-            let result =
-                client::command(&credential, CommandCall::BotMove { bot, computer }).await?;
-            println!(
-                "Bot {} ({}) now works on Computer {} ({}, online: {}).",
-                id_of(&result["bot"], "id")?,
-                text_of(&result["bot"], "name")?,
-                id_of(&result["to"], "id")?,
-                text_of(&result["to"], "kind")?,
-                result["to"]["online"].as_bool().unwrap_or(false),
-            );
-        }
-        BotCommand::Rename { bot, name } => {
-            let result = client::command(
-                &credential,
-                CommandCall::BotUpdate(BotUpdate {
-                    name: Some(name),
-                    ..access_update(bot)
-                }),
-            )
-            .await?;
-            println!(
-                "Renamed Bot {} to {}.",
-                id_of(&result, "id")?,
-                text_of(&result, "name")?
-            );
-        }
-        BotCommand::Access { bot } => {
-            let shown = client::command(&credential, CommandCall::BotShow { bot }).await?;
-            print_access(&credential, &shown["bot"])?;
-        }
-        BotCommand::Grant { bot, path } => {
-            let granted = checked_grant(&path)?;
-            // The Space adds the folder to its current list, so a grant that
-            // arrives with another change cannot overwrite it.
-            let result = update_access(
-                &credential,
-                BotUpdate {
-                    grant_add: Some(granted),
-                    ..access_update(bot)
-                },
-            )
-            .await?;
-            print_access(&credential, &result)?;
-        }
-        BotCommand::Revoke { bot, path } => {
-            // Which recorded grant this path names is read first; the change
-            // itself stays one atomic remove command.
-            let shown = client::command(&credential, CommandCall::BotShow { bot }).await?;
-            let shown: Vec<String> = shown["bot"]["grants"]
-                .as_array()
-                .context("the answer has no grants")?
-                .iter()
-                .map(|grant| grant.as_str().unwrap_or_default().to_owned())
-                .collect();
-            let revoked = revocable_grant(&path, &shown)?;
-            let result = update_access(
-                &credential,
-                BotUpdate {
-                    grant_remove: Some(revoked),
-                    ..access_update(bot)
-                },
-            )
-            .await?;
-            print_access(&credential, &result)?;
-        }
+        BotCommand::Primary { command } => primary(&credential, command).await?,
+        BotCommand::Move { bot, computer } => move_bot(&credential, bot, computer).await?,
+        BotCommand::Rename { bot, name } => rename(&credential, bot, name).await?,
+        BotCommand::Access { bot } => access(&credential, bot).await?,
+        BotCommand::Grant { bot, path } => grant(&credential, bot, path).await?,
+        BotCommand::Revoke { bot, path } => revoke(&credential, bot, path).await?,
         BotCommand::FullAccess {
             bot,
             full_access,
             yes,
-        } => {
-            if full_access {
-                let stdin = std::io::stdin();
-                confirm_full_access(
-                    bot,
-                    yes,
-                    stdin.is_terminal(),
-                    &mut stdin.lock(),
-                    &mut std::io::stdout().lock(),
-                )?;
-            }
-            let result = update_access(
-                &credential,
-                BotUpdate {
-                    full_access: Some(full_access),
-                    // The confirmation asked for this range under this rule;
-                    // the Space records the answer only when it carries the
-                    // version it states.
-                    full_access_consent: full_access.then_some(FULL_ACCESS_CONSENT_VERSION),
-                    ..access_update(bot)
-                },
-            )
-            .await?;
-            print_access(&credential, &result)?;
-        }
+        } => set_full_access(&credential, bot, full_access, yes).await?,
         BotCommand::Share {
             bot,
             everyone,
             users,
-        } => {
-            let access = shared_access(&credential, everyone, &users).await?;
-            let result = client::command(
-                &credential,
-                CommandCall::BotSharing(BotSharing { bot, access }),
-            )
-            .await?;
-            println!(
-                "Sharing {} ({}): {}",
-                id_of(&result, "id")?,
-                text_of(&result, "name")?,
-                sharing_line(&credential, &result["access"]).await?
-            );
-        }
-        BotCommand::Unshare { bot, users } => {
-            let access = unshared_access(&credential, bot, &users).await?;
-            let result = client::command(
-                &credential,
-                CommandCall::BotSharing(BotSharing { bot, access }),
-            )
-            .await?;
-            println!(
-                "Sharing {} ({}): {}",
-                id_of(&result, "id")?,
-                text_of(&result, "name")?,
-                sharing_line(&credential, &result["access"]).await?
-            );
-        }
-        BotCommand::Show { bot } => {
-            let result = client::command(&credential, CommandCall::BotShow { bot }).await?;
-            println!(
-                "Bot {} ({})",
-                id_of(&result["bot"], "id")?,
-                text_of(&result["bot"], "name")?
-            );
-            // A User the Bot allows may have no Chat with it yet; the owner
-            // always has one.
-            let chat = result["chat"]["id"].as_str().unwrap_or("-");
-            println!("  Chat: {chat}");
-            println!(
-                "  Computer: {} ({}, online: {})",
-                id_of(&result["computer"], "id")?,
-                computer_kind_label(text_of(&result["computer"], "kind")?),
-                result["computer"]["online"].as_bool().unwrap_or(false)
-            );
-            // A Local Computer's Workspace lives on that machine, so the
-            // Space records no path for it.
-            let workspace = text_of(&result["computer"], "workspace")?;
-            if !workspace.is_empty() {
-                println!("  Workspace: {workspace}");
-            }
-            // `bot access` prints the same lines. The Space hides another
-            // User's file access, so the panel says whose it is instead.
-            if owns_bot(&credential, &result["bot"]) {
-                write_access(&mut std::io::stdout().lock(), &result["bot"])?;
-            } else {
-                println!("  file access: the owner's");
-            }
-            println!(
-                "  sharing: {}",
-                sharing_line(&credential, &result["bot"]["access"]).await?
-            );
-            if let Some(model) = result["bot"]["model"].as_str() {
-                println!("  model: {model}");
-            }
-            if let Some(thinking) = result["bot"]["thinking"].as_str() {
-                println!("  thinking: {thinking}");
-            }
-            println!(
-                "  manage Bots and Groups: {}",
-                if result["bot"]["manage_bots"].as_bool() == Some(true) {
-                    "on"
-                } else {
-                    "off"
-                }
-            );
-        }
-        BotCommand::Delete { bot, yes } => {
-            let stdin = std::io::stdin();
-            confirm_bot_delete(
-                bot,
-                yes,
-                stdin.is_terminal(),
-                &mut stdin.lock(),
-                &mut std::io::stdout().lock(),
-            )?;
-            let result = client::command(&credential, CommandCall::BotDelete { bot }).await?;
-            if result["deleted"].as_bool() != Some(true) {
-                bail!("the Space did not delete Bot {bot}");
-            }
-            println!("Deleted Bot {bot}.");
-        }
-        BotCommand::Memory { bot, command } => match command {
-            None => {
-                let Some(bot) = bot else {
-                    bail!(
-                        "`neha bot memory` needs a Bot: run `neha bot memory <bot>` to list \
-                         its memory, or `neha bot memory remove <bot> <entry>` to remove one"
-                    );
-                };
-                let list = client::command(&credential, CommandCall::MemoryList { bot }).await?;
-                for row in memory_rows(&list)? {
-                    println!("{row}");
-                }
-            }
-            Some(MemoryCommand::Remove { bot, entry }) => {
-                // The Space refuses an entry that belongs to another Bot.
-                let result = client::command(
-                    &credential,
-                    CommandCall::MemoryRemove { bot, memory: entry },
-                )
-                .await?;
-                let shown = result
-                    .get("memory")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| entry.to_string(), str::to_owned);
-                println!("Removed memory {shown}.");
-            }
-        },
-        BotCommand::List => {
-            let result = client::command(&credential, CommandCall::BotList).await?;
-            let bots = result.as_array().context("no Bots in the answer")?;
-            // A named sharing prints display names, which only the Space's
-            // User list holds.
-            let users = if bots.iter().any(|bot| named_sharing_access(&bot["access"])) {
-                space_users(&credential).await?
-            } else {
-                Vec::new()
-            };
-            for bot in bots {
-                println!(
-                    "{}  {}  {}  chat {}{}{}",
-                    id_of(bot, "id")?,
-                    text_of(bot, "name")?,
-                    sharing_label(&bot["access"], &users),
-                    // The Chat this caller has with the Bot, when it has one.
-                    bot["viewer_chat"].as_str().unwrap_or("-"),
-                    if bot["primary"].as_bool() == Some(true) {
-                        "  primary"
-                    } else {
-                        ""
-                    },
-                    if bot["manage_bots"].as_bool() == Some(true) {
-                        "  manage"
-                    } else {
-                        ""
-                    },
-                );
-            }
-        }
+        } => share(&credential, bot, everyone, users).await?,
+        BotCommand::Unshare { bot, users } => unshare(&credential, bot, users).await?,
+        BotCommand::Show { bot } => show(&credential, bot).await?,
+        BotCommand::Delete { bot, yes } => delete(&credential, bot, yes).await?,
+        BotCommand::Memory { bot, command } => memory(&credential, bot, command).await?,
+        BotCommand::List => list(&credential).await?,
         BotCommand::Skill { command } => bot_skill(command).await?,
         BotCommand::Mcp { command } => bot_mcp(command).await?,
     }
@@ -689,6 +380,424 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
     Ok(())
 }
 
+/// Creates a Bot and prints its Chat and Computer.
+async fn create(
+    credential: &Credential,
+    name: String,
+    computer: Option<String>,
+    thinking: Option<ThinkingLevel>,
+    model: Option<Id>,
+) -> Result<()> {
+    let computer = computer.as_deref().map(parse_bot_computer).transpose()?;
+    let result = client::command(
+        credential,
+        CommandCall::BotCreate(BotCreate {
+            name: name.clone(),
+            computer,
+            thinking,
+            model,
+            picture: None,
+        }),
+    )
+    .await?;
+    println!("Created Bot {} ({name}).", id_of(&result["bot"], "id")?);
+    println!("  Chat: {}", id_of(&result["chat"], "id")?);
+    println!("  Computer: {}", id_of(&result["computer"], "id")?);
+    println!(
+        "Say hello with: neha chat send --bot {} \"hello\"",
+        id_of(&result["bot"], "id")?
+    );
+
+    Ok(())
+}
+
+/// Updates a Bot and prints what changed.
+async fn set(
+    credential: &Credential,
+    bot: Id,
+    model: Option<Id>,
+    thinking: Option<ThinkingLevel>,
+    reset_model: bool,
+    reset_thinking: bool,
+    manage_bots: Option<bool>,
+) -> Result<()> {
+    if model.is_none()
+        && thinking.is_none()
+        && !reset_model
+        && !reset_thinking
+        && manage_bots.is_none()
+    {
+        bail!(
+            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, or --manage-bots"
+        );
+    }
+    let result = client::command(
+        credential,
+        CommandCall::BotUpdate(BotUpdate {
+            model,
+            thinking,
+            reset_model,
+            reset_thinking,
+            manage_bots,
+            ..access_update(bot)
+        }),
+    )
+    .await?;
+    println!("Updated Bot {}.", id_of(&result, "id")?);
+    match result["model"].as_str() {
+        Some(model) => println!("  model: {model}"),
+        None if reset_model => println!("  model: Space default"),
+        None => {}
+    }
+    match result["thinking"].as_str() {
+        Some(thinking) => println!("  thinking: {thinking}"),
+        None if reset_thinking => println!("  thinking: Space default"),
+        None => {}
+    }
+    if let Some(manage_bots) = manage_bots {
+        println!(
+            "  manage Bots and Groups: {}",
+            if manage_bots { "on" } else { "off" }
+        );
+    }
+
+    Ok(())
+}
+
+/// Sets, clears, or shows the Primary Bot.
+async fn primary(credential: &Credential, command: Option<BotPrimaryCommand>) -> Result<()> {
+    match command {
+        Some(BotPrimaryCommand::Set { bot }) => {
+            let result = client::command(
+                credential,
+                CommandCall::UserPrimaryBotSet { bot: Some(bot) },
+            )
+            .await?;
+            let bot = result["primary_bot"]
+                .as_str()
+                .context("the answer names no Primary Bot")?;
+            println!("Primary Bot set: {bot}.");
+        }
+        Some(BotPrimaryCommand::Clear) => {
+            client::command(credential, CommandCall::UserPrimaryBotSet { bot: None }).await?;
+            println!("Primary Bot cleared.");
+        }
+        None => {
+            let result = client::command(credential, CommandCall::BotList).await?;
+            let bots = result.as_array().context("no Bots in the answer")?;
+            match bots
+                .iter()
+                .find(|bot| bot["primary"].as_bool() == Some(true))
+            {
+                Some(bot) => println!(
+                    "Primary Bot: {} ({})",
+                    id_of(bot, "id")?,
+                    text_of(bot, "name")?
+                ),
+                None => println!("No Primary Bot."),
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Moves a Bot to another Computer.
+async fn move_bot(credential: &Credential, bot: Id, computer: Id) -> Result<()> {
+    let result = client::command(credential, CommandCall::BotMove { bot, computer }).await?;
+    println!(
+        "Bot {} ({}) now works on Computer {} ({}, online: {}).",
+        id_of(&result["bot"], "id")?,
+        text_of(&result["bot"], "name")?,
+        id_of(&result["to"], "id")?,
+        text_of(&result["to"], "kind")?,
+        result["to"]["online"].as_bool().unwrap_or(false),
+    );
+
+    Ok(())
+}
+
+/// Renames a Bot.
+async fn rename(credential: &Credential, bot: Id, name: String) -> Result<()> {
+    let result = client::command(
+        credential,
+        CommandCall::BotUpdate(BotUpdate {
+            name: Some(name),
+            ..access_update(bot)
+        }),
+    )
+    .await?;
+    println!(
+        "Renamed Bot {} to {}.",
+        id_of(&result, "id")?,
+        text_of(&result, "name")?
+    );
+
+    Ok(())
+}
+
+/// Prints a Bot's file access.
+async fn access(credential: &Credential, bot: Id) -> Result<()> {
+    let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
+    print_access(credential, &shown["bot"])?;
+
+    Ok(())
+}
+
+/// Grants a Bot a folder and prints its file access.
+async fn grant(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Result<()> {
+    let granted = checked_grant(&path)?;
+    // The Space adds the folder to its current list, so a grant that
+    // arrives with another change cannot overwrite it.
+    let result = update_access(
+        credential,
+        BotUpdate {
+            grant_add: Some(granted),
+            ..access_update(bot)
+        },
+    )
+    .await?;
+    print_access(credential, &result)?;
+
+    Ok(())
+}
+
+/// Revokes one of a Bot's recorded grants and prints its file access.
+async fn revoke(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Result<()> {
+    // Which recorded grant this path names is read first; the change
+    // itself stays one atomic remove command.
+    let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
+    let shown: Vec<String> = shown["bot"]["grants"]
+        .as_array()
+        .context("the answer has no grants")?
+        .iter()
+        .map(|grant| grant.as_str().unwrap_or_default().to_owned())
+        .collect();
+    let revoked = revocable_grant(&path, &shown)?;
+    let result = update_access(
+        credential,
+        BotUpdate {
+            grant_remove: Some(revoked),
+            ..access_update(bot)
+        },
+    )
+    .await?;
+    print_access(credential, &result)?;
+
+    Ok(())
+}
+
+/// Turns full access on or off, confirming first, and prints the file access.
+async fn set_full_access(
+    credential: &Credential,
+    bot: Id,
+    full_access: bool,
+    yes: bool,
+) -> Result<()> {
+    if full_access {
+        let stdin = std::io::stdin();
+        confirm_full_access(
+            bot,
+            yes,
+            stdin.is_terminal(),
+            &mut stdin.lock(),
+            &mut std::io::stdout().lock(),
+        )?;
+    }
+    let result = update_access(
+        credential,
+        BotUpdate {
+            full_access: Some(full_access),
+            // The confirmation asked for this range under this rule;
+            // the Space records the answer only when it carries the
+            // version it states.
+            full_access_consent: full_access.then_some(FULL_ACCESS_CONSENT_VERSION),
+            ..access_update(bot)
+        },
+    )
+    .await?;
+    print_access(credential, &result)?;
+
+    Ok(())
+}
+
+/// Shares a Bot and prints its sharing.
+async fn share(credential: &Credential, bot: Id, everyone: bool, users: Vec<String>) -> Result<()> {
+    let access = shared_access(credential, everyone, &users).await?;
+    let result = client::command(
+        credential,
+        CommandCall::BotSharing(BotSharing { bot, access }),
+    )
+    .await?;
+    println!(
+        "Sharing {} ({}): {}",
+        id_of(&result, "id")?,
+        text_of(&result, "name")?,
+        sharing_line(credential, &result["access"]).await?
+    );
+
+    Ok(())
+}
+
+/// Unshares a Bot and prints its sharing.
+async fn unshare(credential: &Credential, bot: Id, users: Vec<String>) -> Result<()> {
+    let access = unshared_access(credential, bot, &users).await?;
+    let result = client::command(
+        credential,
+        CommandCall::BotSharing(BotSharing { bot, access }),
+    )
+    .await?;
+    println!(
+        "Sharing {} ({}): {}",
+        id_of(&result, "id")?,
+        text_of(&result, "name")?,
+        sharing_line(credential, &result["access"]).await?
+    );
+
+    Ok(())
+}
+
+/// Shows a Bot: its Chat, Computer, access, sharing, and choices.
+async fn show(credential: &Credential, bot: Id) -> Result<()> {
+    let result = client::command(credential, CommandCall::BotShow { bot }).await?;
+    println!(
+        "Bot {} ({})",
+        id_of(&result["bot"], "id")?,
+        text_of(&result["bot"], "name")?
+    );
+    // A User the Bot allows may have no Chat with it yet; the owner
+    // always has one.
+    let chat = result["chat"]["id"].as_str().unwrap_or("-");
+    println!("  Chat: {chat}");
+    println!(
+        "  Computer: {} ({}, online: {})",
+        id_of(&result["computer"], "id")?,
+        computer_kind_label(text_of(&result["computer"], "kind")?),
+        result["computer"]["online"].as_bool().unwrap_or(false)
+    );
+    // A Local Computer's Workspace lives on that machine, so the
+    // Space records no path for it.
+    let workspace = text_of(&result["computer"], "workspace")?;
+    if !workspace.is_empty() {
+        println!("  Workspace: {workspace}");
+    }
+    // `bot access` prints the same lines. The Space hides another
+    // User's file access, so the panel says whose it is instead.
+    if owns_bot(credential, &result["bot"]) {
+        write_access(&mut std::io::stdout().lock(), &result["bot"])?;
+    } else {
+        println!("  file access: the owner's");
+    }
+    println!(
+        "  sharing: {}",
+        sharing_line(credential, &result["bot"]["access"]).await?
+    );
+    if let Some(model) = result["bot"]["model"].as_str() {
+        println!("  model: {model}");
+    }
+    if let Some(thinking) = result["bot"]["thinking"].as_str() {
+        println!("  thinking: {thinking}");
+    }
+    println!(
+        "  manage Bots and Groups: {}",
+        if result["bot"]["manage_bots"].as_bool() == Some(true) {
+            "on"
+        } else {
+            "off"
+        }
+    );
+
+    Ok(())
+}
+
+/// Deletes a Bot after the User confirms it.
+async fn delete(credential: &Credential, bot: Id, yes: bool) -> Result<()> {
+    let stdin = std::io::stdin();
+    confirm_bot_delete(
+        bot,
+        yes,
+        stdin.is_terminal(),
+        &mut stdin.lock(),
+        &mut std::io::stdout().lock(),
+    )?;
+    let result = client::command(credential, CommandCall::BotDelete { bot }).await?;
+    if result["deleted"].as_bool() != Some(true) {
+        bail!("the Space did not delete Bot {bot}");
+    }
+    println!("Deleted Bot {bot}.");
+
+    Ok(())
+}
+
+/// Lists a Bot's memory, or removes one entry.
+async fn memory(
+    credential: &Credential,
+    bot: Option<Id>,
+    command: Option<MemoryCommand>,
+) -> Result<()> {
+    match command {
+        None => {
+            let Some(bot) = bot else {
+                bail!(
+                    "`neha bot memory` needs a Bot: run `neha bot memory <bot>` to list \
+                 its memory, or `neha bot memory remove <bot> <entry>` to remove one"
+                );
+            };
+            let list = client::command(credential, CommandCall::MemoryList { bot }).await?;
+            for row in memory_rows(&list)? {
+                println!("{row}");
+            }
+        }
+        Some(MemoryCommand::Remove { bot, entry }) => {
+            // The Space refuses an entry that belongs to another Bot.
+            let result =
+                client::command(credential, CommandCall::MemoryRemove { bot, memory: entry })
+                    .await?;
+            let shown = result
+                .get("memory")
+                .and_then(Value::as_str)
+                .map_or_else(|| entry.to_string(), str::to_owned);
+            println!("Removed memory {shown}.");
+        }
+    }
+
+    Ok(())
+}
+
+/// Lists the Bots the caller may use.
+async fn list(credential: &Credential) -> Result<()> {
+    let result = client::command(credential, CommandCall::BotList).await?;
+    let bots = result.as_array().context("no Bots in the answer")?;
+    // A named sharing prints display names, which only the Space's
+    // User list holds.
+    let users = if bots.iter().any(|bot| named_sharing_access(&bot["access"])) {
+        space_users(credential).await?
+    } else {
+        Vec::new()
+    };
+    for bot in bots {
+        println!(
+            "{}  {}  {}  chat {}{}{}",
+            id_of(bot, "id")?,
+            text_of(bot, "name")?,
+            sharing_label(&bot["access"], &users),
+            // The Chat this caller has with the Bot, when it has one.
+            bot["viewer_chat"].as_str().unwrap_or("-"),
+            if bot["primary"].as_bool() == Some(true) {
+                "  primary"
+            } else {
+                ""
+            },
+            if bot["manage_bots"].as_bool() == Some(true) {
+                "  manage"
+            } else {
+                ""
+            },
+        );
+    }
+
+    Ok(())
+}
 /// Gives a Bot a skill, or takes one away.
 async fn bot_skill(command: BotSkillCommand) -> Result<()> {
     let credential = Credential::load()?;
