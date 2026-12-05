@@ -372,7 +372,7 @@ impl RedactingRuntime<'_> {
                         continue;
                     }
                     let name = format!("mcp-image-{}.{}", index + 1, media_extension(media_type));
-                    let sha256 = match self.blobs.put(data).await {
+                    let sha256 = match self.blobs.put_slice(data).await {
                         Ok(sha256) => sha256,
                         Err(error) => {
                             return ActionResult::failed(format!(
@@ -544,7 +544,7 @@ impl RedactingRuntime<'_> {
                 "the MCP server's app cannot keep its credential out of a Card".to_owned(),
             );
         }
-        let sha256 = match self.blobs.put(html.as_bytes()).await {
+        let sha256 = match self.blobs.put_slice(html.as_bytes()).await {
             Ok(sha256) => sha256,
             Err(error) => {
                 return Some(format!("the MCP server's app cannot be stored: {error}"));

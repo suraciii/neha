@@ -3,17 +3,21 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody, QueryRejection};
 use axum::extract::{Path as PathParams, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use neha::error::ErrorCode;
 use neha::id::Id;
+use neha::record::Author;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::blobs::{BlobStream, Blobs};
 use crate::commands;
 
 use super::{ApiError, Authed, SpaceServer, bearer, broadcast};
@@ -22,6 +26,11 @@ use super::{ApiError, Authed, SpaceServer, bearer, broadcast};
 pub(super) struct UploadQuery {
     name: String,
     media_type: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct DownloadQuery {
+    inline: Option<String>,
 }
 
 /// Stores the request body as a File of a Conversation the account can read.
@@ -52,6 +61,18 @@ pub(super) async fn file_upload(
             ));
         }
     };
+    let prepared = commands::prepare_file(
+        &server.state,
+        &server.blobs,
+        account.id,
+        chat,
+        commands::FileUpload {
+            name: query.name,
+            media_type: query.media_type,
+            bytes,
+        },
+    )
+    .await?;
     let (is_group, bot) = {
         let state = server
             .state
@@ -62,31 +83,29 @@ pub(super) async fn file_upload(
             state.chats.get(&chat).map(|chat| chat.bot),
         )
     };
-    let _group = if is_group {
-        Some(server.groups.lock_many(&[chat]).await)
-    } else {
-        None
+    let outcome = {
+        let _group = if is_group {
+            Some(server.groups.lock_many(&[chat]).await)
+        } else {
+            None
+        };
+        let _admit = if let Some(bot) = bot {
+            Some(server.runs.admit(bot).await)
+        } else {
+            None
+        };
+        let upload_lock = server.upload_lock(chat);
+        let _upload = upload_lock.lock().await;
+        commands::record_prepared_file(
+            &server.store,
+            &server.state,
+            account.id,
+            Author::User(account.id),
+            chat,
+            prepared,
+        )
+        .await?
     };
-    let _admit = if let Some(bot) = bot {
-        Some(server.runs.admit(bot).await)
-    } else {
-        None
-    };
-    let upload_lock = server.upload_lock(chat);
-    let _upload = upload_lock.lock().await;
-    let outcome = commands::file_upload(
-        &server.store,
-        &server.state,
-        &server.blobs,
-        &account,
-        chat,
-        commands::FileUpload {
-            name: query.name,
-            media_type: query.media_type,
-            bytes: bytes.to_vec(),
-        },
-    )
-    .await?;
     broadcast(&server, &outcome.events);
 
     Ok(Json(outcome.result).into_response())
@@ -96,7 +115,9 @@ pub(super) async fn file_upload(
 pub(super) async fn file_download(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
+    headers: HeaderMap,
     PathParams(id): PathParams<String>,
+    query: Query<DownloadQuery>,
 ) -> Result<Response, ApiError> {
     let file = {
         let state = server
@@ -108,24 +129,39 @@ pub(super) async fn file_download(
             .and_then(|id| state.owned_file(id, account.id).cloned())
     }
     .ok_or_else(|| ApiError::not_found("no such File"))?;
-    let bytes = server.blobs.get(&file.sha256).await?;
-    let mut response = bytes.into_response();
-    let headers = response.headers_mut();
-    headers.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_str(&file.media_type)
-            .map_err(|_| ApiError::internal("the File has no usable media type"))?,
-    );
-    headers.insert(
-        CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!(
-            "attachment; filename*=UTF-8''{}",
-            percent_encode(&file.name)
-        ))
-        .map_err(|_| ApiError::internal("the File has no usable name"))?,
-    );
-
-    Ok(response)
+    let inline = query
+        .0
+        .inline
+        .is_some_and(|value| matches!(value.as_str(), "1" | "true"));
+    let disposition = if inline {
+        let media_type = file
+            .media_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(
+            media_type.as_str(),
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        ) {
+            return Err(ApiError::invalid_argument(
+                "only safe raster images can be shown inline",
+            ));
+        }
+        "inline"
+    } else {
+        "attachment"
+    };
+    let disposition = file_disposition(&file.name, disposition);
+    blob_response(
+        &server.blobs,
+        &headers,
+        &file.sha256,
+        &file.media_type,
+        Some(&disposition),
+    )
+    .await
 }
 
 /// Serves the picture one recorded action made.
@@ -137,6 +173,7 @@ pub(super) async fn file_download(
 pub(super) async fn run_action_image(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
+    headers: HeaderMap,
     PathParams((run, action)): PathParams<(String, String)>,
 ) -> Result<Response, ApiError> {
     let digest = {
@@ -158,14 +195,7 @@ pub(super) async fn run_action_image(
             })
     }
     .ok_or_else(|| ApiError::not_found("no such picture"))?;
-    // A picture is a JPEG: one encoder makes every picture the loop reads.
-    let bytes = server.blobs.get(&digest).await?;
-    let mut response = bytes.into_response();
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
-
-    Ok(response)
+    blob_response(&server.blobs, &headers, &digest, "image/jpeg", None).await
 }
 
 /// Returns the binding of the request's Bot run token.
@@ -312,33 +342,50 @@ pub(super) async fn bot_file_upload(
             ));
         }
     };
+    let prepared = commands::prepare_file(
+        &server.state,
+        &server.blobs,
+        token.acting,
+        token.chat,
+        commands::FileUpload {
+            name: query.name,
+            media_type: query.media_type,
+            bytes,
+        },
+    )
+    .await?;
     let is_group = server
         .state
         .lock()
         .map_err(|_| ApiError::internal("state lock"))?
         .groups
         .contains_key(&token.chat);
-    let _group = if is_group {
-        Some(server.groups.lock_many(&[token.chat]).await)
-    } else {
-        None
+    let outcome = {
+        let _group = if is_group {
+            Some(server.groups.lock_many(&[token.chat]).await)
+        } else {
+            None
+        };
+        let _admit = server.runs.admit(token.bot).await;
+        let upload_lock = server.upload_lock(token.chat);
+        let _upload = upload_lock.lock().await;
+        {
+            let state = server
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            commands::ensure_bot_token_live(&state, &token)?;
+        }
+        commands::record_prepared_file(
+            &server.store,
+            &server.state,
+            token.acting,
+            Author::Bot(token.bot),
+            token.chat,
+            prepared,
+        )
+        .await?
     };
-    let _admit = server.runs.admit(token.bot).await;
-    let upload_lock = server.upload_lock(token.chat);
-    let _upload = upload_lock.lock().await;
-    let outcome = commands::bot_file_upload(
-        &server.store,
-        &server.state,
-        &server.blobs,
-        &token,
-        token.chat,
-        commands::FileUpload {
-            name: query.name,
-            media_type: query.media_type,
-            bytes: bytes.to_vec(),
-        },
-    )
-    .await?;
     broadcast(&server, &outcome.events);
 
     Ok(Json(outcome.result))
@@ -361,24 +408,15 @@ pub(super) async fn bot_file_download(
             .and_then(|id| state.file_of(token.chat, id).cloned())
     }
     .ok_or_else(|| ApiError::not_found("no such File"))?;
-    let bytes = server.blobs.get(&file.sha256).await?;
-    let mut response = bytes.into_response();
-    let headers = response.headers_mut();
-    headers.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_str(&file.media_type)
-            .map_err(|_| ApiError::internal("the File has no usable media type"))?,
-    );
-    headers.insert(
-        CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!(
-            "attachment; filename*=UTF-8''{}",
-            percent_encode(&file.name)
-        ))
-        .map_err(|_| ApiError::internal("the File has no usable name"))?,
-    );
-
-    Ok(response)
+    let disposition = file_disposition(&file.name, "attachment");
+    blob_response(
+        &server.blobs,
+        &headers,
+        &file.sha256,
+        &file.media_type,
+        Some(&disposition),
+    )
+    .await
 }
 
 /// The query a Bot's Page save names.
@@ -518,6 +556,91 @@ pub(super) async fn page_content(
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
     Ok(response)
+}
+
+const FILE_CACHE_CONTROL: &str = "private, no-cache, no-transform";
+
+/// Applies one cache rule to every immutable File body.
+async fn blob_response(
+    blobs: &Blobs,
+    request_headers: &HeaderMap,
+    sha256: &str,
+    media_type: &str,
+    disposition: Option<&str>,
+) -> Result<Response, ApiError> {
+    let etag = HeaderValue::from_str(&format!("\"{sha256}\""))
+        .map_err(|_| ApiError::internal("the File has no usable digest"))?;
+    if if_none_match(request_headers, &etag) {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        let headers = response.headers_mut();
+        headers.insert(ETAG, etag);
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
+        return Ok(response);
+    }
+
+    let media_type = HeaderValue::from_str(media_type)
+        .map_err(|_| ApiError::internal("the File has no usable media type"))?;
+    let disposition = disposition
+        .map(|value| {
+            HeaderValue::from_str(value)
+                .map_err(|_| ApiError::internal("the File has no usable name"))
+        })
+        .transpose()?;
+    let (length, body) = match blobs.get_stream(sha256).await? {
+        BlobStream::Empty => (0, Body::empty()),
+        BlobStream::Read { length, stream } => (length, Body::from_stream(stream)),
+    };
+    let mut response = Response::new(body);
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    headers.insert(CONTENT_TYPE, media_type);
+    if let Some(disposition) = disposition {
+        headers.insert(CONTENT_DISPOSITION, disposition);
+    }
+    headers.insert(ETAG, etag);
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
+
+    Ok(response)
+}
+
+/// Matches If-None-Match with RFC 9110's weak comparison for GET.
+fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let Ok(expected) = etag.to_str() else {
+        return false;
+    };
+    headers.get_all(IF_NONE_MATCH).iter().any(|value| {
+        let Ok(value) = value.to_str() else {
+            return false;
+        };
+        let mut remaining = value.trim();
+        while !remaining.is_empty() {
+            let mut quoted = false;
+            let split = remaining
+                .char_indices()
+                .find_map(|(index, character)| {
+                    if character == '"' {
+                        quoted = !quoted;
+                    }
+                    (character == ',' && !quoted).then_some(index)
+                })
+                .unwrap_or(remaining.len());
+            let candidate = remaining[..split].trim();
+            if candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == expected {
+                return true;
+            }
+            remaining = if split < remaining.len() {
+                remaining[split + 1..].trim()
+            } else {
+                ""
+            };
+        }
+        false
+    })
+}
+
+fn file_disposition(name: &str, disposition: &str) -> String {
+    format!("{disposition}; filename*=UTF-8''{}", percent_encode(name))
 }
 
 /// Returns the value of an RFC 8187 `filename*`: every byte that is not an

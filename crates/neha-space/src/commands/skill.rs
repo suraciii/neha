@@ -168,7 +168,7 @@ async fn store_scripts(
 ) -> Result<Vec<SkillScript>, ApiError> {
     let mut stored = Vec::with_capacity(scripts.len());
     for script in scripts {
-        let sha256 = context.blobs.put(script.content.as_bytes()).await?;
+        let sha256 = context.blobs.put_slice(script.content.as_bytes()).await?;
         stored.push(SkillScript {
             name: script.name,
             sha256,

@@ -56,9 +56,9 @@ async fn recorded_skill(
     script: (&str, &str),
 ) -> Id {
     let skill = Id::new();
-    let sha256 = space.blobs.put(script.1.as_bytes()).await.unwrap();
-    let reference = space.blobs.put(b"Reference text.").await.unwrap();
-    let asset = space.blobs.put(b"<svg/>").await.unwrap();
+    let sha256 = space.blobs.put_slice(script.1.as_bytes()).await.unwrap();
+    let reference = space.blobs.put_slice(b"Reference text.").await.unwrap();
+    let asset = space.blobs.put_slice(b"<svg/>").await.unwrap();
     space
         .record(
             Id::new(),
@@ -193,7 +193,7 @@ async fn skill_detail_rejects_an_oversized_script_in_summary_and_by_name() {
     let content = "x".repeat(neha::record::MAX_SKILL_BODY_BYTES + 1);
     assert_eq!(content.len(), 65_537);
     assert!(std::str::from_utf8(content.as_bytes()).is_ok());
-    let sha256 = space.blobs.put(content.as_bytes()).await.unwrap();
+    let sha256 = space.blobs.put_slice(content.as_bytes()).await.unwrap();
     assert_eq!(sha256, crate::blobs::digest(content.as_bytes()));
     space
         .record(
@@ -230,7 +230,7 @@ async fn skill_detail_keeps_metadata_and_reads_large_scripts_on_demand() {
     let owner = account(true);
     let skill = Id::new();
     let content = "x".repeat(neha::record::MAX_SKILL_BODY_BYTES);
-    let sha256 = space.blobs.put(content.as_bytes()).await.unwrap();
+    let sha256 = space.blobs.put_slice(content.as_bytes()).await.unwrap();
     let scripts: Vec<Value> = (0..20)
         .map(|index| json!({"name": format!("run-{index}.sh"), "sha256": sha256}))
         .collect();

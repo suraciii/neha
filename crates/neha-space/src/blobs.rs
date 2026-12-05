@@ -10,10 +10,11 @@
 
 use std::path::{Path, PathBuf};
 
+use bytes::Bytes;
 use futures_util::StreamExt as _;
 use neha::file::is_sha256;
 use opendal::services::{Fs, S3};
-use opendal::{ErrorKind, Operator};
+use opendal::{ErrorKind, FuturesBytesStream, Operator};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -27,10 +28,18 @@ use crate::home::Home;
 /// tar and gzip overhead while keeping a corrupt object from exhausting memory.
 pub(crate) const MAX_PLUGIN_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
+#[cfg(feature = "test-support")]
+type PutPause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
 /// A Space's File bytes and installed Plugin archives.
 pub struct Blobs {
     operator: Operator,
     backend: Backend,
+    #[cfg(feature = "test-support")]
+    put_pause: std::sync::Mutex<Option<PutPause>>,
     #[cfg(test)]
     plugin_archive_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -64,6 +73,8 @@ impl Blobs {
                 Ok(Self {
                     operator,
                     backend: Backend::Local { root, scratch },
+                    #[cfg(feature = "test-support")]
+                    put_pause: std::sync::Mutex::new(None),
                     #[cfg(test)]
                     plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
                     #[cfg(test)]
@@ -73,6 +84,8 @@ impl Blobs {
             Storage::S3(storage) => Ok(Self {
                 operator: s3_operator(storage)?,
                 backend: Backend::Remote,
+                #[cfg(feature = "test-support")]
+                put_pause: std::sync::Mutex::new(None),
                 #[cfg(test)]
                 plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
@@ -116,6 +129,8 @@ impl Blobs {
         Ok(Self {
             operator,
             backend: Backend::Remote,
+            #[cfg(feature = "test-support")]
+            put_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
             plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -137,6 +152,8 @@ impl Blobs {
         Ok(Self {
             operator,
             backend: Backend::Remote,
+            #[cfg(feature = "test-support")]
+            put_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
             plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -149,15 +166,17 @@ impl Blobs {
     /// Bytes that are already stored are not written again: neither backend
     /// replaces an object, and content addressing makes the existing object
     /// the same bytes by definition.
-    pub async fn put(&self, bytes: &[u8]) -> Result<String, BlobsError> {
-        let sha256 = digest(bytes);
+    pub async fn put(&self, bytes: Bytes) -> Result<String, BlobsError> {
+        let sha256 = digest(&bytes);
         let key = key(&sha256)?;
+        #[cfg(feature = "test-support")]
+        self.pause_for_test().await;
         match &self.backend {
-            Backend::Local { root, scratch } => local_put(root, scratch, &key, bytes).await?,
+            Backend::Local { root, scratch } => local_put(root, scratch, &key, &bytes).await?,
             Backend::Remote => {
                 let written = self
                     .operator
-                    .write_with(&key, bytes.to_vec())
+                    .write_with(&key, opendal::Buffer::from(bytes))
                     .if_not_exists(true)
                     .await;
                 match written {
@@ -170,6 +189,40 @@ impl Blobs {
         }
 
         Ok(sha256)
+    }
+
+    /// Copies slice bytes into the owned representation the store writes.
+    pub async fn put_slice(&self, bytes: &[u8]) -> Result<String, BlobsError> {
+        self.put(Bytes::copy_from_slice(bytes)).await
+    }
+
+    /// Pauses the next write for a concurrency test; returns `(reached, release)`.
+    #[cfg(feature = "test-support")]
+    pub fn pause_next_put_for_test(
+        &self,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        let pause = (
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        );
+        let mut slot = self.put_pause.lock().expect("put pause lock");
+        assert!(
+            slot.replace(pause.clone()).is_none(),
+            "the previous put pause was not consumed"
+        );
+        pause
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn pause_for_test(&self) {
+        let pause = self.put_pause.lock().expect("put pause lock").take();
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
     }
 
     /// Stores one installed Plugin archive under its package digest.
@@ -326,6 +379,43 @@ impl Blobs {
             .map_err(BlobsError::Backend)
     }
 
+    /// Opens one File's bytes for a streaming response.
+    pub(crate) async fn get_stream(&self, sha256: &str) -> Result<BlobStream, BlobsError> {
+        let key = key(sha256)?;
+        let metadata = self
+            .operator
+            .stat(&key)
+            .await
+            .map_err(BlobsError::Backend)?;
+        let length = metadata.content_length();
+        if length == 0 {
+            return Ok(BlobStream::Empty);
+        }
+        let mut stream = self
+            .operator
+            .reader_with(&key)
+            .content_length_hint(length)
+            .await
+            .map_err(BlobsError::Backend)?
+            .into_bytes_stream(0..length)
+            .await
+            .map_err(BlobsError::Backend)?;
+        // The stream is lazy: open the GET before the handler commits its
+        // response headers, so an S3 object missing or unavailable at GET still
+        // maps to the same API error as a buffered read. A backend that opens
+        // lazily relies on the stat above for the same guarantee.
+        if let Err(error) = stream.metadata().await {
+            // Some backends open the GET successfully without exposing read
+            // metadata. The stat above already supplied the length; Unsupported
+            // says only that metadata is absent, not that the open failed.
+            if error.kind() != ErrorKind::Unsupported {
+                return Err(BlobsError::Backend(error));
+            }
+        }
+
+        Ok(BlobStream::Read { length, stream })
+    }
+
     /// Stores bytes under a digest they need not hash to.
     ///
     /// A test uses this to stand in for a Blob store that answered with the
@@ -344,6 +434,22 @@ impl Blobs {
                 .map_err(BlobsError::Backend),
         }
     }
+}
+
+/// One opened File body, with its length known before response headers are sent.
+// The stream is moved straight into the response body; boxing it would add an
+// allocation to every download only to shrink this short-lived enum.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum BlobStream {
+    /// A stored object with no bytes.
+    Empty,
+    /// A body whose GET has already opened.
+    Read {
+        /// The object's byte length.
+        length: u64,
+        /// The opened body.
+        stream: FuturesBytesStream,
+    },
 }
 
 /// Opens the local directory that holds the bytes.
@@ -673,9 +779,12 @@ pub mod test_s3 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Blobs, BlobsError, test_s3};
+    use futures_util::StreamExt as _;
+
+    use super::{BlobStream, Blobs, BlobsError, test_s3};
     use crate::config::{S3Storage, Storage};
     use crate::home::Home;
+    use bytes::Bytes;
 
     // The SHA-256 of `abc`, from FIPS 180-2.
     const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -700,8 +809,8 @@ mod tests {
             "an interrupted write leaves nothing behind"
         );
 
-        let first = blobs.put(b"abc").await.unwrap();
-        let second = blobs.put(b"abc").await.unwrap();
+        let first = blobs.put_slice(b"abc").await.unwrap();
+        let second = blobs.put_slice(b"abc").await.unwrap();
 
         assert_eq!(first, ABC);
         assert_eq!(second, ABC);
@@ -729,7 +838,7 @@ mod tests {
         std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
         std::fs::write(&stored, b"tampered").unwrap();
 
-        let put = blobs.put(b"abc").await.unwrap();
+        let put = blobs.put_slice(b"abc").await.unwrap();
 
         assert_eq!(put, ABC);
         assert_eq!(std::fs::read(&stored).unwrap(), b"tampered");
@@ -744,6 +853,43 @@ mod tests {
         let error = blobs.get(&"00".repeat(32)).await.unwrap_err();
 
         assert!(!error.is_unavailable(), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_stream_opens_with_the_stored_length_and_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_home, blobs) = local_blobs(&dir);
+        let digest = blobs.put(Bytes::from_static(b"abc")).await.unwrap();
+
+        let BlobStream::Read { length, mut stream } = blobs.get_stream(&digest).await.unwrap()
+        else {
+            panic!("a non-empty object has a stream");
+        };
+
+        assert_eq!(length, 3);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            bytes.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(bytes, b"abc");
+    }
+
+    #[tokio::test]
+    async fn an_empty_stream_has_no_get_and_a_missing_digest_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_home, blobs) = local_blobs(&dir);
+        let digest = blobs.put(Bytes::new()).await.unwrap();
+
+        assert!(matches!(
+            blobs.get_stream(&digest).await.unwrap(),
+            BlobStream::Empty
+        ));
+        let error = blobs
+            .get_stream(&"00".repeat(32))
+            .await
+            .err()
+            .expect("a missing object is an error");
+        assert!(error.is_missing(), "{error}");
     }
 
     #[tokio::test]
@@ -934,7 +1080,7 @@ mod tests {
             };
             let blobs = Blobs::open_with_credentials(&storage, "neha-test", "neha-test").unwrap();
 
-            let error = blobs.put(b"abc").await.unwrap_err();
+            let error = blobs.put_slice(b"abc").await.unwrap_err();
 
             assert!(error.is_unavailable(), "{error}");
             let error = blobs.get_plugin_archive(ABC).await.unwrap_err();
@@ -972,7 +1118,7 @@ mod tests {
             let home = Home::open(dir.path()).unwrap();
             let blobs = Blobs::open(&home, &Storage::S3(storage.clone())).unwrap();
 
-            let saved = blobs.put(b"abc").await.unwrap();
+            let saved = blobs.put_slice(b"abc").await.unwrap();
 
             assert_eq!(saved, ABC);
             assert_eq!(blobs.get(ABC).await.unwrap(), b"seeded");
@@ -994,8 +1140,8 @@ mod tests {
             let home = Home::open(dir.path()).unwrap();
             let blobs = Blobs::open(&home, &Storage::S3(storage.clone())).unwrap();
 
-            let first = blobs.put(b"abc").await.unwrap();
-            let second = blobs.put(b"abc").await.unwrap();
+            let first = blobs.put_slice(b"abc").await.unwrap();
+            let second = blobs.put_slice(b"abc").await.unwrap();
 
             assert_eq!(first, ABC);
             assert_eq!(second, ABC);
@@ -1005,6 +1151,35 @@ mod tests {
                 [(format!("{}/{}", &ABC[..2], ABC), 3)],
                 "the same bytes are one object under the Space's prefix"
             );
+        });
+    }
+
+    #[test]
+    fn s3_streams_the_stored_bytes_with_their_length() {
+        test_s3::block_on(async {
+            let Some(storage) = test_s3::storage() else {
+                return;
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let home = Home::open(dir.path()).unwrap();
+            let blobs = Blobs::open(&home, &Storage::S3(storage.clone())).unwrap();
+            // More than one chunk, so the stream must carry every byte.
+            let bytes: Vec<u8> = (0..3 * 1024 * 1024)
+                .map(|index| (index % 251) as u8)
+                .collect();
+            let digest = blobs.put(Bytes::from(bytes.clone())).await.unwrap();
+
+            let BlobStream::Read { length, mut stream } = blobs.get_stream(&digest).await.unwrap()
+            else {
+                panic!("a non-empty object has a stream");
+            };
+            assert_eq!(length, bytes.len() as u64);
+            let mut streamed = Vec::with_capacity(bytes.len());
+            while let Some(chunk) = stream.next().await {
+                streamed.extend_from_slice(&chunk.unwrap());
+            }
+
+            assert_eq!(streamed, bytes);
         });
     }
 }

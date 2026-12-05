@@ -161,6 +161,44 @@ describe("App with Files", () => {
     expect(view.container.querySelector(".chat__text")?.textContent).toBe("Here it is.");
   });
 
+  it("previews a delivered image and opens its original in the Chat", async () => {
+    space.files.push({
+      ...notes,
+      id: "f10",
+      name: "diagram.png",
+      media_type: "image/png",
+      size: 2048,
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+    });
+    space.messages.push({
+      id: "m10",
+      chat: "h1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "Here is the diagram.",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "3",
+      run: null,
+      file: "f10",
+    });
+    const view = await openChat();
+
+    const preview = element<HTMLImageElement>(view, ".file-card__image");
+    expect(preview.getAttribute("src")).toBe("/api/files/f10?inline=1");
+    expect(preview.alt).toBe("diagram.png");
+    const trigger = element<HTMLButtonElement>(view, ".file-card__preview");
+    fireEvent.click(trigger);
+    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeTruthy());
+    expect(element(view, ".file-lightbox__image").getAttribute("src")).toBe(
+      "/api/files/f10?inline=1",
+    );
+
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
   it("uploads the file before sending the Message, which then shows its card", async () => {
     const view = await openChat();
     const upload = vi.spyOn(api, "uploadFile").mockImplementation(async () => {

@@ -552,6 +552,13 @@ pub mod test_support {
         running.server.close();
     }
 
+    /// Pauses the next File write; returns `(reached, release)`.
+    pub fn pause_next_file_put_for_test(
+        running: &Running,
+    ) -> (std::sync::Arc<Notify>, std::sync::Arc<Notify>) {
+        running.server.blobs.pause_next_put_for_test()
+    }
+
     /// Returns the client address selected by a publicly constructed server.
     pub fn client_ip_for_test(
         server: &SpaceServer,

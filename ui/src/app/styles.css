@@ -1838,6 +1838,66 @@ code,
   color: var(--ink-4);
 }
 
+/* A safe raster image keeps the File's metadata and download beside its
+   preview. The fixed frame reserves the picture's space before it loads. */
+.file-card--preview {
+  flex-direction: column;
+  align-items: stretch;
+  width: min(100%, 320px);
+  min-width: 0;
+  padding: 0;
+}
+/* A transformed card would become the containing block of its fixed dialog. */
+.file-card.file-card--preview:active {
+  transform: none;
+}
+.file-card__preview {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 320px;
+  padding: 0;
+  border-radius: var(--r-md) var(--r-md) 0 0;
+  background: var(--raised);
+  cursor: zoom-in;
+}
+.file-card__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--raised);
+  object-fit: contain;
+}
+.file-card__details {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+.file-card--preview .file-card__text {
+  flex: 1;
+}
+.file-card__download {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-sm);
+  color: var(--ink-4);
+  transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
+}
+.file-card__download:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
 /* An interactive Card a tool's result carries. The frame shares no origin with
    the Space; the Card's own HTML paints inside it, so the wrapper owns only the
    edge and the surface. */
@@ -4745,6 +4805,48 @@ textarea.library__script__content {
   font-size: var(--text-sm);
 }
 
+/* The image viewer keeps the dialog's shell and gives the original a stable
+   stage, so a slow image never moves the title or download control. */
+.file-lightbox .dialog__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-lightbox__body {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+  padding: var(--sp-4);
+  overflow: hidden;
+  background: var(--ground);
+}
+.file-lightbox__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+.file-lightbox__actions {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  min-width: 0;
+  padding: var(--sp-3) var(--sp-5);
+  border-top: 1px solid var(--line);
+}
+.file-lightbox__download {
+  min-width: 0;
+  max-width: 100%;
+}
+.file-lightbox__download-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* --------------------------------------------------------- the search --- */
 
 /* The search surface covers the client like Settings. It is narrower and
@@ -6085,6 +6187,14 @@ textarea.library__script__content {
      Approval, Credential, and activity cards do. */
   .file-card {
     border-radius: 16px;
+  }
+  .file-card--preview .file-card__preview {
+    aspect-ratio: 16 / 10;
+    border-radius: 16px 16px 0 0;
+  }
+  .file-card__download {
+    width: 44px;
+    height: 44px;
   }
   .settings__body {
     grid-template-columns: minmax(0, 1fr);

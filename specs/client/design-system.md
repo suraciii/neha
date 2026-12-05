@@ -172,7 +172,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Takeover Card | Bot's reason, Take control and Not now | Waiting, answered | [TakeoverCard.tsx](../../ui/src/pages/chat/ui/TakeoverCard.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/pages/chat/ui/AppCard.tsx) |
-| File card | Download link, name, size, download icon; a 10px row inside the Message bubble, with no shell or answers of its own | Ready, metadata pending | [FileCard.tsx](../../ui/src/pages/chat/ui/FileCard.tsx) |
+| File card | Safe raster preview with a View control, name, size, and an independent download control; other Files keep the compact download row inside the Message bubble | Preview loading, ready, failed; metadata pending | [FileCard.tsx](../../ui/src/pages/chat/ui/FileCard.tsx), [FileLightbox.tsx](../../ui/src/pages/chat/ui/FileLightbox.tsx) |
 | Page Card | Raised row in the Message bubble: Page label, title, current version, and a quiet update badge | Loading, ready, new updates, private, unavailable | [PageCard.tsx](../../ui/src/pages/chat/ui/PageCard.tsx) |
 | Page viewer | Main-area surface with Back, title, version, owner actions, and a framed Page document | Loading, ready, unavailable, failed | [PageViewer.tsx](../../ui/src/pages/chat/ui/PageViewer.tsx) |
 | Library | Bot details tab: quiet filters, a pinned group, time groups, and hairline Page and File rows with a pin control | Loading, empty, no match, failed | [BotLibrary.tsx](../../ui/src/pages/chat/ui/BotLibrary.tsx) |
@@ -250,7 +250,7 @@ The reference's conversation values the client applies:
 | Time group | Centred, 13px, in the quiet time role (`--ink-time`, `#767676` light / `#9a9a9a` dark); a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
 | Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; on a phone, the `+` floats as a 44px circle beside a field that is 44px minimum and 48px empty with a 40px send circle, and its placeholder asks the Bot (`Ask {name}`); a Group adds a separate 44px `@` mention circle |
 | In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
-| File card | 10px corner; a compact row inside the Message bubble, with no card shell or answers |
+| File card | 10px corner; preview, name, size, and download stay inside the Message bubble, with no answers |
 
 The reference's panel, dialog, and card values the client applies:
 

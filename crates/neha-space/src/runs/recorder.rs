@@ -1130,7 +1130,7 @@ impl Recorder for RunRecorder<'_> {
             Some(picture) => Some(
                 self.log
                     .blobs
-                    .put(&picture.bytes)
+                    .put_slice(&picture.bytes)
                     .await
                     .map_err(|error| LoopError::Record(error.to_string()))?,
             ),

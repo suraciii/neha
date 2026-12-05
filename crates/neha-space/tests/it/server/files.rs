@@ -38,6 +38,326 @@ async fn concurrent_identical_uploads_record_one_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_download_negotiates_cache_without_reading_missing_bytes() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let uploaded: Value = upload(
+        &running,
+        &token,
+        chat,
+        "cache.txt",
+        "text/plain",
+        b"abc".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+    let url = format!("{}/api/files/{file}", running.url());
+    let client = reqwest::Client::new();
+
+    let response = client.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()[reqwest::header::CONTENT_LENGTH], "3");
+    assert_eq!(
+        response.headers()[reqwest::header::CONTENT_TYPE],
+        "text/plain"
+    );
+    let etag = response.headers()[reqwest::header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(etag, format!("\"{ABC}\""));
+    assert_eq!(
+        response.headers()[reqwest::header::CACHE_CONTROL],
+        "private, no-cache, no-transform"
+    );
+    assert_eq!(response.bytes().await.unwrap(), b"abc".as_slice());
+
+    for candidate in [
+        etag.to_owned(),
+        format!("W/{etag}"),
+        format!("\"other\", {etag}"),
+        "*".to_owned(),
+    ] {
+        let response = client
+            .get(&url)
+            .bearer_auth(&token)
+            .header(reqwest::header::IF_NONE_MATCH, candidate)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_MODIFIED);
+        assert_eq!(response.headers()[reqwest::header::ETAG], etag.as_str());
+        assert_eq!(
+            response.headers()[reqwest::header::CACHE_CONTROL],
+            "private, no-cache, no-transform"
+        );
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
+    let separate_fields = client
+        .get(&url)
+        .bearer_auth(&token)
+        .header(reqwest::header::IF_NONE_MATCH, "\"other\"")
+        .header(reqwest::header::IF_NONE_MATCH, format!("W/{etag}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(separate_fields.status(), reqwest::StatusCode::NOT_MODIFIED);
+
+    for candidate in [
+        ABC.to_owned(),
+        format!("w/{etag}"),
+        format!("{etag}extra"),
+        format!("\"other, {etag}\""),
+    ] {
+        let response = client
+            .get(&url)
+            .bearer_auth(&token)
+            .header(reqwest::header::IF_NONE_MATCH, candidate)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            response.headers()[reqwest::header::CACHE_CONTROL],
+            "private, no-cache, no-transform"
+        );
+        assert_eq!(response.bytes().await.unwrap(), b"abc".as_slice());
+    }
+
+    let other_api = client
+        .get(format!("{}/api/me", running.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_api.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        other_api.headers()[reqwest::header::CACHE_CONTROL],
+        "no-store"
+    );
+
+    // A matching validator answers from the immutable record without opening
+    // the object. Without one, the same request reaches the missing object.
+    std::fs::remove_file(
+        running
+            .server_home()
+            .join("blobs")
+            .join(&ABC[..2])
+            .join(ABC),
+    )
+    .unwrap();
+    let cached = client
+        .get(&url)
+        .bearer_auth(&token)
+        .header(reqwest::header::IF_NONE_MATCH, etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert!(cached.bytes().await.unwrap().is_empty());
+    let missing = client.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(missing.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inline_download_only_accepts_safe_raster_images() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let uploaded: Value = upload(
+        &running,
+        &token,
+        chat,
+        "pixel.png",
+        "Image/PNG; charset=binary",
+        b"png".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+    let url = format!("{}/api/files/{file}", running.url());
+    let client = reqwest::Client::new();
+
+    let attachment = client.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(
+        attachment.headers()[reqwest::header::CONTENT_DISPOSITION],
+        "attachment; filename*=UTF-8''pixel.png"
+    );
+    for value in ["1", "true"] {
+        let inline = client
+            .get(&url)
+            .bearer_auth(&token)
+            .query(&[("inline", value)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inline.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            inline.headers()[reqwest::header::CONTENT_DISPOSITION],
+            "inline; filename*=UTF-8''pixel.png"
+        );
+        assert_eq!(
+            inline.headers()[reqwest::header::CONTENT_TYPE],
+            "Image/PNG; charset=binary"
+        );
+    }
+
+    for (name, media_type) in [
+        ("report.pdf", "application/pdf"),
+        ("drawing.svg", "image/svg+xml"),
+    ] {
+        let uploaded: Value = upload(
+            &running,
+            &token,
+            chat,
+            name,
+            media_type,
+            b"not a raster image".to_vec(),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+        let refused = client
+            .get(format!("{}/api/files/{file}", running.url()))
+            .bearer_auth(&token)
+            .query(&[("inline", "1")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+        let body: Value = refused.json().await.unwrap();
+        assert_eq!(body["code"], "invalid_argument");
+    }
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_upload_neither_blocks_group_messages_nor_outlives_membership() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (member, member_token) = add_joined_member(&running, "Grace").await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "Uploads".to_owned(),
+            users: vec![member],
+            bots: Vec::new(),
+            public: false,
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+
+    let start_upload = |body: &'static str, token: String| {
+        let url = format!("{}/api/chats/{group}/files", running.url());
+        tokio::spawn(async move {
+            reqwest::Client::new()
+                .post(url)
+                .query(&[("name", "notes.txt"), ("media_type", "text/plain")])
+                .bearer_auth(token)
+                .body(body)
+                .send()
+                .await
+                .unwrap()
+        })
+    };
+    let (reached, release) =
+        neha_space::test_support::server::pause_next_file_put_for_test(&running);
+    let upload = start_upload("first", member_token.clone());
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the upload reaches the blob write");
+
+    let sent = tokio::time::timeout(
+        Duration::from_secs(5),
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: group,
+                text: "while the upload writes".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+            }),
+        ),
+    )
+    .await
+    .expect("a Group Message does not wait for the File write");
+    assert_eq!(sent["status"], "sent");
+    release.notify_one();
+    let response = tokio::time::timeout(Duration::from_secs(5), upload)
+        .await
+        .expect("the upload finishes")
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let first: Value = response.json().await.unwrap();
+    let file: Id = serde_json::from_value(first["id"].clone()).unwrap();
+
+    let (reached, release) =
+        neha_space::test_support::server::pause_next_file_put_for_test(&running);
+    let upload = start_upload("second", member_token.clone());
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the second upload reaches the blob write");
+    let removed = tokio::time::timeout(
+        Duration::from_secs(5),
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupMemberRemove {
+                group,
+                member: neha::record::GroupMemberRef::User { id: member },
+            },
+        ),
+    )
+    .await
+    .expect("member removal does not wait for the File write");
+    assert_eq!(removed["group"], json!(group));
+    release.notify_one();
+    let response = tokio::time::timeout(Duration::from_secs(5), upload)
+        .await
+        .expect("the refused upload finishes")
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+    assert_eq!(file_list(&mut socket, group).await, vec![first.clone()]);
+
+    // Revocation wins over a validator the member already has.
+    let downloaded = reqwest::Client::new()
+        .get(format!("{}/api/files/{file}", running.url()))
+        .bearer_auth(&member_token)
+        .header(
+            reqwest::header::IF_NONE_MATCH,
+            format!("\"{}\"", first["sha256"].as_str().unwrap()),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.status(), reqwest::StatusCode::NOT_FOUND);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_browser_uploads_with_its_session_cookie() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -252,6 +572,7 @@ async fn a_file_stays_with_the_account_of_its_chat() {
     assert_eq!(upload_anon.status(), reqwest::StatusCode::UNAUTHORIZED);
     let download_anon = anonymous
         .get(format!("{}/api/files/{file}", running.url()))
+        .header(reqwest::header::IF_NONE_MATCH, format!("\"{ABC}\""))
         .send()
         .await
         .unwrap();
@@ -281,7 +602,13 @@ async fn a_file_stays_with_the_account_of_its_chat() {
     )
     .await;
     assert_eq!(foreign.status(), reqwest::StatusCode::NOT_FOUND);
-    let foreign = download(&running, &grace, file).await;
+    let foreign = reqwest::Client::new()
+        .get(format!("{}/api/files/{file}", running.url()))
+        .bearer_auth(&grace)
+        .header(reqwest::header::IF_NONE_MATCH, format!("\"{ABC}\""))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(foreign.status(), reqwest::StatusCode::NOT_FOUND);
     let mut grace_socket = open_socket(&running, &grace).await;
     assert!(matches!(
@@ -583,7 +910,26 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()[reqwest::header::CONTENT_LENGTH], "12");
+    let etag = response.headers()[reqwest::header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'));
+    assert_eq!(
+        response.headers()[reqwest::header::CONTENT_DISPOSITION],
+        "attachment; filename*=UTF-8''bot.txt"
+    );
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"from the bot");
+    let cached = client
+        .get(format!("{}/api/bot/files/{file}", running.url()))
+        .bearer_auth(&bot_token)
+        .header(reqwest::header::IF_NONE_MATCH, format!("W/{etag}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert!(cached.bytes().await.unwrap().is_empty());
     let expired = issued(
         Id::new(),
         chat,

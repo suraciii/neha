@@ -131,17 +131,26 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     }
 
     space.state.lock().unwrap().issue_bot_token(token.clone());
-    super::super::bot_file_upload(
-        &space.store,
+    let prepared = super::super::prepare_file(
         &space.state,
         &space.blobs,
-        &token,
+        token.acting,
         chat,
         super::super::FileUpload {
             name: "q3.png".to_owned(),
             media_type: "image/png".to_owned(),
-            bytes: b"png".to_vec(),
+            bytes: bytes::Bytes::from_static(b"png"),
         },
+    )
+    .await
+    .unwrap();
+    super::super::record_prepared_file(
+        &space.store,
+        &space.state,
+        token.acting,
+        Author::Bot(token.bot),
+        chat,
+        prepared,
     )
     .await
     .unwrap();
