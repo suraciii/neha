@@ -880,17 +880,6 @@
   color: var(--ink);
 }
 
-/* The Bot acted for the reader: one quiet mark under the turn that starts a
-   run, not a second author row. */
-.chat__acting {
-  flex: none;
-  padding: 0 2px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-  white-space: nowrap;
-}
-
 /* ------------------------------------------------------------ compact --- */
 
 /* The boundary a Chat's compaction left: every Message above it still shows,
@@ -999,7 +988,7 @@
   line-height: 1.4;
 }
 
-/* The caption and the one-shot mode it names share one quiet row. */
+/* The wait or queue notice and the followed count share one quiet row. */
 .composer__status {
   display: flex;
   flex-wrap: wrap;
@@ -1056,55 +1045,9 @@
   white-space: nowrap;
 }
 
-/* The one-shot mode the next Message carries, beside what it will do. */
-.composer__mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  min-height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--ink-3);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition:
-    background-color 140ms var(--ease-soft),
-    border-color 140ms var(--ease-soft),
-    color 140ms var(--ease-soft);
-}
-
-.composer__mode:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  background: var(--sunken);
-  color: var(--ink);
-}
-
-.composer__mode:active:not(:disabled) {
-  transform: translateY(1px);
-}
-
-.composer__mode[aria-pressed="true"] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--ink);
-}
-
-.composer__mode-chev {
-  color: var(--ink-4);
-}
-
-.composer__mode:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-/* The field wrapper exists for the phone's `+` beside the pill; above the
-   narrow breakpoint it generates no box, and the wide composer keeps one pill
-   around the attach control and the field. */
+/* The field wrapper exists for the phone's one pill; above the narrow
+   breakpoint it generates no box, and the wide composer keeps one pill around
+   the attach control and the field. */
 .composer__field {
   display: contents;
 }
@@ -1349,10 +1292,10 @@
 /* ------------------------------------------------------------ narrowing --- */
 
 /* The phone composition is the iOS reference's: the header floats its controls
-   over the white ground instead of drawing a bar, the composer floats a `+`
-   circle beside the pill with the ink send circle at its end, and the stream
-   takes the reference's mobile bubble geometry. The wide composition above
-   stays exactly as it was; only this band changes. */
+   over the white ground instead of drawing a bar, the composer is one pill
+   with the `+` and the ink send circle inside it, and the stream takes the
+   reference's mobile bubble geometry. The wide composition above stays exactly
+   as it was; only this band changes. */
 
 @media (max-width: 900px) {
   .chat__head--group {
@@ -1607,7 +1550,8 @@
   }
 
   /* The composer floats at the foot: the `+` circle beside the pill input and
-     the ink send circle inside it. */
+     the ink send circle inside it. The 560px band below folds both into one
+     pill. */
   .composer {
     margin-bottom: 10px;
   }
@@ -1711,10 +1655,6 @@
     padding: 0 10px;
   }
 
-  .composer__mode {
-    min-height: 40px;
-  }
-
   .composer__reply {
     min-height: 44px;
   }
@@ -1754,6 +1694,66 @@
     min-height: 40px;
     gap: 6px;
     padding: 0 12px 0 5px;
+  }
+
+  /* One pill like the reference's composer: the + and the send circle live
+     inside it, and the field carries no second edge. */
+  .composer__pill {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 48px;
+    padding: 4px 4px 4px 6px;
+    border: 1px solid var(--control-line);
+    border-radius: 999px;
+    background: var(--raised);
+  }
+
+  .composer:focus-within .composer__pill {
+    border-color: var(--accent-2);
+  }
+
+  .composer__field {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .composer__input {
+    padding: 8px 2px;
+  }
+
+  /* The + keeps a 40px hit area; it has no visible surface, so the icon and
+     the pill keep the mock's compact look. */
+  .composer__attach {
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .composer__mention {
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  /* A 38px visible circle inside the 40px touch target. */
+  .btn.composer__send {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    padding: 1px;
+    background-clip: content-box;
   }
 
   .chat__head--group .chat__identity {

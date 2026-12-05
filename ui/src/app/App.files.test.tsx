@@ -487,9 +487,10 @@ describe("App with Files", () => {
     startRun("r1");
     await waitFor(() => expect(element(view, ".activity").textContent).toContain("Working"));
     expect(queueText(view)).toBeUndefined();
-    // The Chat works, and the composer stays live: sending queues behind the Run.
+    // The Chat works, and the composer stays live without a per-Message mode.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
-    expect(view.container.querySelector(".composer__pending")).toBeTruthy();
+    expect(view.container.querySelector(".composer__mode")).toBeNull();
+    expect(view.container.querySelector(".composer__pending")).toBeNull();
 
     finishRun("r1", reply("m2", "h1", "r1", "Here is the answer."));
     await waitFor(() => expect(view.container.querySelector(".activity")).toBeNull());

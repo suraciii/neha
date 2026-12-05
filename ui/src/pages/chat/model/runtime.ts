@@ -124,6 +124,7 @@ import {
   ownGroupRun,
   projectRuns,
 } from "./selectors";
+import { isOlderSeq } from "./seq";
 import { createStandingWorkRuntime } from "./standingRuntime";
 import type { ChatState } from "./store";
 import {
@@ -139,6 +140,7 @@ import {
   mergeFiles,
   decideQuestion as recordQuestion,
   releaseRuns,
+  rememberApprovalSeqs,
   rememberAttention,
   rememberRequest,
   seedRun,
@@ -1289,6 +1291,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         return;
       }
       const answerable = approvals.filter((card): card is Approval => !isAudienceApproval(card));
+      rememberApprovalSeqs(setChatState, answerable);
       // The Space's word about each Chat becomes part of the page's own
       // projection of Runs, so a Run the page never saw an event for still
       // counts: its Chat waits while it waits, and its end lands on the Chat it
@@ -1511,6 +1514,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function showGroupApproval(card: GroupApproval) {
     const conversation = approvalConversation(card);
     setChatState((draft) => {
+      if (!isAudienceApproval(card) && card.seq) {
+        draft.approvalSeqs[card.approval] ??= card.seq;
+      }
       const shown = draft.groupApprovals[conversation] ?? [];
       if (!shown.some((known) => known.approval === card.approval)) {
         draft.groupApprovals[conversation] = [...shown, card].sort(byGroupApproval);
@@ -2310,7 +2316,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setChatState((draft) => {
       for (const [id, event] of approvalEvents) {
         const apply = (card: Approval) => {
-          if (event.seq < (card.seq ?? "")) return;
+          if (isOlderSeq(event.seq, card.seq)) return;
           if (event.decided !== undefined) card.decided = event.decided;
           if (event.expired) card.expired = true;
           card.seq = event.seq;
@@ -2333,7 +2339,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setChatState((draft) => {
       for (const [id, event] of requestEvents) {
         const apply = (card: VaultRequest) => {
-          if (event.seq < (card.seq ?? "")) return;
+          if (isOlderSeq(event.seq, card.seq)) return;
           if (event.answer) {
             card.saved = event.answer === "saved";
             card.declined = event.answer === "declined";
@@ -3210,6 +3216,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // rereads it rather than committing the stale answer.
         activeComputer: computerChanged ? null : (bot?.computer ?? null),
       });
+      rememberApprovalSeqs(
+        setChatState,
+        approvals.filter((card): card is Approval => !isAudienceApproval(card)),
+      );
       if (computerChanged) void refreshOpenComputers();
       applyApprovalEvents();
       applyRequestEvents();
@@ -3467,6 +3477,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             )
           : [],
       });
+      rememberApprovalSeqs(
+        setChatState,
+        approvals.filter((card): card is Approval => !isAudienceApproval(card)),
+      );
       if (isGroup(chat)) {
         setChatState((draft) => {
           draft.groupApprovals[chat.id] = mergeGroupApprovals(

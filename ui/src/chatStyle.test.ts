@@ -102,15 +102,6 @@ describe("the turn's actions and the composer's mode", () => {
     expect(declaration(userBar, "right")).toBe("auto");
   });
 
-  it("draws the composer's mode as a pressed control", () => {
-    const mode = rule(view, ".composer__mode");
-    expect(declaration(mode, "min-height")).toBe("28px");
-    expect(declaration(mode, "background")).toBe("var(--raised)");
-    const pressed = rule(view, '.composer__mode[aria-pressed="true"]');
-    expect(declaration(pressed, "background")).toBe("var(--accent-soft)");
-    expect(declaration(pressed, "color")).toBe("var(--ink)");
-  });
-
   it("puts a Task card on the reading column and sizes its label column", () => {
     expect(declaration(rule(taskCard, ".task-card"), "width")).toBe(
       "min(100%, var(--measure-read))",
@@ -318,9 +309,13 @@ describe("the Chat conversation surface", () => {
     expect(declaration(media(view, "(max-width: 900px)", ".btn.composer__send"), "width")).toBe(
       "40px",
     );
-    // The phone floats the `+` as its own circle beside the pill input.
+    // The 561-900 band keeps the `+` circle beside the field.
     expect(declaration(media(view, "(max-width: 900px)", ".composer__attach"), "width")).toBe(
       "44px",
+    );
+    // The 560px band folds the `+` into the one pill at the touch floor.
+    expect(declaration(media(view, "(max-width: 560px)", ".composer__attach"), "width")).toBe(
+      "40px",
     );
   });
 

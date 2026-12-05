@@ -66,6 +66,9 @@ export interface ChatViewProps {
   // The Chat's approval cards: those still waiting and the ones answered here.
   // The stream shows the waiting ones one at a time, in the order they arrived.
   approvals: Approval[];
+  // Each Approval's request cursor, kept apart from its last event cursor so
+  // the stream can place an answered Card where it was asked.
+  approvalSeqs?: Record<string, string>;
   // The Chat's credential request cards: those still waiting and the ones
   // answered here.
   credentials: VaultRequest[];

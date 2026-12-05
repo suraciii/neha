@@ -43,6 +43,7 @@ describe("approvals", () => {
     expect(approvalRequested(event)).toMatchObject({
       reason: "first_app_control",
       lasting_scope: { app_control: { computer: "p1" } },
+      seq: "1",
     });
   });
 
