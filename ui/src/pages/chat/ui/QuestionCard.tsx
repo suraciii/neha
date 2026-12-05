@@ -17,13 +17,15 @@ interface QuestionCardProps {
   actingName: string;
   pending: boolean;
   closed?: boolean;
+  // A retained Chat whose Bot is no longer available shows details only.
+  readOnly?: boolean;
   onDecide: (question: QuestionView, decision: QuestionDecision) => void;
 }
 
 export default function QuestionCard(props: QuestionCardProps) {
   const [option, setOption] = createSignal<number | null>(null);
   const [text, setText] = createSignal("");
-  const mine = () => props.canAnswer ?? props.question.acting === props.viewer;
+  const mine = () => !props.readOnly && (props.canAnswer ?? props.question.acting === props.viewer);
   const answered = () =>
     props.question.expired !== true && props.question.decision?.kind === "answered";
   const skipped = () =>
@@ -74,7 +76,12 @@ export default function QuestionCard(props: QuestionCardProps) {
           </Show>
         </div>
       </header>
-      <Show when={waiting() && !mine()}>
+      <Show when={waiting() && props.readOnly}>
+        <p class="question__waiting" role="status">
+          {t("roster.noLongerAvailable")}
+        </p>
+      </Show>
+      <Show when={waiting() && !props.readOnly && !mine()}>
         <p class="question__waiting" role="status">
           {t("chat.question.waiting", { name: props.actingName })}
         </p>

@@ -926,8 +926,12 @@ function project(known: Chat): Chat {
   const active = space.activeRuns[known.id];
   const plan = active == null ? undefined : space.runs[active]?.plan;
   const waiting = active == null ? undefined : space.waiting[active];
+  const bot = botFor(known.bot);
   return {
     ...known,
+    bot_name: bot.name,
+    bot_picture: bot.picture ?? null,
+    bot_usable: canUseBot(bot),
     ...(status === undefined ? {} : { status }),
     ...(active === undefined ? {} : { active_run: active }),
     ...(waiting === undefined ? {} : { waiting }),
@@ -2374,7 +2378,8 @@ export class FakeCommands {
         // use are listed, and each carries `viewer_chat`: the caller's own Chat
         // with it, or null.
         {
-          const snapshot = [...space.chats.map((known) => botFor(known.bot)), ...space.extraBots]
+          const known = [...space.chats.map((known) => botFor(known.bot)), ...space.extraBots];
+          const snapshot = [...new Map(known.map((bot) => [bot.id, bot])).values()]
             .filter(canUseBot)
             .map(viewerBot);
           if (listGate) await listGate;

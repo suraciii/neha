@@ -14,6 +14,7 @@ import { normalizeSettingsSection, type SettingsSection } from "@/pages/settings
 import type { Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { compareBotIds } from "@/shared/lib/domain";
 import {
   closeShortcutLayer,
   openShortcutLayer,
@@ -66,6 +67,8 @@ export interface RouteDeps {
   updateSettings: (patch: { manageError?: unknown }) => void;
   ready: () => boolean;
 }
+
+type ChatShortcutRow = { bot: Bot; chat?: never } | { bot?: never; chat: Chat };
 
 export function createRoute(deps: RouteDeps) {
   const { chat, chatState, shell: shellState, updateChat, updateSettings, ready } = deps;
@@ -504,18 +507,37 @@ export function createRoute(deps: RouteDeps) {
       return;
     }
     if (press.id === "roster-row") {
-      const row = chatState.bots[(press.row ?? 0) - 1];
-      if (row !== undefined) void chat().openBotChat(row);
+      const rows: ChatShortcutRow[] = [
+        ...chatState.bots.map((bot) => ({ bot })),
+        ...chatState.chats
+          .filter((known) => known.bot_usable === false)
+          .sort((left, right) => compareBotIds(left.id, right.id))
+          .map((known) => ({ chat: known })),
+      ];
+      const row = rows[(press.row ?? 0) - 1];
+      if (row?.bot) void chat().openBotChat(row.bot);
+      else if (row?.chat) void chat().selectChat(row.chat);
       return;
     }
     // Alt+↑ and Alt+↓ walk the Chats in the roster's order. No open Chat starts
     // the walk at the end it moves toward.
     if (press.id === "previous-chat" || press.id === "next-chat") {
       const step = press.id === "next-chat" ? 1 : -1;
-      const at = chatState.bots.findIndex((bot) => bot.id === chatState.activeChat?.bot);
-      const start = at === -1 ? (step === 1 ? -1 : chatState.bots.length) : at;
-      const row = chatState.bots[start + step];
-      if (row !== undefined) void chat().openBotChat(row);
+      const rows: ChatShortcutRow[] = [
+        ...chatState.bots.map((bot) => ({ bot })),
+        ...chatState.chats
+          .filter((known) => known.bot_usable === false)
+          .sort((left, right) => compareBotIds(left.id, right.id))
+          .map((known) => ({ chat: known })),
+      ];
+      const at = rows.findIndex(
+        (row) =>
+          row.chat?.id === chatState.activeChat?.id || row.bot?.id === chatState.activeChat?.bot,
+      );
+      const start = at === -1 ? (step === 1 ? -1 : rows.length) : at;
+      const row = rows[start + step];
+      if (row?.bot) void chat().openBotChat(row.bot);
+      else if (row?.chat) void chat().selectChat(row.chat);
     }
   }
 

@@ -644,6 +644,33 @@ pub struct ChatView {
     pub waiting: Option<RunWaitView>,
 }
 
+/// A Chat in the caller's roster, with the Bot identity needed to read it.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct ChatListEntry {
+    /// The Chat identifier.
+    pub id: Id,
+    /// The User who owns the Chat.
+    pub owner: Id,
+    /// The Bot the Chat is with.
+    pub bot: Id,
+    /// The Chat's live state, projected from its runs.
+    pub status: ChatStatus,
+    /// The run the state follows.
+    pub active_run: Option<Id>,
+    /// How far the followed run's plan has come.
+    pub plan: Option<PlanProgress>,
+    /// Why the followed run stands aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<RunWaitView>,
+    /// The Bot's current name.
+    pub bot_name: String,
+    /// The Bot's current picture; null uses the client's name-derived default.
+    pub bot_picture: Option<neha::surface::BotPicture>,
+    /// Whether the caller may use the Bot now.
+    pub bot_usable: bool,
+}
+
 /// A User or Bot member of a Group.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]

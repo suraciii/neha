@@ -547,9 +547,11 @@ impl State {
     /// Returns a File in a Conversation the User can read.
     #[must_use]
     pub fn owned_file(&self, file: Id, owner: Id) -> Option<&FileView> {
-        self.files
-            .iter()
-            .find(|view| view.id == file && self.reads_conversation(view.chat, owner))
+        self.files.iter().find(|view| {
+            view.id == file
+                && (self.owned_chat(view.chat, owner).is_some()
+                    || self.reads_group(view.chat, owner).is_some())
+        })
     }
 
     /// Returns a File of a Chat.

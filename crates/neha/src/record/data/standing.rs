@@ -364,6 +364,8 @@ pub enum StandingSkipReason {
     Throttled,
     /// The Account that created or acts for the work is disabled.
     AccountDisabled,
+    /// The creator can no longer use the Bot in the source Chat.
+    BotUnavailable,
 }
 
 /// What became of one due Standing Work.

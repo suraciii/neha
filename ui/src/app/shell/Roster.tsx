@@ -25,6 +25,7 @@ import type {
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { rollD20 } from "@/shared/lib/d20";
+import { compareBotIds } from "@/shared/lib/domain";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
@@ -439,7 +440,7 @@ export default function Roster(props: RosterProps) {
       const listed = groupId
         ? (props.groups ?? []).some((group) => group.id === groupId)
         : chatId !== null && chatId !== undefined
-          ? props.bots.length > 0
+          ? props.bots.length > 0 || unavailableChats().length > 0
           : false;
       return listed ? id : null;
     },
@@ -578,6 +579,17 @@ export default function Roster(props: RosterProps) {
     const recorded = props.previews[chat.id];
     if (!recorded || !("text" in recorded) || recorded.at === undefined) return null;
     return timeOfDay(recorded.at);
+  }
+
+  // A Chat whose Bot is no longer usable keeps its place after the Bot rows.
+  // The identifier order is the same ordinal order the Bot rows use.
+  const unavailableChats = () =>
+    props.chats
+      .filter((chat) => chat.bot_usable === false)
+      .sort((left, right) => compareBotIds(left.id, right.id));
+
+  function chatBotName(chat: Chat): string {
+    return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");
   }
 
   function rowStateLabel(chat: Chat | null, entry: AttentionEntry | undefined): string {
@@ -1011,7 +1023,7 @@ export default function Roster(props: RosterProps) {
             <Show
               when={props.bots.length > 0}
               fallback={
-                (props.groups ?? []).length === 0 ? (
+                (props.groups ?? []).length === 0 && unavailableChats().length === 0 ? (
                   <div
                     class="side-empty"
                     role={props.workspaceFailed || props.readFailed ? "alert" : undefined}
@@ -1309,6 +1321,41 @@ export default function Roster(props: RosterProps) {
                 }}
               </For>
             </Show>
+            <For each={unavailableChats()}>
+              {(chat) => {
+                const active = () => props.activeChat?.id === chat.id;
+                const name = () => chatBotName(chat);
+                return (
+                  <div class="roster__item" data-chat-item={chat.id}>
+                    <button
+                      class={`roster__row${active() ? " is-active" : ""}`}
+                      type="button"
+                      aria-current={active() ? "page" : undefined}
+                      data-chat-row={chat.id}
+                      onClick={() => props.onChat(chat)}
+                    >
+                      <span class="roster__avatar">
+                        <BotAvatar
+                          name={name()}
+                          shape={chat.bot_picture?.shape}
+                          colour={chat.bot_picture?.colour}
+                          value={chat.bot_picture?.value ?? undefined}
+                        />
+                      </span>
+                      <span class="roster__text">
+                        <span class="roster__top">
+                          <span class="roster__name">{name()}</span>
+                          <Show when={timeOf(chat)}>
+                            {(at) => <span class="roster__time">{at()}</span>}
+                          </Show>
+                        </span>
+                        <span class="roster__state">{t("roster.noLongerAvailable")}</span>
+                      </span>
+                    </button>
+                  </div>
+                );
+              }}
+            </For>
             <Show when={(props.groups ?? []).length > 0}>
               <For each={props.groups ?? []}>
                 {(group) => (

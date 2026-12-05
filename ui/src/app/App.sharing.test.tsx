@@ -4,7 +4,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Chat } from "@/shared/api";
+import type { Chat, Group, Message } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
   anyPanelText,
@@ -40,12 +40,20 @@ function memberSpace() {
     { id: "u3", display_name: "Linus", role: "member", authenticator: false },
   ];
   space.sharedBot.access = { kind: "named", users: ["u1"] };
+  space.sharedBot.picture = { shape: "heart", colour: "cyan", value: 7 };
   space.extraBots = [space.sharedBot];
 }
 
 // The caller's own Chat with the shared Bot, as `chat_list` would answer it.
 function sharedChat(): Chat {
-  return { id: "h4", owner: "u1", bot: "b4" } as unknown as Chat;
+  return {
+    id: "h4",
+    owner: "u1",
+    bot: "b4",
+    bot_name: "Aria",
+    bot_picture: space.sharedBot.picture ?? null,
+    bot_usable: true,
+  } as Chat;
 }
 
 // Presses a button by what it says.
@@ -86,8 +94,30 @@ describe("a shared Bot", () => {
     expect(space.chats.some((known) => known.id === space.sharedBot.chat)).toBe(false);
   });
 
-  it("takes a revoked Bot and its open Chat off the view at once", async () => {
+  it("keeps a revoked Chat readable without a menu or composer, then restores it", async () => {
     memberSpace();
+    const group: Group = {
+      id: "g1",
+      owner: "u2",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "user", id: "u2" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    space.groups = [group];
+    const earlier: Message = {
+      id: "m4",
+      chat: "h4",
+      author: { kind: "bot", id: "b4" },
+      acting: "u1",
+      text: "Earlier reply",
+      file: null,
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "4",
+      run: null,
+    };
+    space.otherMessages = [earlier];
     const view = await openChat();
     await waitFor(() => expect(rosterRow(view, "Aria")).toBeTruthy());
     // The member is reading the shared Bot's Chat when the owner revokes it.
@@ -98,15 +128,69 @@ describe("a shared Bot", () => {
     space.sharedBot.access = { kind: "owner_only" };
     record("neha.bot.access.changed", { bot: space.sharedBot.id, access: { kind: "owner_only" } });
     await waitFor(() =>
-      expect(
-        Array.from(view.container.querySelectorAll(".roster__name")).map(
-          (name) => name.textContent,
-        ),
-      ).not.toContain("Aria"),
+      expect(rosterRow(view, "Aria").querySelector(".roster__state")?.textContent).toBe(
+        "No longer available",
+      ),
     );
-    // The Chat leaves with the Bot instead of keeping a composer the Space
-    // would refuse.
-    await waitFor(() => expect(view.container.querySelector(".chat__titles h1")).toBeNull());
+    const retained = rosterRow(view, "Aria");
+    expect(retained.querySelector(".roster__state")?.textContent).toBe("No longer available");
+    expect(retained.parentElement?.querySelector(".roster__row-more")).toBeNull();
+    expect(retained.getAttribute("aria-keyshortcuts")).toBeNull();
+    expect(retained.querySelector(".bav")?.classList.contains("bav-c--cyan")).toBe(true);
+    expect(
+      Array.from(view.container.querySelectorAll(".roster__name")).map((name) => name.textContent),
+    ).toEqual(["Scout", "Aria", "Launch"]);
+    flush(() => fireEvent.contextMenu(retained));
+    expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull();
+
+    flush(() => fireEvent.click(retained));
+    await waitFor(() =>
+      expect(element(view, ".chat__unavailable").textContent).toBe(
+        "This Bot is no longer available to you.",
+      ),
+    );
+    expect(element(view, ".chat__titles h1").textContent).toBe("Aria");
+    expect(view.container.querySelector(".chat__name")).toBeNull();
+    expect(view.container.querySelector("form.composer")).toBeNull();
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+    expect(view.container.querySelector(".chat__stop")).toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat-row")?.textContent).toContain("Earlier reply"),
+    );
+
+    space.sharedBot.name = "Nova";
+    space.sharedBot.picture = { shape: "star", colour: "red", value: 11 };
+    record("neha.bot.renamed", { bot: space.sharedBot.id, name: "Nova" });
+    record("neha.bot.updated", {
+      bot: space.sharedBot.id,
+      picture: space.sharedBot.picture,
+    });
+    await waitFor(() =>
+      expect(element(view, '[data-chat-row="h-b4-u1"] .roster__name').textContent).toBe("Nova"),
+    );
+    expect(element(view, '[data-chat-row="h-b4-u1"] .bav').classList.contains("bav-c--red")).toBe(
+      true,
+    );
+    expect(
+      element(view, '[data-chat-row="h-b4-u1"] svg[data-die-value]').getAttribute("data-die-value"),
+    ).toBe("11");
+    expect(element(view, ".chat__titles h1").textContent).toBe("Nova");
+    expect(element(view, ".chat__identity .bav").classList.contains("bav-c--red")).toBe(true);
+
+    space.sharedBot.access = { kind: "named", users: ["u1"] };
+    record("neha.bot.access.changed", {
+      bot: space.sharedBot.id,
+      access: { kind: "named", users: ["u1"] },
+    });
+    await waitFor(() =>
+      expect(
+        rosterRow(view, "Nova").parentElement?.querySelector(".roster__row-more"),
+      ).not.toBeNull(),
+    );
+    await waitFor(() => expect(view.container.querySelector(".chat__unavailable")).toBeNull());
+    await waitFor(() => expect(view.container.querySelector("form.composer")).not.toBeNull());
+    expect(rosterRow(view, "Nova").textContent).not.toContain("No longer available");
+    expect(space.chats.find((known) => known.id === "h-b4-u1")?.bot).toBe("b4");
   });
 
   it("keeps the badge on a phone row", async () => {

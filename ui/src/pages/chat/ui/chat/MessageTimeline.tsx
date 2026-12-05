@@ -42,6 +42,7 @@ type MessageTimelineProps = Pick<
   | "localComputerId"
   | "conversationLoaded"
   | "bot"
+  | "chat"
   | "group"
   | "bots"
   | "users"
@@ -88,6 +89,7 @@ type MessageTimelineProps = Pick<
 // scroll bookkeeping shared with the header and composer.
 export default function MessageTimeline(props: MessageTimelineProps) {
   const { identity, status, timeline } = props;
+  const unavailable = () => props.chat?.bot_usable === false;
   const canControl = () =>
     computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
   const summaries = createMemo(
@@ -113,6 +115,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         botPicture={bot?.picture ?? props.bot?.picture ?? undefined}
         group={!!props.group}
         pending={false}
+        readOnly={unavailable()}
         onDecide={props.onDecide}
       />
     );
@@ -134,6 +137,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             group={!!props.group}
             allowAllOffered={!props.group}
             pending={props.deciding === approval().approval}
+            readOnly={unavailable()}
             stack={status.waiting()}
             position={timeline.position()}
             onDecide={props.onDecide}
@@ -194,18 +198,18 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             <Show
               when={props.group}
               fallback={
-                <Show when={props.bot}>
-                  {(bot) => (
-                    <div class="chat__empty-avatar">
-                      <BotAvatar
-                        name={bot().name}
-                        size="lg"
-                        shape={bot().picture?.shape}
-                        colour={bot().picture?.colour}
-                        value={bot().picture?.value ?? undefined}
-                      />
-                    </div>
-                  )}
+                <Show when={props.bot || unavailable()}>
+                  <div class="chat__empty-avatar">
+                    <BotAvatar
+                      name={status.title()}
+                      size="lg"
+                      shape={props.bot?.picture?.shape ?? props.chat?.bot_picture?.shape}
+                      colour={props.bot?.picture?.colour ?? props.chat?.bot_picture?.colour}
+                      value={
+                        props.bot?.picture?.value ?? props.chat?.bot_picture?.value ?? undefined
+                      }
+                    />
+                  </div>
                 </Show>
               }
             >
@@ -218,11 +222,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             <h2>
               {props.group
                 ? t("group.empty.conversation", { name: props.group.name })
-                : props.bot
-                  ? t("chat.new.title", { name: props.bot.name })
+                : props.bot || unavailable()
+                  ? t("chat.new.title", { name: status.title() })
                   : t("chat.opening")}
             </h2>
-            <Show when={!props.group}>
+            <Show when={!props.group && !unavailable()}>
               <div class="chips">
                 <For each={suggestions}>
                   {(suggestion) => {
@@ -438,6 +442,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                   actingName={identity.userNameOf(question().acting)}
                                   pending={props.decidingQuestion === question().question}
                                   closed={question().closed === true}
+                                  readOnly={unavailable()}
                                   onDecide={props.onDecideQuestion}
                                 />
                               );
@@ -564,6 +569,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               accepted={card().accepted}
               pending={props.takeoverPending}
               canControl={canControl()}
+              readOnly={unavailable()}
               onDecide={(takeControl) => props.onTakeover(card().run, takeControl)}
             />
           )}
@@ -576,6 +582,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               botName={status.botName()}
               botPicture={props.bot?.picture ?? undefined}
               pending={props.answering === request.request}
+              readOnly={unavailable()}
               onSave={props.onSaveCredential}
               onDecline={props.onDeclineCredential}
             />

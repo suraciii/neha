@@ -430,7 +430,14 @@ export type Bot = Omit<BotView, "response_mode"> & {
   // Added by the Group response-mode contract; older records default to mentions.
   response_mode?: ResponseMode;
 };
-export type Chat = ChatView;
+export type Chat = ChatView & {
+  // `chat_list` carries the Bot identity so a retained Chat stays readable
+  // after its Bot leaves the usable Bot list. Older records and fixtures omit
+  // these fields and keep the normal usable behavior.
+  bot_name?: string;
+  bot_picture?: BotPicture | null;
+  bot_usable?: boolean;
+};
 export type Group = Omit<GroupView, "deleted_bots"> & { deleted_bots?: BotTombstone[] };
 // Older records and fixtures predate the routing fields. The runtime treats
 // their absence as no address, while new Group Messages carry resolved ids.

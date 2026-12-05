@@ -2342,11 +2342,21 @@ async fn an_owner_shares_a_bot_and_a_member_uses_it() {
 
     // The member writes to the Bot, which opens a Chat of its own: it is not
     // the owner's.
+    let note_file = directory.path().join("notes.txt");
+    std::fs::write(&note_file, "retained notes").unwrap();
     script.say("Hello from the member.");
     let sent = run(
         &home,
         &member_credential,
-        &["chat", "send", "--bot", &bot, "hello"],
+        &[
+            "chat",
+            "send",
+            "--bot",
+            &bot,
+            "--file",
+            note_file.to_str().unwrap(),
+            "hello",
+        ],
     );
     assert!(sent.contains("Hello from the member."), "{sent}");
     let opened = run(&home, &member_credential, &["bot", "list"]);
@@ -2395,6 +2405,8 @@ async fn an_owner_shares_a_bot_and_a_member_uses_it() {
         !run(&home, &member_credential, &["bot", "list"]).contains("Scout"),
         "the member no longer sees the Bot"
     );
+    let files = run(&home, &member_credential, &["chat", "files", "--bot", &bot]);
+    assert!(files.contains("notes.txt"), "{files}");
     for arguments in [
         vec!["chat", "send", "--bot", &bot, "hello"],
         vec!["bot", "memory", &bot],

@@ -1132,10 +1132,9 @@ fn approval_in_a_readable_group(
     Some(view.readable_groups.contains(&conversation))
 }
 
-/// The stream of a Chat belongs to the User who owns it, and only while the
-/// Bot still lets them use it: revoking access takes the Chat, its messages,
-/// and its Cards out of the record that User reads, not only out of its
-/// commands. The projection keeps the Chat; the reader may not.
+/// The live stream of a Chat follows act visibility: its owner receives Chat
+/// Events only while the Bot still lets them use it. Revoking access removes
+/// the Chat from the stream, not from retained reads through `owned_chat`.
 fn chat_stream_acl(_account: Id, event: &neha::record::Event, view: &Visibility) -> Option<bool> {
     if !view.readable_chats_known {
         return None;

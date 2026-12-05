@@ -286,6 +286,10 @@ export default function ChatPage(props: ChatPageProps) {
             () => chat.activeBot,
             (values) => values.bot,
           );
+          const openChat = shown(
+            () => chat.activeChat,
+            (values) => values.chat,
+          );
           const group = shown(
             () => chat.activeGroup,
             (values) => values.group,
@@ -419,6 +423,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenBoards={props.onOpenBoards}
                 onOpenTask={props.onOpenTask}
                 bot={bot()}
+                chat={openChat()}
                 group={group()}
                 bots={chat.bots}
                 groupApprovals={groupApprovals()}
@@ -538,7 +543,14 @@ export default function ChatPage(props: ChatPageProps) {
             viewport adds beside the roster and the conversation. It
             shows the visible Chat's Computer and work, and its
             placeholder says what the client does not show yet. */}
-      <Show when={chatSurface() && chat.activeBot !== null && isWide()}>
+      <Show
+        when={
+          chatSurface() &&
+          chat.activeBot !== null &&
+          chat.activeChat?.bot_usable !== false &&
+          isWide()
+        }
+      >
         <ComputerPanel
           bot={chat.activeBot}
           computer={chat.activeComputer}

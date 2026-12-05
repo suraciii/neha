@@ -396,6 +396,8 @@ Unread is the client's own memory of a Message that landed while the User was no
 
 A waiting row names the reason the Bot waits, including Question: `Waiting on you: {reason}`.
 
+A Chat whose Bot the User can no longer use stays in the list after the Bots, with the Bot's picture and name and the words `No longer available`. Its row offers no menu and its composer takes no Message; [Chat](../messaging/chat/product.md#opening-a-chat) owns when that happens.
+
 ## Search
 
 The roster's search field opens Search, and Cmd/Ctrl+K opens it.
@@ -443,6 +445,8 @@ The Chat still shows every Message. The marker and its summary come from the rec
 A Message that carries a File shows a file card with the File's name and size. Choosing the card downloads the File, and the browser opens no File itself. [Message](../messaging/message/product.md#files) owns what a File is and where its bytes live.
 
 The Chat header names the Bot with its picture in one quiet line, with no rule under it. On a phone the picture and name ride in one floating pill. The Computer kind (Local Computer or Hosted Computer) and whether the Computer is online stay in the Bot's details panel, which the name opens, and in the Computer panel.
+
+A Chat that is no longer available opens no details panel and offers no screen or Stop control. The place of its composer states that the Bot is no longer available to the User.
 
 The header shows the Chat's [state](../messaging/product.md#state): working, waiting, or failed. A waiting header names the pending request by its Card kind, including Question. Each waiting Card remains in the stream while its Run waits.
 

@@ -237,6 +237,7 @@ fn main() {
         neha_space::state::BotUsage,
         neha_space::state::BotTombstone,
         neha_space::state::ChatStatus,
+        neha_space::state::ChatListEntry,
         neha_space::state::ChatView,
         neha_space::state::ComputerView,
         neha_space::state::PlatformPermission,

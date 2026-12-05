@@ -18,7 +18,9 @@ use super::{
 };
 
 use super::board::{BoardCommand, TaskCommand};
-use super::chats::{ChatCommand, GroupCommand, GroupGrantCommand, chat_read_rows, space_file_name};
+use super::chats::{
+    ChatCommand, GroupCommand, GroupGrantCommand, chat_list_row, chat_read_rows, space_file_name,
+};
 
 use super::approvals::{
     ApprovalCommand, QuestionCommand, RuleCommand, RuleEffectChoice, approval_decision_line,
@@ -2189,6 +2191,21 @@ fn chat_read_marks_the_compacted_span_and_never_shows_a_summary() {
     assert!(
         !rendered.contains("an earlier summary"),
         "the summary text is never printed:\n{rendered}"
+    );
+}
+
+#[test]
+fn chat_list_marks_only_a_chat_whose_bot_is_no_longer_usable() {
+    let chat = Id::new();
+    let bot = Id::new();
+    let mut row = json!({"id": chat, "bot": bot});
+    assert_eq!(chat_list_row(&row).unwrap(), format!("{chat}  Bot {bot}"));
+    row["bot_usable"] = json!(true);
+    assert_eq!(chat_list_row(&row).unwrap(), format!("{chat}  Bot {bot}"));
+    row["bot_usable"] = json!(false);
+    assert_eq!(
+        chat_list_row(&row).unwrap(),
+        format!("{chat}  Bot {bot}  no longer available")
     );
 }
 

@@ -174,6 +174,51 @@ fn a_chat_and_a_run_must_follow_their_bot_and_chat() {
 }
 
 #[test]
+fn retained_chat_history_is_owner_only_but_acting_still_requires_bot_access() {
+    let owner = Id::new();
+    let member = Id::new();
+    let stranger = Id::new();
+    let mut state = State::default();
+    a_user(&mut state, owner, 1);
+    a_user(&mut state, member, 2);
+    a_user(&mut state, stranger, 3);
+    let bot = a_bot(&mut state, owner, 4);
+    let chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(member),
+            chat_created(chat, member, bot),
+            7,
+        ))
+        .unwrap();
+    assert!(state.owned_chat(chat, member).is_some());
+    assert!(state.reads_chat(chat, member).is_some());
+
+    state
+        .apply(&event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "access": {"kind": "owner_only"}}),
+            8,
+        ))
+        .unwrap();
+    assert!(state.owned_chat(chat, member).is_some());
+    assert!(state.reads_chat(chat, member).is_none());
+    assert!(state.owned_chat(chat, owner).is_none());
+    assert!(state.owned_chat(chat, stranger).is_none());
+    assert!(state.reads_chat(chat, stranger).is_none());
+}
+
+#[test]
 fn a_move_changes_the_bots_computer() {
     let owner = Id::new();
     let (from, to, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());

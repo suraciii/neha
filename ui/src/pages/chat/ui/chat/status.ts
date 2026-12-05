@@ -10,6 +10,7 @@ type ChatStatusProps = Pick<
   | "account"
   | "group"
   | "bot"
+  | "chat"
   | "groupApprovals"
   | "approvals"
   | "credentials"
@@ -33,8 +34,9 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     approvalCards().filter((approval) => !isWaitingApproval(approval) || approval.expired === true),
   );
 
-  const title = () => props.group?.name ?? props.bot?.name ?? t("chat.title");
-  const botName = () => props.bot?.name ?? "Bot";
+  const title = () =>
+    props.group?.name ?? props.bot?.name ?? props.chat?.bot_name ?? t("chat.title");
+  const botName = () => props.bot?.name ?? props.chat?.bot_name ?? "Bot";
   const waitingForAnswer = () => props.status === "waiting";
   const failed = () => props.status === "failed";
   const approvalWaiting = () =>

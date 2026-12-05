@@ -3,6 +3,7 @@ import type {
   Approval,
   ApprovalAudienceView,
   Bot,
+  Chat,
   ChatStatus,
   Commands,
   Computer,
@@ -48,6 +49,9 @@ export interface ChatViewProps {
   taskEvents?: number;
   threadRequest?: { group: string; thread: string; request: number } | null;
   bot: Bot | null;
+  // The open Chat's carried identity and availability. A revoked Chat has no
+  // usable Bot in `bot`, but keeps the name and picture it must render.
+  chat?: Chat | null;
   group?: Group | null;
   bots?: Bot[];
   groupApprovals?: GroupApproval[];

@@ -2321,7 +2321,7 @@ monthly?: StandingMonthly | null, };
 /**
  * Why a due Standing Work did not start a normal run.
  */
-export type StandingSkipReason = "active" | "paused" | "stale" | "throttled" | "account_disabled";
+export type StandingSkipReason = "active" | "paused" | "stale" | "throttled" | "account_disabled" | "bot_unavailable";
 
 /**
  * What makes a Standing Work due.

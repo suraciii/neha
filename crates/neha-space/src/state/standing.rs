@@ -251,7 +251,7 @@ pub(super) fn apply_fired(
         || matches!(
             data.outcome,
             StandingOutcome::Skipped {
-                reason: StandingSkipReason::Paused
+                reason: StandingSkipReason::Paused | StandingSkipReason::BotUnavailable
             }
         );
     let one_time =

@@ -5,12 +5,15 @@ import type {
   Account,
   Approval,
   Bot,
+  Chat,
   ChatStatus,
   Commands,
   Computer,
   Group,
   Message,
   MessageRoute,
+  QuestionView,
+  VaultRequest,
 } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -118,6 +121,7 @@ interface Overrides {
   onFocused?: () => void;
   account?: Account;
   bot?: Bot;
+  chat?: Chat | null;
   group?: Group;
   bots?: Bot[];
   onGroupAction?: ChatViewProps["onGroupAction"];
@@ -136,6 +140,11 @@ interface Overrides {
   onBot?: () => void;
   onSend?: ChatViewProps["onSend"];
   onDecide?: ChatViewProps["onDecide"];
+  credentials?: VaultRequest[];
+  questions?: Record<string, QuestionView>;
+  onDecideQuestion?: ChatViewProps["onDecideQuestion"];
+  onSaveCredential?: ChatViewProps["onSaveCredential"];
+  onDeclineCredential?: ChatViewProps["onDeclineCredential"];
   onAllowAll?: ChatViewProps["onAllowAll"];
   error?: string | null;
   readFailed?: boolean;
@@ -159,18 +168,19 @@ function view(overrides: Overrides = {}) {
     commands,
     pageEvents: 0,
     bot: overrides.bot ?? bot,
+    chat: overrides.chat ?? null,
     bots: overrides.bots,
     computer: overrides.computer === undefined ? computer : overrides.computer,
     localComputerId: overrides.localComputerId,
     messages: overrides.messages ?? [],
     files: {},
     approvals: overrides.approvals ?? [],
-    credentials: [],
-    questions: {},
+    credentials: overrides.credentials ?? [],
+    questions: overrides.questions ?? {},
     decidingQuestion: null,
     answering: null,
-    onSaveCredential: () => undefined,
-    onDeclineCredential: () => undefined,
+    onSaveCredential: overrides.onSaveCredential ?? (() => undefined),
+    onDeclineCredential: overrides.onDeclineCredential ?? (() => undefined),
     submitting: false,
     status: overrides.status ?? ("idle" as ChatStatus),
     inFlightMode: overrides.inFlightMode ?? ("steer" as const),
@@ -189,7 +199,7 @@ function view(overrides: Overrides = {}) {
     readFailed: overrides.readFailed ?? false,
     onRetryWorkspace: overrides.onRetryWorkspace,
     onDecide: overrides.onDecide ?? (() => undefined),
-    onDecideQuestion: () => undefined,
+    onDecideQuestion: overrides.onDecideQuestion ?? (() => undefined),
     onAllowAll: overrides.onAllowAll ?? (() => undefined),
     onBack: () => undefined,
     onBot: overrides.onBot ?? (() => undefined),
@@ -804,6 +814,81 @@ describe("ChatView", () => {
     if (!allowAll) throw new Error("no Allow all button in the card");
     flush(() => fireEvent.click(allowAll));
     expect(allowed).toEqual([["a1", "a2"]]);
+  });
+
+  it("shows revoked Chat request cards without answer controls", () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      bot_name: "Scout",
+      bot_usable: false,
+    } as Chat;
+    const question: QuestionView = {
+      question: "q1",
+      message: "m1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Pick one", options: ["One", "Two"] },
+      decision: null,
+      answer: null,
+      expired: false,
+      closed: false,
+      expires_at: null,
+      seq: "1",
+    };
+    const request: VaultRequest = {
+      request: "v1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "API_KEY",
+      label: "Server key",
+      purpose: "call the server",
+      saved: false,
+      declined: false,
+    };
+    const onDecide = vi.fn();
+    const onDecideQuestion = vi.fn();
+    const onSaveCredential = vi.fn();
+    const onDeclineCredential = vi.fn();
+    const screen = view({
+      chat,
+      approvals: [firstUse],
+      questions: { q1: question },
+      credentials: [request],
+      messages: [
+        {
+          ...message("Pick one", "bot", "2026-01-01T09:00:00.000Z", "m1"),
+          card: { kind: "question", question: "q1" },
+        },
+      ],
+      onDecide,
+      onDecideQuestion,
+      onSaveCredential,
+      onDeclineCredential,
+    });
+
+    expect(element(screen.container, "[data-approval] .approval__tool").textContent).toBe("shell");
+    expect(element(screen.container, "[data-question] h3").textContent).toBe("Pick one");
+    expect(element(screen.container, "[data-request] .credential__purpose").textContent).toBe(
+      "call the server",
+    );
+    expect(
+      screen.container.querySelectorAll(
+        "[data-approval] button, [data-question] button, [data-request] button",
+      ),
+    ).toHaveLength(0);
+    expect(onDecide).not.toHaveBeenCalled();
+    expect(onDecideQuestion).not.toHaveBeenCalled();
+    expect(onSaveCredential).not.toHaveBeenCalled();
+    expect(onDeclineCredential).not.toHaveBeenCalled();
   });
 
   it("keeps an answered card's outcome and shows an ended offer as expired", () => {

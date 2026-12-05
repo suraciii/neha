@@ -66,7 +66,7 @@ import {
   ProtocolError,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { orderBots } from "@/shared/lib/domain";
+import { compareBotIds, orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { readCursor, saveCursor } from "@/shared/lib/session";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
@@ -601,6 +601,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function leavingValues(): FrozenChat {
     return {
       bot: chatState.activeBot,
+      chat: chatState.activeChat,
       group: chatState.activeGroup,
       groupApprovals: chatState.activeGroup
         ? [...(chatState.groupApprovals[chatState.activeGroup.id] ?? [])]
@@ -1202,6 +1203,47 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
+  // The Chat list owns roster order and the availability mark. Publishing it
+  // also updates the open Chat, whose Bot may have left the usable Bot list.
+  function publishChatList(chats: Chat[]): Chat | undefined {
+    const ordered = [...chats].sort((left, right) => compareBotIds(left.id, right.id));
+    const current = chatState.activeChat;
+    const refreshed = current === null ? undefined : ordered.find((chat) => chat.id === current.id);
+    updateChat({
+      chats: ordered,
+      ...(refreshed === undefined ? {} : { activeChat: refreshed }),
+    });
+    if (refreshed?.bot_usable === false) {
+      setScreenOpen(false);
+      updateChat({ activeBot: null, activeComputer: null });
+    }
+    return refreshed;
+  }
+
+  // A regrant makes the same Chat usable again. Its Bot details return through
+  // the authorized BotShow path; until that answer lands the carried identity
+  // keeps the header readable.
+  async function restoreActiveBot(chat: Chat) {
+    const generation = runGeneration;
+    try {
+      const shown = await commands.command<BotResult>("bot_show", { bot: chat.bot });
+      if (
+        generation !== runGeneration ||
+        chatState.activeChat?.id !== chat.id ||
+        chatState.activeChat?.bot_usable === false
+      ) {
+        return;
+      }
+      updateChat({
+        activeBot: shown.bot,
+        activeComputer: shown.computer,
+        activeChat: shown.chat ?? chatState.activeChat,
+      });
+    } catch {
+      // A failed restore leaves the carried Chat identity in place.
+    }
+  }
+
   // Reads the Space's word again after a snapshot: what every Chat is doing,
   // and every approval and credential request that still waits. This calibrates
   // the whole attention list, not only the Chat on screen, because the events a
@@ -1220,7 +1262,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // A read that failed leaves the replayed events as the answer.
         return;
       }
-      updateChat({ chats: [...chats].sort((left, right) => left.id.localeCompare(right.id)) });
+      const refreshed = publishChatList(chats);
+      if (
+        refreshed !== undefined &&
+        refreshed.bot_usable !== false &&
+        chatState.activeBot === null
+      ) {
+        await restoreActiveBot(refreshed);
+      }
       let groups: Group[] = [];
       try {
         groups = await commands.command<Group[]>("group_list");
@@ -1605,9 +1654,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.bot.renamed" ||
       event.kind === "neha.bot.access.changed"
     ) {
-      void refreshBots();
-      const opened = pageBotId();
-      if (opened) void botPage.reloadPageBot(opened);
+      void refreshBots().then(() => {
+        const opened = pageBotId();
+        if (opened) void botPage.reloadPageBot(opened);
+      });
       // A rename renames the Chat on screen too: its header names the Bot, so
       // it shows the new name without waiting for a read. A picture updates
       // the header, empty state, open details, and roster the same way.
@@ -3110,7 +3160,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           commands.command<Message[]>("chat_read", { chat: conversation.id }),
           commands.command<FileSummary[]>("file_list", { chat: conversation.id }),
           commands.command<GroupApproval[]>("approval_list", { chat: conversation.id }),
-          commands.command<BotResult>("bot_show", { bot: conversation.bot }),
+          conversation.bot_usable === false
+            ? Promise.resolve(null)
+            : commands.command<BotResult>("bot_show", { bot: conversation.bot }),
           readChatVault(conversation.id),
           readQuestions(conversation.id),
         ]);
@@ -3120,7 +3172,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         bot = known;
         vault = credentials;
         questions = asked;
-        answered = bot.chat ? { ...conversation, ...bot.chat } : conversation;
+        answered = bot?.chat ? { ...conversation, ...bot.chat } : conversation;
       }
       if (generation !== runGeneration) return;
       const computerChanged = computerGeneration !== computerChangeGeneration;
@@ -3212,7 +3264,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       mergeFiles(setChatState, files);
       try {
-        const restored = await restoreRun(answered, shown, generation);
+        const restored =
+          !isGroup(answered) && answered.bot_usable === false
+            ? true
+            : await restoreRun(answered, shown, generation);
         if (!restored && isCurrentChat(conversation, generation)) {
           // The Space named another Run while the first answer was in flight.
           // Read the current projection instead of revealing a stream whose
@@ -3880,10 +3935,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     backToList();
   }
 
-  // Reads the Bot list again, so a rename or a move shows in the roster.
+  // Reads the Bot and Chat lists again, so a rename, move, or sharing change
+  // shows in the roster and in the Chat already open.
   async function refreshBots(options: { retireMissing?: boolean } = {}) {
     try {
-      const bots = await commands.command<Bot[]>("bot_list");
+      const [botRead, chatRead] = await Promise.allSettled([
+        commands.command<Bot[]>("bot_list"),
+        commands.command<Chat[]>("chat_list"),
+      ]);
+      if (botRead.status === "rejected") return;
+      const bots = botRead.value;
+      const chats = chatRead.status === "fulfilled" ? chatRead.value : null;
       const listed = orderBots(bots);
       const page = chatState.pageBot;
       const refreshedPage =
@@ -3893,14 +3955,27 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ...(refreshedPage === page ? {} : { pageBot: refreshedPage }),
       });
       const reading = chatState.activeChat;
+      const refreshedReading = chats === null ? undefined : publishChatList(chats);
+      if (refreshedReading?.bot_usable === false) {
+        if (reading !== null && pageBotId() === reading.bot) {
+          setView("chats");
+          closeBotPage();
+        }
+      } else if (
+        reading !== null &&
+        refreshedReading !== undefined &&
+        chatState.activeBot === null
+      ) {
+        await restoreActiveBot(refreshedReading);
+      }
       if (
         reading !== null &&
+        chats !== null &&
+        refreshedReading === undefined &&
         !bots.some((bot) => bot.id === reading.bot) &&
         options.retireMissing !== false
       ) {
-        // The Bot left this User's view, so its Chat goes with it: a User whose
-        // access was taken away stops reading and sending at once, rather than
-        // pressing a Chat whose every read the Space now refuses.
+        // The Bot and its Chat both left the record, so no retained row remains.
         setScreenOpen(false);
         backToList();
       }

@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Group } from "@/shared/api";
+import type { Account, Chat, Group } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import Roster from "./Roster";
@@ -228,6 +228,35 @@ describe("the roster's active Group", () => {
     expect(button?.textContent).toBe("Try again");
     flush(() => button && fireEvent.click(button));
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("retained Chat rows", () => {
+  it("orders several revoked Chats by id after Bots and before Groups", () => {
+    const revoked = (id: string, name: string) =>
+      ({ id, owner: "u1", bot: `b-${id}`, bot_name: name, bot_usable: false }) as Chat;
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const view = render(() => (
+      <Roster
+        {...base}
+        bots={[space.bot]}
+        chats={[revoked("z", "Zed"), revoked("a", "Aria")]}
+        groups={[group]}
+      />
+    ));
+
+    expect(
+      Array.from(view.container.querySelectorAll(".roster__name")).map((name) => name.textContent),
+    ).toEqual(["Scout", "Aria", "Zed", "Launch"]);
+    expect(view.container.querySelectorAll(".roster__row-more")).toHaveLength(1);
   });
 });
 
