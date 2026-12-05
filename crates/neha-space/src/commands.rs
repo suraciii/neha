@@ -42,8 +42,8 @@ use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
 use crate::conversation::drafts::MessageDraft;
 use crate::diagnostics::scrub_error;
-pub(crate) use crate::dispatch::send::bot_handoff_message;
 use crate::dispatch::send::message_send;
+pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
 use crate::identity::{Account, Identity};
 use crate::local::LocalSandboxRoot;
 pub(crate) use crate::memory::{memory_entry_json, memory_limits_json, memory_used_json};
@@ -136,7 +136,8 @@ use accounts::{
 };
 pub(crate) use approvals::claim_takeover_drafts;
 use approvals::{
-    approval_cards_in, approval_decide, control_release, rule_add, rule_remove, takeover_decide,
+    RuleInput, approval_cards_in, approval_decide, control_release, rule_add, rule_remove,
+    takeover_decide,
 };
 pub(crate) use bots::ensure_primary_bot;
 use bots::{
@@ -437,6 +438,18 @@ pub struct CommandContext<'a> {
     /// Who signs this Space's Users in.
     pub auth_mode: &'a crate::server::AuthMode,
 }
+/// The command a write answers: who asks, and the fingerprint the record
+/// keeps for a retry.
+///
+/// Every handler that records an event takes these four together, so they
+/// travel as one value instead of four arguments that end in the same order
+/// everywhere.
+struct CommandEnvelope<'a> {
+    context: &'a CommandContext<'a>,
+    account: &'a Account,
+    command_id: Id,
+    fingerprint: String,
+}
 
 impl From<crate::conversation::Error> for ApiError {
     fn from(error: crate::conversation::Error) -> Self {
@@ -734,7 +747,7 @@ pub async fn execute(
             needs,
         } => {
             board::task_create(
-                board::BoardCommand {
+                CommandEnvelope {
                     context,
                     account,
                     command_id,
@@ -755,7 +768,7 @@ pub async fn execute(
             needs,
         } => {
             board::task_promote(
-                board::BoardCommand {
+                CommandEnvelope {
                     context,
                     account,
                     command_id,
@@ -776,7 +789,7 @@ pub async fn execute(
             needs,
         } => {
             board::task_update(
-                board::BoardCommand {
+                CommandEnvelope {
                     context,
                     account,
                     command_id,
@@ -821,7 +834,7 @@ pub async fn execute(
             tags,
         } => {
             board::board_update(
-                board::BoardCommand {
+                CommandEnvelope {
                     context,
                     account,
                     command_id,
@@ -1001,18 +1014,22 @@ pub async fn execute(
             server,
         } => {
             rule_add(
-                context,
-                account,
-                command_id,
-                fingerprint,
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
                 bot,
                 effect,
-                tool,
-                command_prefix,
-                path_prefix,
-                skill,
-                script,
-                server,
+                RuleInput {
+                    tool,
+                    command_prefix,
+                    path_prefix,
+                    skill,
+                    script,
+                    server,
+                },
             )
             .await
         }

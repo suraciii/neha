@@ -14,7 +14,10 @@ use serde_json::json;
 use crate::identity::Account;
 use crate::server::ApiError;
 
-use super::{CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned};
+use super::{
+    CommandContext, CommandEnvelope, Outcome, append, json_error, read, recorded_outcome,
+    replay_owned,
+};
 
 fn group_read(state: &crate::state::State, group: Id, account: Id) -> Result<(), ApiError> {
     state
@@ -116,15 +119,6 @@ pub(crate) fn task_transition_for_run(
     )
 }
 
-/// The command a Board write answers: who asks, and the fingerprint the
-/// record keeps for a retry.
-pub(super) struct BoardCommand<'a> {
-    pub(super) context: &'a CommandContext<'a>,
-    pub(super) account: &'a Account,
-    pub(super) command_id: Id,
-    pub(super) fingerprint: String,
-}
-
 /// The capabilities a bot-side Board write needs from the Run it works.
 pub(crate) struct BoardWrite<'a> {
     pub(crate) store: &'a crate::store::Store,
@@ -142,14 +136,14 @@ pub(crate) struct BoardRun {
 }
 
 pub(super) async fn task_create(
-    command: BoardCommand<'_>,
+    command: CommandEnvelope<'_>,
     group: Id,
     text: String,
     assignee: Option<Id>,
     tags: Vec<String>,
     needs: Vec<Id>,
 ) -> Result<Outcome, ApiError> {
-    let BoardCommand {
+    let CommandEnvelope {
         context,
         account,
         command_id,
@@ -266,13 +260,13 @@ pub(super) async fn task_create(
 }
 
 pub(super) async fn task_promote(
-    command: BoardCommand<'_>,
+    command: CommandEnvelope<'_>,
     message: Id,
     assignee: Option<Id>,
     tags: Vec<String>,
     needs: Vec<Id>,
 ) -> Result<Outcome, ApiError> {
-    let BoardCommand {
+    let CommandEnvelope {
         context,
         account,
         command_id,
@@ -417,14 +411,14 @@ pub(super) async fn task_promote(
 }
 
 pub(super) async fn task_update(
-    command: BoardCommand<'_>,
+    command: CommandEnvelope<'_>,
     task_id: Id,
     clear_assignee: bool,
     assignee: Option<Id>,
     tags: Option<Vec<String>>,
     needs: Option<Vec<Id>>,
 ) -> Result<Outcome, ApiError> {
-    let BoardCommand {
+    let CommandEnvelope {
         context,
         account,
         command_id,
@@ -967,13 +961,13 @@ pub(super) async fn board_create(
 }
 
 pub(super) async fn board_update(
-    command: BoardCommand<'_>,
+    command: CommandEnvelope<'_>,
     board: Id,
     name: Option<String>,
     claimants: Option<Vec<Id>>,
     tags: Option<Vec<String>>,
 ) -> Result<Outcome, ApiError> {
-    let BoardCommand {
+    let CommandEnvelope {
         context,
         account,
         command_id,
