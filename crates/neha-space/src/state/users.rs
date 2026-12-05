@@ -85,7 +85,6 @@ pub(super) fn apply_removed(
     {
         return Err("a removed User still owns an MCP server".to_owned());
     }
-
     // Private Pages disappear. Shared Pages become the Space Owner's read-only
     // archive and keep the audience they already had.
     let owned_pages = state

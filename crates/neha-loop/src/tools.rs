@@ -468,10 +468,10 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: REMEMBER.to_owned(),
             description:
-                "Remember one thing for a later run. A `rule` is a lasting instruction and \
-                          only the User's own words may give it; a `note` is data the Bot noticed. \
-                          This changes nothing on the Computer, grants no access, and needs no \
-                          approval."
+                "Remember one thing for a later run. The conversation decides the scope, so do \
+                          not name one. A `rule` is a lasting instruction from the User's words; \
+                          a `note` is data the Bot noticed. Keep credentials in the Vault, never \
+                          in memory. This changes nothing on the Computer and needs no approval."
                     .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -480,11 +480,6 @@ pub fn specs() -> Vec<ToolSpec> {
                         "type": "string",
                         "enum": ["rule", "note"],
                         "description": "A lasting instruction or the Bot's own note."
-                    },
-                    "scope": {
-                        "type": "string",
-                        "enum": ["owner", "user", "group"],
-                        "description": "Where it applies: the Bot's owner, this Chat, or this Group."
                     },
                     "text": {
                         "type": "string",
@@ -496,15 +491,17 @@ pub fn specs() -> Vec<ToolSpec> {
                         "description": "Entries this write replaces."
                     }
                 },
-                "required": ["kind", "scope", "text"],
+                "required": ["kind", "text"],
                 "additionalProperties": false
             }),
         },
         ToolSpec {
             name: FORGET.to_owned(),
-            description: "Forget memory entries by id or by exact text. Only the Bot's own notes \
-                          and the owner's rules can be forgotten. This changes nothing on the \
-                          Computer and needs no approval."
+            description: "Forget memory entries by id or by exact text. The acting User clears \
+                          their own rules, the notes the Bot wrote while acting for them, and, in \
+                          a Group, a note another member's turn wrote. The owner clears any \
+                          entry in scope. This changes nothing on the Computer and needs no \
+                          approval."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1039,7 +1036,10 @@ pub enum MemoryCall {
         /// Its kind.
         kind: MemoryKind,
         /// Where it applies.
-        scope: MemoryScope,
+        ///
+        /// `None` lets the conversation decide, which is what a Model call
+        /// does. A recorded call may name the scope it was written with.
+        scope: Option<MemoryScope>,
         /// Its text.
         text: String,
         /// The entries it replaces.
@@ -1657,11 +1657,6 @@ fn remember(arguments: &str) -> Result<MemoryCall, String> {
     if arguments.text.trim().is_empty() {
         return Err("the remember tool needs text".to_owned());
     }
-    match arguments.scope {
-        // The owner's Chats are the default, and a Chat entry is the other
-        // scope this build keeps; a Group is not part of it yet.
-        MemoryScope::Owner | MemoryScope::User | MemoryScope::Group => {}
-    }
     Ok(MemoryCall::Remember {
         kind: arguments.kind,
         scope: arguments.scope,
@@ -1750,7 +1745,9 @@ struct WriteArguments {
 #[serde(deny_unknown_fields)]
 struct RememberArguments {
     kind: MemoryKind,
-    scope: MemoryScope,
+    /// The scope a recorded call names; omitted, the conversation decides.
+    #[serde(default)]
+    scope: Option<MemoryScope>,
     text: String,
     #[serde(default)]
     replaces: Vec<Id>,
@@ -1878,6 +1875,22 @@ mod tests {
             "a server's tool is not built in"
         );
         assert!(!is_builtin(""), "an empty name is not a tool");
+    }
+
+    #[test]
+    fn the_remember_schema_lets_the_conversation_choose_its_scope() {
+        let spec = specs()
+            .into_iter()
+            .find(|spec| spec.name == super::REMEMBER)
+            .expect("the remember tool schema");
+        assert!(
+            spec.parameters["properties"].get("scope").is_none(),
+            "the Model does not choose the scope: {spec:?}"
+        );
+        assert_eq!(
+            spec.parameters["required"],
+            serde_json::json!(["kind", "text"])
+        );
     }
 
     #[test]
@@ -2284,13 +2297,13 @@ mod tests {
             parse("remember", &arguments.to_string()).unwrap(),
             Call::Memory(MemoryCall::Remember {
                 kind: MemoryKind::Rule,
-                scope: MemoryScope::Owner,
+                scope: Some(MemoryScope::Owner),
                 text: "Keep the deploy notes current.".to_owned(),
                 replaces: vec![replaced],
             })
         );
 
-        // A write without text, an unknown field, or a Group scope is refused.
+        // A write without text or with an unknown field is refused.
         assert!(parse("remember", r#"{"kind":"note","scope":"user","text":"  "}"#).is_err());
         assert!(
             parse(
@@ -2299,11 +2312,22 @@ mod tests {
             )
             .is_err()
         );
+        // A recorded call may name the scope it was written with; a Model
+        // call omits it and lets the conversation decide.
         assert_eq!(
             parse("remember", r#"{"kind":"note","scope":"group","text":"x"}"#).unwrap(),
             Call::Memory(MemoryCall::Remember {
                 kind: MemoryKind::Note,
-                scope: MemoryScope::Group,
+                scope: Some(MemoryScope::Group),
+                text: "x".to_owned(),
+                replaces: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse("remember", r#"{"kind":"note","text":"x"}"#).unwrap(),
+            Call::Memory(MemoryCall::Remember {
+                kind: MemoryKind::Note,
+                scope: None,
                 text: "x".to_owned(),
                 replaces: Vec::new(),
             })

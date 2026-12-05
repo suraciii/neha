@@ -227,8 +227,6 @@ use runs::{
 #[cfg(test)]
 use runs::{McpCallClient, VaultSelection};
 #[cfg(test)]
-use runs::{MemoryPrompt, compaction_span, history_messages_for_run, model_message};
-#[cfg(test)]
 use runs::{
     MemoryWrite, ambiguous_path, ambiguous_path_at, grant_folder, lasting_rule_path, lasting_scope,
     path_matches, path_matches_at, path_parent, plan_memory, resolve_action_path, rule_matches,
@@ -244,6 +242,8 @@ use runs::{
 };
 #[cfg(test)]
 use runs::{carries_credential, content_carries_vault, scrubbed_app_card, serialized_redacted};
+#[cfg(test)]
+use runs::{compaction_span, history_messages_for_run, model_message};
 #[cfg(test)]
 use runs::{distinct_forms, percent_encoded, redaction_spans};
 pub(crate) use runs::{finish_quiet_run, finish_run, resume_run};
@@ -2661,6 +2661,7 @@ mod prompt_tests {
             source: Id::new(),
             source_kind: MemorySourceKind::Command,
             text: text.to_owned(),
+            at: Timestamp::from_microseconds(seq).unwrap(),
             seq: Seq::from_i64(seq).unwrap(),
             superseded: false,
             superseded_by: None,
@@ -2723,11 +2724,19 @@ mod prompt_tests {
         assert!(!texts.contains(&"extra owner rule"));
         assert!(!texts.contains(&"owner note"));
         let prompt = crate::runs::memory_prompt_for(&Mutex::new(state), bot, group, member);
-        assert_eq!(prompt.job.as_deref(), Some("be careful"));
-        assert!(prompt.notes.iter().any(|note| note == "shared note"));
-        assert!(!prompt.rules.iter().any(|rule| rule == "private"));
-        assert!(!prompt.rules.iter().any(|rule| rule == "extra owner rule"));
-        assert!(!prompt.notes.iter().any(|note| note == "owner note"));
+        assert_eq!(
+            prompt.job.as_ref().map(|entry| entry.text.as_str()),
+            Some("be careful")
+        );
+        assert!(prompt.notes.iter().any(|note| note.text == "shared note"));
+        assert!(!prompt.rules.iter().any(|rule| rule.text == "private"));
+        assert!(
+            !prompt
+                .rules
+                .iter()
+                .any(|rule| rule.text == "extra owner rule")
+        );
+        assert!(!prompt.notes.iter().any(|note| note.text == "owner note"));
     }
 }
 

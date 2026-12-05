@@ -64,6 +64,7 @@ function memoryOf(text: string): MemoryEntry {
     source_kind: "message",
     size: new TextEncoder().encode(text).length,
     readable: true,
+    removable: true,
     text,
   };
 }

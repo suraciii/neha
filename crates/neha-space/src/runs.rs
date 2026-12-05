@@ -40,14 +40,17 @@ pub use lifecycle::{
 pub(crate) use lifecycle::{fail_resume, fail_run, known_usage, run_is_active};
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
-#[cfg(test)]
-pub(crate) use prompt::{
-    MemoryPrompt, compaction_span, history_messages, memory_prompt, memory_prompt_for,
-    model_message, system_prompt,
-};
+pub(crate) use prompt::prompt_for;
 pub(crate) use prompt::{build_history, history_messages_for_run};
 #[cfg(test)]
+pub(crate) use prompt::{
+    compaction_span, history_messages, memory_prompt, memory_prompt_for, model_message,
+    system_prompt,
+};
+#[cfg(test)]
 pub(crate) use recorder::ExposedMcpTool;
+#[cfg(test)]
+pub(crate) use recorder::FlushedNote;
 #[cfg(feature = "test-support")]
 pub(crate) use recorder::memory_pause;
 pub(crate) use recorder::{

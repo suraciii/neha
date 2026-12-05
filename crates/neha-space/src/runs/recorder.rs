@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
-use neha::memory::{MemoryKind, MemoryScope};
+use neha::memory::MemoryKind;
 use neha::record::{
     ActionStatus as RecordedActionStatus, ApprovalReason, Author, CardData, Caution, Compacted,
     Event, EventDraft, EventKind, MemoryAnswered, QUESTION_CARD_KIND, QuestionRequested,
@@ -23,7 +23,7 @@ use neha::vault::{
 };
 use neha_computer::{ActionStatus, Picture, ToolOutput};
 use neha_loop::Recorder;
-use neha_loop::model::Message as LoopMessage;
+use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{MemoryCall, PlanCall};
 use neha_loop::{
     BudgetExceeded, Decision, LoopError, QuestionAnswer, RecordedCall as LoopCall, VaultAnswer,
@@ -41,6 +41,7 @@ use crate::diagnostics::scrub_error;
 use crate::expiry::Expiry;
 use crate::memory::{MemoryWrite, plan_memory, plan_remember};
 use crate::runs::RunQueue;
+use crate::runs::prompt_for;
 use crate::state::{RuleView, RunStatus, State, VaultRequestView};
 use crate::store::{AppendRequest, ContinuationWrite, Store, VaultValueWrite};
 
@@ -48,7 +49,9 @@ mod approval;
 mod compaction;
 mod mcp;
 use approval::ApprovalPlan;
-pub(crate) use compaction::{Compactor, KEPT_TEXT_PERCENT, bot_replied_since, summary_message};
+pub(crate) use compaction::{
+    Compactor, FlushedNote, KEPT_TEXT_PERCENT, bot_replied_since, summary_message,
+};
 pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
 
 /// The longest name a Model's tool may take.
@@ -353,7 +356,15 @@ impl RunLog<'_> {
         compactor: &Compactor<'_>,
         conversation: &[LoopMessage],
     ) {
-        for text in compactor.flush(conversation).await {
+        let messages = self.flushed_conversation(conversation);
+        self.write_flushed_notes(compactor.flush(&messages).await)
+            .await;
+    }
+
+    /// Writes the notes one silent turn found, in the scope the conversation
+    /// decides, and merges the notes each one replaces.
+    pub(crate) async fn write_flushed_notes(&self, notes: Vec<FlushedNote>) {
+        for note in notes {
             let _write = self.approvals.lock().await;
             let write = {
                 let Ok(state) = self.state.lock() else {
@@ -361,11 +372,6 @@ impl RunLog<'_> {
                 };
                 let Some(owner) = state.bots.get(&self.bot).map(|bot| bot.owner) else {
                     return;
-                };
-                let scope = if self.acting == owner {
-                    MemoryScope::Owner
-                } else {
-                    MemoryScope::User
                 };
                 plan_remember(
                     &state,
@@ -375,9 +381,9 @@ impl RunLog<'_> {
                     self.chat,
                     self.run,
                     MemoryKind::Note,
-                    scope,
-                    &text,
-                    &[],
+                    None,
+                    &note.text,
+                    &note.replaces,
                 )
             };
             let MemoryWrite::Add { entry, .. } = write else {
@@ -400,6 +406,34 @@ impl RunLog<'_> {
                 return;
             }
         }
+    }
+
+    /// Returns the conversation a silent note turn reads.
+    ///
+    /// The turn reads the memory section, so it can name the notes it
+    /// replaces. A start-of-run compaction passes the Chat history alone; a
+    /// mid-run one already carries the system prompt. The prompt is rebuilt
+    /// without taking the one-time resume note.
+    pub(crate) fn flushed_conversation(&self, conversation: &[LoopMessage]) -> Vec<LoopMessage> {
+        let mut messages = conversation.to_vec();
+        if !messages
+            .first()
+            .is_some_and(|message| message.role == LoopRole::System)
+        {
+            messages.insert(
+                0,
+                LoopMessage::system(prompt_for(
+                    self.state,
+                    &self.parts.bot_name,
+                    self.parts.bot,
+                    self.parts.chat,
+                    self.parts.run,
+                    self.parts.acting,
+                    &self.parts.skills,
+                )),
+            );
+        }
+        messages
     }
 
     /// Records the summary that replaces a span of the Chat's Messages.

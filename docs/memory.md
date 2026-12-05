@@ -25,14 +25,15 @@ Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [
 
 ## Where an entry applies
 
-The default scope is the owner's Chats. An entry applies only in its scope.
+An entry applies only in its scope, and the conversation decides that scope.
 
 | Scope | Applies in | Who reads it | Who clears it |
 | --- | --- | --- | --- |
 | `owner` | The owner's Chats | The owner | The owner |
 | `user` | The Chat between the Bot and that User | That User | That User, and the owner |
+| `group` | The Group where it was learned | Every User with Group `Read` | Its author, and the owner |
 
-A Group entry belongs to the Group where it was learned. Group memory is not available yet.
+The conversation decides the scope, so you ask the Bot to remember something without choosing one: your own Chat keeps an `owner` entry, another User's Chat keeps a `user` entry, and a Group keeps a `group` entry.
 
 When you own the Bot and ask it to remember something in your Chat, the entry is in `owner` scope and applies in the owner's Chats. A `user` entry belongs to the Chat between the Bot and one other User, and applies only in that Chat; the Bot has such a Chat with a User its owner allows to use it.
 

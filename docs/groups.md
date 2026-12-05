@@ -144,4 +144,5 @@ One request has at most four handoffs, and a chain cannot return to a Bot it alr
 
 - Group working directories are not available; `chat send --group` refuses `--cwd`.
 - Sharing a Page with a Group is not available. [Pages](pages.md#share-a-page) covers the available sharing choices.
-- Group memory and Group compaction are not available. [Memory](memory.md) covers the memory that is available.
+
+Group memory and Group compaction are available in a Group. [Memory](memory.md) covers what the Bot keeps and when it compacts.

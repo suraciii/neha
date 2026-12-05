@@ -35,6 +35,18 @@ impl Timestamp {
         self.0.as_microsecond()
     }
 
+    /// Returns the UTC date, `YYYY-MM-DD`.
+    ///
+    /// Memory entries show their date in the prompt so the Model can judge
+    /// how old a fact is without another read.
+    #[must_use]
+    pub fn date(self) -> String {
+        self.0
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .strftime("%Y-%m-%d")
+            .to_string()
+    }
+
     fn truncate(value: jiff::Timestamp) -> Self {
         jiff::Timestamp::from_microsecond(value.as_microsecond())
             .ok()
@@ -161,6 +173,7 @@ mod tests {
 
         assert_eq!(timestamp.as_microseconds(), 1);
         assert_eq!(timestamp.to_string(), "1970-01-01T00:00:00.000001Z");
+        assert_eq!(timestamp.date(), "1970-01-01");
     }
 
     #[test]

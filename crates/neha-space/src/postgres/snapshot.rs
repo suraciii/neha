@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::{AccessView, RunView, State};
 
 /// The in-process State layout version. A change invalidates old snapshots.
-pub const STATE_FORMAT_VERSION: i32 = 2;
+pub const STATE_FORMAT_VERSION: i32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct SnapshotDocument {

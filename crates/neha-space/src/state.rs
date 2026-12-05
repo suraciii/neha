@@ -1467,6 +1467,8 @@ pub struct MemoryView {
     pub source_kind: MemorySourceKind,
     /// Its text.
     pub text: String,
+    /// When the record wrote it.
+    pub at: Timestamp,
     /// The cursor of `memory.added`.
     pub seq: Seq,
     /// Whether a later entry replaced it; a replaced entry applies to nothing.

@@ -111,4 +111,4 @@ Deletion keeps the append-only record and File bytes for audit, but no client ca
 
 ## Gaps
 
-- Group memory and Group compaction are available in a Thread; Group Page sharing controls are not implemented yet.
+- Group memory and Group compaction are available; Group Page sharing controls are not implemented yet.

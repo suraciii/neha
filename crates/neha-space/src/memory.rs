@@ -46,6 +46,7 @@ pub(crate) fn memory_entry_json(
     viewer: Id,
     reveal: bool,
 ) -> Value {
+    let owner = state.bots.get(&entry.bot).map(|bot| bot.owner);
     let readable = reveal || state.reads_memory(entry, viewer);
     let mut value = json!({
         "memory": entry.memory,
@@ -58,6 +59,7 @@ pub(crate) fn memory_entry_json(
         "source_kind": entry.source_kind,
         "size": entry.text.len(),
         "readable": readable,
+        "removable": owner.is_some_and(|owner| entry.removable_by(viewer, owner)),
     });
     if readable {
         value["text"] = json!(entry.text);
@@ -112,15 +114,19 @@ pub(crate) fn memory_applies(
     }
 }
 
-/// Returns whether a memory tool may remove one entry.
+/// Returns whether a memory tool call may name one entry in this request's
+/// conversation scope.
 ///
-/// A Bot never removes a rule on its own: it does so only when the acting User
-/// is the owner, whose words gave the rule. It removes the notes it wrote
-/// while acting for the User it acts for.
-pub(crate) fn may_forget(entry: &MemoryView, acting: Id, owner: Id) -> bool {
-    match entry.kind {
-        MemoryKind::Rule => acting == owner && entry.author == acting,
-        MemoryKind::Note => entry.author_bot && entry.acting == acting,
+/// A Group request touches only entries of its own Group, and another User's
+/// Chat touches only that Chat's private entries. The owner's own Chat keeps
+/// the owner's audit ability to clear an entry of any scope by id.
+fn may_touch_memory(entry: &MemoryView, state: &State, acting: Id, chat: Id, owner: Id) -> bool {
+    if state.groups.contains_key(&chat) {
+        entry.scope == MemoryScope::Group && entry.scope_id == Some(chat)
+    } else if acting == owner {
+        true
+    } else {
+        entry.scope == MemoryScope::User && entry.scope_id == Some(chat)
     }
 }
 
@@ -186,7 +192,7 @@ pub(crate) fn plan_memory(
             state, bot, owner, acting, chat, run, *kind, *scope, text, replaces,
         ),
         MemoryCall::Forget { ids, text } => {
-            plan_forget(state, bot, owner, acting, ids, text.as_deref())
+            plan_forget(state, bot, owner, acting, chat, ids, text.as_deref())
         }
         MemoryCall::List => {
             MemoryWrite::Nothing(list_memories_output(state, bot, acting, chat, owner))
@@ -204,7 +210,7 @@ pub(crate) fn plan_remember(
     chat: Id,
     run: Id,
     kind: MemoryKind,
-    scope: MemoryScope,
+    scope: Option<MemoryScope>,
     text: &str,
     replaces: &[Id],
 ) -> MemoryWrite {
@@ -234,16 +240,26 @@ pub(crate) fn plan_remember(
             }
         }
     };
-    if scope != allowed {
+    if let Some(requested) = scope
+        && requested != allowed
+    {
         return MemoryWrite::Nothing(match allowed {
-            MemoryScope::Owner => "the Bot's owner writes owner entries in this Chat".to_owned(),
-            MemoryScope::User => {
-                "a User writes user entries in this Chat; only the Bot's owner writes owner entries"
+            MemoryScope::Owner => {
+                "the memory write changed nothing: omit scope or use \"owner\" in the owner's Chat"
                     .to_owned()
             }
-            MemoryScope::Group => "a Group writes group entries".to_owned(),
+            MemoryScope::User => {
+                "the memory write changed nothing: omit scope or use \"user\" in this Chat; \
+                 only the Bot's owner writes owner entries"
+                    .to_owned()
+            }
+            MemoryScope::Group => {
+                "the memory write changed nothing: omit scope or use \"group\" in a Group"
+                    .to_owned()
+            }
         });
     }
+    let scope = allowed;
     let scope_id = if scope == MemoryScope::Owner {
         None
     } else {
@@ -293,7 +309,12 @@ pub(crate) fn plan_remember(
                 "the memory write changed nothing: the entry {replaced} no longer applies"
             ));
         }
-        if !entry.removable_by(acting, owner) {
+        if !may_touch_memory(entry, state, acting, chat, owner) {
+            return MemoryWrite::Nothing(format!(
+                "the memory write changed nothing: the entry {replaced} is not in this conversation's scope"
+            ));
+        }
+        if !state.may_remove_memory(entry, acting) {
             return MemoryWrite::Nothing(format!(
                 "the memory write changed nothing: the entry {replaced} is not one the acting User can replace"
             ));
@@ -369,6 +390,7 @@ fn plan_forget(
     bot: Id,
     owner: Id,
     acting: Id,
+    chat: Id,
     ids: &[Id],
     text: Option<&str>,
 ) -> MemoryWrite {
@@ -387,6 +409,11 @@ fn plan_forget(
         if entry.superseded {
             continue;
         }
+        if !may_touch_memory(entry, state, acting, chat, owner) {
+            return MemoryWrite::Nothing(format!(
+                "the memory write changed nothing: the entry {id} is not in this conversation's scope"
+            ));
+        }
         if seen.insert(entry.memory) {
             targets.push(entry);
         }
@@ -395,7 +422,8 @@ fn plan_forget(
         for entry in state.active_memories_of(bot) {
             if entry.text == text
                 && state.reads_memory(entry, acting)
-                && may_forget(entry, acting, owner)
+                && may_touch_memory(entry, state, acting, chat, owner)
+                && state.may_remove_memory(entry, acting)
                 && seen.insert(entry.memory)
             {
                 targets.push(entry);
@@ -403,7 +431,7 @@ fn plan_forget(
         }
     }
     for target in &targets {
-        if !may_forget(target, acting, owner) {
+        if !state.may_remove_memory(target, acting) {
             return MemoryWrite::Nothing(format!(
                 "the memory write changed nothing: the entry {} cannot be forgotten by the acting User",
                 target.memory

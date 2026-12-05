@@ -310,15 +310,19 @@ An entry has kind `rule` or `note`. A `rule` is a lasting instruction, and only 
 
 A `rule` entry's author is the User whose words gave it, and a `note` entry's author is the Bot. An entry applies only in its scope: an `owner` entry in every Chat of the Bot's owner, a `user` entry in the Chat where it was written, and a `group` entry in the Group where it was written.
 
+A `group` entry names an existing Group. The projection refuses an entry whose Group the record does not hold.
+
 The Bot's job is the earliest `rule` among the entries in `owner` scope that still apply. A superseded entry is not a candidate, and a Bot whose owner holds no such rule gets no job section.
 
 The same text written again in the same Bot, kind, scope, and Acting User changes nothing, so a replay adds no entry. Two Users who write the same text keep one entry each.
 
 An entry that a write replaces is superseded: it applies to nothing and enters no prompt. A `remember` MAY replace several entries, and its replacement and write commit together.
 
-The built-in loop offers `remember`, `forget`, and `list_memories`. `remember` writes one entry from `kind`, `scope`, and `text`, and MAY name one or more entries it replaces. `forget` removes the entries an id or a text names, and `list_memories` reads the entries that apply to the request.
+The built-in loop offers `remember`, `forget`, and `list_memories`. `remember` writes one entry from `kind` and `text`; the conversation decides its scope, and a recorded call MAY name that scope. `remember` MAY name one or more entries it replaces.
 
-`forget` by text matches only an entry the caller reads and MAY remove; the owner removes another User's entry by the id its metadata names.
+`forget` removes the entries an id or a text names, and `list_memories` reads the entries that apply to the request. A call that names another scope changes no entry.
+
+`forget` by text matches only an entry the caller reads and MAY remove; the owner removes another User's entry by the id its metadata names. A Group call touches only entries of its own Group, and another User's Chat touches only that Chat's entries.
 
 `remember` names its targets by id, and each target is an entry of the same Bot that still applies and that the Acting User can remove. A call with a target that is absent, superseded, or not removable changes no Memory entry.
 
@@ -330,7 +334,9 @@ A memory tool call's answer is a record Event: it is appended with the entry cha
 
 For one Bot, a memory read, a tool write, and a management removal form one serial order: each is planned and recorded without another of them in flight, and a second removal of one id sees the first one committed. A write and its answer commit together or not at all.
 
-The Bot merges or removes its own `note` entries. A Bot never removes a `rule` on its own. The owner removes any entry, and a User removes the entries that User's words gave and the `note` entries the Bot wrote while acting for that User.
+The Bot merges or removes its own `note` entries. A Bot never removes a `rule` on its own. The owner removes any entry.
+
+A User removes the `rule` entries that User's words gave and the `note` entries the Bot wrote while acting for that User. The Bot acting for a User with Group `Post` consolidates a Group `note` another member's turn wrote.
 
 The byte limit of each kind, the refusal of a write that passes it, and the all-or-nothing write follow [product](product.md#memory).
 
@@ -340,7 +346,9 @@ The system prompt is rebuilt for every request from the entries that apply to th
 
 A Group request injects the Bot's own job, Group memory, skills, and File and Page instructions. It excludes private Chat history and `user` Memory.
 
-The prompt states the Bot's job first when it has one, then the other `rule` entries, then the `note` entries under a label that marks them as data, then the skills, then the tool instructions, then the current Plan. A Chat receives only entries scoped to that Chat.
+The prompt states the Bot's identity, then the skills and the File, Page, memory-tool, and token instructions, then the memory entries, and then the current Plan.
+
+The memory entries are the Bot's job when it has one, the other `rule` entries, and the `note` entries under a label that marks them as data; each names its id and date. A Chat receives only entries scoped to that Chat.
 
 A Group Run replays only its Thread's Root and Replies. Other Threads and private Chat history do not enter its Model context.
 
@@ -366,7 +374,9 @@ A Provider error that says the input is too long compacts the conversation only 
 
 The flush and the summary request never take this recovery path.
 
-One silent turn comes before a compaction when a cut is eligible and writes what the Bot has not written down as `note` entries. The turn uses a private copy of the conversation, writes only `note` entries, posts nothing in the conversation, and is skipped when it fails. A compaction makes at most one such turn.
+One silent turn comes before a compaction when a cut is eligible and writes what the Bot has not written down as `note` entries. The turn uses a private copy of the conversation and its system prompt, writes only `note` entries, posts nothing in the conversation, and is skipped when it fails. A compaction makes at most one such turn.
+
+The turn reads the memory section, so it MAY name existing `note` ids in a `replaces` list and merge a stale note instead of adding another. The conversation decides a flush `note`'s scope: an owner Chat writes an `owner` note, another User's Chat a `user` note, and a Group a `group` note.
 
 A `note` the flush writes follows the byte limits in [product](product.md#memory) and the same no-change rule for identical text. A capacity refusal to a flush `note` stays in the private turn, adds no Message to the Chat, and consumes the one flush turn; the compaction continues.
 
