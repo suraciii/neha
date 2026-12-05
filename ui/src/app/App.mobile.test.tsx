@@ -628,7 +628,7 @@ describe("the mobile client", () => {
   it("keeps the phone header's navigation target when a Bot name is long", async () => {
     // A long name truncates inside the name pill; it must not shrink Back or
     // stretch the pill over the state controls. The stylesheet contract test
-    // pins the 44px sizes, and this test proves the long name still renders in
+    // pins the phone band's sizes, and this test proves the long name still renders in
     // the one pill target between Back and the controls.
     const longName = "Board Preparation and Weekly Review Assistant";
     space.bot.name = longName;

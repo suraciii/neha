@@ -13,6 +13,7 @@ import type {
   Message,
   MessageRoute,
   QuestionView,
+  RunActivity,
   VaultRequest,
 } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
@@ -628,6 +629,43 @@ describe("ChatView", () => {
     expect(opened).toBe(2);
   });
 
+  it("names the Run's current plan entry above the composer", () => {
+    const activity: RunActivity = {
+      run: "r1",
+      bot: "b1",
+      step: 7,
+      actions: [],
+      plan: [{ title: "整理马克思政治经济学知识", state: "doing" }],
+      files: [],
+      error: null,
+      usage: null,
+    };
+    const working = view({ busy: true, status: "working", activity });
+    const focus = element(working.container, ".composer__focus");
+    // The strip names the plan entry the Bot is on, with its own picture, and
+    // stays a still summary: the Activity Card owns the live announcement.
+    expect(focus.textContent).toContain("整理马克思政治经济学知识");
+    expect(focus.querySelector(".bav")).toBeTruthy();
+    expect(focus.getAttribute("role")).toBeNull();
+
+    // Without a plan entry in progress, the step it holds is the honest focus.
+    const noPlan = view({
+      busy: true,
+      status: "working",
+      activity: { ...activity, step: 3, plan: [] },
+    });
+    expect(element(noPlan.container, ".composer__focus").textContent).toContain("Working · Step 3");
+
+    // A waiting Run is not working; the caption names the wait instead.
+    const waiting = view({ busy: true, status: "waiting", activity });
+    expect(waiting.container.querySelector(".composer__focus")).toBeNull();
+
+    // A Thread has no followed activity, so a bare "Working" line would only
+    // repeat its header.
+    const noActivity = view({ busy: true, status: "working", activity: null });
+    expect(noActivity.container.querySelector(".composer__focus")).toBeNull();
+  });
+
   it("keeps a burst of turns under one centred time group", () => {
     const screen = view({
       messages: [
@@ -710,6 +748,58 @@ describe("ChatView", () => {
     });
 
     expect(screen.container.querySelectorAll(".chat__acting")).toHaveLength(0);
+  });
+
+  it("draws a Question Card as the Message, without a second copy in a bubble", () => {
+    // The Card renders the Message's own words, so a bubble above it would say
+    // the same thing twice.
+    const question = {
+      question: "q1",
+      answer: null,
+      message: "m1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Pick one", options: ["One", "Two"] },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "1",
+    } satisfies QuestionView;
+    const screen = view({
+      questions: { q1: question },
+      messages: [
+        {
+          ...message("Pick one", "bot", "2026-01-01T09:00:00.000Z", "m1"),
+          card: { kind: "question", question: "q1" },
+        },
+      ],
+    });
+
+    const row = element<HTMLElement>(screen.container, '[data-message="m1"]');
+    expect(row.querySelector(".chat__bubble")).toBeNull();
+    expect(element(row, "[data-question] h3").textContent).toBe("Pick one");
+
+    // A File keeps its own bubble: only the question's text is carried by the
+    // Card.
+    const withFile = view({
+      questions: { q1: question },
+      messages: [
+        {
+          ...message("Pick one", "bot", "2026-01-01T09:00:00.000Z", "m1"),
+          file: "f1",
+          card: { kind: "question", question: "q1" },
+        },
+      ],
+    });
+    const fileRow = element<HTMLElement>(withFile.container, '[data-message="m1"]');
+    expect(fileRow.querySelector(".chat__bubble")).toBeTruthy();
+    expect(fileRow.querySelector(".chat__text")).toBeNull();
   });
 
   it("folds the next card's summary when the reader moves through the stack", () => {

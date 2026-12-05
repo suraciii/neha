@@ -188,6 +188,30 @@ describe("the phone Chat header", () => {
       expect(chatView).toContain(selector);
     }
   });
+
+  it("tightens the phone header to the 40px touch floor", () => {
+    // The 561-900 band keeps the reference's 44px floating shapes; a phone
+    // tightens them to the same 40px the state controls already use, so the
+    // header stops outweighing the stream above it.
+    const head = media(chat, SMALL, ".chat__head");
+    expect(declaration(head, "gap")).toBe("6px");
+    expect(declaration(head, "padding")).toBe("6px var(--chat-gutter) 4px");
+
+    const back = media(chat, SMALL, ".chat__back");
+    expect(declaration(back, "width")).toBe("40px");
+    expect(declaration(back, "height")).toBe("40px");
+    expect(declaration(back, "min-width")).toBe("40px");
+    expect(declaration(back, "min-height")).toBe("40px");
+
+    const identity = media(chat, SMALL, ".chat__identity");
+    expect(declaration(identity, "height")).toBe("40px");
+    const name = media(chat, SMALL, ".chat__name");
+    expect(declaration(name, "min-height")).toBe("40px");
+    expect(declaration(name, "padding")).toBe("0 12px 0 5px");
+    // The picture steps down with the pill; the name keeps its type step.
+    expect(declaration(media(chat, SMALL, ".chat__avatar .bav"), "--bav-size")).toBe("28px");
+    expect(declaration(media(chat, PHONE, ".chat__titles h1"), "font-size")).toBe("var(--text-lg)");
+  });
 });
 
 describe("the phone screen", () => {

@@ -29,7 +29,6 @@ function view(overrides: Partial<QuestionView> = {}, viewer = "u1") {
     <QuestionCard
       question={{ ...question, ...overrides }}
       text="Which environment?"
-      botName="Scout"
       viewer={viewer}
       actingName="Ada"
       pending={false}
@@ -90,7 +89,6 @@ describe("QuestionCard", () => {
       <QuestionCard
         question={question}
         text="Which environment?"
-        botName="Scout"
         viewer="u1"
         actingName="Ada"
         pending={false}
@@ -100,6 +98,12 @@ describe("QuestionCard", () => {
     ));
     expect(closed.container.textContent).toContain("Question closed");
     expect(closed.queryByRole("button")).toBeNull();
+
+    // The supporting text only explains how to answer; every terminal Card
+    // keeps the question and the answer or end it recorded.
+    for (const card of [answered, skipped, expired, closed]) {
+      expect(card.container.textContent).not.toContain("Choose one.");
+    }
   });
 
   it("shows the record's deadline without waiting for a local timer", () => {

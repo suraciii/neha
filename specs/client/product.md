@@ -466,6 +466,8 @@ A waiting Question Card renders the Bot's recorded Question:
 | Skip | Always |
 | Time remaining | Only for a pending Question from an unattended Run |
 
+The Card draws the Question Message itself, so the stream shows one copy of the question rather than a text bubble and a Card that repeats it. The supporting text explains how to answer: it leaves once the Question is answered, skipped, expired, or closed, while the Card keeps the question and the answer it recorded.
+
 An Approval for a server's tool names the server and the tool.
 
 The Approval Card, the Question Card, the Credential request Card, and the activity row share one shell: a raised surface with a hairline border. An answer Card uses an ink primary control, a quiet secondary where one applies, and a danger-outlined denial where one applies. A File card stays inside the Message bubble.
@@ -493,6 +495,8 @@ A draft is the client's own state, and the Space record holds none. A File picke
 A Message the Space refused, or that never left the composer, leaves its draft in the composer. The composer puts the sent text back only while the User has written none since. A Message whose delivery the client cannot confirm is not put back.
 
 While a Run is active, the Chat shows that the Bot is working and its composer stays live. A caption above the composer says what sending now does: it joins the working Run at its next step, or queues behind it in Queue mode or while the Run waits.
+
+While the Run works and its activity is known, one quiet line above the field names what it is doing now: the plan entry it marks in progress, or the step it holds when the plan has no such entry. The line is a still summary; the Activity row keeps the live statement.
 
 Except when the Run waits for a Question: then the Message answers it.
 

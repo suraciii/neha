@@ -265,6 +265,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             };
             const isBot = () => message.author.kind === "bot";
             const isRoot = () => !message.thread_id || message.thread_id === message.id;
+            // A Question Card carries the Message's own words, so the stream
+            // draws the Card as that Message instead of repeating the text in a
+            // bubble above it. A record that names no Question still draws its
+            // placeholder, so it keeps the text bubble.
+            const questionCard = () =>
+              message.card?.kind === "question" && Boolean(message.card?.question);
             const rootTask = () =>
               props.group && isRoot()
                 ? (props.tasks ?? []).find((task) => task.root_message === message.id)
@@ -403,11 +409,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     )}
                   </Show>
                   <div class="chat__body">
-                    <Show when={message.text || message.file}>
+                    <Show when={message.file || (message.text && !questionCard())}>
                       <div
                         class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
                       >
-                        <Show when={message.text}>
+                        <Show when={message.text && !questionCard()}>
                           <p class="chat__text">{message.text}</p>
                         </Show>
                         <Show when={message.file}>
@@ -416,7 +422,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       </div>
                     </Show>
                     {/* A Message shows its Card beside its text; neither is
-                        nested in the other. */}
+                        nested in the other. A Question Card is the exception:
+                        it renders the Message's own words, so no bubble
+                        repeats them. */}
                     <Show when={message.card}>
                       {(card) => (
                         <Switch fallback={<CardPlaceholder kind={card().kind} />}>
@@ -467,8 +475,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 <QuestionCard
                                   question={question()}
                                   text={message.text}
-                                  botName={identity.botOf(question().bot)?.name ?? status.botName()}
-                                  botPicture={props.bot?.picture ?? undefined}
                                   viewer={props.account.id}
                                   canAnswer={
                                     props.group
