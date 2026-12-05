@@ -261,6 +261,12 @@ pub fn startup_failure(error: &neha_space::ServerError) -> (&'static str, &'stat
             ("home", "home", message)
         }
         ServerError::Store(_) => ("store", "store", "the record cannot be opened".to_owned()),
+        #[cfg(feature = "postgres")]
+        ServerError::Postgres(_) => (
+            "store",
+            "database",
+            "PostgreSQL cannot be opened".to_owned(),
+        ),
         ServerError::Expiry(_) => (
             "store",
             "expiry",

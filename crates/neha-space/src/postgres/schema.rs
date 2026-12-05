@@ -1,0 +1,276 @@
+//! Full PostgreSQL baseline schemas.
+//!
+//! PostgreSQL starts at the current baseline instead of replaying SQLite's
+//! historical migrations. Every Space table carries `space_id` as its first
+//! column and in every key. Application queries add explicit predicates, and
+//! forced row-level security makes a missing or wrong scope fail closed.
+
+use sqlx::postgres::PgPool;
+use sqlx::{Connection, PgConnection};
+
+use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
+use crate::schema::{SCHEMA_VERSION, SchemaError};
+
+const SPACE_TABLES: [&str; 22] = [
+    "meta",
+    "events",
+    "commands",
+    "accounts",
+    "tokens",
+    "computer_codes",
+    "computer_tokens",
+    "computer_tickets",
+    "run_continuations",
+    "device_logins",
+    "invitations",
+    "invitation_notices",
+    "sessions",
+    "authenticators",
+    "vault_values",
+    "passkeys",
+    "account_identities",
+    "push_subscriptions",
+    "space_secrets",
+    "space_cursors",
+    "space_snapshots",
+    "space_leases",
+];
+
+const SPACE_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS neha_schema (version BIGINT PRIMARY KEY)",
+    "CREATE TABLE IF NOT EXISTS meta (space_id UUID NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(space_id, key))",
+    "CREATE TABLE IF NOT EXISTS events (space_id UUID NOT NULL, seq BIGINT NOT NULL, kind TEXT NOT NULL, class TEXT NOT NULL, version BIGINT NOT NULL, at BIGINT NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL, PRIMARY KEY(space_id, seq))",
+    "CREATE INDEX IF NOT EXISTS events_command ON events(space_id, command)",
+    "CREATE TABLE IF NOT EXISTS commands (space_id UUID NOT NULL, command_id TEXT NOT NULL, fingerprint TEXT NOT NULL, first_seq BIGINT NOT NULL, last_seq BIGINT NOT NULL, result TEXT, PRIMARY KEY(space_id, command_id))",
+    "CREATE TABLE IF NOT EXISTS accounts (space_id UUID NOT NULL, id TEXT NOT NULL, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_admin BIGINT NOT NULL, created_at BIGINT NOT NULL, role TEXT NOT NULL DEFAULT 'member', PRIMARY KEY(space_id, id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS accounts_name ON accounts(space_id, lower(display_name))",
+    "CREATE TABLE IF NOT EXISTS tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, token_hash))",
+    "CREATE TABLE IF NOT EXISTS computer_codes (space_id UUID NOT NULL, device_id TEXT NOT NULL, code_hash BYTEA NOT NULL, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, machine TEXT NOT NULL, workspace TEXT NOT NULL, owner TEXT, computer TEXT, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, tries BIGINT NOT NULL, source TEXT NOT NULL DEFAULT '', PRIMARY KEY(space_id, device_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS computer_codes_unclaimed_code ON computer_codes(space_id, code_hash) WHERE owner IS NULL",
+    "CREATE TABLE IF NOT EXISTS computer_tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, computer_id TEXT NOT NULL, created_at BIGINT NOT NULL, finalized BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(space_id, token_hash))",
+    "CREATE TABLE IF NOT EXISTS computer_tickets (space_id UUID NOT NULL, ticket_hash BYTEA NOT NULL, owner BYTEA NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(space_id, ticket_hash))",
+    "CREATE TABLE IF NOT EXISTS run_continuations (space_id UUID NOT NULL, run TEXT NOT NULL, step BIGINT NOT NULL, protocol TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(space_id, run, step))",
+    "CREATE TABLE IF NOT EXISTS device_logins (space_id UUID NOT NULL, device_id TEXT NOT NULL, code_hash BYTEA NOT NULL, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, tries BIGINT NOT NULL, owner TEXT, command TEXT, PRIMARY KEY(space_id, device_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS device_logins_unclaimed_code ON device_logins(space_id, code_hash) WHERE owner IS NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS device_logins_command ON device_logins(space_id, command) WHERE command IS NOT NULL",
+    "CREATE TABLE IF NOT EXISTS invitations (space_id UUID NOT NULL, id TEXT NOT NULL, secret_hash BYTEA NOT NULL, created_by TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, claimed_by TEXT, label TEXT NOT NULL DEFAULT '', PRIMARY KEY(space_id, id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS invitations_secret ON invitations(space_id, secret_hash)",
+    "CREATE INDEX IF NOT EXISTS invitations_expires_at ON invitations(space_id, expires_at)",
+    "CREATE TABLE IF NOT EXISTS invitation_notices (space_id UUID NOT NULL, command_id TEXT NOT NULL, event_command TEXT NOT NULL, author TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, command_id))",
+    "CREATE TABLE IF NOT EXISTS sessions (space_id UUID NOT NULL, id TEXT NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL, passkey_id BYTEA, PRIMARY KEY(space_id, id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS sessions_token ON sessions(space_id, token_hash)",
+    "CREATE INDEX IF NOT EXISTS sessions_account ON sessions(space_id, account_id)",
+    "CREATE TABLE IF NOT EXISTS authenticators (space_id UUID NOT NULL, account_id TEXT NOT NULL, sealed BYTEA NOT NULL, confirmed BIGINT NOT NULL, last_step BIGINT NOT NULL DEFAULT -1, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, account_id))",
+    "CREATE TABLE IF NOT EXISTS vault_values (space_id UUID NOT NULL, entry TEXT NOT NULL, owner TEXT NOT NULL, sealed TEXT NOT NULL, ciphertext BYTEA NOT NULL, PRIMARY KEY(space_id, entry))",
+    "CREATE TABLE IF NOT EXISTS passkeys (space_id UUID NOT NULL, credential_id BYTEA NOT NULL, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at BIGINT NOT NULL, name TEXT, PRIMARY KEY(space_id, credential_id))",
+    "CREATE INDEX IF NOT EXISTS passkeys_account ON passkeys(space_id, account_id)",
+    "CREATE TABLE IF NOT EXISTS account_identities (space_id UUID NOT NULL, account_id TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, account_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS account_identities_subject ON account_identities(space_id, issuer, subject)",
+    "CREATE TABLE IF NOT EXISTS push_subscriptions (space_id UUID NOT NULL, endpoint TEXT NOT NULL, account_id TEXT NOT NULL, session_id TEXT, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, endpoint))",
+    "CREATE TABLE IF NOT EXISTS space_secrets (space_id UUID NOT NULL, name TEXT NOT NULL, ciphertext BYTEA NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, name))",
+    "CREATE TABLE IF NOT EXISTS space_cursors (space_id UUID PRIMARY KEY, last_seq BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS space_snapshots (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS space_leases (space_id UUID PRIMARY KEY, owner_id UUID, fencing_token BIGINT NOT NULL DEFAULT 0, heartbeat_at TIMESTAMPTZ)",
+    "CREATE OR REPLACE FUNCTION neha_current_space_id() RETURNS UUID LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('neha.space_id', true), '')::UUID $$",
+];
+
+const HOST_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS host_schema (version BIGINT PRIMARY KEY)",
+    "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_account_id TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, deleted_at BIGINT)",
+    "CREATE INDEX IF NOT EXISTS host_spaces_owner ON host_spaces(owner_account_id, status)",
+    "CREATE TABLE IF NOT EXISTS sealed_addresses (address TEXT PRIMARY KEY, sealed_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS space_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, space_id TEXT NOT NULL, account_id TEXT NOT NULL, host_session_id TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS handoffs (code_hash BYTEA PRIMARY KEY, space_id TEXT NOT NULL, account_id TEXT NOT NULL, host_session_id TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, consumed_at BIGINT)",
+    "CREATE TABLE IF NOT EXISTS operator_tokens (token_hash BYTEA PRIMARY KEY, expires_at BIGINT NOT NULL, used_at BIGINT)",
+    "CREATE TABLE IF NOT EXISTS account_invitations (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, quota BIGINT NOT NULL, created_by TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT, used_by TEXT)",
+    "CREATE TABLE IF NOT EXISTS email_codes (id TEXT PRIMARY KEY, purpose TEXT NOT NULL, email TEXT NOT NULL, code_hash BYTEA NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT, attempts BIGINT NOT NULL DEFAULT 0)",
+    "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
+    "CREATE TABLE IF NOT EXISTS space_members (space_id TEXT NOT NULL, account_id TEXT NOT NULL, role TEXT NOT NULL, created_at BIGINT, left_at BIGINT, cleanup_completed_at BIGINT, PRIMARY KEY(space_id, account_id))",
+    "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
+    "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT)",
+    "CREATE INDEX IF NOT EXISTS space_invitations_space ON space_invitations(space_id, used_at, expires_at)",
+];
+
+/// Creates or verifies both baseline schemas in one transaction.
+pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
+    let mut connection = pool.acquire().await?;
+    let mut transaction = connection.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(734_220_001)")
+        .execute(&mut *transaction)
+        .await?;
+    if baselines_current(&mut transaction, "neha_schema", "host_schema").await? {
+        enable_space_security(&mut transaction).await?;
+        grant_runtime_role(&mut transaction).await?;
+        transaction.commit().await?;
+        return Ok(());
+    }
+    for statement in SPACE_SCHEMA {
+        sqlx::query(*statement).execute(&mut *transaction).await?;
+    }
+    check_version(&mut transaction, "neha_schema", SCHEMA_VERSION).await?;
+    for statement in HOST_SCHEMA {
+        sqlx::query(*statement).execute(&mut *transaction).await?;
+    }
+    check_version(&mut transaction, "host_schema", HOST_SCHEMA_VERSION).await?;
+    enable_space_security(&mut transaction).await?;
+    grant_runtime_role(&mut transaction).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let Some(role) = std::env::var("NEHA_PG_RUNTIME_ROLE").ok() else {
+        return Ok(());
+    };
+    if role.is_empty()
+        || !role.bytes().enumerate().all(|(index, byte)| {
+            if index == 0 {
+                byte.is_ascii_alphabetic() || byte == b'_'
+            } else {
+                byte.is_ascii_alphanumeric() || byte == b'_'
+            }
+        })
+    {
+        return Err(SchemaError::Database(sqlx::Error::Configuration(
+            "NEHA_PG_RUNTIME_ROLE must be a simple SQL identifier".into(),
+        )));
+    }
+    let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    for statement in [
+        format!("GRANT USAGE ON SCHEMA {current_schema} TO {role}"),
+        format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {current_schema} TO {role}"
+        ),
+        format!("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {current_schema} TO {role}"),
+        format!("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {role}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn baselines_current(
+    connection: &mut PgConnection,
+    space_table: &str,
+    host_table: &str,
+) -> Result<bool, SchemaError> {
+    for (table, supported) in [
+        (space_table, SCHEMA_VERSION),
+        (host_table, HOST_SCHEMA_VERSION),
+    ] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_name = $1)",
+        )
+        .bind(table)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !exists {
+            return Ok(false);
+        }
+        let version: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
+                .fetch_one(&mut *connection)
+                .await?;
+        if version != supported {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn check_version(
+    connection: &mut PgConnection,
+    table: &str,
+    supported: i64,
+) -> Result<(), SchemaError> {
+    let stored: Option<i64> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
+            .fetch_optional(&mut *connection)
+            .await?;
+    if let Some(found) = stored {
+        if found > supported {
+            return Err(SchemaError::TooNew { found, supported });
+        }
+        if found < supported {
+            return Err(SchemaError::InvalidMinReaderVersion);
+        }
+    } else {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} (version) VALUES ($1)"
+        )))
+        .bind(supported)
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn enable_space_security(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    for table in SPACE_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"
+        )))
+        .execute(&mut *connection)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} FORCE ROW LEVEL SECURITY"
+        )))
+        .execute(&mut *connection)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP POLICY IF EXISTS neha_space_isolation ON {table}"
+        )))
+        .execute(&mut *connection)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE POLICY neha_space_isolation ON {table} USING (space_id = neha_current_space_id()) WITH CHECK (space_id = neha_current_space_id())"
+        )))
+        .execute(&mut *connection)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP TRIGGER IF EXISTS neha_assign_space_id ON {table}"
+        )))
+        .execute(&mut *connection)
+        .await?;
+    }
+    sqlx::query("DROP FUNCTION IF EXISTS neha_assign_space_id()")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES};
+
+    #[test]
+    fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
+        assert!(
+            SPACE_SCHEMA
+                .iter()
+                .all(|statement| !statement.contains("neha_assign_space_id"))
+        );
+        for table in SPACE_TABLES {
+            let statement = SPACE_SCHEMA
+                .iter()
+                .find(|statement| {
+                    let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
+                    statement.starts_with(&prefix)
+                })
+                .unwrap_or_else(|| panic!("missing baseline table {table}"));
+            assert!(statement.contains(&format!("{table} (space_id UUID")));
+        }
+        for statement in HOST_SCHEMA {
+            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS accounts"));
+            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS sessions"));
+            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS spaces"));
+        }
+    }
+}

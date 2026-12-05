@@ -11,6 +11,16 @@ use neha::time::Timestamp;
 use super::*;
 
 impl Hosting {
+    /// Runs one cross-process singleton maintenance round.
+    pub(super) async fn maintenance_round(self: &Arc<Self>) -> Result<(), HostingError> {
+        let Some(_lease) = self.store.try_maintenance_lock().await? else {
+            return Ok(());
+        };
+        self.retry_pending_member_cleanups().await?;
+        self.purge_expired_spaces().await?;
+        Ok(())
+    }
+
     /// Creates one Space and its owner Membership.
     pub async fn create_space(
         self: &Arc<Self>,
@@ -209,12 +219,7 @@ impl Hosting {
                         .is_some_and(|at| at > now.saturating_sub(retention))
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if !self
-            .space_backend
-            .directory_available(id)
-            .await
-            .unwrap_or(false)
-        {
+        if !self.space_backend.directory_available(id).await? {
             return Err(HostingError::NotFound(
                 "the deleted Space directory is unavailable",
             ));
@@ -321,6 +326,16 @@ impl Hosting {
                 );
                 continue;
             }
+            if let Err(error) = self.space_backend.purge(id).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_database_failed",
+                    space = %id,
+                    error = %error,
+                    "a purged Space database could not be removed; its row was retained"
+                );
+                continue;
+            }
             if let Err(error) = self.remove_space_directory(id).await {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -408,12 +423,14 @@ impl Hosting {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
             let _ = Self::park_workers(runtime).await;
+            let _ = runtime.server.store.checkpoint().await;
         }
         let runtime = self.spaces.lock().await.remove(&id);
         if let Some(runtime) = runtime {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
             let _ = Self::park_workers(&runtime).await;
+            let _ = runtime.server.store.checkpoint().await;
         }
     }
 

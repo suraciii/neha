@@ -86,6 +86,9 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             .context("NEHA_HOME is not set; set it to the deployment's data directory")?
             .root()
             .to_path_buf();
+        let deployment = neha_space::DeploymentMode::from_env()?;
+        neha_space::validate_startup_config(deployment, None)
+            .context("the multi-Space configuration is invalid")?;
         let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
         let listener = TcpListener::bind((bind.as_str(), port))
             .await
@@ -148,28 +151,8 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         running.shutdown().await;
         return Ok(());
     }
-    // Validate the origin, proxy list, and listener before opening the home:
-    // a start that may not serve must not rename a database or clear temporary
-    // files. The bound listener is the one this start uses.
-    let startup = match neha_space::prepare_start(port, public_url).await {
-        Ok(startup) => startup,
-        Err(error) => {
-            let (phase, error_kind, message) = diag::startup_failure(&error);
-            tracing::error!(
-                target: "neha::space",
-                event = "space.start.failed",
-                phase,
-                error_kind,
-                error_message = message.as_str(),
-                "the Space could not start"
-            );
-            return Err(error).context("the Space cannot start");
-        }
-    };
-    // Locate the home but do not prepare it: the Space takes the home lock
-    // first, and only then creates directories, clears scratch, and renames a
-    // legacy database. Resolving here keeps a refused second start from
-    // touching a Space that already serves the home.
+    // Locate the home without preparing it, then validate the pure deployment
+    // configuration before binding a listener or opening a database.
     let home = match Home::resolve_from_env() {
         Ok(home) => home,
         Err(error) => {
@@ -184,6 +167,35 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             );
             return Err(error)
                 .context("NEHA_HOME is not set; set it to the directory that holds this Space");
+        }
+    };
+    let config = match neha_space::Config::load(&home) {
+        Ok(config) => config,
+        Err(error) => {
+            let error = neha_space::ServerError::Config(error);
+            let (phase, error_kind, message) = diag::startup_failure(&error);
+            report_start_failure(&home, phase, error_kind, &message);
+            return Err(error).context("the Space cannot start");
+        }
+    };
+    let deployment = neha_space::DeploymentMode::from_env()?;
+    neha_space::validate_startup_config(deployment, Some(&config.storage))
+        .context("the Space configuration is invalid")?;
+    // Validate the origin, proxy list, and listener before opening the home.
+    // The bound listener is the one this start uses.
+    let startup = match neha_space::prepare_start(port, public_url).await {
+        Ok(startup) => startup,
+        Err(error) => {
+            let (phase, error_kind, message) = diag::startup_failure(&error);
+            tracing::error!(
+                target: "neha::space",
+                event = "space.start.failed",
+                phase,
+                error_kind,
+                error_message = message.as_str(),
+                "the Space could not start"
+            );
+            return Err(error).context("the Space cannot start");
         }
     };
     let has_ui = ui.is_some();

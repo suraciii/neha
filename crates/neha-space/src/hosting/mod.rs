@@ -279,6 +279,12 @@ impl RunningHosting {
         self.task.abort();
         self.maintenance.abort();
         for (_, space) in self.hosting.spaces.lock().await.drain() {
+            space.server.close();
+            space.server.runs.shutdown().await;
+            for task in &space.tasks {
+                task.abort();
+            }
+            let _ = space.server.store.checkpoint().await;
             drop(space);
         }
     }
@@ -414,10 +420,49 @@ impl Hosting {
         let deployment = crate::config::DeploymentMode::from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
         let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
+        #[cfg(feature = "postgres")]
+        let database = crate::postgres::startup_database(deployment, None)
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        #[cfg(not(feature = "postgres"))]
+        if deployment.is_cluster()
+            || std::env::var("NEHA_DATABASE_URL").is_ok_and(|value| value.starts_with("postgres"))
+        {
+            return Err(HostingError::Message(
+                "this build has no PostgreSQL backend; rebuild with the postgres feature"
+                    .to_owned(),
+            ));
+        }
         let key = key::HostKeyStore::from_env(&config.root)?.load_or_create()?;
-        let store = HostStore::open(&config.root).await?;
-        let space_backend: Arc<dyn SpaceBackend> =
-            Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
+        #[cfg(feature = "postgres")]
+        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = match database {
+            crate::postgres::Database::Postgres(pools) => {
+                let store = HostStore::open_postgres_with_control(
+                    (*pools.business).clone(),
+                    (*pools.control).clone(),
+                )
+                .await?;
+                let space_backend: Arc<dyn SpaceBackend> =
+                    Arc::new(crate::space_backend::postgres::PgSpaceBackend::new(
+                        (*pools.business).clone(),
+                        (*pools.control).clone(),
+                    ));
+                (store, space_backend)
+            }
+            crate::postgres::Database::Sqlite => {
+                let store = HostStore::open(&config.root).await?;
+                let space_backend: Arc<dyn SpaceBackend> =
+                    Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
+                (store, space_backend)
+            }
+        };
+        #[cfg(not(feature = "postgres"))]
+        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = {
+            let store = HostStore::open(&config.root).await?;
+            let space_backend: Arc<dyn SpaceBackend> =
+                Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
+            (store, space_backend)
+        };
         let mail_http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
@@ -456,12 +501,12 @@ impl Hosting {
         });
         hosting.prepare_operator_token().await?;
         hosting.reconcile_spaces().await?;
-        if let Err(error) = hosting.retry_pending_member_cleanups().await {
+        if let Err(error) = hosting.maintenance_round().await {
             tracing::warn!(
                 target: "neha::hosting",
-                event = "hosting.space.member_cleanup_retry_failed",
+                event = "hosting.space.maintenance_failed",
                 error = %error,
-                "pending Member cleanups will be retried"
+                "Hosting maintenance will be retried"
             );
         }
         let router = hosting.deployment_router();
@@ -478,20 +523,12 @@ impl Hosting {
                 let Some(hosting) = maintenance_hosting.upgrade() else {
                     break;
                 };
-                if let Err(error) = hosting.retry_pending_member_cleanups().await {
+                if let Err(error) = hosting.maintenance_round().await {
                     tracing::warn!(
                         target: "neha::hosting",
-                        event = "hosting.space.member_cleanup_retry_failed",
+                        event = "hosting.space.maintenance_failed",
                         error = %error,
-                        "pending Member cleanups will be retried"
-                    );
-                }
-                if let Err(error) = hosting.purge_expired_spaces().await {
-                    tracing::warn!(
-                        target: "neha::hosting",
-                        event = "hosting.space.purge_failed",
-                        error = %error,
-                        "expired Spaces could not be purged"
+                        "Hosting maintenance will be retried"
                     );
                 }
                 drop(hosting);

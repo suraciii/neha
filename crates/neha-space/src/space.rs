@@ -180,6 +180,14 @@ impl Running {
         while Arc::strong_count(&self.server) > 1 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        if let Err(error) = self.server.store.checkpoint().await {
+            tracing::warn!(
+                target: "neha::space",
+                event = "space.shutdown.checkpoint_failed",
+                error = %error,
+                "the Space checkpoint did not commit"
+            );
+        }
     }
 }
 

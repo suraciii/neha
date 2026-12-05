@@ -24,6 +24,8 @@ use crate::home::Home;
 use crate::passkey::PasskeyView;
 use crate::schema;
 
+#[cfg(feature = "postgres")]
+pub(crate) mod postgres;
 pub(crate) mod sqlite;
 pub(crate) mod ticket;
 
@@ -519,6 +521,17 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// Opens the Identity tables in the process-wide PostgreSQL pool.
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn open_postgres(
+        pool: sqlx::PgPool,
+        space_id: Id,
+    ) -> Result<Self, IdentityError> {
+        let backend: Arc<dyn IdentityBackendInternal> =
+            Arc::new(postgres::PostgresIdentity::open_postgres(pool, space_id).await?);
+        Ok(Self::from_backend(backend))
+    }
+
     /// Opens the identity tables in a home.
     pub async fn open(home: &Home) -> Result<Self, IdentityError> {
         let sqlite = Arc::new(sqlite::SqliteIdentity::open(home).await?);

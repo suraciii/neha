@@ -411,7 +411,7 @@ pub const MAX_MCP_SERVERS: usize = 64;
 /// only the server: it carries a new command id, so it cannot replay the
 /// command that removed it. This is what the projection keeps about the server
 /// that left, so finishing its cleanup reads no page of the record.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RemovedMcpView {
     /// The name its removal answered with.
     pub name: String,
@@ -971,7 +971,7 @@ pub struct MessageView {
 /// The record keeps every Message; the boundary says which span a Bot's
 /// summary stands in for, so a later request projects the summary and the
 /// text after the cut instead of the whole conversation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompactionView {
     /// The Chat the boundary belongs to.
     pub chat: Id,
@@ -1463,7 +1463,7 @@ impl MemoryView {
 ///
 /// The record keeps the entry's metadata; its value sits in the Space's sealed
 /// store under the same entry identifier. A view never carries the value.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VaultView {
     /// The entry.
     pub entry: Id,
@@ -1493,7 +1493,7 @@ pub struct VaultView {
 /// and resumes the run, declining marks it `declined` and fails the run, and
 /// the Bot's tool call is answered when the record holds its
 /// `neha.vault.answered`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VaultRequestView {
     /// The request.
     pub request: Id,
@@ -1622,7 +1622,7 @@ pub struct BotToken {
 pub const BOT_TOKEN_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// One immutable copy of a Page's content.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageVersionView {
     /// The version number.
     pub version: u32,
@@ -1639,7 +1639,7 @@ pub struct PageVersionView {
 }
 
 /// A Page and its immutable versions.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageRecord {
     /// The Page as clients read it.
     pub view: PageView,
@@ -1648,7 +1648,7 @@ pub struct PageRecord {
 }
 
 /// The billed Model calls of one Run, without counting a step summary twice.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct RunUsage {
     total: Usage,
     /// Steps whose billed Model reply is already counted.
@@ -1668,7 +1668,7 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
 }
 
 /// The Space's record, projected into memory.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
     /// The Users, by identifier.
     pub users: HashMap<Id, UserView>,
@@ -1811,13 +1811,16 @@ pub struct State {
     pub replies: HashMap<Id, Vec<RunReply>>,
     /// Runs a Space start found interrupted and may recover. It is not part of
     /// the record: a later start rebuilds it from the same events.
+    #[serde(skip)]
     pub recovered_runs: HashSet<Id>,
     /// Recovered runs whose final answer is already in the record, so they
     /// need no Computer to finish.
+    #[serde(skip)]
     pub final_recovered_runs: HashSet<Id>,
     /// The sentence each resumed run reads on its first request, when it
     /// stood aside for a User. It is live state: a restart rebuilds it from
     /// the wait it finds in the record.
+    #[serde(skip)]
     pub resume_notes: HashMap<Id, String>,
     /// Runs that resumed from a wait for the User's screen and have not
     /// completed the step in which they observed it.
@@ -1884,13 +1887,16 @@ pub struct State {
     /// and the record writes the move before that end.
     screen_moved_from: HashMap<Id, Id>,
     /// The address this Space answers at, once it is bound.
+    #[serde(skip)]
     pub url: Option<String>,
     /// Short-lived credentials a Bot's shell uses to reach this Space. They
     /// live in memory only: a restart drops them and a later run issues new
     /// ones.
+    #[serde(skip)]
     pub bot_tokens: HashMap<String, BotToken>,
     /// Hosted Computers whose Workspace is being reset. The pumps skip them
     /// until the clear finishes, so no run starts on a half-emptied folder.
+    #[serde(skip)]
     pub resetting_computers: HashSet<Id>,
 }
 
@@ -2008,6 +2014,11 @@ pub(crate) fn speaks_to_the_model(message: &MessageView) -> bool {
 }
 
 impl Projection for State {
+    fn restore_snapshot(&mut self, state: &State) -> Result<(), String> {
+        *self = state.clone();
+        Ok(())
+    }
+
     fn apply(&mut self, event: &Event) -> Result<(), String> {
         let data = event
             .kind

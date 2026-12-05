@@ -10,6 +10,8 @@ publish.workspace = true
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
 test-support = []
+# Server builds can forward this explicitly; desktop builds leave it off.
+postgres = ["neha-space/postgres"]
 
 [[bin]]
 name = "neha"

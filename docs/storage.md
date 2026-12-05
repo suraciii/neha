@@ -121,9 +121,55 @@ A bucket can hold several Spaces, each under its own prefix. Two Spaces must not
 
 An empty `prefix` gives the Space the whole bucket. Use it only when the bucket belongs to one Space.
 
+## Use PostgreSQL
+
+Build the server with the optional `postgres` feature:
+
+```bash
+cargo build --locked -p neha-app --features postgres
+```
+
+Set `NEHA_DATABASE_URL` to a `postgres://` or `postgresql://` URL. An unset value keeps SQLite. A Local deployment refuses PostgreSQL. A Cluster deployment refuses SQLite and a local File store.
+
+Startup validates the deployment matrix before it binds a listener or opens a database. Schema initialization and grants run only after that validation succeeds.
+
+Cluster starts remain refused until KEK envelope encryption is available.
+
+```bash
+NEHA_DATABASE_URL=postgres://neha:secret@db.example.com/neha \
+NEHA_DEPLOYMENT_MODE=standalone \
+NEHA_HOME=/var/lib/neha \
+./target/debug/neha serve
+```
+
+The first start creates the full PostgreSQL baseline schema. It does not replay SQLite migrations. Every Space table carries `space_id`; Hosting tables use a `host_` prefix when they share the database.
+
+Use a dedicated runtime role with only `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the Neha schema. Run schema creation and upgrades as a separate owner role through `NEHA_PG_INIT_DATABASE_URL`; set `NEHA_PG_RUNTIME_ROLE` to the runtime role name so initialization grants the required privileges. The service refuses a superuser, a role with `BYPASSRLS`, or a role that owns Neha tables. It also refuses a Host or Space baseline newer than this build before it serves or runs maintenance. Neha forces row-level security on every Space table, and every query also carries an explicit `space_id` predicate. An insert whose explicit `space_id` differs from the transaction scope is rejected.
+
+One process shares one business pool per database URL. `NEHA_PG_MAX_CONNECTIONS` sets the business pool size, must be at least 2, and defaults to 10. Each Space has a separate concurrency semaphore that leaves business headroom for other Spaces. Lease heartbeats and Hosting maintenance locks use a separate two-connection control pool, so business and Hosting queries cannot consume their connections. A Space takes a PostgreSQL lease before it reads the record; a second writer is refused until the lease is released or its 15-second heartbeat expires. Heartbeats run every 3 seconds.
+
+The pool disables named prepared statements by default for PgBouncer transaction pooling. `NEHA_PG_STATEMENT_CACHE` can raise the cache for a direct PostgreSQL connection. Do not use session-scoped advisory locks. Neha uses transaction-scoped advisory locks only for schema setup.
+
+Neha writes a versioned binary State snapshot every 5,000 Events and during graceful shutdown. A start uses a snapshot only when its schema and State format versions match; otherwise it replays the full record.
+
+### Run the PostgreSQL tests
+
+Set `NEHA_TEST_DATABASE_URL` to a PostgreSQL 17 database. Without it, the PostgreSQL tests print a skip reason. The tests create isolated schemas and use a restricted runtime role.
+
+```bash
+export NEHA_TEST_DATABASE_URL=postgres://postgres:neha@127.0.0.1:54322/postgres
+cargo test --locked -p neha-space --all-features store::contract::postgres
+```
+
+For a transaction-pooling PgBouncer endpoint, also set `NEHA_TEST_DATABASE_SHARED_SCHEMA=1` and run with `--test-threads=1`. Shared-schema clients send `search_path=neha_contract,public` as a startup option and keep Hosting rows separate. Point PgBouncer at a test database with the same default `search_path`, and restart the pooler after that setting changes.
+
 ## Backup
 
-A complete backup of a Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`, including installed Plugin Package archives.
+A complete backup of a SQLite Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`, including installed Plugin Package archives.
+
+A PostgreSQL Space keeps its record and sealed database state in PostgreSQL. Back up the database with a native consistent snapshot, and copy the File store objects. The Space home still holds `config.toml`, the master key, and any local Workspace or scratch data that the deployment uses.
+
+Use `pg_dump` for a logical backup or the provider's native snapshot tool for a consistent physical backup. Include the deployment key-encryption key when Cluster support enables it.
 
 A Hosted Computer keeps one Workspace root, `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own directory inside that root, `workspaces/<computer-id>/<bot-id>`, so one backup copies the root and with it every Bot's files.
 
@@ -133,6 +179,9 @@ A Local Computer is not part of a Space backup. By default, its pairing in `~/.c
 | --- | --- |
 | Local | The whole Space home. |
 | S3 | The Space home and the objects under the Space's prefix. |
+| PostgreSQL | A consistent PostgreSQL database snapshot, the Space home, and the objects under the Space's prefix when the File store is S3. |
+
+The `neha_record_bytes` metric reports the whole PostgreSQL database size, not one Space's share.
 
 With local storage the objects are inside the home, so one copy covers both parts.
 
