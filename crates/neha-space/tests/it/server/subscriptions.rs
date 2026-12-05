@@ -1844,6 +1844,39 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         }
     ));
 
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while running.active_connection_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the expired forwarder deactivates its subscription");
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "after-expiry",
+            vec![EventDraft::new(
+                EventKind::InvitationChanged,
+                Author::User(account),
+                json!({}),
+            )],
+        ))
+        .await
+        .unwrap();
+    for event in &appended.events {
+        running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .apply(event)
+            .unwrap();
+    }
+    neha_space::test_support::server::broadcast(&running, &appended.events);
+    assert_eq!(running.active_connection_count(), 0);
+
     subscriber.close(None).await.unwrap();
     owner.close(None).await.unwrap();
     running.shutdown().await;
@@ -1944,4 +1977,123 @@ async fn socket_disconnect_resubscribe_and_revocation_release_the_connection() {
     .await
     .expect("revocation releases the connection");
     running.shutdown().await;
+}
+
+async fn recovery_revoke_is_fail_closed(overflow: bool) {
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let authenticated = running
+        .test_fields()
+        .identity
+        .authenticate_session(token)
+        .await
+        .unwrap()
+        .unwrap();
+    let account = authenticated.account.id;
+    let session = authenticated.session.id;
+    let (live_reached, live_release) =
+        neha_space::test_support::server::pause_live_for_test(account);
+    let mut socket =
+        open_socket_with(&running, token, &[neha::surface::CURSOR_EXPIRY_CAPABILITY]).await;
+    let cursor = running.test_fields().store.last_seq().await.unwrap();
+    assert!(subscribe_events(&mut socket, cursor).await.is_empty());
+    tokio::time::timeout(Duration::from_secs(5), live_reached.notified())
+        .await
+        .expect("the live loop reaches its pause");
+    let (reached, release) = neha_space::test_support::server::pause_recovery_for_test(account);
+    let drafts = (0..if overflow { 300 } else { 2 })
+        .map(|_| {
+            EventDraft::new(
+                EventKind::InvitationChanged,
+                Author::User(account),
+                json!({}),
+            )
+        })
+        .collect::<Vec<_>>();
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(Id::new(), "recovery-revoke", drafts))
+        .await
+        .unwrap();
+    for event in &appended.events {
+        running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .apply(event)
+            .unwrap();
+    }
+    let published = if overflow {
+        appended.events.as_slice()
+    } else {
+        &appended.events[1..]
+    };
+    neha_space::test_support::server::broadcast(&running, published);
+    live_release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("recovery reaches its pre-send pause");
+
+    // End the Identity session without publishing a revocation broadcast. The
+    // recovery path must re-check liveness itself rather than rely on the
+    // socket's revocation branch to cancel it.
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .end_session(account, session)
+            .await
+            .unwrap()
+    );
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while running.active_connection_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the revoked recovery exits and drops its queue");
+
+    // A command is a deterministic barrier after recovery: its Unauthorized
+    // answer must not be preceded by a recovery Snapshot.
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command {
+                id: Id::new(),
+                command: CommandCall::NotificationList,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    loop {
+        match next_frame(&mut socket).await {
+            ServerFrame::Snapshot { .. } => {
+                panic!("a removed session received a recovery Snapshot")
+            }
+            ServerFrame::Error {
+                id: None,
+                code: ErrorCode::Unauthorized,
+                ..
+            } => break,
+            ServerFrame::Accepted { .. } | ServerFrame::Heartbeat { .. } => {}
+            other => panic!("unexpected frame after revoked recovery: {other:?}"),
+        }
+    }
+    let _ = socket.close(None).await;
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overflow_recovery_revocation_sends_no_snapshot() {
+    recovery_revoke_is_fail_closed(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skipped_gap_recovery_revocation_sends_no_snapshot() {
+    recovery_revoke_is_fail_closed(false).await;
 }

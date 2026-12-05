@@ -33,6 +33,10 @@ type LivePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 static LIVE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, LivePause>>> =
     std::sync::Mutex::new(None);
 
+#[cfg(any(test, feature = "test-support"))]
+static RECOVERY_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, LivePause>>> =
+    std::sync::Mutex::new(None);
+
 /// Pauses the next live loop for one Account after its initial catch-up.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_live_for_test(account: Id) -> LivePause {
@@ -59,6 +63,32 @@ async fn live_pause(account: Id) {
     }
 }
 
+/// Pauses the next recovery send for one Account before its liveness check.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_recovery_for_test(account: Id) -> LivePause {
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    RECOVERY_PAUSES
+        .lock()
+        .expect("recovery pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(account, (Arc::clone(&reached), Arc::clone(&release)));
+    (reached, release)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn recovery_pause(account: Id) {
+    let pause = RECOVERY_PAUSES
+        .lock()
+        .expect("recovery pauses")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&account));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// The largest cursor gap a subscription catches up from the record.
 const MAX_CATCHUP: i64 = 2000;
 
@@ -71,6 +101,8 @@ pub(super) struct SubscriptionRequest {
 struct CatchUp<'a> {
     reader: &'a StoreReader,
     out: &'a mpsc::Sender<ServerFrame>,
+    server: &'a SpaceServer,
+    session: Id,
     limit: Option<usize>,
     account: Id,
     capabilities: &'a HashSet<String>,
@@ -139,6 +171,8 @@ pub(super) fn spawn_forwarder(
         let context = CatchUp {
             reader: &reader,
             out: &out,
+            server: &server,
+            session,
             limit,
             account,
             capabilities: &capabilities,
@@ -157,7 +191,8 @@ pub(super) fn spawn_forwarder(
                     .await;
                 return;
             }
-            Err(StreamError::Store | StreamError::Closed) => {
+            Err(StreamError::Closed) => return,
+            Err(StreamError::Store) => {
                 let _ = out
                     .send(ServerFrame::Error {
                         id: None,
@@ -346,16 +381,42 @@ async fn record_last_seq(store: &Store) -> Result<neha::seq::Seq, StreamError> {
     })
 }
 
+type LiveSession<'a> = (&'a SpaceServer, Id, Id);
+
+async fn send_checked(
+    out: &mpsc::Sender<ServerFrame>,
+    frame: ServerFrame,
+    live: Option<LiveSession<'_>>,
+) -> Result<(), StreamError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some((_, account, _)) = live {
+        recovery_pause(account).await;
+    }
+    if let Some((server, account, session)) = live
+        && !server
+            .session_is_live(account, session)
+            .await
+            .unwrap_or(false)
+    {
+        return Err(StreamError::Closed);
+    }
+    out.send(frame).await.map_err(|_| StreamError::Closed)
+}
+
 async fn send_tail(
     out: &mpsc::Sender<ServerFrame>,
     last_seq: neha::seq::Seq,
+    live: Option<LiveSession<'_>>,
 ) -> Result<neha::seq::Seq, StreamError> {
-    out.send(ServerFrame::Snapshot {
-        cursor: last_seq,
-        events: Vec::new(),
-    })
-    .await
-    .map_err(|_| StreamError::Closed)?;
+    send_checked(
+        out,
+        ServerFrame::Snapshot {
+            cursor: last_seq,
+            events: Vec::new(),
+        },
+        live,
+    )
+    .await?;
     Ok(last_seq)
 }
 
@@ -365,7 +426,7 @@ async fn recover_at(
     cursor: neha::seq::Seq,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
     match recovery(cursor, last_seq, context.capabilities) {
-        Recovery::History => catch_up(
+        Recovery::History => catch_up_checked(
             context.reader,
             context.out,
             cursor,
@@ -373,22 +434,30 @@ async fn recover_at(
             context.account,
             context.capabilities,
             context.visibility,
+            Some((context.server, context.account, context.session)),
         )
         .await
         .map(Some),
-        Recovery::Tail(last_seq) => send_tail(context.out, last_seq).await.map(Some),
+        Recovery::Tail(last_seq) => send_tail(
+            context.out,
+            last_seq,
+            Some((context.server, context.account, context.session)),
+        )
+        .await
+        .map(Some),
         Recovery::Expired => {
-            context
-                .out
-                .send(ServerFrame::Error {
+            send_checked(
+                context.out,
+                ServerFrame::Error {
                     id: None,
                     code: ErrorCode::CursorExpired,
                     message: format!(
                         "the subscription cursor is more than {MAX_CATCHUP} events behind"
                     ),
-                })
-                .await
-                .map_err(|_| StreamError::Closed)?;
+                },
+                Some((context.server, context.account, context.session)),
+            )
+            .await?;
             Ok(None)
         }
     }
@@ -402,11 +471,17 @@ async fn start_subscription(
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
     let last_seq = record_last_seq(store).await?;
     if tail {
-        return send_tail(context.out, last_seq).await.map(Some);
+        return send_tail(
+            context.out,
+            last_seq,
+            Some((context.server, context.account, context.session)),
+        )
+        .await
+        .map(Some);
     }
     match cursor {
         Some(cursor) => recover_at(context, last_seq, cursor).await,
-        None => catch_up(
+        None => catch_up_checked(
             context.reader,
             context.out,
             neha::seq::Seq::ZERO,
@@ -414,6 +489,7 @@ async fn start_subscription(
             context.account,
             context.capabilities,
             context.visibility,
+            Some((context.server, context.account, context.session)),
         )
         .await
         .map(Some),
@@ -697,6 +773,31 @@ pub(crate) async fn catch_up(
     capabilities: &HashSet<String>,
     visibility: &(dyn Fn() -> Visibility + Send + Sync),
 ) -> Result<neha::seq::Seq, StreamError> {
+    catch_up_checked(
+        reader,
+        out,
+        cursor,
+        limit,
+        account,
+        capabilities,
+        visibility,
+        None,
+    )
+    .await
+}
+
+// Keep the historical catch_up seam stable; production adds the live session.
+#[allow(clippy::too_many_arguments)]
+async fn catch_up_checked(
+    reader: &StoreReader,
+    out: &mpsc::Sender<ServerFrame>,
+    cursor: neha::seq::Seq,
+    limit: Option<usize>,
+    account: Id,
+    capabilities: &HashSet<String>,
+    visibility: &(dyn Fn() -> Visibility + Send + Sync),
+    live: Option<LiveSession<'_>>,
+) -> Result<neha::seq::Seq, StreamError> {
     let page_size = limit.unwrap_or(256).clamp(1, 256);
     let mut cursor = cursor;
     let mut sent = false;
@@ -725,12 +826,15 @@ pub(crate) async fn catch_up(
                 continue;
             }
             if !sent {
-                out.send(ServerFrame::Snapshot {
-                    cursor,
-                    events: Vec::new(),
-                })
-                .await
-                .map_err(|_| StreamError::Closed)?;
+                send_checked(
+                    out,
+                    ServerFrame::Snapshot {
+                        cursor,
+                        events: Vec::new(),
+                    },
+                    live,
+                )
+                .await?;
             }
             return Ok(cursor);
         }
@@ -774,12 +878,15 @@ pub(crate) async fn catch_up(
                 continue;
             }
             if !sent {
-                out.send(ServerFrame::Snapshot {
-                    cursor,
-                    events: Vec::new(),
-                })
-                .await
-                .map_err(|_| StreamError::Closed)?;
+                send_checked(
+                    out,
+                    ServerFrame::Snapshot {
+                        cursor,
+                        events: Vec::new(),
+                    },
+                    live,
+                )
+                .await?;
             }
             return Ok(cursor);
         }
@@ -810,12 +917,15 @@ pub(crate) async fn catch_up(
         } else {
             next
         };
-        out.send(ServerFrame::Snapshot {
-            cursor: next,
-            events,
-        })
-        .await
-        .map_err(|_| StreamError::Closed)?;
+        send_checked(
+            out,
+            ServerFrame::Snapshot {
+                cursor: next,
+                events,
+            },
+            live,
+        )
+        .await?;
         sent = true;
         // A full page or a trimmed page leaves more to read.
         if !full_page && next >= page_next {
@@ -836,8 +946,8 @@ fn admits(capabilities: &HashSet<String>, kind: neha::record::EventKind) -> bool
 
 /// Returns whether one account may see an event.
 ///
-/// This milestone has no Groups: an event belongs to the User who wrote it, to
-/// the User a Bot wrote it for, or to the Space itself. A Space-wide event is
+/// An event belongs to its author or acting User, a Conversation or Page
+/// audience, an Admin-only surface, or the whole Space. A Space-wide event is
 /// one every account can already read through `provider list` or `model list`:
 /// the Provider's address and its Models are not per-account secrets, so a
 /// settings page open in another account follows them too. What the Space
@@ -1726,7 +1836,7 @@ fn kind_default_visibility(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neha::record::{Author, Event, PageAccess};
+    use neha::record::{Author, Event, EventDraft, PageAccess};
     use neha::seq::Seq;
     use serde_json::json;
 
@@ -2357,7 +2467,7 @@ mod tests {
             fixture.stranger,
         ];
         let capability_sets = [HashSet::new(), all_capabilities()];
-        let data = json!({
+        let private_data = json!({
             "bot": fixture.bot,
             "chat": fixture.chat,
             "group": fixture.group,
@@ -2373,7 +2483,7 @@ mod tests {
             "from": fixture.stranger,
             "to": fixture.admin,
             "users": [fixture.member, fixture.stranger],
-            "groups": [fixture.group, fixture.public_group],
+            "groups": [fixture.group],
             "source_chat": fixture.group,
             "member": {"kind": "user", "id": fixture.stranger},
             "principal": {"kind": "user", "id": fixture.stranger},
@@ -2385,55 +2495,59 @@ mod tests {
             "scope": "space",
             "picture": {"shape": "heart", "colour": "cyan", "value": 1},
         });
-        for kind in every_event_kind() {
-            for (author, acting) in [
-                (Author::User(fixture.owner), Some(fixture.member)),
-                (Author::Bot(fixture.bot), Some(fixture.stranger)),
-                (Author::User(fixture.stranger), None),
-            ] {
-                let mut data = data.clone();
-                if matches!(
-                    *kind,
-                    EventKind::RunFinished
-                        | EventKind::RunReply
-                        | EventKind::ApprovalRequested
-                        | EventKind::ApprovalDecided
-                        | EventKind::ApprovalExpired
-                        | EventKind::QuestionDecided
-                        | EventKind::QuestionExpired
-                ) {
-                    data.as_object_mut()
-                        .expect("event data is an object")
-                        .remove("chat");
-                }
-                let mut event = event(*kind, author, data);
-                event.acting = acting;
-                let candidates =
-                    super::super::super::fanout::candidate_accounts(&event, &fixture.state);
-                for account in accounts {
-                    let full = full_visibility(&fixture.state, account);
-                    let sparse = sparse_visibility(&fixture.state, account, &event);
-                    assert_eq!(
-                        visible_to(account, &event, &full),
-                        visible_to(account, &event, &sparse),
-                        "visibility differs for {kind:?}, account {account}"
-                    );
-                    for capabilities in &capability_sets {
-                        let expected =
-                            event_for_account(account, event.clone(), &full, capabilities);
-                        let actual =
-                            event_for_account(account, event.clone(), &sparse, capabilities);
+        let mut public_data = private_data.clone();
+        public_data["groups"] = json!([fixture.group, fixture.public_group]);
+        for data in [private_data, public_data] {
+            for kind in every_event_kind() {
+                for (author, acting) in [
+                    (Author::User(fixture.owner), Some(fixture.member)),
+                    (Author::Bot(fixture.bot), Some(fixture.stranger)),
+                    (Author::User(fixture.stranger), None),
+                ] {
+                    let mut data = data.clone();
+                    if matches!(
+                        *kind,
+                        EventKind::RunFinished
+                            | EventKind::RunReply
+                            | EventKind::ApprovalRequested
+                            | EventKind::ApprovalDecided
+                            | EventKind::ApprovalExpired
+                            | EventKind::QuestionDecided
+                            | EventKind::QuestionExpired
+                    ) {
+                        data.as_object_mut()
+                            .expect("event data is an object")
+                            .remove("chat");
+                    }
+                    let mut event = event(*kind, author, data);
+                    event.acting = acting;
+                    let candidates =
+                        super::super::super::fanout::candidate_accounts(&event, &fixture.state);
+                    for account in accounts {
+                        let full = full_visibility(&fixture.state, account);
+                        let sparse = sparse_visibility(&fixture.state, account, &event);
                         assert_eq!(
-                            actual, expected,
-                            "projection differs for {kind:?}, account {account}"
+                            visible_to(account, &event, &full),
+                            visible_to(account, &event, &sparse),
+                            "visibility differs for {kind:?}, account {account}"
                         );
-                        if expected.is_some() {
-                            assert!(
-                                candidates
-                                    .as_ref()
-                                    .is_none_or(|accounts| accounts.contains(&account)),
-                                "candidate audience misses {kind:?} for account {account}"
+                        for capabilities in &capability_sets {
+                            let expected =
+                                event_for_account(account, event.clone(), &full, capabilities);
+                            let actual =
+                                event_for_account(account, event.clone(), &sparse, capabilities);
+                            assert_eq!(
+                                actual, expected,
+                                "projection differs for {kind:?}, account {account}"
                             );
+                            if expected.is_some() {
+                                assert!(
+                                    candidates
+                                        .as_ref()
+                                        .is_none_or(|accounts| accounts.contains(&account)),
+                                    "candidate audience misses {kind:?} for account {account}"
+                                );
+                            }
                         }
                     }
                 }
@@ -2529,5 +2643,203 @@ mod tests {
                 .expect("a private Group audience is bounded");
         assert!(candidates.contains(&fixture.member));
         assert!(!candidates.contains(&fixture.stranger));
+    }
+
+    #[test]
+    fn private_and_missing_scope_candidates_are_bounded_conservatively() {
+        let fixture = fixture();
+        for kind in [
+            EventKind::GroupGrantSet,
+            EventKind::GroupGrantRevoked,
+            EventKind::GroupStateChanged,
+            EventKind::GroupBoardSet,
+        ] {
+            let event = event(
+                kind,
+                Author::User(fixture.admin),
+                json!({
+                    "group": fixture.group,
+                    "principal": {"kind": "user", "id": fixture.member},
+                }),
+            );
+            let candidates =
+                super::super::super::fanout::candidate_accounts(&event, &fixture.state)
+                    .expect("a private Group audience is bounded");
+            assert!(candidates.contains(&fixture.owner), "{kind:?}");
+            assert!(candidates.contains(&fixture.admin), "{kind:?}");
+            assert!(candidates.contains(&fixture.member), "{kind:?}");
+            assert!(!candidates.contains(&fixture.stranger), "{kind:?}");
+        }
+
+        let message = event(
+            EventKind::MessageAdded,
+            Author::User(fixture.admin),
+            json!({"chat": fixture.group, "message": Id::new(), "text": "hello"}),
+        );
+        let candidates = super::super::super::fanout::candidate_accounts(&message, &fixture.state)
+            .expect("a private Group message is bounded");
+        assert!(candidates.contains(&fixture.member));
+        assert!(!candidates.contains(&fixture.stranger));
+
+        for (access, source_chat) in [
+            (
+                PageAccess::People {
+                    users: vec![fixture.member],
+                },
+                Value::Null,
+            ),
+            (PageAccess::Group, json!(fixture.group)),
+        ] {
+            let deleted = event(
+                EventKind::PageDeleted,
+                Author::User(fixture.owner),
+                json!({
+                    "page": Id::new(),
+                    "access": access,
+                    "source_chat": source_chat,
+                }),
+            );
+            let candidates =
+                super::super::super::fanout::candidate_accounts(&deleted, &fixture.state)
+                    .expect("a bounded Page deletion is not Space-wide");
+            assert!(candidates.contains(&fixture.owner));
+            assert!(candidates.contains(&fixture.member));
+            assert!(!candidates.contains(&fixture.stranger));
+        }
+
+        let personal_mcp = event(
+            EventKind::McpServerAdded,
+            Author::User(fixture.admin),
+            json!({"scope": "user", "user": fixture.admin}),
+        );
+        let candidates =
+            super::super::super::fanout::candidate_accounts(&personal_mcp, &fixture.state)
+                .expect("a personal MCP server is bounded");
+        assert!(candidates.contains(&fixture.admin));
+        assert!(!candidates.contains(&fixture.member));
+        assert!(!candidates.contains(&fixture.stranger));
+
+        let personal_skill = event(
+            EventKind::SkillAdded,
+            Author::User(fixture.admin),
+            json!({"library": "bot", "bot": fixture.bot}),
+        );
+        let candidates =
+            super::super::super::fanout::candidate_accounts(&personal_skill, &fixture.state)
+                .expect("a Bot skill is bounded");
+        assert!(candidates.contains(&fixture.owner));
+        assert!(candidates.contains(&fixture.member));
+        assert!(!candidates.contains(&fixture.stranger));
+
+        let bot_principal = event(
+            EventKind::GroupGrantSet,
+            Author::User(fixture.admin),
+            json!({
+                "group": fixture.group,
+                "principal": {"kind": "bot", "id": fixture.bot},
+            }),
+        );
+        let candidates =
+            super::super::super::fanout::candidate_accounts(&bot_principal, &fixture.state)
+                .expect("a Bot principal is bounded");
+        assert!(candidates.contains(&fixture.owner));
+        assert!(!candidates.contains(&fixture.stranger));
+
+        let missing = event(
+            EventKind::MessageAdded,
+            Author::User(fixture.admin),
+            json!({"chat": Id::new(), "message": Id::new(), "text": "unknown"}),
+        );
+        assert!(
+            super::super::super::fanout::candidate_accounts(&missing, &fixture.state).is_none()
+        );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn recovery_rechecks_session_before_any_snapshot() {
+        use crate::identity::SessionClient;
+        use crate::store::AppendRequest;
+        use crate::store::Projection as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let running = crate::server::start(home, 0).await.unwrap();
+        let account = running
+            .server
+            .identity
+            .add_account_for_test("Ada", "correct horse battery")
+            .await
+            .unwrap();
+        let (_token, session) = running
+            .server
+            .identity
+            .issue_session(account.id, SessionClient::new("cli", "test"))
+            .await
+            .unwrap();
+        running.server.state.lock().unwrap().users.insert(
+            account.id,
+            crate::state::UserView {
+                id: account.id,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Owner,
+                authenticator: false,
+            },
+        );
+        let drafts = (0..300)
+            .map(|_| {
+                EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(account.id),
+                    json!({}),
+                )
+            })
+            .collect();
+        let appended = running
+            .server
+            .store
+            .append(AppendRequest::new(Id::new(), "seed", drafts))
+            .await
+            .unwrap();
+        for event in &appended.events {
+            running.server.state.lock().unwrap().apply(event).unwrap();
+        }
+        let last = running.server.store.last_seq().await.unwrap();
+        let reader = running.server.store.reader();
+        let (out, mut frames) = mpsc::channel(8);
+        let capabilities = HashSet::new();
+        let allows = || {
+            let state = running.server.state.lock().unwrap();
+            full_visibility(&state, account.id)
+        };
+        let context = CatchUp {
+            reader: &reader,
+            out: &out,
+            server: &running.server,
+            session: session.id,
+            limit: Some(256),
+            account: account.id,
+            capabilities: &capabilities,
+            visibility: &allows,
+        };
+        assert!(
+            running
+                .server
+                .identity
+                .end_session(account.id, session.id)
+                .await
+                .unwrap()
+        );
+
+        // The first cursor exercises overflow recovery; the second exercises
+        // the gap recovery used by an out-of-order Skipped item.
+        for cursor in [Seq::ZERO, Seq::from_i64(last.as_i64() - 2).unwrap()] {
+            assert!(matches!(
+                recover_at(&context, last, cursor).await,
+                Err(StreamError::Closed)
+            ));
+            assert!(frames.try_recv().is_err());
+        }
+        running.shutdown().await;
     }
 }

@@ -25,13 +25,13 @@ use super::{AcceptedSocket, ApiError, Authed, SpaceServer, publish};
 
 mod subscription;
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use subscription::pause_live_for_test;
 use subscription::{HEARTBEAT, SubscriptionRequest, send_heartbeat, spawn_forwarder};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use subscription::{StreamError, Visibility, catch_up};
 #[cfg(test)]
 pub(crate) use subscription::{event_for_account, project_event, visible_to};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use subscription::{pause_live_for_test, pause_recovery_for_test};
 
 pub(super) async fn socket(
     Authed { account, session }: Authed,

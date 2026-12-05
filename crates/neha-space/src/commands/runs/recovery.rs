@@ -117,8 +117,6 @@ pub(crate) async fn resume_run(
                 let events = fail_run(
                     store,
                     state,
-                    events,
-                    &plane.fanout,
                     run,
                     &format!("I could not continue my run: {error}"),
                     &error.to_string(),
@@ -151,8 +149,7 @@ pub(crate) async fn resume_run(
                 Ok(plan) => plan,
                 Err(error) => {
                     eprintln!("neha: cannot resume run {}: {error}", run.id);
-                    let events =
-                        fail_resume(store, state, events, &plane.fanout, run, runs).await?;
+                    let events = fail_resume(store, state, run, runs).await?;
                     return Ok(Finished::Completed(events));
                 }
             };
@@ -184,7 +181,7 @@ pub(crate) async fn resume_run(
             reason = "not_resumable",
             "run is not resumable"
         );
-        let events = fail_resume(store, state, events, &plane.fanout, run, runs).await?;
+        let events = fail_resume(store, state, run, runs).await?;
         return Ok(Finished::Completed(events));
     }
     // A run whose final answer the record already holds finishes without a
@@ -228,8 +225,6 @@ pub(crate) async fn resume_run(
             let events = fail_run(
                 store,
                 state,
-                events,
-                &plane.fanout,
                 run,
                 &format!("I could not continue after the interruption: {error}"),
                 &error,
@@ -293,8 +288,6 @@ pub(crate) async fn resume_run(
                                 let events = fail_run(
                                     store,
                                     state,
-                                    events,
-                                    &plane.fanout,
                                     &current,
                                     &format!(
                                         "I could not continue after the interruption: {error}"
@@ -343,8 +336,6 @@ pub(crate) async fn resume_run(
                         let events = fail_run(
                             store,
                             state,
-                            events,
-                            &plane.fanout,
                             run,
                             &format!("I could not continue my run: {error}"),
                             &error.to_string(),

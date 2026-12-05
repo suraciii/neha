@@ -711,27 +711,23 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
             match work {
                 Work::Deny(run) => {
                     drop(admit);
-                    if let Err(error) = fail_denied_run(
-                        &deps.store,
-                        &deps.state,
-                        &deps.events,
-                        &deps.plane.fanout,
-                        &run,
-                        &deps.runs,
-                    )
-                    .await
-                    {
-                        crate::metrics::install().store_error("fail_denied_run");
-                        tracing::error!(
-                            target: "neha::store",
-                            event = "store.fail",
-                            operation = "fail_denied_run",
-                            run_id = %run.id,
-                            error_message = scrub_error(&error.to_string()).as_str(),
-                            "cannot record a denied run"
-                        );
-                        return;
-                    }
+                    let events =
+                        match fail_denied_run(&deps.store, &deps.state, &run, &deps.runs).await {
+                            Ok(events) => events,
+                            Err(error) => {
+                                crate::metrics::install().store_error("fail_denied_run");
+                                tracing::error!(
+                                    target: "neha::store",
+                                    event = "store.fail",
+                                    operation = "fail_denied_run",
+                                    run_id = %run.id,
+                                    error_message = scrub_error(&error.to_string()).as_str(),
+                                    "cannot record a denied run"
+                                );
+                                return;
+                            }
+                        };
+                    deps.plane.publish(&events);
                 }
                 Work::Resume(run) => {
                     drop(admit);

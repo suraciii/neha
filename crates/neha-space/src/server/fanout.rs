@@ -15,7 +15,7 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use serde_json::Value;
-use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc, mpsc::error::TrySendError};
 
 use crate::state::State;
 
@@ -72,6 +72,16 @@ impl SubscriptionQueue {
     pub(crate) fn is_current(&self) -> bool {
         self.active.load(Ordering::Acquire)
             && self.generation.load(Ordering::Acquire) == self.subscribed_generation
+    }
+}
+
+impl Drop for SubscriptionQueue {
+    fn drop(&mut self) {
+        // A replaced subscription owns an older generation. Only the current
+        // consumer may deactivate the connection when it exits.
+        if self.generation.load(Ordering::Acquire) == self.subscribed_generation {
+            self.active.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -186,6 +196,18 @@ impl FanoutRouter {
             .len()
     }
 
+    /// Returns the number of subscriptions still accepting live items.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn active_connection_count(&self) -> usize {
+        self.registry
+            .lock()
+            .expect("fanout registry")
+            .connections
+            .values()
+            .filter(|connection| connection.active.load(Ordering::Acquire))
+            .count()
+    }
+
     /// Queues one event for every active candidate connection without waiting.
     fn enqueue(&self, state: &Mutex<State>, event: &Event) {
         let candidates = state
@@ -193,7 +215,8 @@ impl FanoutRouter {
             .map(|state| candidate_accounts(event, &state))
             .unwrap_or(None);
         let event = Arc::new(event.clone());
-        let registry = self.registry.lock().expect("fanout registry");
+        let mut registry = self.registry.lock().expect("fanout registry");
+        let mut closed = Vec::new();
         for (id, connection) in &registry.connections {
             if !connection.active.load(Ordering::Acquire) {
                 continue;
@@ -218,10 +241,19 @@ impl FanoutRouter {
             let Some(sender) = &connection.sender else {
                 continue;
             };
-            if sender.try_send(item).is_err() {
-                connection.overflow.store(true, Ordering::Release);
-                connection.notify.notify_one();
-                crate::metrics::install().ws_events_lagged();
+            match sender.try_send(item) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    connection.overflow.store(true, Ordering::Release);
+                    connection.notify.notify_one();
+                }
+                Err(TrySendError::Closed(_)) => closed.push(*id),
+            }
+        }
+        for id in closed {
+            if let Some(connection) = registry.connections.get_mut(&id) {
+                connection.active.store(false, Ordering::Release);
+                connection.sender = None;
             }
         }
     }
@@ -250,9 +282,6 @@ pub(crate) fn publish(
 /// the subscription consumer remain the only final visibility and projection
 /// authority. A missing resource is treated conservatively as Space-wide.
 pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet<Id>> {
-    if !EventKind::ALL.contains(&event.kind) {
-        return None;
-    }
     let mut accounts = HashSet::new();
     if let Author::User(author) = event.author {
         accounts.insert(author);
@@ -349,7 +378,90 @@ pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet
             );
             return if everyone { None } else { Some(accounts) };
         }
-        _ => {}
+        EventKind::BotCreated
+        | EventKind::BotMoved
+        | EventKind::BotUpdated
+        | EventKind::BotRenamed
+        | EventKind::ComputerCreated
+        | EventKind::ComputerUpdated
+        | EventKind::ComputerRenamed
+        | EventKind::ComputerDeleted
+        | EventKind::ChatCreated
+        | EventKind::GroupCreated
+        | EventKind::GroupMemberAdded
+        | EventKind::GroupMemberRemoved
+        | EventKind::GroupGrantSet
+        | EventKind::GroupGrantRevoked
+        | EventKind::GroupBotSubscriptionSet
+        | EventKind::GroupStateChanged
+        | EventKind::GroupBoardSet
+        | EventKind::TaskCreated
+        | EventKind::TaskUpdated
+        | EventKind::TaskStateChanged
+        | EventKind::BoardCreated
+        | EventKind::BoardUpdated
+        | EventKind::MessageAdded
+        | EventKind::FileAdded
+        | EventKind::PageCreated
+        | EventKind::PageSaved
+        | EventKind::PageRenamed
+        | EventKind::PageAccessChanged
+        | EventKind::PageTransferred
+        | EventKind::PageArchived
+        | EventKind::RunQueued
+        | EventKind::RunStarted
+        | EventKind::RunContext
+        | EventKind::RunAccess
+        | EventKind::RunFinished
+        | EventKind::RunStep
+        | EventKind::ActionStarted
+        | EventKind::ActionFinished
+        | EventKind::RunReply
+        | EventKind::RunSteered
+        | EventKind::ApprovalRequested
+        | EventKind::ApprovalDecided
+        | EventKind::ApprovalExpired
+        | EventKind::RuleAdded
+        | EventKind::RuleRemoved
+        | EventKind::SkillAdded
+        | EventKind::SkillUpdated
+        | EventKind::SkillRemoved
+        | EventKind::BotSkillEnabled
+        | EventKind::BotSkillDisabled
+        | EventKind::McpServerAdded
+        | EventKind::McpServerUpdated
+        | EventKind::McpServerRemoved
+        | EventKind::BotMcpEnabled
+        | EventKind::BotMcpDisabled
+        | EventKind::MemoryAdded
+        | EventKind::MemoryRemoved
+        | EventKind::MemoryAnswered
+        | EventKind::ChatCompacted
+        | EventKind::RunPlanned
+        | EventKind::VaultRequested
+        | EventKind::VaultSaved
+        | EventKind::VaultAnswered
+        | EventKind::VaultDeclined
+        | EventKind::CredentialExpired
+        | EventKind::VaultRemoved
+        | EventKind::VaultUsed
+        | EventKind::VaultUpdated
+        | EventKind::ScreenControl
+        | EventKind::RunWaiting
+        | EventKind::RunResumed
+        | EventKind::QuestionRequested
+        | EventKind::QuestionDecided
+        | EventKind::QuestionExpired
+        | EventKind::StandingWorkAdded
+        | EventKind::StandingWorkUpdated
+        | EventKind::StandingWorkRemoved
+        | EventKind::StandingWorkFired
+        | EventKind::StandingWorkFingerprint
+        | EventKind::StandingWorkAutoPaused
+        | EventKind::StandingWorkStopped
+        | EventKind::NotificationMuted
+        | EventKind::UserInFlightMode
+        | EventKind::UserPrimaryBotSet => {}
     }
 
     let mut everyone = false;
@@ -837,5 +949,44 @@ mod tests {
             matches!(legacy.receiver.try_recv(), Ok(LiveItem::Skipped(seq)) if seq.as_i64() == 1)
         );
         assert!(old.receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_closed_receiver_stops_the_subscription_without_overflow() {
+        let router = FanoutRouter::default();
+        let state = Mutex::new(State::default());
+        let (internal, _) = broadcast::channel(8);
+        let account = Id::new();
+        let id = ConnectionId::new();
+        router.register(id, account, Id::new(), Arc::new(HashSet::new()));
+        let mut queue = router.subscribe(id, Arc::new(HashSet::new())).unwrap();
+        queue.receiver.close();
+
+        publish(
+            &internal,
+            &state,
+            &router,
+            &[event(1, EventKind::SpaceUpdated, account)],
+        );
+
+        assert!(!queue.active.load(Ordering::Acquire));
+        assert!(!queue.overflow.load(Ordering::Acquire));
+        assert_eq!(router.active_connection_count(), 0);
+    }
+
+    #[test]
+    fn dropping_the_current_consumer_deactivates_its_subscription() {
+        let router = FanoutRouter::default();
+        let account = Id::new();
+        let id = ConnectionId::new();
+        router.register(id, account, Id::new(), Arc::new(HashSet::new()));
+        let queue = router.subscribe(id, Arc::new(HashSet::new())).unwrap();
+        let active = Arc::clone(&queue.active);
+        assert!(queue.is_current());
+
+        drop(queue);
+
+        assert!(!active.load(Ordering::Acquire));
+        assert_eq!(router.active_connection_count(), 0);
     }
 }

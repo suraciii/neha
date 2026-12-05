@@ -4,8 +4,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use neha::id::Id;
-use neha::record::{EventKind, RunOrigin, RunStatus, StandingOutcome};
-use neha::surface::{CommandCall, MessageSend, STANDING_WORK_CAPABILITY};
+use neha::record::{EventKind, NotificationScope, RunOrigin, RunStatus, StandingOutcome};
+use neha::surface::{
+    CommandCall, MessageSend, NOTIFICATION_MUTE_CAPABILITY, STANDING_WORK_CAPABILITY,
+};
 use neha_space::State;
 use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::server::start_with_clock;
@@ -1021,6 +1023,159 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
             event.kind != EventKind::MessageAdded || event.data["run"] != json!(run)
         })
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denied_quiet_check_publishes_one_terminal_event() {
+    let mut fixture = fixture(vec![
+        tool(
+            "standing_work_create",
+            json!({
+                "name": "denied check",
+                "when": {"kind": "watch", "command": "deny-me", "every_seconds": 300},
+                "prompt": "explain the change"
+            }),
+        ),
+        text("created"),
+    ])
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    fixture.clock.advance(Duration::from_secs(300));
+    fixture
+        .wait_for("the quiet check approval", || {
+            let state = fixture.state();
+            state.approvals.iter().any(|approval| {
+                state
+                    .runs
+                    .get(&approval.run)
+                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
+            })
+        })
+        .await;
+    let (run, approval) = {
+        let state = fixture.state();
+        let approval = state
+            .approvals
+            .iter()
+            .find(|approval| {
+                state
+                    .runs
+                    .get(&approval.run)
+                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
+            })
+            .unwrap();
+        (approval.run, approval.approval)
+    };
+    let cursor = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    let mut subscriber = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[STANDING_WORK_CAPABILITY, NOTIFICATION_MUTE_CAPABILITY],
+    )
+    .await;
+    assert!(subscribe_events(&mut subscriber, cursor).await.is_empty());
+    let mut internal = fixture.running.test_fields().events.subscribe();
+
+    decide_approval(&mut fixture.local.socket, approval, false, false).await;
+
+    let mut internal_terminal = 0;
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), internal.recv())
+            .await
+            .expect("the internal bus receives the denied check's end")
+            .unwrap();
+        if event.kind == EventKind::RunFinished && event.data["run"] == json!(run) {
+            internal_terminal += 1;
+            if internal_terminal == 1 {
+                break;
+            }
+        }
+    }
+    let mut socket_terminal = 0;
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut subscriber))
+            .await
+            .expect("the WebSocket receives the denied check's end");
+        if let ServerFrame::Event { event } = frame
+            && event.kind == EventKind::RunFinished
+            && event.data["run"] == json!(run)
+        {
+            socket_terminal += 1;
+            if socket_terminal == 1 {
+                break;
+            }
+        }
+    }
+
+    // A later recorded event is an ordering barrier: any duplicate terminal
+    // event from the denial would appear before this marker.
+    let mut marker = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[NOTIFICATION_MUTE_CAPABILITY],
+    )
+    .await;
+    command(
+        &mut marker,
+        Id::new(),
+        CommandCall::NotificationMute {
+            scope: NotificationScope::Space,
+            muted: true,
+        },
+    )
+    .await;
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), internal.recv())
+            .await
+            .expect("the internal bus receives the marker")
+            .unwrap();
+        if event.kind == EventKind::RunFinished && event.data["run"] == json!(run) {
+            internal_terminal += 1;
+        }
+        if event.kind == EventKind::NotificationMuted {
+            break;
+        }
+    }
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut subscriber))
+            .await
+            .expect("the WebSocket receives the marker");
+        match frame {
+            ServerFrame::Event { event }
+                if event.kind == EventKind::RunFinished && event.data["run"] == json!(run) =>
+            {
+                socket_terminal += 1;
+            }
+            ServerFrame::Event { event } if event.kind == EventKind::NotificationMuted => break,
+            ServerFrame::Event { .. } | ServerFrame::Heartbeat { .. } => {}
+            other => panic!("unexpected frame before the marker: {other:?}"),
+        }
+    }
+    let recorded = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(cursor, 1000)
+        .await
+        .unwrap()
+        .events;
+    let recorded_terminal = recorded
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(run))
+        .count();
+    assert_eq!(recorded_terminal, 1);
+    assert_eq!(internal_terminal, 1);
+    assert_eq!(socket_terminal, 1);
+
+    subscriber.close(None).await.unwrap();
+    marker.close(None).await.unwrap();
     fixture.shutdown().await;
 }
 

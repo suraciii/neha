@@ -538,6 +538,11 @@ pub mod test_support {
         super::socket::pause_live_for_test(account)
     }
 
+    /// Pauses the next recovery send for one Account before its liveness check.
+    pub fn pause_recovery_for_test(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        super::socket::pause_recovery_for_test(account)
+    }
+
     /// Runs the Member-leave cleanup for an already resolved Account.
     pub async fn remove_account(
         running: &Running,
@@ -931,6 +936,11 @@ pub mod test_support {
         /// Returns the number of registered WebSocket connections.
         pub fn connection_count(&self) -> usize {
             self.server.fanout.connection_count()
+        }
+
+        /// Returns the number of subscriptions still accepting live items.
+        pub fn active_connection_count(&self) -> usize {
+            self.server.fanout.active_connection_count()
         }
 
         /// Returns the running-worker gauge a test asserts without the endpoint.
