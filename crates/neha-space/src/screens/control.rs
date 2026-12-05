@@ -22,7 +22,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::broadcast;
 
 use crate::screens::{Closed, Inner, ScreenEvent, Screens};
-use crate::server::SpaceServer;
+use crate::server::{FanoutRouter, SpaceServer};
 use crate::state::{AFTER_CONTROL_NOTE, State};
 use crate::store::{AppendRequest, Projection, Store, StoreError};
 
@@ -987,6 +987,7 @@ pub(crate) struct ControlResume<'a> {
     pub(crate) screens: &'a Screens,
     pub(crate) store: &'a Store,
     pub(crate) events: &'a broadcast::Sender<neha::record::Event>,
+    pub(crate) fanout: &'a FanoutRouter,
 }
 
 /// Resumes the runs whose wait for control one freed screen ends, and
@@ -1045,9 +1046,7 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
             }
         }
     }
-    for event in &appended.events {
-        let _ = resume.events.send(event.clone());
-    }
+    crate::server::fanout::publish(resume.events, resume.state, resume.fanout, &appended.events);
     drop(ordering);
     Some(bots)
 }
@@ -1453,7 +1452,7 @@ pub(crate) async fn record_events(
             }
         }
     }
-    crate::server::broadcast(server, &appended.events);
+    crate::server::publish(server, &appended.events);
 
     Ok(())
 }

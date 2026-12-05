@@ -66,6 +66,7 @@ use computer_socket::{computer_screen, computer_socket};
 pub(crate) use computer_socket::{
     pause_attach_for_test, pause_claim_for_test, pause_inherit_for_test, pause_restate_for_test,
 };
+pub(crate) use fanout::FanoutRouter;
 use files::{
     bot_file_download, bot_file_upload, bot_message, bot_page_create, bot_page_save, file_download,
     file_upload, page_content, run_action_image,
@@ -96,7 +97,6 @@ use sessions::{counter_moved, settle_passkey};
 use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback};
 #[cfg(any(test, feature = "test-support"))]
 use sign_in::{sign_in_cookie, sign_in_cookie_cleared, sign_in_cookie_name};
-pub(crate) use socket::broadcast;
 use socket::socket;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use socket::{StreamError, Visibility, catch_up};
@@ -121,6 +121,7 @@ mod card_sandbox;
 mod client;
 mod computer_socket;
 mod delegated;
+pub(crate) mod fanout;
 mod files;
 mod guard;
 mod pairing;
@@ -205,6 +206,11 @@ impl Deref for SpaceServer {
     fn deref(&self) -> &Self::Target {
         &self.plane
     }
+}
+
+/// Publishes recorded events to internal consumers and live WebSocket queues.
+pub(crate) fn publish(server: &SpaceServer, events: &[neha::record::Event]) {
+    fanout::publish(&server.events, &server.state, &server.fanout, events);
 }
 
 /// Counts one accepted upgrade from its response until its task ends.
@@ -526,6 +532,16 @@ pub mod test_support {
     use crate::store::{Store, StoreError, StoreReader};
 
     pub use super::{start_with_clock, start_with_presence_clock};
+
+    /// Pauses the next live loop for one Account after its initial catch-up.
+    pub fn pause_live_for_test(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        super::socket::pause_live_for_test(account)
+    }
+
+    /// Pauses the next recovery send for one Account before its liveness check.
+    pub fn pause_recovery_for_test(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        super::socket::pause_recovery_for_test(account)
+    }
 
     /// Runs the Member-leave cleanup for an already resolved Account.
     pub async fn remove_account(
@@ -917,6 +933,16 @@ pub mod test_support {
     }
 
     impl Running {
+        /// Returns the number of registered WebSocket connections.
+        pub fn connection_count(&self) -> usize {
+            self.server.fanout.connection_count()
+        }
+
+        /// Returns the number of subscriptions still accepting live items.
+        pub fn active_connection_count(&self) -> usize {
+            self.server.fanout.active_connection_count()
+        }
+
         /// Returns the running-worker gauge a test asserts without the endpoint.
         pub fn workers_running(&self) -> u64 {
             self.server
@@ -1184,7 +1210,7 @@ pub mod test_support {
 
     /// Sends recorded events on the Space's live stream, as an append would.
     pub fn broadcast(running: &Running, events: &[neha::record::Event]) {
-        super::broadcast(&running.server, events);
+        super::publish(&running.server, events);
     }
 
     /// Shortens the grace one running Space keeps a screen's control through.

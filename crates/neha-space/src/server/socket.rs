@@ -9,7 +9,6 @@ use axum::extract::{State, WebSocketUpgrade};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
-use neha::id::Id;
 use neha::surface::{
     ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY,
     SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
@@ -21,16 +20,18 @@ use tracing::Instrument as _;
 use crate::commands;
 use crate::identity::Account;
 
-use super::{AcceptedSocket, ApiError, Authed, SpaceServer};
+use super::fanout::ConnectionId;
+use super::{AcceptedSocket, ApiError, Authed, SpaceServer, publish};
 
 mod subscription;
 
-pub(crate) use subscription::broadcast;
 use subscription::{HEARTBEAT, SubscriptionRequest, send_heartbeat, spawn_forwarder};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use subscription::{StreamError, Visibility, catch_up};
 #[cfg(test)]
 pub(crate) use subscription::{event_for_account, project_event, visible_to};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use subscription::{pause_live_for_test, pause_recovery_for_test};
 
 pub(super) async fn socket(
     Authed { account, session }: Authed,
@@ -100,7 +101,7 @@ async fn handle_socket(
     account: Account,
     session: crate::identity::Session,
 ) {
-    let connection = Id::new();
+    let connection = ConnectionId::new();
     // The handshake and the record subscription are two waits; a removal that
     // lands between the request's authentication and this point must still
     // end the socket. Subscribe first, and state the session is live.
@@ -227,9 +228,12 @@ async fn handle_socket(
         );
         return;
     }
-    server
-        .presence
-        .connect(account.id, session.id, connection, time_zone.as_deref());
+    server.presence.connect(
+        account.id,
+        session.id,
+        connection.id(),
+        time_zone.as_deref(),
+    );
     if send_raw(
         &mut socket,
         ServerFrame::Hello {
@@ -243,15 +247,21 @@ async fn handle_socket(
     {
         server
             .presence
-            .disconnect(account.id, session.id, connection);
+            .disconnect(account.id, session.id, connection.id());
         return;
     }
+    server.fanout.register(
+        connection,
+        account.id,
+        session.id,
+        Arc::new(capabilities.clone()),
+    );
 
     // A User who existed before the initial-Bot offer reaches it here: the
     // first connection after the upgrade is enough. The offer is recorded
     // once per account, so a reconnect or a second device changes nothing.
     match commands::ensure_primary_bot(&server.command_context(), &account).await {
-        Ok(Some(outcome)) => broadcast(&server, &outcome.events),
+        Ok(Some(outcome)) => publish(&server, &outcome.events),
         Ok(None) => {}
         Err(error) => {
             tracing::warn!(
@@ -399,9 +409,14 @@ async fn handle_socket(
                             task.abort();
                             let _ = task.await;
                         }
-                        let receiver = server.events.subscribe();
+                        let Some(queue) = server.fanout.subscribe(
+                            connection,
+                            Arc::new(capabilities.clone()),
+                        ) else {
+                            break;
+                        };
                         forwarder = Some(spawn_forwarder(
-                            receiver,
+                            queue,
                             server.clone(),
                             out.clone(),
                             SubscriptionRequest { cursor, tail, limit },
@@ -531,7 +546,7 @@ async fn handle_socket(
                             }
                             _ => None,
                         };
-                        let context = server.command_context_for_connection(connection);
+                        let context = server.command_context_for_connection(connection.id());
                         let reset = matches!(command, CommandCall::ComputerReset { .. });
                         let command_span = tracing::info_span!(
                             target: "neha::command",
@@ -554,7 +569,7 @@ async fn handle_socket(
                         }
                         let result = match outcome {
                             Ok(outcome) => {
-                                broadcast(&server, &outcome.events);
+                                publish(&server, &outcome.events);
                                 // The pump is woken before any frame whose failure
                                 // ends this loop: a lost answer must not lose the run.
                                 for bot in outcome.queued {
@@ -615,9 +630,10 @@ async fn handle_socket(
         }
     }
 
+    server.fanout.unregister(connection);
     server
         .presence
-        .disconnect(account.id, session.id, connection);
+        .disconnect(account.id, session.id, connection.id());
     if let Some(task) = forwarder.take() {
         // Await the abort so the forwarder's server handle is dropped before
         // this handler ends: the home lock lives as long as the last handle.

@@ -83,6 +83,7 @@ pub(crate) struct RunLog<'a> {
     pub(crate) store: &'a Store,
     pub(crate) state: &'a Mutex<State>,
     pub(crate) events: &'a tokio::sync::broadcast::Sender<Event>,
+    pub(crate) fanout: &'a crate::server::FanoutRouter,
     /// The queue whose per-Bot gate serializes this run's appends with a stop,
     /// a start, and the run's own end.
     pub(crate) runs: &'a RunQueue,
@@ -234,9 +235,7 @@ impl RunLog<'_> {
             crate::commit::apply(self.state, &appended.events)
                 .map_err(|error| LoopError::Record(error.to_string()))?;
         }
-        for event in appended.events {
-            let _ = self.events.send(event);
-        }
+        crate::server::fanout::publish(self.events, self.state, self.fanout, &appended.events);
 
         Ok(())
     }

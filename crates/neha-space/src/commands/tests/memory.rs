@@ -2115,6 +2115,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
         store: &space.store,
         state: &space.state,
         events: &space.events,
+        fanout: &space.fanout,
         runs: &space.runs,
         links: &space.links,
         blobs: &space.blobs,

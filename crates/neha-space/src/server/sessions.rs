@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
+use tokio::sync::broadcast;
 
 use neha::error::ErrorCode;
 use neha::id::Id;
@@ -26,7 +27,7 @@ use crate::identity::{Account, IdentityError, Login, SessionClient, normalize_pa
 use crate::store::{AppendRequest, Projection};
 
 use super::{
-    ApiError, Authed, SpaceServer, broadcast, browser_request, identity_error, session_client,
+    ApiError, Authed, SpaceServer, browser_request, identity_error, publish, session_client,
 };
 
 pub const LOGIN_ATTEMPTS: usize = 5;
@@ -134,7 +135,7 @@ pub(super) async fn append_join(server: &SpaceServer, account: &Account) -> Resu
     }
     // A join is a space-level event: open clients must see the new User
     // without a reload, exactly as a command's events reach them.
-    broadcast(server, &appended.events);
+    publish(server, &appended.events);
 
     Ok(())
 }
@@ -254,7 +255,7 @@ async fn join_invited(
     // an offer that cannot be written must not undo it: the client falls
     // back to setup.
     match commands::ensure_primary_bot(&server.command_context(), &account).await {
-        Ok(Some(outcome)) => broadcast(server, &outcome.events),
+        Ok(Some(outcome)) => publish(server, &outcome.events),
         Ok(None) => {}
         Err(error) => {
             eprintln!(
@@ -795,7 +796,7 @@ async fn session_answer(
     browser: bool,
 ) -> Response {
     match commands::ensure_primary_bot(&server.command_context(), &account).await {
-        Ok(Some(outcome)) => broadcast(server, &outcome.events),
+        Ok(Some(outcome)) => publish(server, &outcome.events),
         Ok(None) => {}
         Err(error) => eprintln!(
             "neha: cannot offer a Bot to {} after sign-in: {error}",

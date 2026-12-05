@@ -32,6 +32,7 @@ use crate::model::{ModelClient, SpaceModel};
 use crate::remote::RemoteRuntime;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
+use crate::server::FanoutRouter;
 use crate::state::{ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, State};
 use crate::store::{AppendRequest, Store};
 
@@ -251,6 +252,7 @@ pub(crate) async fn finish_recovered_final(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     run: &crate::state::RunView,
     text: String,
     succeeded: bool,
@@ -291,6 +293,7 @@ pub(crate) async fn finish_recovered_final(
             store,
             state,
             events,
+            fanout,
             run.bot,
             run.acting,
             run.id,
@@ -360,9 +363,7 @@ pub(crate) async fn finish_recovered_final(
     if !appended.existing {
         apply(state, &appended.events)?;
     }
-    for event in appended.events {
-        let _ = events.send(event);
-    }
+    crate::server::fanout::publish(events, state, fanout, &appended.events);
     runs.clear_active(run.bot, run.id);
     Ok(Finished::Completed(Vec::new()))
 }
@@ -376,6 +377,7 @@ pub(crate) async fn record_standing_aside(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     pending: &PendingRun,
     reason: &Yield,
     skipped: &[neha::record::SkippedCall],
@@ -421,9 +423,7 @@ pub(crate) async fn record_standing_aside(
     if !appended.existing {
         apply(state, &appended.events)?;
     }
-    for event in &appended.events {
-        let _ = events.send(event.clone());
-    }
+    crate::server::fanout::publish(events, state, fanout, &appended.events);
 
     Ok(())
 }
@@ -754,6 +754,7 @@ pub(crate) async fn record_recovered_step(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     bot: Id,
     acting: Id,
     run: Id,
@@ -793,9 +794,7 @@ pub(crate) async fn record_recovered_step(
     if !appended.existing {
         apply(state, &appended.events)?;
     }
-    for event in appended.events {
-        let _ = events.send(event);
-    }
+    crate::server::fanout::publish(events, state, fanout, &appended.events);
     Ok(())
 }
 
@@ -847,6 +846,7 @@ pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
     pending: &PendingRun,
     action: &crate::state::ActionView,
     output: String,
@@ -883,9 +883,7 @@ pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
     if !appended.existing {
         apply(state, &appended.events)?;
     }
-    for event in appended.events {
-        let _ = events.send(event);
-    }
+    crate::server::fanout::publish(events, state, fanout, &appended.events);
     Ok(())
 }
 
@@ -1595,6 +1593,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                                     store,
                                     state,
                                     events,
+                                    log.fanout,
                                     &pending,
                                     &action,
                                     output,
@@ -1609,6 +1608,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                                     store,
                                     state,
                                     events,
+                                    log.fanout,
                                     &pending,
                                     &action,
                                     String::new(),
@@ -1661,6 +1661,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                                     store,
                                     state,
                                     events,
+                                    log.fanout,
                                     &current,
                                     text,
                                     succeeded,
@@ -1821,8 +1822,10 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 // recorded here, with the calls the step already skipped, so
                 // the resume reads them at their call positions.
                 if !recorder.recorded_takeover_wait {
-                    record_standing_aside(store, state, events, &pending, &reason, &skipped)
-                        .await?;
+                    record_standing_aside(
+                        store, state, events, log.fanout, &pending, &reason, &skipped,
+                    )
+                    .await?;
                 }
                 runs.clear_active(pending.bot.id, pending.run);
                 return Ok(Finished::Waiting);

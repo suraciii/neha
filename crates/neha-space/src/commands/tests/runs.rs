@@ -3576,6 +3576,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         store: &space.store,
         state: &space.state,
         events: &space.events,
+        fanout: &space.fanout,
         runs: &space.runs,
         links: &space.links,
         blobs: &space.blobs,

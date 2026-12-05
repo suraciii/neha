@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::blobs::{BlobStream, Blobs};
 use crate::commands;
 
-use super::{ApiError, Authed, SpaceServer, bearer, broadcast};
+use super::{ApiError, Authed, SpaceServer, bearer, publish};
 
 #[derive(Deserialize)]
 pub(super) struct UploadQuery {
@@ -106,7 +106,7 @@ pub(super) async fn file_upload(
         )
         .await?
     };
-    broadcast(&server, &outcome.events);
+    publish(&server, &outcome.events);
 
     Ok(Json(outcome.result).into_response())
 }
@@ -309,7 +309,7 @@ pub(super) async fn bot_message(
         )
         .await?
     };
-    broadcast(&server, &outcome.events);
+    publish(&server, &outcome.events);
     for bot in outcome.queued {
         server.runs.enqueue_deps(&server.run_deps(), bot);
     }
@@ -386,7 +386,7 @@ pub(super) async fn bot_file_upload(
         )
         .await?
     };
-    broadcast(&server, &outcome.events);
+    publish(&server, &outcome.events);
 
     Ok(Json(outcome.result))
 }
@@ -472,7 +472,7 @@ pub(super) async fn bot_page_create(
         },
     )
     .await?;
-    broadcast(&server, &outcome.events);
+    publish(&server, &outcome.events);
 
     Ok(Json(outcome.result))
 }
@@ -506,7 +506,7 @@ pub(super) async fn bot_page_save(
         },
     )
     .await?;
-    broadcast(&server, &outcome.events);
+    publish(&server, &outcome.events);
 
     Ok(Json(outcome.result))
 }
