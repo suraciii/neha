@@ -1,6 +1,7 @@
 //! Answers one approval and records its consequences.
 
 use super::*;
+use crate::state::ApprovalView;
 
 /// Answers an approval the acting User is shown.
 pub(crate) async fn approval_decide(
@@ -26,48 +27,13 @@ pub(crate) async fn approval_decide(
     }
     .ok_or_else(|| ApiError::not_found("no such Approval"))?;
     let management = view.reason == ApprovalReason::SpaceManagement;
-    if management
-        && lasting
-        && neha_loop::tools::space_management_lasting_scope(&view.tool, &view.arguments).is_none()
-    {
-        return Err(ApiError::invalid_argument(
-            "this Space management action only allows this one time",
-        ));
-    }
+    refuse_scoped_management_lasting(&view, lasting)?;
     let group = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let group = state.groups.contains_key(&view.chat);
-        if group {
-            if management {
-                if !state.may_answer_space_management(view.bot, view.acting, account.id) {
-                    return Err(ApiError::forbidden(
-                        "only the acting User or the Bot's owner answers a Space management approval",
-                    ));
-                }
-            } else if !state
-                .group_role(view.chat, account.id)
-                .is_some_and(|role| role.includes(GroupRole::Post))
-            {
-                return Err(ApiError::forbidden(
-                    "only a Group writer answers an approval",
-                ));
-            }
-        } else if view.acting != account.id {
-            return Err(ApiError::forbidden(
-                "only the User the Bot acts for answers an approval",
-            ));
-        }
-        if management {
-            if !state.may_answer_space_management(view.bot, view.acting, account.id) {
-                return Err(ApiError::not_found("no such Approval"));
-            }
-        } else if !state.can_act_in_conversation(view.chat, view.bot, account.id) {
-            return Err(ApiError::not_found("no such Approval"));
-        }
-        group
+        answerable_group(&state, &view, account.id, management)?
     };
     if group && lasting {
         return Err(ApiError::invalid_argument(
@@ -86,40 +52,13 @@ pub(crate) async fn approval_decide(
         // waits for, even a card the record still lists in that Chat.
         can_use_bot_or_not_found(context, view.bot, account.id)?;
     }
-    if view.reason == ApprovalReason::Grant && lasting {
-        // A lasting answer writes a folder grant for every later run on the
-        // owner's Computer, so only the owner widens its machine access. The
-        // acting User still allows this one action.
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let owner = state
-            .bots
-            .get(&view.bot)
-            .map(|bot| bot.owner)
-            .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
-        if owner != account.id {
-            return Err(ApiError::forbidden(
-                "only the Bot's owner grants file access",
-            ));
-        }
-    }
+    refuse_non_owner_grant(context, &view, account.id, lasting)?;
     if view.decided.is_some() || view.expired {
         return Err(ApiError::invalid_argument(
             "the approval is already decided",
         ));
     }
-    if lasting && view.reason == ApprovalReason::FirstUseLocal {
-        return Err(ApiError::invalid_argument(
-            "a lasting rule cannot cover the first use of a Local Computer",
-        ));
-    }
-    if lasting && !allow {
-        return Err(ApiError::invalid_argument(
-            "a lasting answer can only be an allow",
-        ));
-    }
+    check_answer_shape(&view, allow, lasting)?;
 
     // The read of the Bot's grants and the events this answer writes must not
     // interleave with a run start's read and start event: hold the Bot's admit
@@ -137,30 +76,7 @@ pub(crate) async fn approval_decide(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if management {
-            if !state.may_answer_space_management(view.bot, view.acting, account.id) {
-                return Err(ApiError::not_found("no such Approval"));
-            }
-        } else if !state.can_act_in_conversation(view.chat, view.bot, account.id) {
-            return Err(ApiError::not_found("no such Approval"));
-        }
-        let waits = state
-            .runs
-            .get(&view.run)
-            .is_some_and(|run| run.status == RunStatus::Waiting && run.approval == Some(approval));
-        if !waits {
-            return Err(ApiError::invalid_argument(
-                "the run no longer waits for this approval",
-            ));
-        }
-        if state
-            .approval(approval)
-            .is_some_and(|view| view.decided.is_some() || view.expired)
-        {
-            return Err(ApiError::invalid_argument(
-                "the approval is already decided",
-            ));
-        }
+        revalidate_under_locks(&state, &view, approval, account.id, management)?;
         crate::expiry::due_request(
             &state,
             &context.expiry,
@@ -169,31 +85,16 @@ pub(crate) async fn approval_decide(
         )
     };
     if let Some(due) = due {
-        let result = json!({
-            "approval": approval,
-            "run": view.run,
-            "user": account.id,
-            "status": "expired",
-        });
-        let appended = append(
-            context.store,
-            context.state,
+        return record_expiry(
+            context,
             command_id,
             fingerprint,
-            vec![crate::expiry::expiry_draft(due)],
-            Some(result.clone()),
-            None,
+            approval,
+            &view,
+            account.id,
+            due,
         )
-        .await?;
-        if appended.existing {
-            return recorded_outcome(context.store, command_id).await;
-        }
-        return Ok(Outcome {
-            committed: appended.events.last().map(|event| event.seq),
-            result,
-            queued: vec![view.bot],
-            events: appended.events,
-        });
+        .await;
     }
 
     // A lasting answer records the derived rule in the same transaction, and
@@ -203,18 +104,315 @@ pub(crate) async fn approval_decide(
     } else {
         None
     };
-    if lasting && view.path_style.is_none() {
+    let path_style = view.path_style.unwrap_or_default();
+    check_lasting_grant(
+        context,
+        &view,
+        lasting,
+        lasting_grant.as_deref(),
+        path_style,
+    )?;
+    // A lasting answer to the first screen use covers the whole screen
+    // family, so it writes one Allow rule per screen tool it does not already
+    // cover. Every other lasting answer writes one rule, and the decision
+    // names it.
+    let screen_rules: Option<Vec<(Id, Option<&'static str>)>> = if lasting
+        && matches!(
+            view.reason,
+            ApprovalReason::FirstScreenUse | ApprovalReason::FirstAppControl
+        ) {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        Some(screen_answer_rules(
+            &state,
+            view.bot,
+            view.acting,
+            (view.reason == ApprovalReason::FirstAppControl).then_some(view.computer),
+        ))
+    } else {
+        None
+    };
+    let lasting_rule = if lasting && view.reason != ApprovalReason::Grant && screen_rules.is_none()
+    {
+        Some(Id::new())
+    } else {
+        None
+    };
+    let (decision, mut result) =
+        decision_draft(approval, account.id, &view, allow, lasting, lasting_rule);
+    let mut drafts = vec![decision];
+    drafts.extend(lasting_consequences(
+        context,
+        &view,
+        path_style,
+        &screen_rules,
+        lasting_rule,
+        lasting_grant.as_deref(),
+        &mut result,
+    )?);
+    if allow {
+        let run = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.runs.get(&view.run).cloned()
+        };
+        if let Some(run) = run
+            && let Some(task) = crate::commands::task_transition_for_run(
+                context.state,
+                &run,
+                neha::record::TaskState::Claimed,
+            )
+        {
+            drafts.insert(0, task);
+        }
+    }
+    let mut confirmation = None;
+    if !allow {
+        // A denied action ends its run now, in the same transaction as the
+        // decision: another run may hold the Bot, and a subscriber must see
+        // the decision, the Bot's explanation, and the final state in order.
+        let denial = denial_plan(context, &view)?;
+        drafts.extend(denial.drafts);
+        for (key, value) in denial.result {
+            result[key] = value;
+        }
+        confirmation = denial.confirmation;
+    }
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        confirmation,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: vec![view.bot],
+        events: appended.events,
+    })
+}
+
+/// Refuses a lasting answer to a Space management action that only allows
+/// itself once.
+fn refuse_scoped_management_lasting(view: &ApprovalView, lasting: bool) -> Result<(), ApiError> {
+    if view.reason == ApprovalReason::SpaceManagement
+        && lasting
+        && neha_loop::tools::space_management_lasting_scope(&view.tool, &view.arguments).is_none()
+    {
+        return Err(ApiError::invalid_argument(
+            "this Space management action only allows this one time",
+        ));
+    }
+    Ok(())
+}
+
+/// Reads whether the approval waits in a Group, refusing an answer from
+/// someone who may not give it.
+///
+/// A Group's writer answers a Group's approval; a Space management approval
+/// only the acting User or the Bot's owner answers; a Chat's approval only the
+/// User the Bot acts for. The second pair of checks reads as missing rather
+/// than refused: a reader who cannot act in the Conversation never learns the
+/// approval exists.
+fn answerable_group(
+    state: &State,
+    view: &ApprovalView,
+    account: Id,
+    management: bool,
+) -> Result<bool, ApiError> {
+    let group = state.groups.contains_key(&view.chat);
+    if group {
+        if management {
+            if !state.may_answer_space_management(view.bot, view.acting, account) {
+                return Err(ApiError::forbidden(
+                    "only the acting User or the Bot's owner answers a Space management approval",
+                ));
+            }
+        } else if !state
+            .group_role(view.chat, account)
+            .is_some_and(|role| role.includes(GroupRole::Post))
+        {
+            return Err(ApiError::forbidden(
+                "only a Group writer answers an approval",
+            ));
+        }
+    } else if view.acting != account {
+        return Err(ApiError::forbidden(
+            "only the User the Bot acts for answers an approval",
+        ));
+    }
+    if management {
+        if !state.may_answer_space_management(view.bot, view.acting, account) {
+            return Err(ApiError::not_found("no such Approval"));
+        }
+    } else if !state.can_act_in_conversation(view.chat, view.bot, account) {
+        return Err(ApiError::not_found("no such Approval"));
+    }
+    Ok(group)
+}
+
+/// Refuses a lasting grant from anyone but the Bot's owner.
+///
+/// A lasting answer writes a folder grant for every later run on the owner's
+/// Computer, so only the owner widens its machine access. The acting User
+/// still allows this one action.
+fn refuse_non_owner_grant(
+    context: &CommandContext<'_>,
+    view: &ApprovalView,
+    account: Id,
+    lasting: bool,
+) -> Result<(), ApiError> {
+    if view.reason != ApprovalReason::Grant || !lasting {
+        return Ok(());
+    }
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let owner = state
+        .bots
+        .get(&view.bot)
+        .map(|bot| bot.owner)
+        .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
+    if owner != account {
+        return Err(ApiError::forbidden(
+            "only the Bot's owner grants file access",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses an answer whose shape the approval cannot take: a lasting rule over
+/// a Local Computer's first use, or a lasting denial.
+fn check_answer_shape(view: &ApprovalView, allow: bool, lasting: bool) -> Result<(), ApiError> {
+    if lasting && view.reason == ApprovalReason::FirstUseLocal {
+        return Err(ApiError::invalid_argument(
+            "a lasting rule cannot cover the first use of a Local Computer",
+        ));
+    }
+    if lasting && !allow {
+        return Err(ApiError::invalid_argument(
+            "a lasting answer can only be an allow",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks, under the locks, that the answer still lands: the approval still
+/// waits, its Run still waits for it, and nobody decided it in between.
+fn revalidate_under_locks(
+    state: &State,
+    view: &ApprovalView,
+    approval: Id,
+    account: Id,
+    management: bool,
+) -> Result<(), ApiError> {
+    if management {
+        if !state.may_answer_space_management(view.bot, view.acting, account) {
+            return Err(ApiError::not_found("no such Approval"));
+        }
+    } else if !state.can_act_in_conversation(view.chat, view.bot, account) {
+        return Err(ApiError::not_found("no such Approval"));
+    }
+    let waits = state
+        .runs
+        .get(&view.run)
+        .is_some_and(|run| run.status == RunStatus::Waiting && run.approval == Some(approval));
+    if !waits {
+        return Err(ApiError::invalid_argument(
+            "the run no longer waits for this approval",
+        ));
+    }
+    if state
+        .approval(approval)
+        .is_some_and(|view| view.decided.is_some() || view.expired)
+    {
+        return Err(ApiError::invalid_argument(
+            "the approval is already decided",
+        ));
+    }
+    Ok(())
+}
+
+/// Records the approval's expiry in place of an answer.
+async fn record_expiry(
+    context: &CommandContext<'_>,
+    command_id: Id,
+    fingerprint: String,
+    approval: Id,
+    view: &ApprovalView,
+    account: Id,
+    due: crate::expiry::DueRequest,
+) -> Result<Outcome, ApiError> {
+    let result = json!({
+        "approval": approval,
+        "run": view.run,
+        "user": account,
+        "status": "expired",
+    });
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![crate::expiry::expiry_draft(due)],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: vec![view.bot],
+        events: appended.events,
+    })
+}
+
+/// Refuses a lasting answer whose rule or grant cannot be written as the
+/// approval stands.
+///
+/// A rule needs the path style and raw scope the card was recorded with, and
+/// the Bot still on the Computer it was on. A grant needs a folder that can
+/// become one, and a Bot whose final Computer serves granted folders: before
+/// the machine greets this Space process, unknown is treated as unsupported.
+/// A refused answer writes no decision, so the approval stays pending and the
+/// owner can narrow access and answer again.
+fn check_lasting_grant(
+    context: &CommandContext<'_>,
+    view: &ApprovalView,
+    lasting: bool,
+    lasting_grant: Option<&str>,
+    path_style: neha::folder::PathStyle,
+) -> Result<(), ApiError> {
+    if !lasting {
+        return Ok(());
+    }
+    if view.path_style.is_none() {
         return Err(ApiError::invalid_argument(
             "this approval was recorded before path styles; allow this action once",
         ));
     }
-    if lasting && view.lasting_scope.is_some() && view.lasting_scope_display.is_none() {
+    if view.lasting_scope.is_some() && view.lasting_scope_display.is_none() {
         return Err(ApiError::invalid_argument(
             "this approval was recorded before raw scopes; allow this action once",
         ));
     }
-    let path_style = view.path_style.unwrap_or_default();
-    if lasting && view.server.is_none() {
+    if view.server.is_none() {
         let state = context
             .state
             .lock()
@@ -229,17 +427,17 @@ pub(crate) async fn approval_decide(
             ));
         }
     }
-    if lasting && view.reason == ApprovalReason::Grant && view.lasting_scope.is_none() {
+    if view.reason == ApprovalReason::Grant && view.lasting_scope.is_none() {
         return Err(ApiError::invalid_argument(
             "this grant cannot become lasting",
         ));
     }
-    if lasting && view.reason == ApprovalReason::Grant && lasting_grant.is_none() {
+    if view.reason == ApprovalReason::Grant && lasting_grant.is_none() {
         return Err(ApiError::invalid_argument(
             "the action has no folder that can become a lasting grant",
         ));
     }
-    if let Some(folder) = &lasting_grant
+    if let Some(folder) = lasting_grant
         && !persistable_grant_for(folder, path_style)
     {
         // A card written before the folder rule was checked can name a folder
@@ -251,10 +449,7 @@ pub(crate) async fn approval_decide(
     if lasting_grant.is_some() {
         // A lasting answer writes a permanent grant, so it needs what a Bot
         // update grant needs: the Bot's final Computer must serve granted
-        // folders. Before the machine greets this Space process, unknown is
-        // treated as unsupported. A refused answer writes no decision, so the
-        // approval stays pending and the owner can narrow access and answer
-        // again.
+        // folders.
         let state = context
             .state
             .lock()
@@ -287,56 +482,23 @@ pub(crate) async fn approval_decide(
             ));
         }
     }
-    // A lasting answer to the first screen use covers the whole screen
-    // family, so it writes one Allow rule per screen tool it does not already
-    // cover. Every other lasting answer writes one rule, and the decision
-    // names it.
-    let screen_rules: Option<Vec<(Id, Option<&'static str>)>> = if lasting
-        && matches!(
-            view.reason,
-            ApprovalReason::FirstScreenUse | ApprovalReason::FirstAppControl
-        ) {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        Some(screen_answer_rules(
-            &state,
-            view.bot,
-            view.acting,
-            (view.reason == ApprovalReason::FirstAppControl).then_some(view.computer),
-        ))
-    } else {
-        None
-    };
-    let lasting_rule = if lasting && view.reason != ApprovalReason::Grant && screen_rules.is_none()
-    {
-        Some(Id::new())
-    } else {
-        None
-    };
-    let mut drafts = vec![
-        EventDraft::new(
-            EventKind::ApprovalDecided,
-            Author::User(account.id),
-            json!({
-                "approval": approval,
-                "run": view.run,
-                "allow": allow,
-                "lasting": lasting,
-                "user": account.id,
-                "rule": lasting_rule,
-            }),
-        )
-        .acting(account.id),
-    ];
-    let mut result = json!({
-        "approval": approval,
-        "run": view.run,
-        "user": account.id,
-        "status": if allow { "allowed" } else { "denied" },
-    });
-    if let Some(rules) = &screen_rules {
+    Ok(())
+}
+
+/// The events a lasting answer adds to its decision: the rules it writes,
+/// the ask rule it retires, and the grant it records. The result learns the
+/// rule identifiers, the retired rule, and the grant.
+fn lasting_consequences(
+    context: &CommandContext<'_>,
+    view: &ApprovalView,
+    path_style: neha::folder::PathStyle,
+    screen_rules: &Option<Vec<(Id, Option<&'static str>)>>,
+    lasting_rule: Option<Id>,
+    lasting_grant: Option<&str>,
+    result: &mut Value,
+) -> Result<Vec<EventDraft>, ApiError> {
+    let mut drafts = Vec::new();
+    if let Some(rules) = screen_rules {
         result["rules"] = json!(rules.iter().map(|(rule, _)| *rule).collect::<Vec<_>>());
         for (rule, new_tool) in rules {
             // A tool an earlier answer's rule already covers stays covered by
@@ -371,7 +533,7 @@ pub(crate) async fn approval_decide(
             );
         }
     } else if let Some(rule) = lasting_rule {
-        let derived = recorded_derived_rule(&view, path_style)?;
+        let derived = recorded_derived_rule(view, path_style)?;
         ensure_lasting_target_exists(
             context.state,
             view.bot,
@@ -432,7 +594,7 @@ pub(crate) async fn approval_decide(
             );
         }
     }
-    if let Some(folder) = &lasting_grant {
+    if let Some(folder) = lasting_grant {
         let grants = {
             let state = context
                 .state
@@ -451,111 +613,123 @@ pub(crate) async fn approval_decide(
             json!({"bot": view.bot, "grants": grants}),
         ));
     }
-    let mut confirmation = None;
-    if allow {
-        let run = {
-            let state = context
-                .state
-                .lock()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state.runs.get(&view.run).cloned()
-        };
-        if let Some(run) = run
-            && let Some(task) = crate::commands::task_transition_for_run(
-                context.state,
-                &run,
-                neha::record::TaskState::Claimed,
-            )
-        {
-            drafts.insert(0, task);
-        }
+    Ok(drafts)
+}
+
+/// What a denial records besides the decision.
+struct DenialPlan {
+    /// The task's failure, the Bot's reply, and the Run's end.
+    drafts: Vec<EventDraft>,
+    /// What the result says about the ended Run.
+    result: Vec<(&'static str, Value)>,
+    /// What an older client's command gets instead of an unsettled answer.
+    confirmation: Option<(Id, Value)>,
+}
+
+/// Plans a denied action: its Run ends now, in the same transaction as the
+/// decision, so another run may hold the Bot and a subscriber sees the
+/// decision, the Bot's explanation, and the final state in order.
+fn denial_plan(context: &CommandContext<'_>, view: &ApprovalView) -> Result<DenialPlan, ApiError> {
+    let run = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.runs.get(&view.run).cloned()
     }
-    if !allow {
-        // A denied action ends its run now, in the same transaction as the
-        // decision: another run may hold the Bot, and a subscriber must see
-        // the decision, the Bot's explanation, and the final state in order.
-        let run = {
-            let state = context
-                .state
-                .lock()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state.runs.get(&view.run).cloned()
-        }
-        .ok_or_else(|| ApiError::internal("the denied run vanished"))?;
-        let reply = Id::new();
-        let usage = known_usage(context.state, run.id);
-        let text = "You denied the action, so I stopped.";
-        let error = text;
-        if let Some(task) = crate::commands::task_transition_for_run(
-            context.state,
-            &run,
-            neha::record::TaskState::Failed,
-        ) {
-            drafts.push(task);
-        }
-        drafts.push(
-            MessageDraft::bot_reply(
-                view.bot,
-                view.acting,
-                run.chat,
-                reply,
-                text.to_owned(),
-                run.id,
-            )
-            .into_draft(),
-        );
-        drafts.push(
-            EventDraft::new(
-                EventKind::RunFinished,
-                Author::Bot(view.bot),
-                json!({
-                    "run": run.id,
-                    "status": RunStatus::Failed,
-                    "reply": reply,
-                    "usage": usage,
-                    "error": error,
-                }),
-            )
-            .acting(view.acting),
-        );
-        result["message"] = json!(run.message);
-        result["reply"] = json!(reply);
-        result["usage"] = json!(usage);
-        result["error"] = json!(error);
-        confirmation = crate::commands::maybe_settle_legacy_command(
-            run.settles_command,
-            run.command,
+    .ok_or_else(|| ApiError::internal("the denied run vanished"))?;
+    let reply = Id::new();
+    let usage = known_usage(context.state, run.id);
+    let text = "You denied the action, so I stopped.";
+    let error = text;
+    let mut drafts = Vec::new();
+    if let Some(task) = crate::commands::task_transition_for_run(
+        context.state,
+        &run,
+        neha::record::TaskState::Failed,
+    ) {
+        drafts.push(task);
+    }
+    drafts.push(
+        MessageDraft::bot_reply(
+            view.bot,
+            view.acting,
+            run.chat,
+            reply,
+            text.to_owned(),
+            run.id,
+        )
+        .into_draft(),
+    );
+    drafts.push(
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(view.bot),
             json!({
                 "run": run.id,
-                "message": run.message,
                 "status": RunStatus::Failed,
                 "reply": reply,
-                "text": text,
                 "usage": usage,
                 "error": error,
             }),
-        );
-    }
-    let appended = append(
-        context.store,
-        context.state,
-        command_id,
-        fingerprint,
+        )
+        .acting(view.acting),
+    );
+    let result = vec![
+        ("message", json!(run.message)),
+        ("reply", json!(reply)),
+        ("usage", json!(usage)),
+        ("error", json!(error)),
+    ];
+    let confirmation = crate::commands::maybe_settle_legacy_command(
+        run.settles_command,
+        run.command,
+        json!({
+            "run": run.id,
+            "message": run.message,
+            "status": RunStatus::Failed,
+            "reply": reply,
+            "text": text,
+            "usage": usage,
+            "error": error,
+        }),
+    );
+    Ok(DenialPlan {
         drafts,
-        Some(result.clone()),
-        confirmation,
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
-
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
         result,
-        queued: vec![view.bot],
-        events: appended.events,
+        confirmation,
     })
+}
+
+/// The decision event and the result every answer returns.
+fn decision_draft(
+    approval: Id,
+    account: Id,
+    view: &ApprovalView,
+    allow: bool,
+    lasting: bool,
+    lasting_rule: Option<Id>,
+) -> (EventDraft, Value) {
+    let decision = EventDraft::new(
+        EventKind::ApprovalDecided,
+        Author::User(account),
+        json!({
+            "approval": approval,
+            "run": view.run,
+            "allow": allow,
+            "lasting": lasting,
+            "user": account,
+            "rule": lasting_rule,
+        }),
+    )
+    .acting(account);
+    let result = json!({
+        "approval": approval,
+        "run": view.run,
+        "user": account,
+        "status": if allow { "allowed" } else { "denied" },
+    });
+    (decision, result)
 }
 
 /// Refuses a lasting rule whose package component left while the card waited.
