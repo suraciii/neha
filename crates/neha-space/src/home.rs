@@ -38,7 +38,7 @@ const HOME_LOCK_RETRY: Duration = Duration::from_millis(5);
 const LOCK_FILE: &str = "space.lock";
 
 /// The database file an older build wrote, renamed when the home opens.
-const LEGACY_DATABASE_FILE: &str = "neha-1.sqlite3";
+pub(crate) const LEGACY_DATABASE_FILE: &str = "neha-1.sqlite3";
 
 const DIRECTORIES: [&str; 9] = [
     "db",

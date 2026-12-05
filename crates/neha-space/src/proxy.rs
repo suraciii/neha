@@ -14,11 +14,24 @@
 
 use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Method, Uri};
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
+
+use crate::config::DeploymentMode;
 
 /// The most proxies one Space may name.
 const MAX_PROXIES: usize = 64;
+
+/// The internal Gateway signature header.
+const GATEWAY_SIGNATURE_HEADER: &str = "x-neha-gateway-signature";
+
+/// The accepted Gateway clock window in seconds.
+const GATEWAY_WINDOW_SECONDS: i64 = 30;
 
 /// One address range a Space believes as a proxy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +48,238 @@ pub(crate) struct TrustedProxies {
     entries: Vec<Trusted>,
 }
 
+/// The optional HMAC credential that authenticates Gateway traffic.
+#[derive(Clone)]
+pub(crate) struct GatewayAuth {
+    secret: Vec<u8>,
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl std::fmt::Debug for GatewayAuth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GatewayAuth")
+            .field("configured", &true)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GatewayAuth {
+    /// Reads `NEHA_GATEWAY_SECRET`; absent keeps the existing proxy behavior.
+    pub(crate) fn from_env() -> Result<Option<Self>, String> {
+        let Some(value) = std::env::var_os("NEHA_GATEWAY_SECRET") else {
+            return Ok(None);
+        };
+        let value = value
+            .to_str()
+            .ok_or_else(|| "NEHA_GATEWAY_SECRET is not UTF-8".to_owned())?;
+        if value.is_empty() {
+            return Err("NEHA_GATEWAY_SECRET must not be empty".to_owned());
+        }
+        Ok(Some(Self {
+            secret: value.as_bytes().to_vec(),
+            now: Arc::new(unix_now),
+        }))
+    }
+
+    /// Builds a verifier with a controllable clock for deterministic tests.
+    #[cfg(test)]
+    fn with_clock(secret: &[u8], now: i64) -> Self {
+        Self {
+            secret: secret.to_vec(),
+            now: Arc::new(move || now),
+        }
+    }
+
+    /// Returns whether one request carries a valid, timely Gateway signature.
+    fn verifies(&self, method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {
+        let Some(host) = headers
+            .get(axum::http::header::HOST)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return false;
+        };
+        let Some(value) = headers
+            .get(GATEWAY_SIGNATURE_HEADER)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return false;
+        };
+        let Some((timestamp, signature)) = value.split_once(',') else {
+            return false;
+        };
+        let Some(timestamp) = timestamp.strip_prefix("t=") else {
+            return false;
+        };
+        let Some(signature) = signature.strip_prefix("v=") else {
+            return false;
+        };
+        if signature.len() != 64 || !signature.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return false;
+        }
+        let Ok(timestamp) = timestamp.parse::<i64>() else {
+            return false;
+        };
+        let now = (self.now)();
+        if timestamp < now.saturating_sub(GATEWAY_WINDOW_SECONDS)
+            || timestamp > now.saturating_add(GATEWAY_WINDOW_SECONDS)
+        {
+            return false;
+        }
+        let mut supplied = [0_u8; 32];
+        let (pairs, remainder) = signature.as_bytes().as_chunks::<2>();
+        debug_assert!(remainder.is_empty());
+        for (byte, pair) in supplied.iter_mut().zip(pairs) {
+            let Ok(high) = u8::from_str_radix(std::str::from_utf8(&pair[..1]).unwrap(), 16) else {
+                return false;
+            };
+            let Ok(low) = u8::from_str_radix(std::str::from_utf8(&pair[1..]).unwrap(), 16) else {
+                return false;
+            };
+            *byte = (high << 4) | low;
+        }
+        let target = uri
+            .path_and_query()
+            .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned());
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts any key size");
+        mac.update(format!("{} {}\n{}\n{}", method.as_str(), target, timestamp, host).as_bytes());
+        let expected = mac.finalize().into_bytes();
+        bool::from(expected.as_slice().ct_eq(&supplied))
+    }
+}
+
+/// The proxy trust configuration of one listener.
+#[derive(Clone, Debug)]
+pub(crate) struct ProxyConfig {
+    deployment: DeploymentMode,
+    trusted: Option<TrustedProxies>,
+    gateway: Option<GatewayAuth>,
+}
+
+impl ProxyConfig {
+    /// Reads the proxy and Gateway settings for one deployment mode.
+    pub(crate) fn from_env(deployment: DeploymentMode) -> Result<Self, String> {
+        let trusted = TrustedProxies::from_env_for(deployment)?;
+        let gateway = GatewayAuth::from_env()?;
+        if deployment.is_cluster() && gateway.is_none() {
+            return Err("Cluster deployments require NEHA_GATEWAY_SECRET".to_owned());
+        }
+        Ok(Self {
+            deployment,
+            trusted,
+            gateway,
+        })
+    }
+
+    /// Returns the deployment this policy was validated for.
+    #[must_use]
+    pub(crate) fn deployment(&self) -> DeploymentMode {
+        self.deployment
+    }
+
+    /// Returns whether internal routes must pass Gateway authentication.
+    #[must_use]
+    pub(crate) fn internal_auth_required(&self) -> bool {
+        self.deployment.is_cluster() || self.gateway.is_some()
+    }
+
+    /// Returns the policy for a delegated Space listener.
+    ///
+    /// Without Gateway authentication, delegated Spaces keep their historical
+    /// empty proxy list. A signed deployment shares the root listener's ranges.
+    pub(crate) fn for_delegated_space(&self) -> Self {
+        if self.gateway.is_some() {
+            self.clone()
+        } else {
+            Self {
+                deployment: self.deployment,
+                trusted: None,
+                gateway: None,
+            }
+        }
+    }
+
+    /// Returns the client address, trusting forwarded values only from an
+    /// authenticated Gateway in the configured ranges.
+    pub(crate) fn client_ip(
+        &self,
+        peer: IpAddr,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+    ) -> IpAddr {
+        let peer = canonical(peer);
+        if is_worker_path(uri.path()) {
+            return peer;
+        }
+        if self
+            .gateway
+            .as_ref()
+            .is_some_and(|gateway| !gateway.verifies(method, uri, headers))
+        {
+            return peer;
+        }
+        let trusted_peer = match self.deployment {
+            DeploymentMode::Cluster => {
+                self.gateway.is_some()
+                    && self
+                        .trusted
+                        .as_ref()
+                        .is_some_and(|trusted| trusted.allows(peer))
+            }
+            DeploymentMode::Local | DeploymentMode::Standalone if self.gateway.is_some() => self
+                .trusted
+                .as_ref()
+                .is_some_and(|trusted| trusted.allows(peer)),
+            DeploymentMode::Local | DeploymentMode::Standalone => {
+                peer.is_loopback()
+                    || self
+                        .trusted
+                        .as_ref()
+                        .is_some_and(|trusted| trusted.allows(peer))
+            }
+        };
+        if !trusted_peer {
+            return peer;
+        }
+        forwarded_address_from(headers, self.trusted.as_ref()).unwrap_or(peer)
+    }
+
+    /// Returns whether an internal control request may pass the proxy gate.
+    #[must_use]
+    pub(crate) fn internal_allowed(
+        &self,
+        peer: IpAddr,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+    ) -> bool {
+        if is_worker_path(uri.path()) {
+            return false;
+        }
+        let Some(gateway) = &self.gateway else {
+            return false;
+        };
+        self.trusted
+            .as_ref()
+            .is_some_and(|trusted| trusted.allows(canonical(peer)))
+            && gateway.verifies(method, uri, headers)
+    }
+}
+
+/// Returns whether a path is a Worker's outbound Computer channel.
+fn is_worker_path(path: &str) -> bool {
+    matches!(path, "/api/computer/socket" | "/api/computer/screen")
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or_default()
+}
+
 impl TrustedProxies {
     /// Reads the proxies from `NEHA_TRUSTED_PROXIES`.
     ///
@@ -42,7 +287,7 @@ impl TrustedProxies {
     /// hostnames. A hostname is resolved once, at start. An unset or empty
     /// value trusts no proxy; anything else refuses the start when it cannot
     /// be used.
-    pub(crate) fn from_env() -> Result<Option<Self>, String> {
+    pub(crate) fn from_env_for(deployment: DeploymentMode) -> Result<Option<Self>, String> {
         let Some(value) = std::env::var_os("NEHA_TRUSTED_PROXIES") else {
             return Ok(None);
         };
@@ -50,23 +295,29 @@ impl TrustedProxies {
             .to_str()
             .ok_or_else(|| "NEHA_TRUSTED_PROXIES is not UTF-8".to_owned())?;
 
-        Self::parse(value).map(|proxies| (!proxies.entries.is_empty()).then_some(proxies))
-    }
-
-    /// Reads a list of proxies, resolving hostnames through this machine.
-    fn parse(value: &str) -> Result<Self, String> {
-        Self::parse_with(value, |host| {
+        Self::parse_with_mode(value, deployment, |host| {
             (host, 0).to_socket_addrs().map(|addresses| {
                 addresses
                     .map(|address| address.ip())
                     .collect::<Vec<IpAddr>>()
             })
         })
+        .map(|proxies| (!proxies.entries.is_empty()).then_some(proxies))
     }
 
     /// Reads a list of proxies, resolving hostnames through `resolve`.
+    #[cfg(test)]
     fn parse_with(
         value: &str,
+        resolve: impl FnMut(&str) -> io::Result<Vec<IpAddr>>,
+    ) -> Result<Self, String> {
+        Self::parse_with_mode(value, DeploymentMode::Standalone, resolve)
+    }
+
+    /// Reads a list of proxies under one deployment's hostname policy.
+    fn parse_with_mode(
+        value: &str,
+        deployment: DeploymentMode,
         mut resolve: impl FnMut(&str) -> io::Result<Vec<IpAddr>>,
     ) -> Result<Self, String> {
         let mut entries = Vec::new();
@@ -80,7 +331,7 @@ impl TrustedProxies {
                     "NEHA_TRUSTED_PROXIES names more than {MAX_PROXIES} proxies"
                 ));
             }
-            match parse_entry(entry, &mut resolve) {
+            match parse_entry(entry, deployment, &mut resolve) {
                 Ok(parsed) => entries.extend(parsed),
                 Err(reason) => {
                     return Err(format!(
@@ -148,6 +399,7 @@ impl Trusted {
 /// Parses one entry: an address, a CIDR range, or a hostname.
 fn parse_entry(
     entry: &str,
+    deployment: DeploymentMode,
     resolve: &mut impl FnMut(&str) -> io::Result<Vec<IpAddr>>,
 ) -> Result<Vec<Trusted>, String> {
     if let Some((address, prefix)) = entry.split_once('/') {
@@ -185,6 +437,11 @@ fn parse_entry(
 
     if entry.contains(char::is_whitespace) || entry.contains('[') || entry.contains(']') {
         return Err(format!("{entry} is not an address, range, or hostname"));
+    }
+    if deployment.is_cluster() {
+        return Err(format!(
+            "Cluster NEHA_TRUSTED_PROXIES entries must be IP addresses or CIDR ranges, not {entry}"
+        ));
     }
     let addresses =
         resolve(entry).map_err(|error| format!("cannot resolve proxy {entry}: {error}"))?;
@@ -253,37 +510,20 @@ fn matches_prefix(network: &[u8], address: &[u8], prefix: u8) -> bool {
     rest == 0 || (network[whole] ^ address[whole]) & (0xFF << (8 - rest)) == 0
 }
 
-/// Returns the client address one request came from.
+/// Reads the final forwarded value after the caller has trusted the peer.
 ///
-/// A loopback peer is trusted the way it always was; any other peer must be
-/// named. From a trusted peer the Space reads the last forwarded value: the
-/// proxy must overwrite `X-Forwarded-For`, or write its final value from the
-/// request's TCP peer. The Space cannot tell who wrote a well-formed value, so
-/// a proxy that passes a client-supplied header through defeats this check. A
-/// value that is absent, malformed, loopback, or itself a proxy falls back to
-/// the peer.
-pub(crate) fn client_ip(
-    peer: IpAddr,
-    headers: &HeaderMap,
-    trusted: Option<&TrustedProxies>,
-) -> IpAddr {
-    let peer = canonical(peer);
-    if !peer.is_loopback() && !trusted.is_some_and(|trusted| trusted.allows(peer)) {
-        return peer;
-    }
+/// A malformed final field falls back to the peer rather than exposing an
+/// earlier client-supplied value. A loopback value or another configured proxy
+/// is not a client address.
+fn forwarded_address_from(headers: &HeaderMap, trusted: Option<&TrustedProxies>) -> Option<IpAddr> {
     // Select the final raw field first. A malformed field must fall back to the
     // peer, not expose an earlier client-supplied field.
-    let Some(value) = headers.get_all("x-forwarded-for").iter().next_back() else {
-        return peer;
-    };
-    let Some(value) = value.to_str().ok() else {
-        return peer;
-    };
+    let value = headers.get_all("x-forwarded-for").iter().next_back()?;
+    let value = value.to_str().ok()?;
 
     forwarded_address(value)
         .filter(|address| !address.is_loopback())
         .filter(|address| !trusted.is_some_and(|trusted| trusted.allows(*address)))
-        .unwrap_or(peer)
 }
 
 /// Returns the last address in one forwarded field, or `None` when it is not
@@ -314,9 +554,11 @@ fn forwarded_address(value: &str) -> Option<IpAddr> {
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
-    use axum::http::{HeaderMap, HeaderValue};
+    use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 
-    use super::{TrustedProxies, client_ip, forwarded_address};
+    use crate::config::DeploymentMode;
+
+    use super::{GatewayAuth, ProxyConfig, TrustedProxies, forwarded_address};
 
     fn ip(value: [u8; 4]) -> IpAddr {
         IpAddr::from(Ipv4Addr::from(value))
@@ -330,6 +572,331 @@ mod tests {
 
     fn trusted(value: &str) -> TrustedProxies {
         TrustedProxies::parse_with(value, |_| Ok(vec![ip([192, 0, 2, 9])])).unwrap()
+    }
+
+    fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: Option<&TrustedProxies>) -> IpAddr {
+        ProxyConfig {
+            deployment: DeploymentMode::Standalone,
+            trusted: trusted.cloned(),
+            gateway: None,
+        }
+        .client_ip(peer, &Method::GET, &Uri::from_static("/"), headers)
+    }
+
+    fn signed_headers(
+        secret: &[u8],
+        timestamp: i64,
+        method: &str,
+        target: &str,
+        host: &str,
+    ) -> HeaderMap {
+        use data_encoding::HEXLOWER_PERMISSIVE;
+        use hmac::{Hmac, KeyInit as _, Mac as _};
+        use sha2::Sha256;
+
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret).unwrap();
+        mac.update(format!("{method} {target}\n{timestamp}\n{host}").as_bytes());
+        let signature = HEXLOWER_PERMISSIVE.encode(&mac.finalize().into_bytes());
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_str(host).unwrap(),
+        );
+        headers.insert(
+            super::GATEWAY_SIGNATURE_HEADER,
+            HeaderValue::from_str(&format!("t={timestamp},v={signature}")).unwrap(),
+        );
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
+        headers
+    }
+
+    fn gateway_config(secret: &[u8], now: i64, trusted_value: &str) -> ProxyConfig {
+        ProxyConfig {
+            deployment: DeploymentMode::Standalone,
+            trusted: Some(trusted(trusted_value)),
+            gateway: Some(GatewayAuth::with_clock(secret, now)),
+        }
+    }
+
+    #[test]
+    fn cluster_requires_a_signature_and_cidr_even_for_loopback() {
+        let config = ProxyConfig {
+            deployment: DeploymentMode::Cluster,
+            trusted: Some(trusted("10.0.0.0/8")),
+            gateway: Some(GatewayAuth::with_clock(b"gateway secret", 1_000)),
+        };
+        let method = Method::GET;
+        let uri = Uri::from_static("/api/login");
+        let mut unsigned = HeaderMap::new();
+        unsigned.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_static("neha.example"),
+        );
+        unsigned.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
+        for peer in [ip([10, 1, 2, 3]), ip([127, 0, 0, 1])] {
+            assert_eq!(config.client_ip(peer, &method, &uri, &unsigned), peer);
+            assert!(!config.internal_allowed(peer, &method, &uri, &unsigned));
+        }
+
+        let signed = signed_headers(
+            b"gateway secret",
+            1_000,
+            "GET",
+            "/api/login",
+            "neha.example",
+        );
+        assert_eq!(
+            config.client_ip(ip([10, 1, 2, 3]), &method, &uri, &signed),
+            ip([203, 0, 113, 7])
+        );
+        assert_eq!(
+            config.client_ip(ip([127, 0, 0, 1]), &method, &uri, &signed),
+            ip([127, 0, 0, 1]),
+            "loopback is not a Cluster proxy CIDR"
+        );
+    }
+
+    #[test]
+    fn cluster_without_a_gateway_never_trusts_forwarded_values() {
+        let config = ProxyConfig {
+            deployment: DeploymentMode::Cluster,
+            trusted: Some(trusted("10.0.0.0/8")),
+            gateway: None,
+        };
+        let method = Method::GET;
+        let uri = Uri::from_static("/api/login");
+        let headers = headers("203.0.113.7");
+        for peer in [ip([10, 1, 2, 3]), ip([127, 0, 0, 1])] {
+            assert_eq!(config.client_ip(peer, &method, &uri, &headers), peer);
+            assert!(!config.internal_allowed(peer, &method, &uri, &headers));
+        }
+    }
+
+    #[test]
+    fn delegated_spaces_without_a_gateway_keep_an_empty_proxy_list() {
+        let root = ProxyConfig {
+            deployment: DeploymentMode::Standalone,
+            trusted: Some(trusted("10.0.0.0/8")),
+            gateway: None,
+        };
+        let delegated = root.for_delegated_space();
+        assert!(delegated.trusted.is_none());
+        assert_eq!(
+            delegated.client_ip(
+                ip([10, 1, 2, 3]),
+                &Method::GET,
+                &Uri::from_static("/api/computers/pair"),
+                &headers("203.0.113.7"),
+            ),
+            ip([10, 1, 2, 3])
+        );
+
+        let signed_root = ProxyConfig {
+            gateway: Some(GatewayAuth::with_clock(b"gateway secret", 1_000)),
+            ..root
+        };
+        let signed_delegated = signed_root.for_delegated_space();
+        let signed = signed_headers(
+            b"gateway secret",
+            1_000,
+            "POST",
+            "/api/computers/pair",
+            "neha.example",
+        );
+        assert_eq!(
+            signed_delegated.client_ip(
+                ip([10, 1, 2, 3]),
+                &Method::POST,
+                &Uri::from_static("/api/computers/pair"),
+                &signed,
+            ),
+            ip([203, 0, 113, 7])
+        );
+    }
+
+    #[test]
+    fn gateway_signature_binds_method_target_and_host() {
+        let config = gateway_config(b"gateway secret", 1_000, "10.0.0.0/8");
+        let signed = signed_headers(
+            b"gateway secret",
+            1_000,
+            "GET",
+            "/api/login?flow=browser",
+            "neha.example",
+        );
+        let peer = ip([10, 1, 2, 3]);
+        assert_eq!(
+            config.client_ip(
+                peer,
+                &Method::GET,
+                &Uri::from_static("/api/login?flow=browser"),
+                &signed,
+            ),
+            ip([203, 0, 113, 7])
+        );
+        assert_eq!(
+            config.client_ip(
+                peer,
+                &Method::POST,
+                &Uri::from_static("/api/login?flow=browser"),
+                &signed,
+            ),
+            peer
+        );
+        assert_eq!(
+            config.client_ip(
+                peer,
+                &Method::GET,
+                &Uri::from_static("/api/login?flow=changed"),
+                &signed,
+            ),
+            peer
+        );
+        let mut other_host = signed;
+        other_host.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_static("other.example"),
+        );
+        assert_eq!(
+            config.client_ip(
+                peer,
+                &Method::GET,
+                &Uri::from_static("/api/login?flow=browser"),
+                &other_host,
+            ),
+            peer
+        );
+    }
+
+    #[test]
+    fn gateway_authentication_and_cidr_both_guard_forwarded_addresses() {
+        let config = gateway_config(b"gateway secret", 1_000, "10.0.0.0/8");
+        let method = Method::GET;
+        let uri = Uri::from_static("/api/login");
+        let signed = signed_headers(
+            b"gateway secret",
+            1_000,
+            "GET",
+            "/api/login",
+            "neha.example",
+        );
+        assert_eq!(
+            config.client_ip(ip([10, 1, 2, 3]), &method, &uri, &signed),
+            ip([203, 0, 113, 7])
+        );
+        assert_eq!(
+            config.client_ip(ip([192, 0, 2, 1]), &method, &uri, &signed),
+            ip([192, 0, 2, 1]),
+            "a valid signature does not replace the source CIDR check"
+        );
+
+        let mut forged = signed;
+        forged.insert(
+            super::GATEWAY_SIGNATURE_HEADER,
+            HeaderValue::from_str(&format!("t=1000,v={}", "00".repeat(32))).unwrap(),
+        );
+        assert_eq!(
+            config.client_ip(ip([10, 1, 2, 3]), &method, &uri, &forged),
+            ip([10, 1, 2, 3])
+        );
+    }
+
+    #[test]
+    fn gateway_signatures_outside_the_clock_window_are_refused() {
+        let config = gateway_config(b"gateway secret", 1_000, "10.0.0.0/8");
+        let method = Method::GET;
+        let uri = Uri::from_static("/api/login");
+        for timestamp in [969, 1_031] {
+            let headers = signed_headers(
+                b"gateway secret",
+                timestamp,
+                "GET",
+                "/api/login",
+                "neha.example",
+            );
+            assert_eq!(
+                config.client_ip(ip([10, 1, 2, 3]), &method, &uri, &headers),
+                ip([10, 1, 2, 3])
+            );
+        }
+        for timestamp in [970, 1_030] {
+            let headers = signed_headers(
+                b"gateway secret",
+                timestamp,
+                "GET",
+                "/api/login",
+                "neha.example",
+            );
+            assert_eq!(
+                config.client_ip(ip([10, 1, 2, 3]), &method, &uri, &headers),
+                ip([203, 0, 113, 7])
+            );
+        }
+    }
+
+    #[test]
+    fn worker_paths_never_use_forwarded_addresses() {
+        let config = gateway_config(b"gateway secret", 1_000, "10.0.0.0/8");
+        let method = Method::GET;
+        for path in ["/api/computer/socket", "/api/computer/screen"] {
+            let uri = Uri::from_static(path);
+            let headers = signed_headers(b"gateway secret", 1_000, "GET", path, "neha.example");
+            assert_eq!(
+                config.client_ip(ip([10, 1, 2, 3]), &method, &uri, &headers),
+                ip([10, 1, 2, 3])
+            );
+            assert!(!config.internal_allowed(ip([10, 1, 2, 3]), &method, &uri, &headers));
+        }
+    }
+
+    #[test]
+    fn internal_routes_require_a_signed_gateway_in_the_cidr() {
+        let config = gateway_config(b"gateway secret", 1_000, "10.0.0.0/8");
+        let method = Method::POST;
+        let uri = Uri::from_static("/internal/spaces/freeze");
+        let signed = signed_headers(
+            b"gateway secret",
+            1_000,
+            "POST",
+            "/internal/spaces/freeze",
+            "neha.example",
+        );
+        assert!(config.internal_allowed(ip([10, 1, 2, 3]), &method, &uri, &signed));
+        assert!(!config.internal_allowed(ip([192, 0, 2, 1]), &method, &uri, &signed));
+        let mut forged = signed;
+        forged.insert(
+            super::GATEWAY_SIGNATURE_HEADER,
+            HeaderValue::from_static("t=1000,v=not-a-signature"),
+        );
+        assert!(!config.internal_allowed(ip([10, 1, 2, 3]), &method, &uri, &forged));
+    }
+
+    #[test]
+    fn cluster_proxy_lists_reject_hostnames_before_resolution() {
+        let error = TrustedProxies::parse_with_mode(
+            "proxy.internal",
+            crate::config::DeploymentMode::Cluster,
+            |_| panic!("a Cluster hostname must not be resolved"),
+        )
+        .unwrap_err();
+        assert!(error.contains("IP addresses or CIDR"));
+
+        let standalone = TrustedProxies::parse_with_mode(
+            "proxy.internal",
+            crate::config::DeploymentMode::Standalone,
+            |_| Ok(vec![ip([192, 0, 2, 9])]),
+        )
+        .unwrap();
+        assert!(standalone.allows(ip([192, 0, 2, 9])));
+        assert!(
+            TrustedProxies::parse_with_mode(
+                "10.0.0.0/8",
+                crate::config::DeploymentMode::Cluster,
+                |_| unreachable!(),
+            )
+            .unwrap()
+            .allows(ip([10, 1, 2, 3]))
+        );
     }
 
     #[test]

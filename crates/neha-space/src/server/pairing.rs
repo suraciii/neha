@@ -3,8 +3,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, Json, Path as PathParams, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{ConnectInfo, Json, OriginalUri, Path as PathParams, State};
+use axum::http::{HeaderMap, Method, StatusCode};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::error::ErrorCode;
@@ -20,7 +20,7 @@ use crate::store::{AppendRequest, Projection};
 use crate::ticket::{self, TicketError};
 
 use super::proxy::local_ticket_only;
-use super::{ApiError, Authed, SpaceServer, broadcast, identity_error, proxy_config};
+use super::{ApiError, Authed, SpaceServer, broadcast, identity_error};
 
 /// How many anonymous pairing requests may wait on the record at once.
 ///
@@ -48,11 +48,13 @@ pub(super) async fn computer_pair_start(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(source): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<PairStartRequest>,
 ) -> Result<Json<Value>, ApiError> {
     // The start is unauthenticated, so its per-source bound must count the
     // browser or machine a trusted proxy forwards for, not the proxy.
-    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
     // A Space with only a loopback listener has no origin another machine can
     // reach; a local caller may still exercise the flow, but a peer beyond the
     // machine is refused. A listener beyond the machine already needs a public
@@ -190,6 +192,8 @@ pub(super) async fn computer_pair_poll(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(source): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     PathParams(device): PathParams<String>,
     Json(request): Json<PairPollRequest>,
 ) -> Result<Json<PairingReply>, ApiError> {
@@ -199,7 +203,7 @@ pub(super) async fn computer_pair_poll(
     if !is_pairing_device(&device) || !is_pairing_secret(&request.secret) {
         return Err(ApiError::not_found("no such pairing"));
     }
-    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
     if !server
         .device_polls
         .lock()
@@ -256,9 +260,11 @@ pub(super) async fn device_login_start(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(source): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<DeviceLoginStartRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
     let client = request.client.trim();
     if !is_pairing_text(client) {
         return Err(ApiError::invalid_argument(
@@ -326,13 +332,15 @@ pub(super) async fn device_login_poll(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(source): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     PathParams(device): PathParams<String>,
     Json(request): Json<DeviceLoginPollRequest>,
 ) -> Result<Json<DeviceLoginReply>, ApiError> {
     if !is_pairing_device(&device) || !is_pairing_secret(&request.secret) {
         return Err(ApiError::not_found("no such device login"));
     }
-    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
     if !server
         .device_polls
         .lock()

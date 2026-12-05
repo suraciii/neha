@@ -4,10 +4,11 @@
 //! directory. It opens each Space on demand and answers the hosting layer's
 //! narrow authentication questions through its delegated-auth seam.
 //!
-//! A Space never reads this layer's database. A hosting layer never reads a
-//! Space's record, Vault, or File bytes.
+//! A Space never reads this layer's database. Hosting reconciles a cold Space's
+//! directory through `SpaceBackend` and never reads its Vault or File bytes.
 
 pub mod address;
+mod key;
 mod membership;
 mod routes;
 mod runtime;
@@ -38,8 +39,9 @@ use tower::ServiceExt as _;
 
 use crate::home::Home;
 use crate::identity::MAX_DISPLAY_NAME_CHARS;
-use crate::proxy::TrustedProxies;
+use crate::proxy::ProxyConfig;
 use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
+use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
 
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, HostAccount, HostError, HostInvitation, HostSession,
@@ -192,6 +194,7 @@ type RestoreLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::
 pub struct Hosting {
     config: Config,
     store: HostStore,
+    space_backend: Arc<dyn SpaceBackend>,
     key: [u8; 32],
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
@@ -201,7 +204,7 @@ pub struct Hosting {
     restores: RestoreLocks,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
-    trusted_proxies: Option<TrustedProxies>,
+    proxy: ProxyConfig,
     password_work: Arc<tokio::sync::Semaphore>,
     account_changes: tokio::sync::Mutex<()>,
     directory_sync: tokio::sync::Mutex<()>,
@@ -376,14 +379,18 @@ impl Hosting {
                 "an http deployment origin is only for a loopback development listener".to_owned(),
             ));
         }
+        let deployment = crate::config::DeploymentMode::from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
+        let key = key::HostKeyStore::from_env(&config.root)?.load_or_create()?;
         let store = HostStore::open(&config.root).await?;
-        let key = load_or_create_key(&config.root)?;
+        let space_backend: Arc<dyn SpaceBackend> =
+            Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
         let mail_http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
-        let trusted_proxies = TrustedProxies::from_env().map_err(HostingError::Message)?;
         let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
             Ok(value) if !value.trim().is_empty() => {
                 let parsed = value.trim().parse::<u32>().map_err(|_| {
@@ -398,6 +405,7 @@ impl Hosting {
         let hosting = Arc::new(Self {
             config,
             store,
+            space_backend,
             key,
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
@@ -407,7 +415,7 @@ impl Hosting {
             restores: tokio::sync::Mutex::new(HashMap::new()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
             code_requests: tokio::sync::Mutex::new(HashMap::new()),
-            trusted_proxies,
+            proxy,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
@@ -549,43 +557,29 @@ impl Hosting {
     /// the Space. This covers a cold or disabled Space after a role change or
     /// transfer, where no runtime is available to reconcile from.
     async fn sync_directory_offline(&self, space: &HostSpace) -> Result<(), HostingError> {
-        let path = self.space_path(space.id);
-        if !path.exists() {
+        let offline = match self.space_backend.read_directory(space.id).await {
+            Ok(offline) => offline,
             // Only a Space still being created has no Record yet. An active or
             // frozen Space that lost its home must not fall back to a stale
             // host Owner.
-            return if space.status == "creating" {
-                Ok(())
-            } else {
-                Err(HostingError::DirectoryUnavailable)
-            };
-        }
-        if !path.is_dir() {
-            return Err(HostingError::DirectoryUnavailable);
-        }
-        let home = Home::resolve(path)?;
-        let store =
-            crate::store::Store::open_with_space(&home, Some(&space.id.to_string())).await?;
-        let mut state = crate::state::State::default();
-        store.replay(&mut state).await?;
-        let roles = state
-            .users
-            .values()
-            .map(|user| (user.id, user.role))
-            .collect::<Vec<_>>();
-        let identity = crate::identity::Identity::open(&home).await?;
+            Err(SpaceBackendError::DirectoryUnavailable) if space.status == "creating" => {
+                return Ok(());
+            }
+            Err(SpaceBackendError::DirectoryUnavailable) => {
+                return Err(HostingError::DirectoryUnavailable);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let roles = offline.roles;
         let accounts = self.store.all_accounts().await?;
         let mut directory = Vec::new();
         let mut owner = None;
         for account in accounts {
             let subject = self.subject(space.id, account.id);
-            let Some(local) = identity
-                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
-                .await?
-            else {
+            let Some(local) = offline.accounts.get(&subject) else {
                 continue;
             };
-            let Some((_, role)) = roles.iter().find(|(id, _)| *id == local.id) else {
+            let Some((_, role)) = roles.iter().find(|(id, _)| *id == *local) else {
                 continue;
             };
             if role.owns() {
@@ -1056,9 +1050,20 @@ impl Hosting {
 
     async fn dispatch(
         State(hosting): State<Arc<Hosting>>,
-        ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
         request: Request<Body>,
     ) -> Response {
+        if hosting.proxy.internal_auth_required()
+            && request.uri().path().starts_with("/internal/")
+            && !hosting.proxy.internal_allowed(
+                peer.ip(),
+                request.method(),
+                request.uri(),
+                request.headers(),
+            )
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
         let Some(host) = request
             .headers()
             .get(HOST)
@@ -1116,7 +1121,7 @@ impl Hosting {
         self.store.create_operator_token(&hash, expires).await?;
         let path = self.config.root.join("host").join(OPERATOR_TOKEN_FILE);
         let _ = std::fs::remove_file(&path);
-        write_private(&path, token.as_bytes())?;
+        key::write_private(&path, token.as_bytes())?;
         println!(
             "Operator setup: open {}/setup and use the one-time token in {}",
             self.public_origin(),
@@ -1711,8 +1716,14 @@ impl Hosting {
 
     /// Returns the address a request came from, reading a trusted proxy's
     /// forwarded address when the peer is one.
-    pub(crate) fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
-        crate::proxy::client_ip(peer, headers, self.trusted_proxies.as_ref())
+    pub(crate) fn client_ip(
+        &self,
+        peer: IpAddr,
+        method: &axum::http::Method,
+        uri: &axum::http::Uri,
+        headers: &HeaderMap,
+    ) -> IpAddr {
+        self.proxy.client_ip(peer, method, uri, headers)
     }
 
     async fn issue_host_session_checked(
@@ -2159,45 +2170,16 @@ impl From<crate::error::ApiError> for HostingError {
     }
 }
 
-fn load_or_create_key(root: &Path) -> Result<[u8; 32], HostingError> {
-    let path = root.join("host").join("host.key");
-    if let Ok(bytes) = std::fs::read(&path) {
-        let bytes: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| HostingError::Message("the host key is not 32 bytes".to_owned()))?;
-        return Ok(bytes);
+impl From<SpaceBackendError> for HostingError {
+    fn from(error: SpaceBackendError) -> Self {
+        match error {
+            SpaceBackendError::DirectoryUnavailable => Self::DirectoryUnavailable,
+            SpaceBackendError::Home(error) => Self::Home(error),
+            SpaceBackendError::Store(error) => Self::Store(error),
+            SpaceBackendError::Identity(error) => Self::Identity(error),
+            SpaceBackendError::Io(error) => Self::Io(error),
+        }
     }
-    let mut key = [0_u8; 32];
-    use rand::RngExt as _;
-    rand::rng().fill(&mut key);
-    write_private(&path, &key)?;
-    Ok(key)
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temporary)?;
-    use std::io::Write as _;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&temporary, path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
 }
 
 fn cookie_token<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {

@@ -4,10 +4,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri, Path as AxumPath, State};
 use axum::http::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{any, delete, get, patch, post};
 use neha::id::Id;
@@ -474,10 +474,12 @@ async fn verify_invitation(
     State(hosting): State<Arc<Hosting>>,
     ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<VerifyInvitationRequest>,
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
-    let source = hosting.client_ip(source.ip(), &headers);
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
         .send_invitation_code(source, &request.token, &request.email)
         .await?;
@@ -592,10 +594,12 @@ async fn login(
     State(hosting): State<Arc<Hosting>>,
     ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<LoginRequest>,
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
-    let source = hosting.client_ip(source.ip(), &headers);
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     let Some((account, token)) = hosting
         .login(source, &request.email, &request.password)
         .await?
@@ -613,10 +617,12 @@ async fn request_password_reset(
     State(hosting): State<Arc<Hosting>>,
     ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<RequestPasswordReset>,
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
-    let source = hosting.client_ip(source.ip(), &headers);
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
         .request_password_reset(source, &request.email)
         .await?;
@@ -641,10 +647,12 @@ async fn request_account_email_verification(
     State(hosting): State<Arc<Hosting>>,
     ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
-    let source = hosting.client_ip(source.ip(), &headers);
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
         .send_account_email_code(source, &authed.account)
         .await?;
@@ -1089,10 +1097,12 @@ async fn verify_space_invitation(
     State(hosting): State<Arc<Hosting>>,
     ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<VerifySpaceInvitationRequest>,
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
-    let source = hosting.client_ip(source.ip(), &headers);
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     let verification_required = hosting
         .request_space_invitation_code(source, &request.token, &request.email)
         .await?;

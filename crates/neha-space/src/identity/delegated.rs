@@ -1,8 +1,11 @@
 //! Delegated identities and the sessions they sign in.
 
+use std::collections::HashMap;
+
 use neha::id::Id;
 use neha::role::Role;
 use neha::time::Timestamp;
+use sqlx::Row;
 
 use super::account::validate_display_name;
 use super::{
@@ -26,6 +29,28 @@ impl Identity {
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref().map(super::account_from_row).transpose()
+    }
+
+    /// Returns every delegated subject and its local Membership for one issuer.
+    pub async fn delegated_accounts(
+        &self,
+        issuer: &str,
+    ) -> Result<HashMap<String, Id>, IdentityError> {
+        let rows =
+            sqlx::query("SELECT subject, account_id FROM account_identities WHERE issuer = ?")
+                .bind(issuer)
+                .fetch_all(&self.pool)
+                .await?;
+        rows.into_iter()
+            .map(|row| {
+                let subject: String = row.try_get("subject")?;
+                let account: String = row.try_get("account_id")?;
+                Ok((
+                    subject,
+                    account.parse().map_err(|_| IdentityError::Corrupt)?,
+                ))
+            })
+            .collect()
     }
 
     /// Creates the local Membership a delegated Account subject first joins.

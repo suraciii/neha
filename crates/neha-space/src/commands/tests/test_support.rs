@@ -315,7 +315,7 @@ pub(super) fn vault_runtime<'a>(
         computer,
         state: &space.state,
         store: &space.store,
-        home: &space.home,
+        local: Some(&space.local),
         blobs: &space.blobs,
         bot,
         run,

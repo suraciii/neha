@@ -373,7 +373,7 @@ async fn install_one_server_package(
         }),
         &[],
     );
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -499,7 +499,7 @@ fn page_source(space: &mut TestSpace, engines: &str) -> (std::path::PathBuf, Plu
 async fn the_admin_previews_a_package_without_installing_it() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
 
@@ -544,7 +544,7 @@ async fn the_admin_previews_a_package_without_installing_it() {
 async fn the_install_refuses_a_package_this_neha_version_is_outside() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^9.0.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
 
@@ -577,7 +577,7 @@ async fn the_install_refuses_a_package_this_neha_version_is_outside() {
 async fn the_package_page_states_the_installed_package_and_what_it_brought() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
 
@@ -651,7 +651,7 @@ async fn the_package_page_states_the_installed_package_and_what_it_brought() {
 async fn the_package_page_answers_not_found_when_the_pinned_copy_is_gone() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
 
@@ -685,7 +685,7 @@ async fn the_package_page_answers_not_found_when_the_pinned_copy_is_gone() {
 async fn the_package_page_rejects_an_archive_that_changed_under_its_digest() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
     let installed = super::super::plugin_install(
@@ -730,7 +730,7 @@ async fn the_package_page_rejects_an_archive_that_changed_under_its_digest() {
 async fn the_package_page_preserves_an_unavailable_file_store_error() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
     let installed = super::super::plugin_install(
@@ -766,7 +766,7 @@ async fn the_package_page_preserves_an_unavailable_file_store_error() {
 async fn a_start_imports_a_legacy_package_but_a_later_missing_object_stays_missing() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
     let installed = super::super::plugin_install(
@@ -813,7 +813,7 @@ async fn a_start_imports_a_legacy_package_but_a_later_missing_object_stays_missi
 async fn a_start_without_legacy_packages_reads_no_archive_bodies() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
     super::super::plugin_install(
@@ -840,7 +840,7 @@ async fn a_start_without_legacy_packages_reads_no_archive_bodies() {
 async fn a_start_checks_an_existing_legacy_candidate_by_metadata_only() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
     let installed = super::super::plugin_install(
@@ -869,7 +869,7 @@ async fn a_start_checks_an_existing_legacy_candidate_by_metadata_only() {
 async fn the_preview_states_what_the_install_would_skip() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
     super::super::plugin_install(
@@ -938,7 +938,7 @@ async fn the_preview_states_what_the_install_would_skip() {
 async fn the_install_refuses_a_source_that_changed_after_it_was_read() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
     let preview = super::super::plugin_preview(&context, &admin, package.display().to_string())
@@ -974,7 +974,7 @@ async fn the_install_refuses_a_source_that_changed_after_it_was_read() {
     );
     assert!(space.state.lock().unwrap().plugins.is_empty());
     let published =
-        std::fs::read_dir(context.home.plugins_dir()).map_or(0, |entries| entries.count());
+        std::fs::read_dir(space.home.plugins_dir()).map_or(0, |entries| entries.count());
     assert_eq!(published, 0);
 }
 
@@ -983,7 +983,7 @@ async fn the_install_refuses_a_source_that_changed_after_it_was_read() {
 async fn a_page_does_not_link_a_homepage_that_is_too_long() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
     let homepage = format!("https://example.com/{}", "x".repeat(2_048));
@@ -1106,7 +1106,7 @@ fn a_page_drops_images_that_would_outgrow_its_frame() {
 async fn a_member_cannot_preview_a_source_but_can_read_an_installed_package() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
-    space.plugins = config;
+    space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
     let member = account(false);
@@ -1140,7 +1140,7 @@ async fn the_admin_installs_a_package_from_a_directory() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -1289,7 +1289,7 @@ async fn a_long_directory_source_identity_survives_preview_and_install() {
     );
     let identity = crate::plugins::directory_source_identity(&source);
     assert!(identity.len() > 2048);
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -1367,7 +1367,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
     let mut space = TestSpace::open().await;
     let package = write_stdio_package_source(&space);
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -1622,7 +1622,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
 async fn a_containerized_space_refuses_stdio_install_and_keeps_http_packages_working() {
     let mut space = TestSpace::open().await;
     let stdio = write_stdio_package_source(&space);
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", stdio.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -1729,7 +1729,7 @@ async fn a_package_stdio_working_directory_is_checked_against_the_published_root
     });
     std::fs::write(package.join("mcp.json"), mcp.to_string()).unwrap();
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -1875,7 +1875,7 @@ async fn the_install_stores_a_package_stdio_command_as_an_executable() {
     let mut space = TestSpace::open().await;
     let admin = account(true);
     let package = write_bundled_executable_package_source(&space, "exec.tools", "./bin/server.sh");
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -1957,7 +1957,7 @@ async fn installing_a_package_again_replaces_it() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -2052,7 +2052,7 @@ async fn installing_a_package_again_replaces_it() {
 async fn ordinary_installs_keep_version_replacement_behavior() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -2409,7 +2409,7 @@ async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot(
     space
         .record(Id::new(), "full-library", drafts, json!({}))
         .await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -2464,7 +2464,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
             ("legacy", "Legacy.", "Old legacy."),
         ],
     );
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -2914,7 +2914,7 @@ async fn changing_a_package_source_replaces_every_component_identity() {
         }),
         &[("summarize", "Summary.", "Body.")],
     );
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -3014,7 +3014,7 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
         }),
         &[("summarize", "Summary.", "Body.")],
     );
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -3252,7 +3252,7 @@ async fn upgrading_after_a_standalone_skill_removal_cleans_its_old_rule() {
         json!({}),
         &[("summarize", "Old summary.", "Old body.")],
     );
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -3366,7 +3366,7 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
         )
         .await;
     let package = write_package_source(&space, "1.0.0");
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
@@ -3501,7 +3501,7 @@ async fn a_package_part_the_space_already_holds_is_skipped() {
 
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -3567,7 +3567,7 @@ async fn a_package_header_that_carries_a_credential_skips_the_server() {
     )
     .unwrap();
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -3628,7 +3628,7 @@ async fn a_package_server_drops_a_header_the_client_generates() {
     )
     .unwrap();
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -3690,7 +3690,7 @@ async fn a_broken_mcp_configuration_does_not_stop_a_packages_skills() {
     // A broken mcp.json disables only MCP; the package's skills still load.
     std::fs::write(package.join("mcp.json"), "{\"$schema\": 7}").unwrap();
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -3732,7 +3732,7 @@ async fn an_install_stores_one_reusable_archive_and_no_local_package_directory()
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -3784,7 +3784,7 @@ async fn a_failed_archive_write_leaves_no_record_and_a_retry_installs() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -3955,7 +3955,7 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -4117,7 +4117,7 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -4217,7 +4217,7 @@ async fn a_replacing_install_reports_a_credential_cleanup_it_could_not_finish() 
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
@@ -4561,7 +4561,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         // One index answers and one does not: the page shows both.
@@ -4693,7 +4693,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
     let newer_sha256 = index_sha256(&newer_archive);
     let newer_server = index_fixture(newer_archive, newer_sha256).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![
@@ -4873,7 +4873,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
 async fn an_update_from_the_same_source_requires_strictly_newer_precedence() {
     let fixture = mutable_index_fixture("1.2.0", index_package()).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![fixture.base.clone()],
@@ -4985,7 +4985,7 @@ async fn an_archive_that_does_not_match_the_index_digest_is_refused() {
     let archive = index_package();
     let server = index_fixture(archive, "0".repeat(64)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5023,7 +5023,7 @@ async fn the_admin_previews_a_package_from_an_index_without_installing_it() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5073,7 +5073,7 @@ async fn an_index_entry_that_names_another_package_than_its_archive_is_refused()
     let archive = index_tarball(&[("plugin.json", manifest.as_bytes())]);
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5117,7 +5117,7 @@ async fn an_install_whose_preview_digest_is_stale_is_refused() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5164,7 +5164,7 @@ async fn an_install_whose_previewed_source_changed_is_refused() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5212,7 +5212,7 @@ async fn a_demoted_admin_can_read_indexes_but_cannot_install_from_them() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5280,7 +5280,7 @@ async fn a_member_gets_the_same_index_refusal_as_an_admin() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5332,7 +5332,7 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5398,7 +5398,7 @@ async fn members_read_package_indexes_but_cannot_install_from_them() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5441,7 +5441,7 @@ async fn members_read_package_indexes_but_cannot_install_from_them() {
 async fn an_index_that_cannot_be_read_is_reported() {
     let mut space = TestSpace::open().await;
     // Nothing listens on the loopback port an unreachable index names.
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec!["http://127.0.0.1:1".to_owned()],
@@ -5826,7 +5826,7 @@ async fn an_index_preview_rechecks_the_role_after_its_fetch() {
     ]);
     let mut server = gated_index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
@@ -5894,7 +5894,7 @@ async fn disabling_the_official_directory_keeps_remote_indexes_working() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
-    space.plugins = PluginsConfig {
+    space.config.plugins = PluginsConfig {
         builtin_index: false,
         indexes: vec![server.base.clone()],
         ..PluginsConfig::default()

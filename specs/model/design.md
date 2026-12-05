@@ -103,7 +103,7 @@ New clients send sparse `ModelDeclaration` values, each pairing a required `name
 
 OpenAI Chat Completions and OpenAI Responses discovery sends `GET {base_url}/models` with Bearer authorization. It accepts a standard `data` array or an enhanced `models` object map; a map key is the Model `name`.
 
-Anthropic Messages discovery sends `GET {root}/v1/models?limit=1000` with `x-api-key` and `anthropic-version: 2023-06-01`. Only the listing URL normalizes an optional trailing `/v1`; the saved base URL is unchanged.
+Anthropic Messages discovery sends `GET {root}/v1/models?limit=1000` with `x-api-key` and `anthropic-version` set to June 1, 2023. Only the listing URL normalizes an optional trailing `/v1`; the saved base URL is unchanged.
 
 Neha MUST reject a response body larger than 4 MiB. A malformed Model entry MUST be skipped without discarding valid entries.
 
@@ -117,7 +117,9 @@ An Admin's choice arrives as a `neha.provider.models_updated` Event on the chose
 
 ## Catalog
 
-The catalog is a versioned data file, not a record Event. A build embeds a full models.dev snapshot, and a Space reads the cached copy under its home when one is usable. A failed fetch leaves the last known good catalog in place.
+The catalog is a versioned data file, not a record Event. A build embeds a full models.dev snapshot.
+
+A Local Space reads the cached copy under its home when one is usable; Standalone and Cluster keep the catalog cache in memory. A failed fetch leaves the last known good catalog in place.
 
 Catalog decoding isolates each Model. A malformed Model entry is skipped without rejecting its vendor or the rest of the catalog.
 

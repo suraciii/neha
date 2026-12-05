@@ -241,7 +241,7 @@ impl RedactingRuntime<'_> {
                     .run(async {
                         stdio_spec(
                             self.state,
-                            self.home,
+                            self.local,
                             self.blobs,
                             self.plane
                                 .as_ref()

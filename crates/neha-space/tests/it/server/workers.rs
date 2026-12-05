@@ -126,7 +126,7 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
     assert!(!home.workspace_dir(computer).exists());
     assert_eq!(
         state.computers[&computer].workspace,
-        home.workspace_dir(computer).to_string_lossy()
+        format!("workspaces/{computer}")
     );
 }
 

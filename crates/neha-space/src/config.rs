@@ -35,6 +35,60 @@ pub struct Config {
     pub limits: LimitsConfig,
 }
 
+/// The configuration values a running Space uses after startup.
+///
+/// Startup owns the configuration file and the storage selection. The command
+/// surface and Run pumps receive only these values, so neither needs a Home to
+/// read a setting.
+#[derive(Clone, Debug, Default)]
+pub struct SpaceConfig {
+    /// What the Space does with the scripts a skill carries.
+    pub skills: SkillsConfig,
+    /// Where the Space may install a package from, and which package indexes
+    /// it may read.
+    pub plugins: PluginsConfig,
+    /// Limits for work that waits without its User.
+    pub limits: LimitsConfig,
+}
+
+/// The deployment topology an Operator selected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeploymentMode {
+    /// A Space on the User's own machine.
+    #[default]
+    Local,
+    /// One Hosted Space on one host.
+    Standalone,
+    /// A Hosted Space in a multi-node Kubernetes cluster.
+    Cluster,
+}
+
+impl DeploymentMode {
+    /// Reads `NEHA_DEPLOYMENT_MODE`; an unset value keeps the local default.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let Some(value) = std::env::var_os("NEHA_DEPLOYMENT_MODE") else {
+            return Ok(Self::default());
+        };
+        let value = value
+            .to_str()
+            .ok_or_else(|| ConfigError::Invalid("NEHA_DEPLOYMENT_MODE is not UTF-8".to_owned()))?;
+        match value.trim().to_ascii_lowercase().as_str() {
+            "local" => Ok(Self::Local),
+            "standalone" => Ok(Self::Standalone),
+            "cluster" => Ok(Self::Cluster),
+            _ => Err(ConfigError::Invalid(
+                "NEHA_DEPLOYMENT_MODE must be \"local\", \"standalone\", or \"cluster\"".to_owned(),
+            )),
+        }
+    }
+
+    /// Returns whether this is a Cluster deployment.
+    #[must_use]
+    pub fn is_cluster(self) -> bool {
+        self == Self::Cluster
+    }
+}
+
 /// The package sources and indexes a Space may read.
 ///
 /// An empty source list allows no repositories or directories. The built-in
@@ -156,6 +210,16 @@ impl Config {
             plugins: document.plugins.into_plugins()?,
             limits: document.limits.into_limits()?,
         })
+    }
+
+    /// Returns the values the running Space keeps after startup.
+    #[must_use]
+    pub fn runtime(&self) -> SpaceConfig {
+        SpaceConfig {
+            skills: self.skills,
+            plugins: self.plugins.clone(),
+            limits: self.limits,
+        }
     }
 }
 

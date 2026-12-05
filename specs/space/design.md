@@ -27,9 +27,15 @@ A Space listens on the loopback address of the machine that runs it, unless its 
 
 A public origin names the TLS proxy in front; the Operator keeps the Space's listener off the public network.
 
-A loopback peer is trusted as the Space's own machine. An Operator MAY name other proxies by address, CIDR, or authenticated internal proxy identity. Cluster deployments MUST NOT rely on single-lookup proxy DNS where proxy Pods change address.
+In Local and Standalone deployments, a loopback peer is trusted as the Space's own machine. An Operator MAY name other proxies by address, CIDR, or authenticated internal proxy identity.
+
+Cluster deployments MUST NOT rely on single-lookup proxy DNS where proxy Pods change address. In Cluster mode, `NEHA_TRUSTED_PROXIES` MUST contain only IP addresses or CIDR ranges. A Cluster Space MUST refuse to start when `NEHA_GATEWAY_SECRET` is absent or invalid.
 
 The Space reads a forwarded client address only from a trusted peer, and only from the last value of the request's `X-Forwarded-For`. A Cluster Space authenticates Gateway traffic with a trusted CIDR plus a signed internal header or mTLS, and MUST NOT trust Workers as forwarded-address proxies.
+
+The signed header is `X-Neha-Gateway-Signature: t=<unix-seconds>,v=<hex-hmac-sha256>`. Its HMAC covers `<method> <request-target>\n<t>\n<host>`, where the request target includes the path and query. The timestamp MUST be within 30 seconds of the Space's clock.
+
+When `NEHA_GATEWAY_SECRET` is set, forwarded addresses and `/internal/*` routes require both a valid signature and a source in `NEHA_TRUSTED_PROXIES`. Cluster loopback peers have no exception. When the secret is absent, Local and Standalone keep the loopback and configured-proxy behavior.
 
 A Cluster TLS edge and Gateway MUST configure a WebSocket idle timeout of at least 300 seconds.
 
@@ -426,6 +432,5 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
-- The PostgreSQL backend, `host_config`, envelope KEK encryption, Cluster startup refusal checks, `pg_try_advisory_xact_lock` singleton locking, and `neha migrate-db` are not yet implemented; the codebase currently uses SQLite with a local `host/host.key` file.
+- The PostgreSQL backend, `host_config`, envelope KEK encryption, full Cluster startup refusal checks, `pg_try_advisory_xact_lock` singleton locking, and `neha migrate-db` are not yet implemented; the codebase currently uses SQLite. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
 - Cluster placement (`cluster_nodes`, `space_leases`, `fencing_token`, Watchdog self-fencing, `space_snapshots`, passivation, `space_next_wakeups`), binary role flags, `SIGTERM` rate-limited draining, `neha-gateway`, cross-Pod administrative control requests, and `min_reader_version` expand-and-contract migrations are not yet implemented.
-- `NEHA_TRUSTED_PROXIES` currently resolves proxy hostnames once at startup rather than authenticating a dynamic Cluster Gateway fleet via CIDR plus signed internal headers or mTLS.

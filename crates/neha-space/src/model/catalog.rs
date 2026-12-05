@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ts_rs::TS;
@@ -23,9 +23,32 @@ use thiserror::Error;
 
 use crate::config::CatalogConfig;
 use crate::home::Home;
-
 /// The address the catalog is normally fetched from.
 pub const DEFAULT_URL: &str = "https://models.dev/api.json";
+
+/// Where a catalog cache keeps its bytes.
+#[derive(Clone, Debug)]
+pub enum CatalogCache {
+    /// Keep the catalog only in this process's memory.
+    Memory,
+    /// Keep the catalog in one local file.
+    File(PathBuf),
+}
+
+impl CatalogCache {
+    /// Returns the local cache under a Space home.
+    #[must_use]
+    pub fn local(root: &Path) -> Self {
+        Self::File(root.join(CACHE_DIRECTORY).join(CACHE_FILE))
+    }
+
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Memory => None,
+            Self::File(path) => Some(path),
+        }
+    }
+}
 
 /// The seed shipped with the build.
 const SEED: &[u8] = include_bytes!("../../data/models.dev.json.gz");
@@ -56,7 +79,7 @@ const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 
 /// Reads the catalog and keeps the last good copy in memory.
 pub struct CatalogStore {
-    home: Home,
+    cache: CatalogCache,
     config: CatalogConfig,
     /// The loaded catalog and its cache metadata, filled on first use.
     loaded: Mutex<Option<Arc<Loaded>>>,
@@ -81,11 +104,17 @@ struct CacheMetadata {
 }
 
 impl CatalogStore {
-    /// Opens the catalog of one Space; nothing is read or fetched yet.
+    /// Opens the local-file catalog cache used by existing callers.
     #[must_use]
     pub fn open(home: &Home, config: &CatalogConfig) -> Self {
+        Self::with_cache(config, CatalogCache::local(home.root()))
+    }
+
+    /// Opens the catalog with an explicit cache; nothing is read or fetched yet.
+    #[must_use]
+    pub fn with_cache(config: &CatalogConfig, cache: CatalogCache) -> Self {
         Self {
-            home: home.clone(),
+            cache,
             config: config.clone(),
             loaded: Mutex::new(None),
             fetching: tokio::sync::Mutex::new(()),
@@ -202,7 +231,10 @@ impl CatalogStore {
     /// that starts offline must not wait on, or fail because of, the fetch.
     pub fn spawn_background(self: Arc<Self>) {
         tokio::spawn(async move {
-            if !self.cache_path().is_file() {
+            let Some(path) = self.cache.path() else {
+                return;
+            };
+            if !path.is_file() {
                 return;
             }
             let loaded = self.current();
@@ -279,7 +311,11 @@ impl CatalogStore {
             stale,
             provider_count: loaded.catalog.provider_count(),
             model_count: loaded.catalog.model_count(),
-            cache_path: self.cache_path().display().to_string(),
+            cache_path: self
+                .cache
+                .path()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
         }
     }
 
@@ -328,7 +364,7 @@ impl CatalogStore {
 
     /// Returns the cached catalog and its metadata when the cache is usable.
     fn read_cache(&self) -> Option<(Catalog, CacheMetadata)> {
-        let bytes = std::fs::read(self.cache_path()).ok()?;
+        let bytes = std::fs::read(self.cache.path()?).ok()?;
         let envelope: CacheEnvelope = serde_json::from_slice(&bytes).ok()?;
         if envelope.version != CACHE_VERSION {
             return None;
@@ -350,8 +386,10 @@ impl CatalogStore {
 
     /// Writes the cache atomically through a temporary file in the same directory.
     fn write_cache(&self, catalog: &Catalog, metadata: &CacheMetadata) -> Result<(), CatalogError> {
-        let path = self.cache_path();
-        let directory = path.parent().unwrap_or(&path).to_path_buf();
+        let Some(path) = self.cache.path() else {
+            return Ok(());
+        };
+        let directory = path.parent().unwrap_or(path).to_path_buf();
         std::fs::create_dir_all(&directory).map_err(|error| CatalogError::Cache {
             path: directory.clone(),
             message: error.to_string(),
@@ -366,26 +404,21 @@ impl CatalogStore {
             catalog: catalog.clone(),
         };
         let bytes = serde_json::to_vec(&envelope).map_err(|error| CatalogError::Cache {
-            path: path.clone(),
+            path: path.to_path_buf(),
             message: error.to_string(),
         })?;
         let temporary = path.with_file_name(format!("{CACHE_FILE}.tmp"));
         if let Err(error) =
-            std::fs::write(&temporary, &bytes).and_then(|()| std::fs::rename(&temporary, &path))
+            std::fs::write(&temporary, &bytes).and_then(|()| std::fs::rename(&temporary, path))
         {
             let _ = std::fs::remove_file(&temporary);
             return Err(CatalogError::Cache {
-                path,
+                path: path.to_path_buf(),
                 message: error.to_string(),
             });
         }
 
         Ok(())
-    }
-
-    /// Returns the cache file this store writes.
-    fn cache_path(&self) -> PathBuf {
-        self.home.root().join(CACHE_DIRECTORY).join(CACHE_FILE)
     }
 }
 

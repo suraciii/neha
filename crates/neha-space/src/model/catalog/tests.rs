@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use super::{
-    Catalog, CatalogConfig, CatalogStore, DEFAULT_URL, WireReasoningOption, is_due,
+    Catalog, CatalogCache, CatalogConfig, CatalogStore, DEFAULT_URL, WireReasoningOption, is_due,
     thinking_mapping,
 };
 use crate::home::Home;
@@ -35,6 +35,10 @@ fn config(url: &str) -> CatalogConfig {
         url: url.to_owned(),
         refresh_hours: 24,
     }
+}
+
+fn open(home: &Home, config: &CatalogConfig) -> CatalogStore {
+    CatalogStore::open(home, config)
 }
 
 fn catalog_from(document: &str) -> Catalog {
@@ -177,7 +181,7 @@ fn fake_catalog() -> String {
 #[tokio::test]
 async fn the_seed_parses_offline() {
     let (_dir, home) = home();
-    let store = CatalogStore::open(&home, &config("http://127.0.0.1:9/api.json"));
+    let store = open(&home, &config("http://127.0.0.1:9/api.json"));
 
     let catalog = store.catalog().await.unwrap();
     assert!(
@@ -211,12 +215,24 @@ async fn the_seed_parses_offline() {
 }
 
 #[tokio::test]
+async fn a_memory_cache_neither_reads_nor_writes_a_local_file() {
+    let (_dir, home) = home();
+    let cache = home.root().join("catalog").join("catalog.json");
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(&cache, b"not a catalog").unwrap();
+    let server = fake_server(vec![Reply::ok("\"fake\"", &fake_catalog())]).await;
+    let store = CatalogStore::with_cache(&config(&server.url), CatalogCache::Memory);
+
+    assert!(store.status().await.unwrap().builtin);
+    assert!(store.status().await.unwrap().cache_path.is_empty());
+    store.refresh().await.unwrap();
+    assert_eq!(std::fs::read(&cache).unwrap(), b"not a catalog");
+}
+
+#[tokio::test]
 async fn the_gate_selects_the_providers_the_space_can_speak_to() {
     let (_dir, home) = home();
-    let catalog = CatalogStore::open(&home, &config(DEFAULT_URL))
-        .catalog()
-        .await
-        .unwrap();
+    let catalog = open(&home, &config(DEFAULT_URL)).catalog().await.unwrap();
 
     let openai = catalog.provider("openai").unwrap();
     assert_eq!(openai.protocol(), Some(ProviderProtocol::OpenAiResponses));
@@ -252,10 +268,7 @@ async fn the_gate_selects_the_providers_the_space_can_speak_to() {
 #[tokio::test]
 async fn the_seed_offers_only_levels_an_adapter_can_spell() {
     let (_dir, home) = home();
-    let catalog = CatalogStore::open(&home, &config(DEFAULT_URL))
-        .catalog()
-        .await
-        .unwrap();
+    let catalog = open(&home, &config(DEFAULT_URL)).catalog().await.unwrap();
     let openai = catalog.provider("openai").unwrap();
 
     let pro = &openai.models["gpt-5.2-pro"];
@@ -749,7 +762,7 @@ async fn a_stale_cache_is_reported_as_stale() {
     let (_dir, home) = home();
     let server = fake_server(vec![Reply::ok("v1", &fake_catalog())]).await;
     let config = config(&server.url);
-    let store = CatalogStore::open(&home, &config);
+    let store = open(&home, &config);
     let written = store.refresh().await.unwrap();
     let cache_path = written.status.cache_path;
     let old = super::unix_now() - 2 * 24 * 60 * 60;
@@ -759,7 +772,7 @@ async fn a_stale_cache_is_reported_as_stale() {
     envelope["checked_at"] = json!(old);
     std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
 
-    let reopened = CatalogStore::open(&home, &config);
+    let reopened = open(&home, &config);
     let status = reopened.status().await.unwrap();
     assert!(status.stale);
     assert!(status.age_seconds.unwrap() >= 2 * 24 * 60 * 60);
@@ -770,7 +783,7 @@ async fn a_stale_cache_is_reported_as_stale() {
         refresh_hours: 0,
         ..config
     };
-    let reopened = CatalogStore::open(&home, &never);
+    let reopened = open(&home, &never);
     assert!(
         !reopened.status().await.unwrap().stale,
         "zero hours disables staleness"
@@ -782,7 +795,7 @@ async fn a_refresh_writes_the_cache_and_reports_the_change() {
     let (_dir, home) = home();
     let server = fake_server(vec![Reply::ok("v1", &fake_catalog())]).await;
     let config = config(&server.url);
-    let store = CatalogStore::open(&home, &config);
+    let store = open(&home, &config);
 
     let refresh = store.refresh().await.unwrap();
 
@@ -806,7 +819,7 @@ async fn a_refresh_writes_the_cache_and_reports_the_change() {
     assert_eq!(envelope["source"], json!(server.url));
     assert_eq!(envelope["etag"], json!("v1"));
 
-    let reopened = CatalogStore::open(&home, &config);
+    let reopened = open(&home, &config);
     let cached = reopened.catalog().await.unwrap();
     assert_eq!(cached.provider_count(), 1);
     assert!(cached.provider("fake").is_some());
@@ -827,7 +840,7 @@ async fn a_not_modified_answer_keeps_the_cached_catalog() {
         Reply::not_modified(),
     ])
     .await;
-    let store = CatalogStore::open(&home, &config(&server.url));
+    let store = open(&home, &config(&server.url));
 
     let first = store.refresh().await.unwrap();
     let second = store.refresh().await.unwrap();
@@ -858,7 +871,7 @@ async fn a_failed_refresh_keeps_the_last_known_good_catalog() {
         ),
     ])
     .await;
-    let store = CatalogStore::open(&home, &config(&server.url));
+    let store = open(&home, &config(&server.url));
 
     let first = store.refresh().await.unwrap();
     let cache_path = Path::new(&first.status.cache_path);
@@ -893,13 +906,13 @@ async fn an_unusable_cache_falls_back_to_the_seed() {
     let (_dir, home) = home();
     let server = fake_server(vec![Reply::ok("v1", &fake_catalog())]).await;
     let config = config(&server.url);
-    let store = CatalogStore::open(&home, &config);
+    let store = open(&home, &config);
     let written = store.refresh().await.unwrap();
     let cache_path = written.status.cache_path.clone();
     let valid = std::fs::read(&cache_path).unwrap();
 
     std::fs::write(&cache_path, b"this is not a cache").unwrap();
-    let store = CatalogStore::open(&home, &config);
+    let store = open(&home, &config);
     let catalog = store.catalog().await.unwrap();
     assert!(catalog.provider_count() > 300);
     assert!(store.status().await.unwrap().builtin);
@@ -907,13 +920,13 @@ async fn an_unusable_cache_falls_back_to_the_seed() {
     let mut envelope: serde_json::Value = serde_json::from_slice(&valid).unwrap();
     envelope["version"] = json!(3);
     std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
-    let store = CatalogStore::open(&home, &config);
+    let store = open(&home, &config);
     let catalog = store.catalog().await.unwrap();
     assert!(catalog.provider_count() > 300);
     assert!(store.status().await.unwrap().builtin);
 
     std::fs::write(&cache_path, &valid).unwrap();
-    let store = CatalogStore::open(&home, &config);
+    let store = open(&home, &config);
     assert_eq!(store.catalog().await.unwrap().provider_count(), 1);
     assert!(!store.status().await.unwrap().builtin);
 }
@@ -922,7 +935,7 @@ async fn an_unusable_cache_falls_back_to_the_seed() {
 async fn a_fresh_home_does_not_fetch_in_the_background() {
     let (_dir, home) = home();
     let server = fake_server(vec![Reply::ok("v1", &fake_catalog())]).await;
-    let store = Arc::new(CatalogStore::open(&home, &config(&server.url)));
+    let store = Arc::new(open(&home, &config(&server.url)));
 
     store.spawn_background();
     tokio::time::sleep(Duration::from_millis(50)).await;

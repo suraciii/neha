@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::blobs::Blobs;
 use crate::commands::plane::CommandPlane;
-use crate::home::Home;
+use crate::local::LocalSandboxRoot;
 use crate::runs::{ActionScrubber, McpCatalog, RunActionRuntime, RunLog, RunRuntime};
 use crate::secrets::Secrets;
 use crate::state::State;
@@ -47,8 +47,8 @@ pub(crate) struct RedactingRuntime<'a> {
     pub(crate) state: &'a Mutex<State>,
     /// The record and its current Vault values.
     pub(crate) store: &'a Store,
-    /// The Space's home, where a package's directory and data live.
-    pub(crate) home: &'a Home,
+    /// The local Package-data root, absent for Worker-backed Spaces.
+    pub(crate) local: Option<&'a LocalSandboxRoot>,
     pub(crate) blobs: &'a Blobs,
     pub(crate) bot: Id,
     pub(crate) run: Id,

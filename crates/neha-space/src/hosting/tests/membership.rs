@@ -1619,7 +1619,14 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
             .expect("the Member identity")
             .expect("the local Member");
         let computer = Id::new();
-        let workspace = server.home.workspace_dir(computer);
+        let workspace = fixture
+            ._running
+            .hosting
+            .root()
+            .join(crate::workers::workspace_path(
+                Some(&space_key.to_string()),
+                computer,
+            ));
         std::fs::create_dir_all(&workspace).expect("the Workspace");
         crate::commands::append(
             &server.store,

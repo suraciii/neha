@@ -438,16 +438,16 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
         // A directory source is authorized and read as one decision: the bytes
         // that are read are the bytes the allow list decided about.
         Source::Directory { path } => {
-            read_authorized_directory(path, &context.plugins.sources, &mut skipped)
+            read_authorized_directory(path, &context.config.plugins.sources, &mut skipped)
                 .map_err(plugin_error)?
         }
         Source::Repository { .. } => {
             // What the Space may install from is the loader's one decision, and
             // it is checked before anything is fetched: a refused source costs
             // no request.
-            crate::plugins::authorize_source(&parsed, &context.plugins.sources)
+            crate::plugins::authorize_source(&parsed, &context.config.plugins.sources)
                 .map_err(plugin_error)?;
-            let bytes = fetch_archive(&parsed, &context.plugins.sources)
+            let bytes = fetch_archive(&parsed, &context.config.plugins.sources)
                 .await
                 .map_err(plugin_error)?;
             extract_archive(&bytes, &mut skipped).map_err(plugin_error)?
@@ -511,12 +511,13 @@ pub(super) async fn read_index_package(
 ) -> Result<ReadPackage, ApiError> {
     let builtin = index == crate::builtin_plugins::OFFICIAL;
     if builtin {
-        if !context.plugins.builtin_index {
+        if !context.config.plugins.builtin_index {
             return Err(ApiError::invalid_argument(
                 "the index is not one an Admin allows",
             ));
         }
     } else if !context
+        .config
         .plugins
         .indexes
         .iter()
@@ -1041,7 +1042,9 @@ fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outco
     require_supported_stdio(&read.package, context.workers)?;
     let name = read.package.manifest.name.clone();
     let published_root = planned_package_root();
-    let published_data = context.home.plugin_data_dir(&name);
+    let published_data = context
+        .local
+        .map_or_else(PathBuf::new, |local| local.plugin_data_dir(&name));
     let plan = {
         let state = context
             .state
@@ -1451,7 +1454,9 @@ pub(super) async fn install_read(
     // the root shape a launch extracts under; the package name still names the
     // persistent data directory.
     let published_root = planned_package_root();
-    let published_data = context.home.plugin_data_dir(&name);
+    let published_data = context
+        .local
+        .map_or_else(PathBuf::new, |local| local.plugin_data_dir(&name));
     // The preview shows this same plan against the state it read; the install
     // applies it again now that it holds the lock, and records what it did.
     let (replaced, old_servers, old_skills, plan) = {
@@ -1520,7 +1525,10 @@ pub(super) async fn install_read(
             crate::plugins::PackageTransport::Stdio(_)
         )
     }) {
-        std::fs::create_dir_all(context.home.plugin_data_dir(&name))
+        let local = context
+            .local
+            .ok_or_else(|| ApiError::invalid_argument(crate::hosting::STDIO_REFUSAL))?;
+        std::fs::create_dir_all(local.plugin_data_dir(&name))
             .map_err(|_| ApiError::internal("cannot create the package's data directory"))?;
     }
     // The installed archive is durable before the record can name it. The
@@ -1846,10 +1854,10 @@ pub(super) async fn plugin_browse(
             .collect()
     };
     let mut view = crate::package_index::browse(
-        &context.plugins.indexes,
+        &context.config.plugins.indexes,
         context.plugin_indexes,
         &installed,
-        context.plugins.builtin_index,
+        context.config.plugins.builtin_index,
         refresh,
     )
     .await;

@@ -1,6 +1,229 @@
 //! Server startup, public UI origins, configuration, and local tickets.
 
+use std::net::{IpAddr, SocketAddr};
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderValue, Method, Request, StatusCode, Uri};
+use tower::ServiceExt as _;
+
 use super::*;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_rejects_a_proxy_hostname_before_binding() {
+    const CHILD: &str = "NEHA_TEST_CLUSTER_PROXY_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let error = neha_space::prepare_start(0, None)
+            .await
+            .err()
+            .expect("Cluster proxy hostnames are refused");
+        assert!(
+            error.to_string().contains("IP addresses or CIDR"),
+            "{error}"
+        );
+        return;
+    }
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "server::startup::cluster_rejects_a_proxy_hostname_before_binding",
+        ])
+        .env(CHILD, "1")
+        .env("NEHA_DEPLOYMENT_MODE", "cluster")
+        .env("NEHA_TRUSTED_PROXIES", "proxy.internal")
+        .env_remove("NEHA_GATEWAY_SECRET")
+        .env_remove("NEHA_WORKER_SUPERVISOR_URL")
+        .output()
+        .expect("the child test process starts");
+    assert!(
+        output.status.success(),
+        "the child Space failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_gateway_policy_is_enforced_at_public_entry() {
+    const CHILD: &str = "NEHA_TEST_CLUSTER_POLICY_CHILD";
+    const CASE: &str = "NEHA_TEST_CLUSTER_POLICY_CASE";
+    if let Ok(case) = std::env::var(CASE) {
+        let directory = tempfile::tempdir().unwrap();
+        match case.as_str() {
+            "missing-secret" | "empty-secret" => {
+                let error = SpaceServer::open(test_home(directory.path()))
+                    .await
+                    .err()
+                    .expect("Cluster refuses a missing Gateway secret");
+                assert!(error.to_string().contains("NEHA_GATEWAY_SECRET"), "{error}");
+            }
+            "hostname" => {
+                let error = SpaceServer::open(test_home(directory.path()))
+                    .await
+                    .err()
+                    .expect("the public constructor validates Cluster proxies");
+                assert!(
+                    error.to_string().contains("IP addresses or CIDR"),
+                    "{error}"
+                );
+            }
+            "policy" => {
+                let server = Arc::new(
+                    SpaceServer::open(test_home(directory.path()))
+                        .await
+                        .unwrap(),
+                );
+                let method = Method::GET;
+                let uri = Uri::from_static("/api/login");
+                let mut unsigned = axum::http::HeaderMap::new();
+                unsigned.insert(
+                    axum::http::header::HOST,
+                    HeaderValue::from_static("localhost"),
+                );
+                unsigned.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
+                for peer in ["10.1.2.3", "127.0.0.1"] {
+                    let peer = peer.parse().unwrap();
+                    assert_eq!(
+                        neha_space::test_support::server::client_ip_for_test(
+                            &server, peer, &method, &uri, &unsigned,
+                        ),
+                        peer
+                    );
+                }
+
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let mut forged = unsigned.clone();
+                forged.insert(
+                    "x-neha-gateway-signature",
+                    HeaderValue::from_str(&format!("t={timestamp},v={}", "00".repeat(32))).unwrap(),
+                );
+                assert_eq!(
+                    neha_space::test_support::server::client_ip_for_test(
+                        &server,
+                        "10.1.2.3".parse().unwrap(),
+                        &method,
+                        &uri,
+                        &forged,
+                    ),
+                    "10.1.2.3".parse::<IpAddr>().unwrap()
+                );
+
+                for peer in ["10.1.2.3", "127.0.0.1"] {
+                    let mut request = Request::builder()
+                        .uri("/internal/control")
+                        .header("host", "localhost")
+                        .body(Body::empty())
+                        .unwrap();
+                    request
+                        .extensions_mut()
+                        .insert(ConnectInfo(SocketAddr::new(peer.parse().unwrap(), 12345)));
+                    let response = server.router().oneshot(request).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                }
+            }
+            other => panic!("unknown Cluster policy case: {other}"),
+        }
+        return;
+    }
+
+    for (case, secret, proxies) in [
+        ("missing-secret", None, "10.0.0.0/8"),
+        ("empty-secret", Some(""), "10.0.0.0/8"),
+        ("hostname", Some("gateway-secret"), "proxy.internal"),
+        ("policy", Some("gateway-secret"), "10.0.0.0/8"),
+    ] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "server::startup::cluster_gateway_policy_is_enforced_at_public_entry",
+            ])
+            .env(CHILD, "1")
+            .env(CASE, case)
+            .env("NEHA_DEPLOYMENT_MODE", "cluster")
+            .env("NEHA_TRUSTED_PROXIES", proxies)
+            .env_remove("NEHA_WORKER_SUPERVISOR_URL");
+        if let Some(secret) = secret {
+            command.env("NEHA_GATEWAY_SECRET", secret);
+        } else {
+            command.env_remove("NEHA_GATEWAY_SECRET");
+        }
+        let output = command.output().expect("the child test process starts");
+        assert!(
+            output.status.success(),
+            "Cluster policy case {case} failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn catalog_cache_follows_deployment_mode_at_public_entry() {
+    const CASE: &str = "NEHA_TEST_CATALOG_MODE_CHILD";
+    if let Ok(mode) = std::env::var(CASE) {
+        let directory = tempfile::tempdir().unwrap();
+        let server = SpaceServer::open(test_home(directory.path()))
+            .await
+            .unwrap();
+        let cache_path =
+            neha_space::test_support::server::catalog_cache_path_for_test(&server).await;
+        let worker = matches!(mode.as_str(), "standalone-worker" | "cluster");
+        assert_eq!(
+            neha_space::test_support::server::worker_runtime_for_test(&server),
+            worker,
+            "the public entry selected the requested Worker runtime"
+        );
+        if mode == "local" {
+            assert!(cache_path.ends_with("catalog/catalog.json"));
+        } else {
+            assert!(
+                cache_path.is_empty(),
+                "Standalone and Cluster keep the catalog in memory"
+            );
+        }
+        return;
+    }
+
+    for (case, mode, worker) in [
+        ("local", "local", false),
+        ("standalone", "standalone", false),
+        ("standalone-worker", "standalone", true),
+        ("cluster", "cluster", true),
+    ] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "server::startup::catalog_cache_follows_deployment_mode_at_public_entry",
+            ])
+            .env(CASE, case)
+            .env("NEHA_DEPLOYMENT_MODE", mode);
+        if worker {
+            command
+                .env("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787")
+                .env("NEHA_WORKER_SUPERVISOR_TOKEN", "test-supervisor-token");
+        } else {
+            command.env_remove("NEHA_WORKER_SUPERVISOR_URL");
+        }
+        if mode == "cluster" {
+            command.env("NEHA_GATEWAY_SECRET", "gateway-secret");
+        } else {
+            command.env_remove("NEHA_GATEWAY_SECRET");
+        }
+        let output = command.output().expect("the child test process starts");
+        assert!(
+            output.status.success(),
+            "catalog case {case} failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
