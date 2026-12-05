@@ -63,6 +63,18 @@ spec:
               value: 0.0.0.0
             - name: NEHA_MULTI_SPACE
               value: "1"
+            # Deployment File store. A Cluster deployment requires S3; leave
+            # these unset to keep the local store of this single-Pod overlay.
+            # Credentials come from the AWS default chain (IRSA, Pod Identity,
+            # or a Secret), never from this manifest.
+            # - name: NEHA_STORAGE_BUCKET
+            #   value: acme-neha
+            # - name: NEHA_STORAGE_REGION
+            #   value: eu-central-1
+            # - name: NEHA_STORAGE_ENDPOINT
+            #   value: https://s3.eu-central-1.amazonaws.com
+            # - name: NEHA_STORAGE_PREFIX
+            #   value: acme
             - name: NEHA_DOMAIN
               value: neha.example.com
             - name: NEHA_MAX_SPACES

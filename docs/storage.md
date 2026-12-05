@@ -34,7 +34,7 @@ Add a `[storage]` table to `config.toml` in the Space home (`$NEHA_HOME/config.t
 
 A `prefix` must not start with `/` or contain `..` or `\`.
 
-An `endpoint` must start with `http://` or `https://`. The endpoint in the file is the only address the Space uses for the File store; environment variables do not change it.
+An `endpoint` must start with `http://` or `https://`. Deployments resolve the endpoint from their own configuration and `NEHA_STORAGE_ENDPOINT`; the `AWS_ENDPOINT_URL` environment variable never changes it.
 
 A key the Space does not know, a missing required key, or a value it cannot use stops the start, and the error names the key. A `local` backend accepts no S3 key.
 
@@ -74,6 +74,34 @@ endpoint = "http://127.0.0.1:8333"
 Set `region` to the value the service expects. A service that ignores the region still needs one, and `us-east-1` is a common choice.
 
 Set `virtual_host = true` when the service requires virtual-hosted-style addressing.
+
+## Store a whole deployment
+
+A Multi-Space or Cluster deployment resolves one File store for every Space it hosts. Set it on the deployment rather than in one Space's `config.toml`. The deployment reads these environment variables:
+
+| Variable | Needed | Meaning |
+| --- | --- | --- |
+| `NEHA_STORAGE_BUCKET` | yes | The bucket that holds the objects. |
+| `NEHA_STORAGE_REGION` | yes | The region the service expects. |
+| `NEHA_STORAGE_ENDPOINT` | yes | The service address; must start with `http://` or `https://`. |
+| `NEHA_STORAGE_PREFIX` | no | The deployment's part of the bucket. Defaults to the whole bucket. |
+| `NEHA_STORAGE_PROFILE` | no | The AWS profile the credential chain reads from the shared files. |
+| `NEHA_STORAGE_VIRTUAL_HOST` | no | `1` or `true` for virtual-hosted-style requests; `0` or `false` for path style. |
+| `NEHA_STORAGE_SSE_KMS_KEY_ID` | no | The KMS key for server-side encryption. |
+
+Any `NEHA_STORAGE_*` value selects S3, so name every required value. There is no separate backend switch.
+
+When no storage variable is set, the deployment reads a `[storage]` table from `<NEHA_HOME>/host/config.toml`. A deployment already configured for Cluster can keep the same table in `<NEHA_HOME>/config.toml`. The table takes the keys above without the `NEHA_STORAGE_` prefix and the `backend`, `bucket`, `region`, `endpoint`, `prefix`, `profile`, `virtual_host`, and `sse_kms_key_id` meaning is the same as in a Space file. The sources win in this order: environment variables, `host/config.toml`, the root `config.toml`, then the local store.
+
+`host/config.toml` may contain only the `[storage]` table. A Cluster deployment's other root `config.toml` sections still belong to each Space; only the root `[storage]` selects the deployment store.
+
+A single-Space deployment reads the same `NEHA_STORAGE_*` variables first, then its `<NEHA_HOME>/config.toml` `[storage]`, then the local store.
+
+Every hosted Space writes under `<prefix>/spaces/<space-id>/`; with no prefix that is `spaces/<space-id>/`. The deployment derives the prefix, so two Spaces never share one.
+
+Choose the prefix before the first upload. To keep the objects a Space wrote before the deployment moved to this scheme, set the deployment prefix so `<prefix>/spaces/<space-id>` equals the prefix that Space used, or copy its objects under the new keys.
+
+The deployment checks the store before it serves. A bucket the credentials cannot use, or credentials the service rejects, stops the deployment from starting. A store that is only unreachable lets it start; File reads and writes then answer `unavailable`.
 
 ## Check the store
 
@@ -152,7 +180,7 @@ A self-hosted service must support SSE-KMS when `sse_kms_key_id` is set. A servi
 
 ## One prefix per Space
 
-A bucket can hold several Spaces, each under its own prefix. Two Spaces must not share a prefix.
+A single-Space deployment can share a bucket by giving each Space its own prefix, and two Spaces must not share one. A Multi-Space or Cluster deployment derives each hosted Space's prefix from the deployment prefix.
 
 An empty `prefix` gives the Space the whole bucket. Use it only when the bucket belongs to one Space.
 

@@ -38,6 +38,8 @@ use tokio::time::Duration;
 use tower::ServiceExt as _;
 
 use crate::auth_state::{self, AuthStateBackend};
+use crate::blobs::Blobs;
+use crate::config::Storage;
 use crate::home::Home;
 use crate::identity::MAX_DISPLAY_NAME_CHARS;
 use crate::proxy::ProxyConfig;
@@ -135,6 +137,8 @@ pub enum Role {
 pub struct Config {
     /// The deployment's data root: `host/` and `spaces/` live here.
     pub root: PathBuf,
+    /// The deployment-level base File store resolved by the caller.
+    pub storage: Storage,
     /// The base domain, such as `neha.surac.cloud`.
     pub domain: String,
     /// The root domain's origin, such as `https://neha.surac.cloud`.
@@ -215,6 +219,7 @@ type RestoreLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::
 
 pub struct Hosting {
     config: Config,
+    storage: Storage,
     role: Role,
     store: HostStore,
     space_backend: Arc<dyn SpaceBackend>,
@@ -388,6 +393,7 @@ impl Hosting {
             .build()
             .expect("a mail client");
         Arc::new(Self {
+            storage: config.storage.clone(),
             config,
             role: Role::All,
             store,
@@ -513,20 +519,10 @@ impl Hosting {
         let deployment = crate::config::DeploymentMode::from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
         let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
+        let storage = config.storage.clone();
+        Self::check_deployment_storage(&storage).await?;
         #[cfg(feature = "postgres")]
-        let storage = if deployment.is_cluster() {
-            let home = crate::Home::resolve(config.root.clone())
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-            Some(
-                crate::Config::load(&home)
-                    .map_err(|error| HostingError::Message(error.to_string()))?
-                    .storage,
-            )
-        } else {
-            None
-        };
-        #[cfg(feature = "postgres")]
-        let database = crate::postgres::startup_database(deployment, storage.as_ref())
+        let database = crate::postgres::startup_database(deployment, Some(&storage))
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
         #[cfg(not(feature = "postgres"))]
@@ -608,6 +604,7 @@ impl Hosting {
             _ => None,
         };
         let hosting = Arc::new(Self {
+            storage,
             config,
             role,
             store,
@@ -635,6 +632,31 @@ impl Hosting {
             cluster_test_pool: None,
         });
         hosting.serve(listener, addr).await
+    }
+
+    /// Refuses a permanent File store failure but tolerates a temporary outage.
+    async fn check_deployment_storage(storage: &Storage) -> Result<(), HostingError> {
+        if matches!(storage, Storage::Local) {
+            return Ok(());
+        }
+        match Blobs::check_storage(storage).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_unavailable() => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.storage.unavailable",
+                    storage_kind = crate::diagnostics::storage_kind(storage),
+                    error_kind = error.kind(),
+                    "the File store is temporarily unavailable; the deployment will start"
+                );
+                Ok(())
+            }
+            Err(source) => Err(ServerError::FileStore {
+                storage: Box::new(storage.clone()),
+                kind: source.kind(),
+            }
+            .into()),
+        }
     }
 
     /// Starts the listener and maintenance tasks for prepared hosting state.
@@ -731,6 +753,7 @@ impl Hosting {
         trusted_proxies: &str,
     ) -> Result<RunningHosting, HostingError> {
         let addr = listener.local_addr()?;
+        Self::check_deployment_storage(&config.storage).await?;
         let proxy = ProxyConfig::cluster_for_test(gateway_secret, trusted_proxies)
             .map_err(HostingError::Message)?;
         let node = if role == Role::Host {
@@ -754,6 +777,7 @@ impl Hosting {
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
         let hosting = Arc::new(Self {
+            storage: config.storage.clone(),
             config,
             role,
             store,

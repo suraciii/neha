@@ -361,7 +361,24 @@ impl Config {
 /// Any set value selects S3 and requires a bucket, region, and endpoint. No
 /// values leave the storage choice to the Space or host configuration file.
 pub fn storage_from_env() -> Result<Option<Storage>, ConfigError> {
-    StorageSettings::from_env_lookup(|name| std::env::var(name).ok())
+    StorageSettings::from_env_lookup(|name| storage_env_value(name, std::env::var(name)))
+}
+
+/// Reads one environment value, naming a value that is not valid UTF-8.
+///
+/// A non-UTF-8 value is set configuration that cannot be used. Folding it into
+/// "not present" would silently fall back to the local store.
+fn storage_env_value(
+    name: &str,
+    value: Result<String, std::env::VarError>,
+) -> Result<Option<String>, ConfigError> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(ConfigError::Invalid(format!("{name} must be valid UTF-8")))
+        }
+    }
 }
 
 /// Reads the optional `<root>/host/config.toml` deployment store.
@@ -379,6 +396,49 @@ pub fn host_config_storage(root: &Path) -> Result<Option<Storage>, ConfigError> 
         toml::from_str(&text).map_err(|source| parse_failure(&path, &text, source))?;
 
     Ok(Some(document.storage.unwrap_or_default().into_storage()?))
+}
+
+/// Resolves the deployment-wide File store for a multi-Space root.
+///
+/// Deployment environment values win over `<root>/host/config.toml`, which
+/// wins over the legacy Cluster `<root>/config.toml` storage section. With no
+/// configured store, the deployment uses one local directory per Space.
+pub fn deployment_storage(root: &Path) -> Result<Storage, ConfigError> {
+    deployment_storage_lookup(root, storage_from_env)
+}
+
+fn deployment_storage_lookup(
+    root: &Path,
+    from_env: impl FnOnce() -> Result<Option<Storage>, ConfigError>,
+) -> Result<Storage, ConfigError> {
+    if let Some(storage) = from_env()? {
+        return Ok(storage);
+    }
+    if let Some(storage) = host_config_storage(root)? {
+        return Ok(storage);
+    }
+    if let Some(storage) = root_config_storage(root)? {
+        return Ok(storage);
+    }
+
+    Ok(Storage::Local)
+}
+
+/// Reads only the storage section of the legacy Cluster root configuration.
+///
+/// Other top-level sections are inherited by each Space and therefore do not
+/// participate in selecting the deployment store.
+fn root_config_storage(root: &Path) -> Result<Option<Storage>, ConfigError> {
+    let path = root.join(CONFIG_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(ConfigError::Read { path, source }),
+    };
+    let document: RootConfigDocument =
+        toml::from_str(&text).map_err(|source| parse_failure(&path, &text, source))?;
+
+    Ok(Some(document.storage.into_storage()?))
 }
 
 /// Where the bytes of Files are stored.
@@ -476,6 +536,13 @@ struct Document {
 struct HostConfigDocument {
     #[serde(default)]
     storage: Option<StorageSettings>,
+}
+
+/// The legacy root configuration; only its storage section selects a store.
+#[derive(Debug, Default, Deserialize)]
+struct RootConfigDocument {
+    #[serde(default)]
+    storage: StorageSettings,
 }
 
 /// The `[plugins]` section.
@@ -743,15 +810,15 @@ struct StorageSettings {
 
 impl StorageSettings {
     fn from_env_lookup(
-        lookup: impl Fn(&str) -> Option<String>,
+        lookup: impl Fn(&str) -> Result<Option<String>, ConfigError>,
     ) -> Result<Option<Storage>, ConfigError> {
-        let bucket = lookup("NEHA_STORAGE_BUCKET");
-        let region = lookup("NEHA_STORAGE_REGION");
-        let endpoint = lookup("NEHA_STORAGE_ENDPOINT");
-        let prefix = lookup("NEHA_STORAGE_PREFIX");
-        let profile = lookup("NEHA_STORAGE_PROFILE");
-        let virtual_host = lookup("NEHA_STORAGE_VIRTUAL_HOST");
-        let sse_kms_key_id = lookup("NEHA_STORAGE_SSE_KMS_KEY_ID");
+        let bucket = lookup("NEHA_STORAGE_BUCKET")?;
+        let region = lookup("NEHA_STORAGE_REGION")?;
+        let endpoint = lookup("NEHA_STORAGE_ENDPOINT")?;
+        let prefix = lookup("NEHA_STORAGE_PREFIX")?;
+        let profile = lookup("NEHA_STORAGE_PROFILE")?;
+        let virtual_host = lookup("NEHA_STORAGE_VIRTUAL_HOST")?;
+        let sse_kms_key_id = lookup("NEHA_STORAGE_SSE_KMS_KEY_ID")?;
         if [
             &bucket,
             &region,

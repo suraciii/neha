@@ -84,7 +84,7 @@ Set `NEHA_DEPLOYMENT_MODE=cluster` for the Cluster listener policy. That mode re
 
 Set `NEHA_GATEWAY_SECRET` to authenticate an internal Gateway. The Gateway sends `X-Neha-Gateway-Signature: t=<unix-seconds>,v=<hex-hmac-sha256>`. The HMAC-SHA256 input is `<method> <path-and-query>\n<t>\n<host>`, and the Space accepts timestamps within 30 seconds. With this setting, only a correctly signed request from a configured proxy range can supply `X-Forwarded-For` or reach `/internal/*`. Worker Computer channels never use forwarded addresses.
 
-A Cluster deployment also requires a PostgreSQL `NEHA_DATABASE_URL`, an S3 File store in `config.toml`, and a KEK. Set `NEHA_KEK` to 32-byte base64url or hex, or set `NEHA_KEK_FILE` to a raw 32-byte owner-only file. A missing or invalid KEK refuses the start before the listener opens. A Standalone deployment can use the same envelope; a Local deployment keeps using `NEHA_MASTER_KEY` or `secrets/master.key`. See [Seal the Space master key](storage.md#seal-the-space-master-key).
+A Cluster deployment also requires a PostgreSQL `NEHA_DATABASE_URL`, an S3 File store (`NEHA_STORAGE_*`, `host/config.toml`, or `config.toml`), and a KEK. Set `NEHA_KEK` to 32-byte base64url or hex, or set `NEHA_KEK_FILE` to a raw 32-byte owner-only file. A missing or invalid KEK refuses the start before the listener opens. A Standalone deployment can use the same envelope; a Local deployment keeps using `NEHA_MASTER_KEY` or `secrets/master.key`. See [Seal the Space master key](storage.md#seal-the-space-master-key).
 
 A Kubernetes deployment supplies `NEHA_KEK` through a Secret `envRef`. Do not point `NEHA_KEK_FILE` at a projected Secret volume, because its file paths are symlinks.
 

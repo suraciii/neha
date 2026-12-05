@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use super::{Config, HostAccount, Hosting, Mailer, RunningHosting};
+use super::{Config, HostAccount, Hosting, Mailer, RunningHosting, Storage};
 
 mod admin;
 mod identity;
@@ -33,6 +33,91 @@ fn stdio_requires_a_local_or_non_containerized_standalone_space() {
     assert!(!super::stdio_allowed_for(true, false));
     assert!(!super::stdio_allowed_for(false, true));
     assert!(!super::stdio_allowed_for(true, true));
+}
+
+#[tokio::test]
+async fn a_temporarily_unavailable_store_logs_no_response_body() {
+    use std::sync::{Arc, Mutex};
+
+    use tracing::Subscriber;
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+    if std::env::var_os("NEHA_TEST_S3").is_none() {
+        return;
+    }
+    #[derive(Clone, Default)]
+    struct Fields(Arc<Mutex<Vec<Vec<String>>>>);
+    struct Record(Vec<String>);
+    impl Visit for Record {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_u64(&mut self, field: &Field, value: u64) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push(format!("{}={value:?}", field.name()));
+        }
+    }
+    impl<S: Subscriber> Layer<S> for Fields {
+        fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+            let mut record = Record(Vec::new());
+            event.record(&mut record);
+            self.0.lock().unwrap().push(record.0);
+        }
+    }
+
+    let body = "<?xml version=\"1.0\"?><Error><Code>ServiceUnavailable</Code>\
+                <Message>REVIEW_PRIVATE_RESPONSE_SENTINEL</Message></Error>";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let address = listener.local_addr().expect("an address");
+    let app = axum::Router::new()
+        .fallback(move || async move { (StatusCode::SERVICE_UNAVAILABLE, body) });
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let fields = Fields::default();
+    let subscriber = tracing_subscriber::registry().with(fields.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let storage = Storage::S3(crate::config::S3Storage {
+        bucket: "neha".to_owned(),
+        region: "us-east-1".to_owned(),
+        prefix: "logs".to_owned(),
+        endpoint: format!("http://{address}"),
+        profile: None,
+        virtual_host: false,
+        sse_kms_key_id: None,
+    });
+    Hosting::check_deployment_storage(&storage)
+        .await
+        .expect("a temporary outage lets the deployment start");
+
+    task.abort();
+    let records = fields.0.lock().unwrap().clone();
+    let flat: Vec<&String> = records.iter().flatten().collect();
+    assert!(
+        flat.iter()
+            .any(|field| field.as_str() == "event=hosting.storage.unavailable"),
+        "{records:?}"
+    );
+    assert!(
+        flat.iter().any(|field| field.as_str() == "storage_kind=s3"),
+        "{records:?}"
+    );
+    assert!(
+        flat.iter().any(|field| field.starts_with("error_kind=")),
+        "{records:?}"
+    );
+    assert!(
+        !flat
+            .iter()
+            .any(|field| field.contains("REVIEW_PRIVATE_RESPONSE_SENTINEL")),
+        "the store's response body leaked: {records:?}"
+    );
 }
 
 const DOMAIN: &str = "neha.test";
@@ -52,16 +137,17 @@ impl Fixture {
     }
 
     async fn start_with(worker_config: Option<crate::workers::WorkerConfig>) -> Self {
-        Self::start_with_options(worker_config, None).await
+        Self::start_with_options(worker_config, None, Storage::Local).await
     }
 
     async fn start_with_mailer(mailer: Mailer) -> Self {
-        Self::start_with_options(None, Some(mailer)).await
+        Self::start_with_options(None, Some(mailer), Storage::Local).await
     }
 
     async fn start_with_options(
         worker_config: Option<crate::workers::WorkerConfig>,
         mailer: Option<Mailer>,
+        storage: Storage,
     ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
@@ -81,6 +167,7 @@ impl Fixture {
         let running = Hosting::start(
             Config {
                 root: directory.path().to_path_buf(),
+                storage,
                 domain: DOMAIN.to_owned(),
                 origin: ORIGIN.to_owned(),
                 ui: Some(ui),

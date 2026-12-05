@@ -721,6 +721,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::config::Storage;
     use crate::hosting::Config;
     use crate::space_backend::{OfflineDirectory, SpaceBackend, SpaceBackendError};
 
@@ -789,6 +790,7 @@ mod tests {
         let hosting = Hosting::for_test(
             Config {
                 root: directory.path().to_path_buf(),
+                storage: Storage::Local,
                 domain: "neha.test".to_owned(),
                 origin: "https://neha.test".to_owned(),
                 ui: None,

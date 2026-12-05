@@ -90,6 +90,7 @@ credential, a path, or an unbounded identity.
 | Target | Code |
 | --- | --- |
 | `neha::space` | Space lifecycle |
+| `neha::hosting` | Hosting lifecycle |
 | `neha::http` | HTTP requests, responses, and server errors |
 | `neha::ws` | client WebSocket connections |
 | `neha::command` | one client command |
@@ -121,6 +122,8 @@ identifiers that connect it to the record, and no content.
 | `space.start` | info | `version`, `schema_version`, `protocol_version`, `addr`, `public_origin`, `storage_kind`, `worker_mode`, `ui` | the Space serves |
 | `space.stop` | info | `reason`, `uptime_s` | a stop signal arrives |
 | `space.start.failed` | error | `phase`, `error_kind`, `error_message`, and `file` when a report was saved, `write_error` when it could not be, or neither when the home is unknown | the Space cannot start |
+| `space.storage.unavailable` | warn | `storage_kind`, `error_kind` | a Space starts while its File store is temporarily unreachable |
+| `hosting.storage.unavailable` | warn | `storage_kind`, `error_kind` | Hosting starts while the deployment File store is temporarily unreachable |
 | `http.request` | debug | `request_id`, `method`, `route`, `status`, `duration_ms` | one HTTP request finished |
 | `http.failed` | error | `request_id`, `status`, `error_kind` | one HTTP request answered 5xx |
 | `ws.connect` | debug | `connection_id` | a client WebSocket connected |

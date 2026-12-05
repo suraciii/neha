@@ -4,7 +4,8 @@ use std::time::Duration;
 use neha::id::Id;
 
 use super::{
-    Config, ConfigError, PluginsConfig, S3Storage, Storage, StorageSettings, host_config_storage,
+    Config, ConfigError, PluginsConfig, S3Storage, Storage, StorageSettings,
+    deployment_storage_lookup, host_config_storage,
 };
 use crate::home::Home;
 
@@ -25,16 +26,46 @@ fn home_with(document: &str) -> (tempfile::TempDir, Home) {
     (dir, home)
 }
 
-fn env_lookup<'a>(values: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+fn env_lookup<'a>(
+    values: &'a [(&'a str, &'a str)],
+) -> impl Fn(&str) -> Result<Option<String>, ConfigError> + 'a {
     move |name| {
-        values
+        Ok(values
             .iter()
-            .find_map(|(key, value)| (*key == name).then(|| (*value).to_owned()))
+            .find_map(|(key, value)| (*key == name).then(|| (*value).to_owned())))
     }
 }
 
 fn storage_from_values(values: &[(&str, &str)]) -> Result<Option<Storage>, ConfigError> {
     StorageSettings::from_env_lookup(env_lookup(values))
+}
+
+#[test]
+fn a_non_utf8_storage_value_is_refused_without_its_value() {
+    let error = super::storage_env_value(
+        "NEHA_STORAGE_BUCKET",
+        Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+            "secret-\u{fffd}",
+        ))),
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("NEHA_STORAGE_BUCKET"), "{error}");
+    assert!(!error.to_string().contains("secret"), "{error}");
+}
+
+#[test]
+fn a_storage_lookup_error_is_propagated() {
+    let error = StorageSettings::from_env_lookup(|name| {
+        if name == "NEHA_STORAGE_PREFIX" {
+            Err(ConfigError::Invalid(format!("{name} must be valid UTF-8")))
+        } else {
+            Ok(None)
+        }
+    })
+    .unwrap_err();
+
+    assert!(error.to_string().contains("NEHA_STORAGE_PREFIX"), "{error}");
 }
 
 fn load_without_env(home: &Home) -> Result<Config, ConfigError> {
@@ -43,6 +74,10 @@ fn load_without_env(home: &Home) -> Result<Config, ConfigError> {
 
 fn load_with_env(home: &Home, values: &[(&str, &str)]) -> Result<Config, ConfigError> {
     Config::load_with_storage_lookup(home, None, || storage_from_values(values))
+}
+
+fn deployment_with_env(root: &Path, values: &[(&str, &str)]) -> Result<Storage, ConfigError> {
+    deployment_storage_lookup(root, || storage_from_values(values))
 }
 
 fn write_host_config(root: &Path, document: &str) {
@@ -476,6 +511,88 @@ fn a_host_configuration_refuses_other_sections_and_unknown_storage_keys() {
         assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
         assert!(error.to_string().contains(key), "{error}");
     }
+}
+
+#[test]
+fn deployment_storage_prefers_env_then_host_then_root_over_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_host_config(
+        root,
+        "[storage]\nbackend = \"s3\"\nbucket = \"host-bucket\"\nregion = \"us-east-1\"\n\
+         endpoint = \"https://host.example.com\"\n",
+    );
+    std::fs::write(
+        root.join("config.toml"),
+        "[storage]\nbackend = \"s3\"\nbucket = \"root-bucket\"\nregion = \"us-east-1\"\n\
+         endpoint = \"https://root.example.com\"\n",
+    )
+    .unwrap();
+
+    let Storage::S3(storage) = deployment_with_env(root, &S3_ENV).unwrap() else {
+        panic!("expected the environment's S3 store");
+    };
+    assert_eq!(storage.bucket, "neha");
+
+    let Storage::S3(storage) = deployment_with_env(root, &[]).unwrap() else {
+        panic!("expected the host configuration's S3 store");
+    };
+    assert_eq!(storage.bucket, "host-bucket");
+
+    std::fs::remove_file(root.join("host/config.toml")).unwrap();
+    let Storage::S3(storage) = deployment_with_env(root, &[]).unwrap() else {
+        panic!("expected the legacy root configuration's S3 store");
+    };
+    assert_eq!(storage.bucket, "root-bucket");
+
+    std::fs::remove_file(root.join("config.toml")).unwrap();
+    assert!(matches!(
+        deployment_with_env(root, &[]).unwrap(),
+        Storage::Local
+    ));
+}
+
+#[test]
+fn deployment_storage_reads_only_the_root_storage_section() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[catalog]\nurl = \"https://catalog.example.com/api.json\"\n\
+         [limits]\nrun_max_actions = 321\n\
+         [storage]\nbackend = \"local\"\n",
+    )
+    .unwrap();
+
+    assert!(matches!(
+        deployment_with_env(dir.path(), &[]).unwrap(),
+        Storage::Local
+    ));
+}
+
+#[test]
+fn deployment_storage_refuses_invalid_root_storage_and_names_the_field() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"us-east-1\"\n\
+         endpoint = \"https://s3.example.com\"\nprefix = \"/outside\"\n",
+    )
+    .unwrap();
+
+    let error = deployment_with_env(dir.path(), &[]).unwrap_err();
+
+    assert!(error.to_string().contains("storage.prefix"), "{error}");
+}
+
+#[test]
+fn deployment_storage_preserves_host_unknown_key_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    write_host_config(dir.path(), "[storage]\nroot = \"/tmp\"\n");
+
+    let error = deployment_with_env(dir.path(), &[]).unwrap_err();
+
+    assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+    assert!(error.to_string().contains("root"), "{error}");
 }
 
 #[test]
