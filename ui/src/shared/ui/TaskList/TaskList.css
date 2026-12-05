@@ -160,3 +160,10 @@
   color: var(--ink-3);
   font-size: var(--text-md);
 }
+
+@media (max-width: 900px) {
+  .task-list__assignee .input {
+    min-height: 40px;
+    font-size: 16px;
+  }
+}

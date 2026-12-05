@@ -129,3 +129,12 @@ describe("the roster", () => {
     expect(styles).not.toContain(".notify__panel");
   });
 });
+
+describe("the roster's Groups heading", () => {
+  it("sets the list apart with quiet text and no divider", () => {
+    const heading = rule(styles, ".roster__group-heading");
+    expect(declaration(heading, "color")).toBe("var(--ink-4)");
+    expect(declaration(heading, "font-size")).toBe("var(--text-sm)");
+    expect(heading).not.toMatch(/(?:^|;)\s*border/);
+  });
+});

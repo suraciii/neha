@@ -26,6 +26,15 @@ type ComposerProps = Pick<
 export default function Composer(props: ComposerProps) {
   const canPost = () => !props.group || canPostGroup(props.group, props.account);
   const { composer, identity, status } = props;
+  // The visible placeholder is the field's name too, stated explicitly so the
+  // control never relies on a placeholder for its accessible name.
+  const fieldLabel = () =>
+    props.placeholder ??
+    (props.group
+      ? t("group.composer.newThread")
+      : props.bot
+        ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", { name: props.bot.name })
+        : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty"));
 
   return (
     <form class="composer" onSubmit={(event) => void composer.send(event)}>
@@ -135,16 +144,8 @@ export default function Composer(props: ComposerProps) {
             class="composer__input"
             name="message"
             rows={1}
-            placeholder={
-              props.placeholder ??
-              (props.group
-                ? t("group.composer.newThread")
-                : props.bot
-                  ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", {
-                      name: props.bot.name,
-                    })
-                  : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty"))
-            }
+            placeholder={fieldLabel()}
+            aria-label={fieldLabel()}
             value={props.draft}
             disabled={(!props.bot && !props.group) || !canPost()}
             aria-describedby={composer.hintId}

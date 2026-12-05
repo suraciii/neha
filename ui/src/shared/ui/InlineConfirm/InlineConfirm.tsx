@@ -151,7 +151,6 @@ export default function InlineConfirm(props: {
             class="btn btn--quiet"
             type="button"
             aria-describedby={hintId}
-            aria-busy={working() || props.working ? "true" : undefined}
             disabled={working() || props.working}
             onClick={cancel}
           >

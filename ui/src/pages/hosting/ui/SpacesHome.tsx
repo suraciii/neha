@@ -351,6 +351,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
                     >
                       <input
                         class="input"
+                        aria-label={t("host.spaces.rename_input", { name: space.name })}
                         value={props.state.renameTo}
                         onInput={(event) => props.actions.setRenameTo(event.currentTarget.value)}
                         required

@@ -149,7 +149,7 @@
   border: 0;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 560px) {
   .terminal-approval {
     align-items: flex-start;
     padding-top: max(var(--sp-7), env(safe-area-inset-top));

@@ -1489,6 +1489,22 @@ describe("HostApp Space deletion", () => {
     return { trigger, dialog };
   }
 
+  it("names the Space rename field for the row it renames", async () => {
+    mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const row = spaceRowByText(view.container, space.name);
+    flush(() =>
+      fireEvent.click(required(rowAction(row, "Rename"), "the Rename action is missing")),
+    );
+    const input = required(
+      row.querySelector<HTMLInputElement>(".host__rename .input"),
+      "the rename field is missing",
+    );
+    expect(input.getAttribute("aria-label")).toBe(`New name for ${space.name}`);
+  });
+
   it("shows the Owner a named Delete Space action", async () => {
     mockHostApi({ account, quota: 1, spaces: [space] });
     const view = render(() => <HostApp />);

@@ -916,6 +916,10 @@ textarea.library__script__content {
     flex-wrap: wrap;
   }
 
+  .package-detail__tool-toggle {
+    min-height: 40px;
+  }
+
   .plugin-manual-add {
     min-height: 40px;
     margin-left: auto;
