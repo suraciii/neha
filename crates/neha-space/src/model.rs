@@ -252,7 +252,7 @@ impl ModelClient {
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
             .timeout(Duration::from_secs(120));
-        if crate::hosting::is_multi_space() {
+        if crate::hosting::is_multi_space() && !private_endpoints_for_test() {
             builder = builder
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -272,6 +272,7 @@ impl ModelClient {
     pub(crate) fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
         let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport)?;
         if crate::hosting::is_multi_space()
+            && !private_endpoints_for_test()
             && !crate::net::destination_is_allowed(parsed.host_str().unwrap_or_default(), false)
         {
             return Err(ModelError::Transport);
@@ -512,6 +513,14 @@ impl ModelClient {
             }
         }
     }
+}
+
+/// Allows the process-chaos fixture to reach its loopback Model server.
+/// Production builds do not compile this hatch, and the environment variable
+/// has no effect without the `test-support` feature.
+fn private_endpoints_for_test() -> bool {
+    cfg!(feature = "test-support")
+        && std::env::var_os("NEHA_TEST_ALLOW_PRIVATE_MODEL_ENDPOINTS").is_some()
 }
 
 /// Sends a request, mapping a failed status to the shared error vocabulary.

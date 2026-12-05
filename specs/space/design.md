@@ -444,9 +444,18 @@ Each `space_secrets` row seals Provider keys, MCP credentials, VAPID keys, or Wo
 
 A Space reads its record in clear. The Operator of a Space can read the record and what passes through it from a Local Computer.
 
+### First real N-1 PostgreSQL upgrade
+
+The Operator runs `neha migrate-schema --expand` before starting the N image. Expand adds the Cluster compatibility columns and indexes but leaves `neha_schema.version` and `host_schema.version` at N-1.
+
+It writes N-1 to both `min_reader_version` columns and to each Space's `meta.min_reader_version`. The N binary accepts that expanded N-1 physical baseline, and the real N-1 binary keeps its exact-version startup gate, so either can restart during the mixed rollout.
+
+After Gateway, Host, Space, and Supervisor rollouts complete, the Operator runs `neha migrate-schema --contract`. Contract repeats the active N-1 Space heartbeat check under the migration advisory lock, then advances both physical versions and minimum reader versions to N.
+
+A real N-1 binary started after contract is refused as too new. Expand and contract are separate transactions, and the schema has no destructive old column or table to remove.
+
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
-- The optional PostgreSQL backend, its single-writer leases, and `neha migrate-db` are implemented. `host_config` is not yet implemented.
-- Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- PostgreSQL expand-and-contract migration rollout is not yet implemented. Transitional versioned `space_snapshots` exist.
+- `host_config` is not implemented. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
+- PostgreSQL still uses transitional versioned `space_snapshots`. The Event Phase 1 entity and projection schema is not implemented.

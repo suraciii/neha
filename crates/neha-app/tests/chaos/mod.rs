@@ -1,0 +1,1079 @@
+mod schema_rollout;
+mod servers;
+mod support;
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail};
+use neha::id::Id;
+use neha::record::{
+    Author, ComputerSharing, EventDraft, EventKind, RunFinished, StandingSchedule, StandingTrigger,
+    StandingWorkAdded, StandingWorkFired,
+};
+use neha::seq::Seq;
+use neha::surface::{CommandCall, ComputerUpdate, MessageSend};
+use neha::time::Timestamp;
+use neha_space::test_support::postgres as pg_test;
+use reqwest::Url;
+use serde_json::json;
+use sqlx::Connection as _;
+use sqlx::postgres::{PgConnection, PgPool};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+use self::servers::{ModelServer, SupervisorServer};
+use self::support::{CommandClient, Process, cli, cli_stdout, process_log, selected_credential};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_neha");
+const PASSWORD: &str = "correct horse battery staple";
+const GATEWAY_SECRET: &[u8] = b"chaos-gateway-secret";
+const KEK: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const HOST_KEY: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+struct Cluster {
+    root: TempDir,
+    admin: PgPool,
+    token: String,
+    space_id: Id,
+    bot_id: Id,
+    chat_id: Id,
+    computer_id: Id,
+    space_url: String,
+    _gateway: Process,
+    _host: Process,
+    _model: ModelServer,
+    spaces: Vec<Process>,
+    space_env: Vec<(String, String)>,
+    next_process: usize,
+    _worker: Process,
+    workspace: PathBuf,
+    s3_endpoint: String,
+    standing: Vec<(Id, Timestamp)>,
+}
+
+impl Cluster {
+    async fn start() -> Result<Self> {
+        let base_url = std::env::var("NEHA_TEST_DATABASE_URL")
+            .context("NEHA_TEST_DATABASE_URL is required for the chaos suite")?;
+        let root = tempfile::tempdir()?;
+        ensure_gateway_role(&base_url).await?;
+        let (_runtime, schema) = pg_test::test_pool(&base_url).await?;
+        let admin = pg_test::test_admin_pool(&base_url, &schema).await?;
+        let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
+        let gateway_database_url = database_url(&base_url, &schema, "neha_gateway", "neha_gateway");
+        let s3_endpoint = std::env::var("NEHA_TEST_S3_ENDPOINT")
+            .unwrap_or_else(|_| "http://127.0.0.1:8333".to_owned());
+        let model = ModelServer::start().await?;
+        let supervisor = SupervisorServer::start().await?;
+        let host_home = root.path().join("host");
+        support::write_cluster_config(&host_home, &s3_endpoint)?;
+        let gateway_port = free_port();
+        let host_env = cluster_env(
+            &host_home,
+            &runtime_url,
+            &format!("http://127.0.0.1:{gateway_port}"),
+            &supervisor.url(),
+        );
+        let mut host_env = host_env;
+        set_env(
+            &mut host_env,
+            "NEHA_PUBLIC_URL",
+            format!("http://localhost:{gateway_port}"),
+        );
+        let host = Process::start(
+            Path::new(BINARY),
+            "host",
+            &host_env,
+            process_log(root.path(), "host", 0),
+        )?;
+        let operator_token = wait_for_operator_token(&host_home)
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:#}\n{}", host.log()))?;
+        let gateway_env = vec![
+            ("NEHA_BIND".to_owned(), "127.0.0.1".to_owned()),
+            ("NEHA_DEPLOYMENT_MODE".to_owned(), "cluster".to_owned()),
+            ("NEHA_DOMAIN".to_owned(), "localhost".to_owned()),
+            (
+                "NEHA_GATEWAY_ROOT_UPSTREAMS".to_owned(),
+                format!("http://{}", host.addr),
+            ),
+            (
+                "NEHA_GATEWAY_SECRET".to_owned(),
+                String::from_utf8_lossy(GATEWAY_SECRET).into_owned(),
+            ),
+            (
+                "NEHA_GATEWAY_TRUSTED_PROXIES".to_owned(),
+                "127.0.0.1/32".to_owned(),
+            ),
+            ("NEHA_DATABASE_URL".to_owned(), gateway_database_url.clone()),
+            ("NEHA_PG_GATEWAY_ROLE".to_owned(), "neha_gateway".to_owned()),
+        ];
+        let gateway = Process::start_with_port(
+            Path::new(BINARY),
+            "gateway",
+            &gateway_env,
+            process_log(root.path(), "gateway", 0),
+            gateway_port,
+        )?;
+        let gateway_url = format!("http://localhost:{}", gateway.addr.port());
+        setup_operator(gateway.addr.port(), &operator_token).await?;
+        let space_env = cluster_env(
+            &root.path().join("space-0"),
+            &runtime_url,
+            &format!("http://{}", gateway.addr),
+            &supervisor.url(),
+        );
+        let mut space_env = space_env;
+        set_env(
+            &mut space_env,
+            "NEHA_PUBLIC_URL",
+            format!("http://localhost:{}", gateway.addr.port()),
+        );
+        let mut spaces = Vec::new();
+        for index in 0..3 {
+            let home = root.path().join(format!("space-{index}"));
+            support::write_cluster_config(&home, &s3_endpoint)?;
+            let mut env = space_env.clone();
+            set_env(&mut env, "NEHA_HOME", home.to_string_lossy().into_owned());
+            spaces.push(Process::start(
+                Path::new(BINARY),
+                "space",
+                &env,
+                process_log(root.path(), "space", index),
+            )?);
+        }
+
+        let credential = root.path().join("credential.json");
+        let cli_env = [("NEHA_PROVIDER_KEY".to_owned(), "test-key".to_owned())];
+        let login = cli(
+            Path::new(BINARY),
+            &credential,
+            PASSWORD,
+            &[
+                "login",
+                "--email",
+                "owner@example.com",
+                "--server",
+                &gateway_url,
+            ],
+            &cli_env,
+        )?;
+        cli_stdout(&login).context("host login")?;
+        let create = cli(
+            Path::new(BINARY),
+            &credential,
+            PASSWORD,
+            &["space", "create", "Home", "--address", "home"],
+            &cli_env,
+        )?;
+        cli_stdout(&create).map_err(|error| {
+            std::thread::sleep(Duration::from_millis(200));
+            anyhow::anyhow!(
+                "space create: {error:#}\nHOST LOG:\n{}\nSPACE LOG:\n{}",
+                host.log(),
+                spaces[0].log()
+            )
+        })?;
+        let use_space = cli(
+            Path::new(BINARY),
+            &credential,
+            PASSWORD,
+            &["space", "use", "home"],
+            &cli_env,
+        )?;
+        cli_stdout(&use_space).context("space use")?;
+        let saved = selected_credential(&credential)?;
+        let token = saved["token"].as_str().context("saved token")?.to_owned();
+        let space_id = saved["space_id"]
+            .as_str()
+            .context("saved Space id")?
+            .parse()?;
+        let owner_id = saved["account"]["id"]
+            .as_str()
+            .context("saved Account id")?
+            .parse()?;
+        let space_url = saved["url"].as_str().context("saved URL")?.to_owned();
+        let client = CommandClient::gateway(&space_url, token.clone());
+
+        let provider = cli(
+            Path::new(BINARY),
+            &credential,
+            PASSWORD,
+            &[
+                "provider",
+                "add",
+                "--base-url",
+                &model.url,
+                "--model",
+                "smoke-model",
+            ],
+            &cli_env,
+        )?;
+        cli_stdout(&provider).context("provider add")?;
+        let computer = cli(
+            Path::new(BINARY),
+            &credential,
+            PASSWORD,
+            &["computer", "create", "--name", "Worker", "--shared"],
+            &cli_env,
+        )?;
+        let computer_output = cli_stdout(&computer).context("computer create")?;
+        let computer_id = parse_prefixed_id(&computer_output, "Created Computer ")?;
+        let (worker_token, _) = wait_for_worker(&supervisor, &computer_id.to_string()).await?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir_all(&workspace)?;
+        let worker_env = vec![
+            (
+                "NEHA_WORKER_SPACE_URL".to_owned(),
+                format!("http://home.localhost:{}", gateway.addr.port()),
+            ),
+            ("NEHA_WORKER_COMPUTER".to_owned(), computer_id.to_string()),
+            ("NEHA_WORKER_TOKEN".to_owned(), worker_token),
+            (
+                "NEHA_WORKER_WORKSPACE".to_owned(),
+                workspace.to_string_lossy().into_owned(),
+            ),
+            (
+                "NEHA_WORKER_HOST".to_owned(),
+                format!("home.localhost:{}", gateway.addr.port()),
+            ),
+            ("NEHA_LOG".to_owned(), "info".to_owned()),
+        ];
+        let worker = Process::start_command(
+            Path::new(BINARY),
+            &["computer", "worker"],
+            &worker_env,
+            process_log(root.path(), "worker", 0),
+        )?;
+        wait_for_computer_online(&client, computer_id).await?;
+
+        let bot = cli(
+            Path::new(BINARY),
+            &credential,
+            PASSWORD,
+            &[
+                "bot",
+                "create",
+                "Scout",
+                "--computer",
+                &computer_id.to_string(),
+            ],
+            &cli_env,
+        )?;
+        let bot_output = cli_stdout(&bot).context("bot create")?;
+        let bot_id = parse_prefixed_id(&bot_output, "Created Bot ")?;
+        let chat_id = parse_prefixed_id(&bot_output, "  Chat: ")?;
+
+        for process in &mut spaces {
+            process.stop()?;
+        }
+        spaces.clear();
+        let standing = seed_standing_work(&admin, space_id, bot_id, chat_id, owner_id).await?;
+        for index in 0..3 {
+            let home = root.path().join(format!("space-{index}"));
+            let mut env = space_env.clone();
+            set_env(&mut env, "NEHA_HOME", home.to_string_lossy().into_owned());
+            spaces.push(Process::start(
+                Path::new(BINARY),
+                "space",
+                &env,
+                process_log(root.path(), "space", index + 10),
+            )?);
+        }
+        client.command(CommandCall::PreferenceList).await?;
+
+        Ok(Self {
+            root,
+            admin,
+            token,
+            space_id,
+            bot_id,
+            chat_id,
+            computer_id,
+            space_url,
+            _gateway: gateway,
+            _host: host,
+            _model: model,
+            spaces,
+            space_env,
+            next_process: 30,
+            _worker: worker,
+            workspace,
+            s3_endpoint,
+            standing,
+        })
+    }
+
+    fn client(&self) -> CommandClient {
+        CommandClient::gateway(&self.space_url, self.token.clone())
+    }
+
+    fn direct_client(&self, addr: SocketAddr) -> CommandClient {
+        let port = Url::parse(&self.space_url)
+            .ok()
+            .and_then(|url| url.port())
+            .context("Space URL port")
+            .expect("the saved Space URL has a port");
+        CommandClient::direct(
+            addr,
+            self.token.clone(),
+            GATEWAY_SECRET,
+            format!("home.localhost:{port}"),
+        )
+    }
+
+    async fn owner(&self) -> Result<Option<Uuid>> {
+        Ok(
+            sqlx::query_scalar("SELECT owner_pod_id FROM space_leases WHERE space_id = $1")
+                .bind(self.space_id.as_uuid())
+                .fetch_optional(&self.admin)
+                .await?,
+        )
+    }
+
+    async fn owner_addr(&self, pod: Uuid) -> Result<Option<SocketAddr>> {
+        let address: Option<String> =
+            sqlx::query_scalar("SELECT pod_addr FROM cluster_nodes WHERE pod_id = $1")
+                .bind(pod)
+                .fetch_optional(&self.admin)
+                .await?;
+        Ok(address.and_then(|address| address.parse().ok()))
+    }
+
+    async fn count_events(&self, kind: &str, contains: &str) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM events WHERE space_id = $1 AND kind = $2 AND data LIKE $3",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(kind)
+        .bind(format!("%{contains}%"))
+        .fetch_one(&self.admin)
+        .await?)
+    }
+
+    async fn prepare_replacement(&mut self) -> Result<Process> {
+        let home = self
+            .root
+            .path()
+            .join(format!("space-replacement-{}", self.next_process));
+        support::write_cluster_config(&home, &self.s3_endpoint)?;
+        let mut env = self.space_env.clone();
+        set_env(&mut env, "NEHA_HOME", home.to_string_lossy().into_owned());
+        let process = Process::start(
+            Path::new(BINARY),
+            "space",
+            &env,
+            process_log(self.root.path(), "space", self.next_process),
+        )?;
+        self.next_process += 1;
+        Ok(process)
+    }
+
+    async fn replace_space(&mut self, index: usize) -> Result<()> {
+        let process = self.prepare_replacement().await?;
+        self.spaces[index] = process;
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real PostgreSQL multi-process chaos; run with just test-chaos"]
+async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result<()> {
+    let mut cluster = Cluster::start().await?;
+    let mut random = 0x5eed_u64;
+    let mut rows = Vec::new();
+    println!("round,rto_ms,rpo,resume,standing_due");
+    for round in 0..10 {
+        let marker = format!("r{round}");
+        let mut last_acked = Seq::ZERO;
+        let mut acked = Vec::new();
+        for index in 0..12 {
+            let sharing = if index % 2 == 0 {
+                ComputerSharing::Exclusive
+            } else {
+                ComputerSharing::Shared
+            };
+            let (_, committed) = cluster
+                .client()
+                .command(CommandCall::ComputerUpdate(ComputerUpdate {
+                    computer: cluster.computer_id,
+                    sharing,
+                }))
+                .await?;
+            last_acked = committed.context("preference commit cursor")?;
+            acked.push(last_acked);
+        }
+        let replies_before = cluster.count_events("neha.run.reply", "").await?;
+        let actions_before = cluster.count_events("neha.action.finished", "").await?;
+        cluster._model.hold_after_step(1);
+        for seq in &acked {
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1 AND seq = $2")
+                    .bind(cluster.space_id.as_uuid())
+                    .bind(seq.as_i64())
+                    .fetch_one(&cluster.admin)
+                    .await?;
+            assert_eq!(count, 1, "acknowledged cursor {seq} exists before kill");
+        }
+        let (sent, _) = cluster
+            .client()
+            .command(CommandCall::MessageSend(MessageSend {
+                chat: cluster.chat_id,
+                text: format!("CHAOS_RUN:{marker}"),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+            }))
+            .await?;
+        let run = sent["targets"][0]["run"]
+            .as_str()
+            .context("queued run")?
+            .parse::<Id>()?;
+        wait_for_first_step(&cluster, &marker, replies_before, actions_before).await?;
+
+        random = random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        tokio::time::sleep(Duration::from_millis(random % 300)).await;
+        let old_owner = cluster.owner().await?.context("Space owner")?;
+        let old_addr = cluster
+            .owner_addr(old_owner)
+            .await?
+            .context("owner address")?;
+        let index = cluster
+            .spaces
+            .iter()
+            .position(|process| process.addr == old_addr)
+            .context("owner process")?;
+        let replacement = cluster.prepare_replacement().await?;
+        let killed_at = Instant::now();
+        cluster.spaces[index].signal("KILL")?;
+        cluster.spaces[index] = replacement;
+        let rto = wait_for_takeover(&cluster, old_owner, killed_at).await?;
+        assert!(rto <= Duration::from_secs(16), "RTO was {rto:?}");
+
+        let next = wait_for_events_after(&cluster, last_acked).await?;
+        assert!(
+            next.first().context("next event")?.seq > last_acked,
+            "the first readable event is after the acknowledged cursor"
+        );
+        let history = events_through(&cluster, last_acked).await?;
+        let acked_count = acked.len();
+        let mut missing = 0_i64;
+        for seq in acked {
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1 AND seq = $2")
+                    .bind(cluster.space_id.as_uuid())
+                    .bind(seq.as_i64())
+                    .fetch_one(&cluster.admin)
+                    .await?;
+            if count == 0 {
+                missing += 1;
+            }
+            if !history.iter().any(|event| event.seq == seq) {
+                missing += 1;
+            }
+        }
+        assert_eq!(
+            missing, 0,
+            "acknowledged cursors are missing after takeover"
+        );
+        let rpo = format!("zero-loss-{acked_count}");
+        cluster._model.release_step();
+
+        let resume_step = wait_for_run_success(&cluster, &run, &marker).await?;
+        cluster
+            .client()
+            .command(CommandCall::PreferenceList)
+            .await?;
+        let due = cluster.standing[round].1;
+        println!(
+            "{},{},{},step-{},{}",
+            round + 1,
+            rto.as_millis(),
+            rpo,
+            resume_step,
+            due.as_microseconds()
+        );
+        rows.push((round + 1, rto));
+    }
+
+    pause_resume_fences_the_old_owner(&mut cluster).await?;
+    verify_standing_work(&cluster).await?;
+    println!("chaos rounds: {}", rows.len());
+    Ok(())
+}
+
+async fn events_through(cluster: &Cluster, target: Seq) -> Result<Vec<neha::record::Event>> {
+    let mut cursor = Seq::ZERO;
+    let mut events = Vec::new();
+    loop {
+        let page = cluster.client().events_after(cursor, 500).await?;
+        if page.is_empty() {
+            return Ok(events);
+        }
+        cursor = page.last().context("event page")?.seq;
+        events.extend(page);
+        if cursor >= target {
+            return Ok(events);
+        }
+    }
+}
+
+async fn wait_for_takeover(
+    cluster: &Cluster,
+    old_owner: Uuid,
+    killed_at: Instant,
+) -> Result<Duration> {
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(owner) = cluster.owner().await?
+                && owner != old_owner
+                && let Some(addr) = cluster.owner_addr(owner).await?
+            {
+                let direct = cluster.direct_client(addr);
+                if direct
+                    .command_with_id(Id::new(), CommandCall::PreferenceList)
+                    .await
+                    .is_ok()
+                {
+                    return Ok(killed_at.elapsed());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    if result.is_err() {
+        let owner = cluster.owner().await?;
+        let nodes = sqlx::query_as::<_, (Uuid, String, String, bool, Option<String>)>(
+            "SELECT pod_id, pod_addr, last_heartbeat::text, draining, app_version \
+             FROM cluster_nodes ORDER BY last_heartbeat DESC",
+        )
+        .fetch_all(&cluster.admin)
+        .await?;
+        let space_logs = cluster
+            .spaces
+            .iter()
+            .enumerate()
+            .map(|(index, process)| format!("SPACE {index}:\n{}", process.log()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        anyhow::bail!(
+            "takeover deadline\nowner={owner:?}\nnodes={nodes:?}\n{space_logs}\nGATEWAY:\n{}",
+            cluster._gateway.log()
+        );
+    }
+    result.context("takeover deadline")?
+}
+
+async fn wait_for_events_after(cluster: &Cluster, cursor: Seq) -> Result<Vec<neha::record::Event>> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let events = cluster.client().events_after(cursor, 100).await?;
+            if !events.is_empty() {
+                return Ok(events);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("events after cursor")?
+}
+
+async fn wait_for_first_step(
+    cluster: &Cluster,
+    marker: &str,
+    replies_before: i64,
+    actions_before: i64,
+) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            approve_pending(cluster).await?;
+            if cluster.count_events("neha.action.finished", "").await? > actions_before
+                && cluster.count_events("neha.run.reply", "").await? > replies_before
+                && find_steps_log(&cluster.workspace)
+                    .map(|path| {
+                        std::fs::read_to_string(path)
+                            .unwrap_or_default()
+                            .contains(&format!("{marker}-step1"))
+                    })
+                    .unwrap_or(false)
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("first step deadline")?
+}
+
+async fn approve_pending(cluster: &Cluster) -> Result<()> {
+    let (list, _) = cluster
+        .client()
+        .command(CommandCall::ApprovalList {
+            chat: Some(cluster.chat_id),
+        })
+        .await?;
+    if let Some(approvals) = list.as_array() {
+        for approval in approvals {
+            let id = approval["approval"]
+                .as_str()
+                .context("approval id")?
+                .parse::<Id>()?;
+            cluster
+                .client()
+                .command(CommandCall::ApprovalDecide {
+                    approval: id,
+                    allow: true,
+                    lasting: true,
+                })
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn wait_for_run_success(cluster: &Cluster, run: &Id, marker: &str) -> Result<usize> {
+    let result = tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let finished: Option<(String,)> = sqlx::query_as(
+                "SELECT data::text FROM events \
+                 WHERE space_id = $1 AND kind = 'neha.run.finished' AND data LIKE $2 \
+                 ORDER BY seq DESC LIMIT 1",
+            )
+            .bind(cluster.space_id.as_uuid())
+            .bind(format!("%{run}%"))
+            .fetch_optional(&cluster.admin)
+            .await?;
+            if let Some((data,)) = finished {
+                let event: RunFinished = serde_json::from_str(&data)?;
+                if event.status == neha::record::RunStatus::Succeeded {
+                    let path = find_steps_log(&cluster.workspace).context("steps log")?;
+                    let text = std::fs::read_to_string(path)?;
+                    let mut completed = 0;
+                    for step in 1..=3 {
+                        let needle = format!("{marker}-step{step}");
+                        assert_eq!(
+                            text.lines().filter(|line| line.trim() == needle).count(),
+                            1,
+                            "{needle} must commit exactly once"
+                        );
+                        completed += 1;
+                    }
+                    return Ok(completed);
+                }
+            }
+            approve_pending(cluster).await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if result.is_err() {
+        let events = sqlx::query_as::<_, (i64, String, String)>(
+            "SELECT seq, kind, data::text FROM events WHERE space_id = $1 \
+             AND kind LIKE 'neha.run.%' ORDER BY seq DESC LIMIT 20",
+        )
+        .bind(cluster.space_id.as_uuid())
+        .fetch_all(&cluster.admin)
+        .await?;
+        let steps = find_steps_log(&cluster.workspace)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        let space_logs = cluster
+            .spaces
+            .iter()
+            .enumerate()
+            .map(|(index, process)| format!("SPACE {index}:\n{}", process.log()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        anyhow::bail!(
+            "run resume deadline for {run}\nevents={events:?}\nsteps:\n{steps}\n{space_logs}\nWORKER:\n{}",
+            cluster._worker.log()
+        );
+    }
+    result.context("run resume deadline")?
+}
+
+async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> {
+    let owner = cluster.owner().await?.context("Space owner")?;
+    let addr = cluster.owner_addr(owner).await?.context("owner address")?;
+    let index = cluster
+        .spaces
+        .iter()
+        .position(|process| process.addr == addr)
+        .context("owner process")?;
+    cluster.spaces[index].signal("STOP")?;
+    let paused = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if cluster.owner().await? != Some(owner) {
+                return Ok::<(), anyhow::Error>(());
+            }
+            if let Some(candidate) = cluster
+                .spaces
+                .iter()
+                .enumerate()
+                .find(|(candidate_index, process)| {
+                    *candidate_index != index && process.addr != addr
+                })
+                .map(|(_, process)| process.addr)
+            {
+                let _ = cluster
+                    .direct_client(candidate)
+                    .command_with_id(Id::new(), CommandCall::PreferenceList)
+                    .await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if paused.is_err() {
+        let nodes = sqlx::query_as::<_, (Uuid, String, String, bool)>(
+            "SELECT pod_id, pod_addr, last_heartbeat::text, draining FROM cluster_nodes \
+             ORDER BY last_heartbeat DESC",
+        )
+        .fetch_all(&cluster.admin)
+        .await?;
+        anyhow::bail!("paused owner takeover\nowner={owner:?}\nnodes={nodes:?}");
+    }
+    paused.context("paused owner takeover")??;
+    cluster.spaces[index].signal("CONT")?;
+    let command = Id::new();
+    let direct = cluster.direct_client(addr);
+    let _ = direct
+        .command_with_id(
+            command,
+            CommandCall::UserPrimaryBotSet {
+                bot: Some(cluster.bot_id),
+            },
+        )
+        .await;
+    let written: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM commands WHERE space_id = $1 AND command_id = $2)",
+    )
+    .bind(cluster.space_id.as_uuid())
+    .bind(command.to_string())
+    .fetch_one(&cluster.admin)
+    .await?;
+    assert!(!written, "the resumed stale Owner wrote after takeover");
+    cluster.spaces[index].stop()?;
+    cluster.replace_space(index).await?;
+    println!("pause-resume,stale-write-fenced");
+    Ok(())
+}
+
+async fn verify_standing_work(cluster: &Cluster) -> Result<()> {
+    for (work, due) in &cluster.standing {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let row: Option<(i64, String)> = sqlx::query_as(
+                    "SELECT at, data::text FROM events \
+                     WHERE space_id = $1 AND kind = 'neha.standing_work.fired' AND data LIKE $2 \
+                     ORDER BY seq ASC LIMIT 1",
+                )
+                .bind(cluster.space_id.as_uuid())
+                .bind(format!("%{work}%"))
+                .fetch_optional(&cluster.admin)
+                .await?;
+                if let Some((at, data)) = row {
+                    let fired: StandingWorkFired = serde_json::from_str(&data)?;
+                    assert_eq!(fired.work, *work);
+                    let lateness = at - due.as_microseconds();
+                    assert!(
+                        (-1_000_000..=18_000_000).contains(&lateness),
+                        "Standing Work lateness was {lateness}us"
+                    );
+                    println!(
+                        "standing,{},due_us={},fired_us={},lateness_us={}",
+                        work,
+                        due.as_microseconds(),
+                        at,
+                        lateness
+                    );
+                    return Ok::<(), anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .context("Standing Work firing deadline")??;
+    }
+    Ok(())
+}
+
+fn find_steps_log(root: &Path) -> Option<PathBuf> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).ok()? {
+                stack.push(entry.ok()?.path());
+            }
+        } else if path.file_name().is_some_and(|name| name == "steps.log") {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn cluster_env(
+    home: &Path,
+    runtime_url: &str,
+    gateway_url: &str,
+    supervisor_url: &str,
+) -> Vec<(String, String)> {
+    vec![
+        ("NEHA_HOME".to_owned(), home.to_string_lossy().into_owned()),
+        ("NEHA_BIND".to_owned(), "127.0.0.1".to_owned()),
+        ("NEHA_DEPLOYMENT_MODE".to_owned(), "cluster".to_owned()),
+        ("NEHA_DOMAIN".to_owned(), "localhost".to_owned()),
+        ("NEHA_MULTI_SPACE".to_owned(), "1".to_owned()),
+        ("NEHA_PUBLIC_URL".to_owned(), "http://localhost".to_owned()),
+        ("NEHA_DATABASE_URL".to_owned(), runtime_url.to_owned()),
+        ("NEHA_PG_RUNTIME_ROLE".to_owned(), "neha_runtime".to_owned()),
+        ("NEHA_PG_GATEWAY_ROLE".to_owned(), "neha_gateway".to_owned()),
+        ("NEHA_PG_MAX_CONNECTIONS".to_owned(), "6".to_owned()),
+        ("AWS_ACCESS_KEY_ID".to_owned(), "chaos".to_owned()),
+        (
+            "AWS_SECRET_ACCESS_KEY".to_owned(),
+            "chaos-secret".to_owned(),
+        ),
+        ("AWS_REGION".to_owned(), "us-east-1".to_owned()),
+        (
+            "NEHA_GATEWAY_SECRET".to_owned(),
+            String::from_utf8_lossy(GATEWAY_SECRET).into_owned(),
+        ),
+        ("NEHA_TRUSTED_PROXIES".to_owned(), "127.0.0.1/32".to_owned()),
+        ("NEHA_GATEWAY_URL".to_owned(), gateway_url.to_owned()),
+        ("NEHA_HOST_KEY".to_owned(), HOST_KEY.to_owned()),
+        ("NEHA_KEK".to_owned(), KEK.to_owned()),
+        (
+            "NEHA_PASSIVATION_IDLE_SECONDS".to_owned(),
+            "3600".to_owned(),
+        ),
+        (
+            "NEHA_WORKER_SUPERVISOR_URL".to_owned(),
+            supervisor_url.to_owned(),
+        ),
+        (
+            "NEHA_WORKER_SUPERVISOR_TOKEN".to_owned(),
+            "test-supervisor".to_owned(),
+        ),
+        ("NEHA_WORKER_ALWAYS_ON".to_owned(), "1".to_owned()),
+        ("NEHA_WORKER_IDLE_SECONDS".to_owned(), "3600".to_owned()),
+        (
+            "NEHA_WORKER_IMAGE".to_owned(),
+            "neha-worker:chaos".to_owned(),
+        ),
+        (
+            "NEHA_TEST_ALLOW_PRIVATE_MODEL_ENDPOINTS".to_owned(),
+            "1".to_owned(),
+        ),
+        ("NEHA_PROVIDER_KEY".to_owned(), "test-key".to_owned()),
+    ]
+}
+
+fn free_port() -> u16 {
+    for _ in 0..128 {
+        let listener = std::net::TcpListener::bind("[::1]:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no port is free on both loopback address families")
+}
+
+fn set_env(env: &mut Vec<(String, String)>, name: &str, value: String) {
+    env.retain(|(key, _)| key != name);
+    env.push((name.to_owned(), value));
+}
+
+fn database_url(base: &str, schema: &str, user: &str, password: &str) -> String {
+    let mut url = Url::parse(base).unwrap();
+    if !user.is_empty() {
+        url.set_username(user).unwrap();
+        url.set_password(Some(password)).unwrap();
+    }
+    url.query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema},public"));
+    url.to_string()
+}
+
+async fn ensure_gateway_role(base: &str) -> Result<()> {
+    let mut connection = PgConnection::connect(base).await?;
+    sqlx::query(
+        "DO $$ BEGIN \
+         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_gateway') THEN \
+         CREATE ROLE neha_gateway LOGIN PASSWORD 'neha_gateway'; \
+         ELSE ALTER ROLE neha_gateway PASSWORD 'neha_gateway'; \
+         END IF; END $$",
+    )
+    .execute(&mut connection)
+    .await?;
+    connection.close().await?;
+    Ok(())
+}
+
+async fn wait_for_operator_token(home: &Path) -> Result<String> {
+    let path = home.join("host/operator-token");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(token) = std::fs::read_to_string(&path) {
+                return Ok::<_, anyhow::Error>(token.trim().to_owned());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("operator token deadline")?
+}
+
+async fn setup_operator(gateway_port: u16, token: &str) -> Result<()> {
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let response = client
+        .post(format!("http://localhost:{gateway_port}/api/host/setup"))
+        .header("host", "localhost")
+        .header("origin", format!("http://localhost:{gateway_port}"))
+        .json(&json!({
+            "token": token,
+            "email": "owner@example.com",
+            "display_name": "Owner",
+            "password": PASSWORD,
+        }))
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        bail!("operator setup failed: {}", response.status());
+    }
+    Ok(())
+}
+
+async fn wait_for_worker(
+    supervisor: &SupervisorServer,
+    computer: &str,
+) -> Result<(String, String)> {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(worker) = supervisor.worker(computer) {
+                return Ok::<_, anyhow::Error>(worker);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("Supervisor worker token deadline")?
+}
+
+async fn wait_for_computer_online(client: &CommandClient, computer: Id) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let (list, _) = client.command(CommandCall::ComputerList).await?;
+            if list.as_array().is_some_and(|computers| {
+                computers.iter().any(|view| {
+                    view["id"].as_str() == Some(computer.to_string().as_str())
+                        && view["online"].as_bool() == Some(true)
+                })
+            }) {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("Worker online deadline")?
+}
+
+fn parse_prefixed_id(text: &str, prefix: &str) -> Result<Id> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .and_then(|value| value.split_whitespace().next())
+        .context("identifier in CLI output")?
+        .parse()
+        .context("parse identifier")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn seed_standing_work(
+    admin: &PgPool,
+    space_id: Id,
+    bot_id: Id,
+    chat_id: Id,
+    owner_id: Id,
+) -> Result<Vec<(Id, Timestamp)>> {
+    let mut transaction = admin.begin().await?;
+    sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+        .bind(space_id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    let mut seq: i64 = sqlx::query_scalar("SELECT last_seq FROM space_cursors")
+        .fetch_one(&mut *transaction)
+        .await
+        .context("read last_seq for Standing Work seed")?;
+    let now = Timestamp::now();
+    let mut standing = Vec::new();
+    for index in 0..10 {
+        let work = Id::new();
+        let due =
+            Timestamp::from_microseconds(now.as_microseconds() + (30 + index * 20) * 1_000_000)
+                .context("standing due time")?;
+        let draft = EventDraft::new(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot_id),
+            serde_json::to_value(StandingWorkAdded {
+                work,
+                bot: bot_id,
+                conversation: chat_id,
+                creator: owner_id,
+                name: format!("chaos standing {index}"),
+                trigger: StandingTrigger::Schedule(StandingSchedule {
+                    at: Some(due),
+                    ..Default::default()
+                }),
+                prompt: "standing work".to_owned(),
+                time_zone: "UTC".to_owned(),
+            })?,
+        )
+        .acting(owner_id);
+        seq += 1;
+        sqlx::query(
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, acting, command, data) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)",
+        )
+        .bind(space_id.as_uuid())
+        .bind(seq)
+        .bind(draft.kind.as_str())
+        .bind(draft.kind.class().as_str())
+        .bind(i64::from(draft.version))
+        .bind(due.as_microseconds())
+        .bind(serde_json::to_string(&draft.author)?)
+        .bind(Some(owner_id.to_string()))
+        .bind(serde_json::to_string(&draft.data)?)
+        .execute(&mut *transaction)
+        .await?;
+        standing.push((work, due));
+    }
+    sqlx::query("UPDATE space_cursors SET last_seq = $1")
+        .bind(seq)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query(
+        "INSERT INTO space_next_wakeups (space_id, next_due_at) VALUES ($1, $2) \
+         ON CONFLICT(space_id) DO UPDATE SET next_due_at = \
+         LEAST(space_next_wakeups.next_due_at, excluded.next_due_at)",
+    )
+    .bind(space_id.as_uuid())
+    .bind(standing[0].1.as_microseconds())
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(standing)
+}

@@ -174,4 +174,3 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
   Restore ends every Host session, Space session, account and Space invitation, handoff, Operator token, email code, Worker token, and Local Computer pairing token; every Local Computer MUST pair again. It does not restore a deleted Space during its retention.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or Board cards.
-- Cluster multi-node failover and automatic Space transfer across nodes are not yet implemented.

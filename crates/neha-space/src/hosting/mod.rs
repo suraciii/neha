@@ -313,6 +313,18 @@ impl RunningHosting {
         })
     }
 
+    /// Opens one Space through the Hosting claim path for failover tests.
+    #[cfg(feature = "test-support")]
+    pub async fn open_runtime_for_test(
+        &self,
+        address: &str,
+    ) -> Result<Arc<SpaceServer>, StatusCode> {
+        self.hosting
+            .open_runtime(address)
+            .await
+            .map(|runtime| runtime.server.clone())
+    }
+
     /// Stops the listener and every Space this deployment opened.
     pub async fn shutdown(self) {
         #[cfg(feature = "postgres")]

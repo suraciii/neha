@@ -4,7 +4,9 @@
 
 `just ci` is the single gate; the [Justfile](../Justfile) lists the recipes it runs.
 
-Pull requests run only the Linux `Checks` and `Tests` jobs; CI keeps them separate so the checks report while the tests still run. `main` also runs the macOS, Windows, and minimum-supported-Rust jobs and installs the X server, window manager, and terminal so the real-desktop tests run after merge. Merge-queue groups run the two Linux jobs and skip the platform jobs. Main queues, and GitHub keeps only the newest pending run.
+Pull requests run the Linux `Checks`, `Tests`, and `Cluster chaos` jobs; CI keeps them separate so the checks report while the tests still run. The chaos job runs the ignored multi-process PostgreSQL suite and does not extend the default `just test` gate. `main` also runs the macOS, Windows, and minimum-supported-Rust jobs and installs the X server, window manager, and terminal so the real-desktop tests run after merge. Merge-queue groups run the three Linux jobs and skip the platform jobs. Main queues, and GitHub keeps only the newest pending run.
+
+`just test-chaos` builds the real N-1 `neha` binary from the delivered T4-3 commit before running the rollout and failover tests. `NEHA_TEST_OLD_BINARY` can point to an already built N-1 binary; `NEHA_TEST_OLD_REF` selects the source revision for the default build.
 
 The workflow is ready for a merge queue, but GitHub offers merge queue for public repositories only when the repository is owned by an organization. This repository is user-owned, so the queue cannot be enabled until ownership moves.
 

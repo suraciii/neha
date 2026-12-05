@@ -71,6 +71,7 @@ impl SpaceLease {
             return Err(StoreError::AlreadyOwned);
         };
         transaction.commit().await?;
+        crate::metrics::install().cluster_lease_acquired();
         Ok(Self {
             inner: Arc::new(LeaseInner {
                 control_pool,
@@ -135,6 +136,7 @@ impl SpaceLease {
         .await?;
         if owned.is_none() {
             self.inner.lost.store(true, Ordering::SeqCst);
+            crate::metrics::install().cluster_lease_fenced();
             return Err(StoreError::AlreadyOwned);
         }
         Ok(())
@@ -151,6 +153,7 @@ impl SpaceLease {
         )
         .await?;
         self.inner.released.store(true, Ordering::SeqCst);
+        crate::metrics::install().cluster_lease_released();
         Ok(())
     }
 

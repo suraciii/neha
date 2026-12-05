@@ -1,0 +1,344 @@
+# Operate a Neha Cluster
+
+This guide covers the multi-node Kubernetes deployment in
+[`deploy/k8s/overlays/cluster/`](../deploy/k8s/overlays/cluster/). The Cluster
+overlay runs stateless Gateway and Host replicas, three Space replicas, and one
+Kubernetes Supervisor. PostgreSQL holds the Record and the Space leases. An
+S3-compatible store holds File bytes. A deployment key-encryption key (KEK)
+seals each Space master key.
+
+The process chaos suite and the three-node Kind exercise validate failover,
+rolling updates, and node drain on the tested Linux/Kind configuration. They do
+not certify every production CNI, storage driver, RuntimeClass, or cloud
+control plane. Measure those bounds in the target cluster before you rely on
+them.
+
+## Roles
+
+| Role | Responsibility | Durable state |
+| --- | --- | --- |
+| Gateway | Stream HTTP, WebSocket, Computer, and Screen traffic to the Space Owner | None; PostgreSQL routing reads only |
+| Host | Serve the root domain, Accounts, Space membership, and cross-Pod control | PostgreSQL Host tables |
+| Space | Own one Space at a time, commit Events, run Bots, and serve clients | PostgreSQL and S3 |
+| Supervisor | Create, reset, stop, and purge Worker Pods and PVCs | Kubernetes resources and epoch tombstones |
+| Worker | Run one Hosted Computer's tools and screen | Its Workspace PVC |
+
+The Gateway buffers no request body. It retries a `421 Misdirected Request`
+once only when the request is replayable. A client reconnects from its last
+cursor after a connection ends.
+
+Only one Space process owns a Space. Each Pod renews one `cluster_nodes` row
+every three seconds. A claim waits for the previous Owner's 15-second heartbeat
+window to expire. A draining Pod keeps its Spaces until it releases them. The
+Watchdog unloads local Spaces after eight seconds without a successful
+heartbeat, before the database lease expires.
+
+## Prerequisites
+
+- Kubernetes 1.33 or later.
+- PostgreSQL 17. Use a role that can create the schema for bootstrap and
+  migration Jobs. Runtime Pods must use a different, non-owner role.
+- An S3-compatible bucket and endpoint reachable from Space Pods.
+- A 32-byte KEK, stored as 64 hexadecimal characters or base64url.
+- A 64-character hexadecimal Host key.
+- A wildcard TLS certificate and an Ingress or load balancer that preserves the
+  `Host` header. WebSocket idle timeouts must be at least 300 seconds.
+- A CNI that enforces NetworkPolicy.
+
+Create these PostgreSQL roles before the first migration Job. Replace every
+password with a secret from your secret manager.
+
+```sql
+CREATE ROLE neha_runtime LOGIN PASSWORD 'replace-runtime-password';
+CREATE ROLE neha_gateway LOGIN PASSWORD 'replace-gateway-password';
+CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'replace-reader-password';
+```
+
+`neha_runtime` and `neha_gateway` must be `NOSUPERUSER` and `NOBYPASSRLS`.
+`neha_migrate_reader` also needs `NOCREATEDB` and `NOCREATEROLE`. The schema
+initializer grants the runtime and Gateway roles the minimum privileges they
+need. Do not grant `BYPASSRLS` to work around a policy failure.
+
+Create the Secrets after the namespaces exist:
+
+| Secret | Keys |
+| --- | --- |
+| `neha-database` | `runtime-url`, `gateway-url`, `init-url` |
+| `neha-gateway-secret` | `secret` |
+| `neha-host-key` | `key` |
+| `neha-operator-token` | `token` |
+| `neha-kek` | `kek` |
+| `neha-storage` | `access-key-id`, `secret-access-key` |
+| `neha-supervisor-token` | `token` |
+
+The three database URLs name the same database with different roles:
+
+- `runtime-url` connects as `neha_runtime`.
+- `gateway-url` connects as `neha_gateway`.
+- `init-url` connects as the schema owner and belongs only in bootstrap or
+  migration Jobs.
+
+Set the S3 bucket, region, endpoint, and prefix in
+`deploy/k8s/overlays/cluster/configmap.yaml`. Replace the example registry,
+domain, and network CIDRs. Keep PostgreSQL port 5432 and the object-store port
+open in the Cluster NetworkPolicies.
+
+## Deploy
+
+1. Build the Server image. The Cluster Dockerfile includes the PostgreSQL and
+   Gateway features:
+
+   ```bash
+   docker build -f deploy/space.Dockerfile \
+     -t registry.example.com/neha/neha-space:0.1.0 .
+   ```
+
+2. Apply the namespaces and create the Secrets.
+3. Replace the image, domain, S3 endpoint, and CIDRs in the Cluster overlay.
+4. Run the expand Job once to initialize a new database or prepare an upgrade:
+
+   ```bash
+   kubectl -n neha-system delete job neha-schema-expand --ignore-not-found
+   kubectl apply -k deploy/k8s/overlays/cluster/jobs/expand
+   kubectl -n neha-system wait --for=condition=complete job/neha-schema-expand --timeout=300s
+   ```
+
+5. Apply the overlay and wait for every Deployment:
+
+   ```bash
+   kubectl apply -k deploy/k8s/overlays/cluster
+   kubectl -n neha-system rollout status deployment/neha-gateway
+   kubectl -n neha-system rollout status deployment/neha-host
+   kubectl -n neha-system rollout status deployment/neha-space
+   kubectl -n neha-system rollout status deployment/neha-supervisor
+   ```
+
+6. Complete Operator setup at the root domain. The one-time token is in
+   `/data/host/operator-token` inside a Host Pod and in its startup log.
+
+Regular Gateway, Host, and Space Pods must not set
+`NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
+migration.
+
+## Roll out a release
+
+Treat the database change and the Deployment change as one release. Do not
+start the new image before the expand Job commits.
+
+1. Publish the new image and update the `images:` tag in
+   `deploy/k8s/overlays/cluster/kustomization.yaml`,
+   `deploy/k8s/overlays/cluster/jobs/expand/kustomization.yaml`, and
+   `deploy/k8s/overlays/cluster/jobs/contract/kustomization.yaml`.
+2. Delete and recreate the expand Job, then wait for it:
+
+   ```bash
+   kubectl -n neha-system delete job neha-schema-expand --ignore-not-found
+   kubectl apply -k deploy/k8s/overlays/cluster/jobs/expand
+   kubectl -n neha-system wait --for=condition=complete job/neha-schema-expand --timeout=300s
+   ```
+
+3. Apply the overlay. Its `images:` transformer rewrites the Deployments. The
+   Deployment uses a rolling update with one surge and no unavailable Space
+   replica. Wait for every stateless component:
+
+   ```bash
+   kubectl apply -k deploy/k8s/overlays/cluster
+   kubectl -n neha-system rollout status deployment/neha-gateway --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-host --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-space --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
+   ```
+
+4. Delete both immutable Jobs, then create only the contract Job. Confirm that
+   no N-1 Space Pod still heartbeats. Host Pods do not register in
+   `cluster_nodes`, so the Host rollout above is part of the contract gate. The
+   contract Job repeats the Space check under its advisory lock and refuses to
+   run while an old or unversioned Space Pod is active:
+
+   ```bash
+   kubectl -n neha-system delete job neha-schema-expand --ignore-not-found
+   kubectl -n neha-system delete job neha-schema-contract --ignore-not-found
+   kubectl apply -k deploy/k8s/overlays/cluster/jobs/contract
+   kubectl -n neha-system wait --for=condition=complete job/neha-schema-contract --timeout=300s
+   ```
+
+The expand phase adds only backward-compatible columns and indexes. It leaves
+the physical `neha_schema.version` and `host_schema.version` at N-1, sets the
+global minimum reader version to N-1, and aligns every Space's
+`meta.min_reader_version`. A real N-1 binary therefore keeps its exact-version
+startup gate and can restart during the mixed rollout. The contract phase waits
+until no active N-1 Space Pod remains, then advances the physical versions to N
+and raises the minimum reader version to N. This release has no old column or
+table to drop; a future release adds its destructive statements to the contract
+phase.
+
+A paused process can outlive its heartbeat. PostgreSQL fencing rejects its
+writes after another Owner takes over. A future destructive contract must also
+prove that no old process can resume before it drops a column or table.
+
+### Drain a node
+
+The Cluster overlay includes PodDisruptionBudgets for Gateway, Host, and Space.
+Keep one Gateway and one Host replica available and at least two Space replicas
+during a planned drain. The Supervisor has no PDB because it must remain a
+single writer.
+
+```bash
+kubectl drain <node> --ignore-daemonsets --delete-emptydir-data --timeout=300s
+# After maintenance:
+kubectl uncordon <node>
+```
+
+From a killed Owner, expect the new Owner to serve after the 15-second lease
+window, up to one second of Cluster polling, and activation time. The measured
+process range is about 15–16 seconds. The plan's “under 15 seconds” target
+describes the lease window itself; the end-to-end gate is 16 seconds.
+
+A graceful drain can release the lease before expiry. Reviewed Kind drains took
+about 0.8–2.0 seconds; a drain that cannot release the Owner still falls back
+to the killed-Owner path above. Committed Events and Files survive. A client
+replays from its last cursor. An interrupted Run resumes after its last
+completed Step.
+
+Space readiness uses a TCP probe because the Space role has no global HTTP
+health route before a Space exists. The probe proves only that the listener is
+accepting connections; it does not prove that PostgreSQL, S3, or a particular
+Space is ready.
+
+## Monitor
+
+Scrape each Space process with `NEHA_METRICS_TOKEN` set. The Cluster counters
+are:
+
+- `neha_cluster_heartbeat_failures_total`
+- `neha_cluster_watchdog_fences_total`
+- `neha_cluster_lease_acquires_total`
+- `neha_cluster_lease_releases_total`
+- `neha_cluster_lease_fences_total`
+
+Alert on heartbeat failures, Watchdog fences, repeated lease acquisition, and
+fencing rejections. A fencing rejection on an old Owner is expected during a
+takeover; the same rejection on the current Owner is not.
+
+Use PostgreSQL for the current placement and expiry state:
+
+```sql
+SELECT pod_id, pod_addr, app_version, draining, last_heartbeat
+FROM cluster_nodes
+ORDER BY last_heartbeat DESC;
+
+SELECT s.id, s.address, l.owner_pod_id, l.fencing_token, l.draining
+FROM host_spaces s
+JOIN space_leases l ON l.space_id::text = s.id
+WHERE s.deleted_at IS NULL
+ORDER BY s.address;
+```
+
+Also monitor pending Worker Pods and PVCs, reset Jobs, stale
+`neha.start-intent` or `neha.reset-intent` annotations, and
+`neha.purged=true` ConfigMaps.
+
+## Troubleshoot
+
+### A Space returns 421 or a client cannot connect
+
+Read the Owner from `space_leases`, then confirm that Pod appears in
+`cluster_nodes` with a fresh heartbeat. A `421` names the current Owner in
+`X-Neha-Owner-Addr`. The Gateway validates that address against active nodes
+before it caches or retries it. Do not add the address to a static upstream
+list.
+
+### A lease does not move
+
+Check the old Pod's `last_heartbeat` and `draining` values. A draining Pod is
+not preempted until it releases its Spaces. If the Pod is gone, wait for the
+15-second window. If the row stays fresh, find the process or database session
+that still renews it.
+
+### The Watchdog unloads a Space
+
+Look for failed heartbeats and database latency. The Watchdog fires after eight
+seconds without a successful renewal, before the lease expires. Restore
+PostgreSQL connectivity and let another Pod claim the Space. Do not disable
+the Watchdog.
+
+### An old Owner resumes after a pause
+
+The database fencing token must reject its writes and Supervisor calls. A
+resumed stale Owner should unload its local Spaces. If an old Owner can commit,
+stop the rollout and inspect the lease token and the transaction fencing
+assertion.
+
+### A Pod refuses the schema
+
+An N Pod on an unexpanded N-1 database needs `migrate-schema --expand`; after
+expand it accepts the N-1 physical baseline through `min_reader_version`. An
+N-1 Pod after contract is too new and needs a rollback or a restored backup.
+The physical contract is deliberately irreversible without operator action.
+Read both versions in the refusal and do not lower the gate by hand while old
+Pods run.
+
+## Back up and restore
+
+A Cluster backup has three required parts:
+
+1. A consistent PostgreSQL snapshot or `pg_dump` of the Host and Space tables.
+2. The S3 objects, including installed Plugin archives under `plugins/`.
+3. The deployment KEK, stored separately from the database and object store.
+
+Use native PostgreSQL and S3 snapshots when the platform supports them. A
+logical backup can use `pg_dump` against a quiesced or replicated database. The
+KEK is not in either data store. Losing it makes sealed Space master keys and
+Vault values unreadable.
+
+```bash
+pg_dump --format=custom --file=neha.dump "$NEHA_PG_INIT_DATABASE_URL"
+```
+
+Restore in this order: create the empty database and bucket, restore the KEK to
+the Secret, restore PostgreSQL, restore S3 objects, run the expand Job, then
+start the Cluster. Verify a Space, a File, a Vault entry, and a Worker Workspace
+before you route traffic.
+
+`neha migrate-db --data <path>` moves a stopped SQLite Home or deployment to
+PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
+command. Stop the source Space first and keep the source backup until the
+target passes verification.
+
+## Worker epoch tombstones
+
+A purge leaves one `neha-space-epoch-<space_id>` ConfigMap with
+`neha.purged=true`. The Supervisor rejects create, start, and reset for that
+Space. Keep the tombstone.
+
+Deleting the ConfigMap only from Kubernetes is unsafe. A delayed old-epoch
+request could then create Worker resources after the purge. Safe reclamation
+requires the Supervisor to compare the tombstone with the PostgreSQL
+`space_leases.fencing_token` high-water mark and to prove that no old request
+can arrive. This release does not perform that reclamation.
+
+## Verify a change
+
+Run the process suite against a disposable PostgreSQL 17 database:
+
+```bash
+eng/s3.sh up
+curl -fsS -X PUT http://127.0.0.1:8333/chaos
+NEHA_TEST_DATABASE_URL=postgres://postgres:neha@127.0.0.1:54370/postgres \
+  just test-chaos
+```
+
+Run the three-node Kind rollout and drain exercise:
+
+```bash
+deploy/k8s/chaos.sh
+```
+
+The Kind script writes command output, a Pod timeline, client samples, and the
+measured takeover interval to the evidence directory. It filters session
+headers and other credentials before it saves evidence.
+
+The process gate requires ten takeover samples at or below 16 seconds. It
+allows Standing Work to fire up to 18 seconds after its scheduled time.
+The Kind gate allows at most ten sampled 5xx responses and no interruption
+longer than two seconds.

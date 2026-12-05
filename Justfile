@@ -22,6 +22,12 @@ test:
     cargo nextest run --locked --workspace --all-features
     cargo test --locked --workspace --all-features --doc
 
+# Run the real PostgreSQL multi-process failover and N/N-1 rollout suite.
+# This is deliberately outside the default gate: ten lease-expiry rounds take
+# several minutes. Set NEHA_TEST_DATABASE_URL to a disposable PostgreSQL 17 DB.
+test-chaos:
+    ./eng/test-chaos.sh
+
 # Regenerate the client's wire types from the Rust definitions and fail when
 # the committed files differ. The export runs in one process into a fresh
 # directory, so the comparison also catches a removed type's stale file and a
@@ -132,6 +138,7 @@ checks: check-python-cache check-python check-specs fmt check-postgres-build cli
 test-deploy:
     cd deploy/supervisor && python3 -m unittest -v test_supervisor.py
     bash deploy/k8s/tests/smoke-safety.sh
+    bash -n deploy/k8s/chaos.sh
 
 # The full gate. Pull requests and main run the same recipes.
 ci: checks test

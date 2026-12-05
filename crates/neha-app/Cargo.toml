@@ -23,6 +23,11 @@ doc = false
 name = "it"
 required-features = ["test-support"]
 
+[[test]]
+name = "chaos"
+path = "tests/chaos/mod.rs"
+required-features = ["test-support", "postgres"]
+
 [dependencies]
 anyhow = "1"
 base64 = "0.23"

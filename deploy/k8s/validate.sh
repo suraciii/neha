@@ -40,7 +40,26 @@ for overlay in kind production cluster; do
   fi
 done
 
-"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" <<'PY'
+for manifest in "$root/overlays/cluster/jobs/expand/job.yaml" "$root/overlays/cluster/jobs/contract/job.yaml"; do
+  "$python_bin" - "$manifest" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    documents = [document for document in yaml.safe_load_all(stream) if document]
+assert len(documents) == 1 and documents[0]["kind"] == "Job"
+assert documents[0]["spec"]["template"]["spec"]["automountServiceAccountToken"] is False
+PY
+  if command -v "$kubeconform_bin" >/dev/null; then
+    "$kubeconform_bin" -strict -summary -kubernetes-version 1.33.0 \
+      -schema-location default "$manifest"
+  fi
+done
+
+"$kubectl_bin" kustomize "$root/overlays/cluster/jobs/expand" > "$tmp/cluster-expand.yaml"
+"$kubectl_bin" kustomize "$root/overlays/cluster/jobs/contract" > "$tmp/cluster-contract.yaml"
+
+"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" "$tmp/cluster-expand.yaml" "$tmp/cluster-contract.yaml" <<'PY'
 import sys
 
 import yaml
@@ -70,6 +89,19 @@ def env(container):
 kind = load(sys.argv[1])
 production = load(sys.argv[2])
 cluster = load(sys.argv[3])
+cluster_expand = load(sys.argv[4])
+cluster_contract = load(sys.argv[5])
+
+assert not any(document["kind"] == "Job" for document in cluster)
+
+for name, documents in (
+    ("neha-schema-expand", cluster_expand),
+    ("neha-schema-contract", cluster_contract),
+):
+    job = one(documents, "Job", name, "neha-system")
+    assert job["spec"]["template"]["spec"]["containers"][0]["image"] == (
+        "registry.example.com/neha/neha-space:0.1.0"
+    )
 
 for documents in (kind, production):
     one(documents, "Namespace", "neha-system")
@@ -288,6 +320,10 @@ assert host_env["NEHA_KEK"]["valueFrom"]["secretKeyRef"] == {
     "name": "neha-kek",
     "key": "kek",
 }
+assert host_env["NEHA_OPERATOR_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+    "name": "neha-operator-token",
+    "key": "token",
+}
 one(cluster, "Service", "neha-host", "neha-system")
 
 space = one(cluster, "Deployment", "neha-space", "neha-system")
@@ -308,6 +344,25 @@ assert not any(
     and document["metadata"]["name"] == "neha-space-home"
     for document in cluster
 )
+space_volumes = {
+    volume["name"]: volume for volume in space["spec"]["template"]["spec"]["volumes"]
+}
+assert "emptyDir" in space_volumes["home"]
+assert all(
+    "tcpSocket" in probe and "httpGet" not in probe
+    for probe in (
+        space_container["startupProbe"],
+        space_container["readinessProbe"],
+        space_container["livenessProbe"],
+    )
+)
+
+for name, minimum in (("neha-gateway", 1), ("neha-host", 1), ("neha-space", 2)):
+    budget = one(cluster, "PodDisruptionBudget", name, "neha-system")
+    assert budget["spec"]["minAvailable"] == minimum
+    assert budget["spec"]["selector"]["matchLabels"] == {
+        "app.kubernetes.io/name": name
+    }
 
 ingress = one(cluster, "Ingress", "neha-gateway", "neha-system")
 assert {rule["host"] for rule in ingress["spec"]["rules"]} == {

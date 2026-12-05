@@ -1439,7 +1439,7 @@ pub(super) async fn start_prepared_with_clock(
         target: "neha::space",
         event = "space.start",
         version = env!("CARGO_PKG_VERSION"),
-        schema_version = crate::schema::SCHEMA_VERSION,
+        schema_version = crate::schema::build_schema_version(),
         protocol_version = neha::surface::PROTOCOL_VERSION,
         addr = %addr,
         public_origin = running.server.public_url.as_deref().unwrap_or(""),
@@ -1744,7 +1744,7 @@ async fn diagnostics(
         "notice": "This report comes from this machine and contains no message content; review it before sharing.",
         "build": {
             "version": env!("CARGO_PKG_VERSION"),
-            "schema_version": crate::schema::SCHEMA_VERSION,
+            "schema_version": crate::schema::build_schema_version(),
             "protocol_version": neha::surface::PROTOCOL_VERSION,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,

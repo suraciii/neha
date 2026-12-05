@@ -579,6 +579,12 @@ Every Local Computer MUST pair again. External File-store bytes and Worker conta
 
 ## Database migration
 
+`neha migrate-schema --expand|--contract` runs the PostgreSQL expand-and-contract rollout for a Cluster release. Exactly one phase is required. The command reads `NEHA_PG_INIT_DATABASE_URL` or `NEHA_DATABASE_URL` as the schema owner and holds the migration advisory lock.
+
+`--expand` adds only backward-compatible columns and indexes. It leaves the physical Space and Host schema versions at N-1 and sets their minimum reader versions to N-1.
+
+A real N-1 binary MUST remain able to start after expand. `--contract` refuses while an active N-1 Space Pod still heartbeats; after the Operator has completed every Deployment rollout, it advances the physical versions and minimum reader versions to N.
+
 `neha migrate-db --data <root> [--dry-run] [--resume]` migrates a stopped SQLite Home or multi-Space deployment to PostgreSQL. The server build MUST include the `postgres` feature. The command MUST refuse a Space whose `space.lock` is held and MUST name the required stop action.
 
 The command reads `NEHA_PG_INIT_DATABASE_URL` for the schema owner, `NEHA_DATABASE_URL` for the restricted runtime connection, and `NEHA_PG_RUNTIME_ROLE` for that connection's role. It MUST NOT use the owner connection for migrated row writes. It reads `NEHA_PG_CATALOG_DATABASE_URL` for the read-only target Space catalog.

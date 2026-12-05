@@ -1,9 +1,10 @@
 # Kubernetes baseline
 
-This directory contains a Kustomize baseline for a single-active Neha Cluster
-deployment. It runs one Space process and one Kubernetes Supervisor. It does not
-provide the PostgreSQL lease, Gateway, or multi-replica Space HA planned for a
-later delivery.
+This directory contains Kustomize bases for Neha deployments. The `base`,
+`kind`, and `production` overlays run one Space process and one Kubernetes
+Supervisor. The `cluster` overlay runs stateless Gateway and Host replicas,
+three PostgreSQL-backed Space replicas, and the single Kubernetes Supervisor.
+The operator guide is [Cluster operations](../../docs/cluster.md).
 
 The Space runs in multi-Space mode behind one wildcard Ingress. Its SQLite home
 and all Space directories live on one ReadWriteOnce PVC. Worker Pods run in a
@@ -16,6 +17,9 @@ separate namespace and receive one PVC per Computer from the Supervisor.
 | `base/` | Namespaces, RBAC, Deployments, Services, Space PVC, and NetworkPolicies |
 | `overlays/kind/` | Local images, the Kind StorageClass, and a disposable token |
 | `overlays/production/` | Registry images, Kata, an EBS StorageClass, NGINX Ingress, and cert-manager DNS-01 |
+| `overlays/cluster/` | PostgreSQL/S3/KEK Gateway, Host, and multi-replica Space overlay |
+| `overlays/cluster/jobs/` | Explicit pre-upgrade expand and post-rollout contract Jobs |
+| `chaos.sh` | Three-node Kind rolling-update and node-drain exercise |
 | `supervisor.Dockerfile` | Non-root Kubernetes Supervisor image |
 | `validate.sh` | Render, client dry-run, strict schema, and structural checks |
 | `configure-production.sh` | Generate a production overlay with one consistent domain and cluster endpoints |
@@ -189,6 +193,10 @@ Without a cluster, the script reports that step as skipped and still runs the
 strict schema and structural checks.
 
 ## Operations
+
+The scale-to-zero upgrade below applies to the single-active `base`, `kind`,
+and `production` overlays. The `cluster` overlay uses the expand, rolling
+update, and contract procedure in [Cluster operations](../../docs/cluster.md).
 
 Monitor these signals:
 

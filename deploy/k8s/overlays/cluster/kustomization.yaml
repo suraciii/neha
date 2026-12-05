@@ -8,6 +8,7 @@ resources:
   - host.yaml
   - ingress.yaml
   - network.yaml
+  - pdb.yaml
 
 images:
   - name: neha-space
@@ -19,6 +20,12 @@ images:
 
 patches:
   - path: space-patch.yaml
+  - path: space-volumes-patch.yaml
+    target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: neha-space
   - path: supervisor-patch.yaml
   - path: ingress-policy-patch.yaml
   - path: worker-policy-patch.yaml

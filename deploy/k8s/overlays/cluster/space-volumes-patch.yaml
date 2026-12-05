@@ -1,0 +1,14 @@
+- op: replace
+  path: /spec/template/spec/volumes
+  value:
+    - name: home
+      emptyDir:
+        medium: Memory
+        sizeLimit: 256Mi
+    - name: config
+      configMap:
+        name: neha-space-config
+    - name: tmp
+      emptyDir:
+        medium: Memory
+        sizeLimit: 256Mi

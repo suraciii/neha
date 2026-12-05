@@ -27,7 +27,6 @@ use crate::postgres::{
     STATE_FORMAT_VERSION, space_query, space_query_scalar, space_semaphore, verify_runtime_role,
     verify_schema_versions,
 };
-use crate::schema::SCHEMA_VERSION;
 use crate::state::State;
 
 use super::{
@@ -1146,6 +1145,10 @@ async fn initialize_metadata(
             "the database belongs to a different Space identity",
         ));
     }
+    let global_minimum: i64 = sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+        .fetch_one(&mut *transaction)
+        .await?;
+    let supported = crate::schema::build_schema_version();
     let minimum: Option<String> = space_query_scalar(
         space_id,
         "SELECT value FROM meta WHERE key = 'min_reader_version'",
@@ -1157,12 +1160,8 @@ async fn initialize_metadata(
             let found: i64 = value
                 .parse()
                 .map_err(|_| crate::schema::SchemaError::InvalidMinReaderVersion)?;
-            if found > SCHEMA_VERSION {
-                return Err(crate::schema::SchemaError::ReaderTooNew {
-                    found,
-                    supported: SCHEMA_VERSION,
-                }
-                .into());
+            if found > supported {
+                return Err(crate::schema::SchemaError::ReaderTooNew { found, supported }.into());
             }
         }
         None => {
@@ -1170,7 +1169,7 @@ async fn initialize_metadata(
                 space_id,
                 "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?)",
             )
-            .bind(SCHEMA_VERSION.to_string())
+            .bind(global_minimum.to_string())
             .execute(&mut *transaction)
             .await?;
         }
@@ -1196,7 +1195,9 @@ pub(crate) async fn load_projection(
         let format_version: i32 = row.try_get("state_format_version")?;
         let seq: i64 = row.try_get("seq")?;
         let blob: Vec<u8> = row.try_get("state_blob")?;
-        if schema_version == SCHEMA_VERSION && format_version == STATE_FORMAT_VERSION {
+        if schema_version == crate::schema::build_schema_version()
+            && format_version == STATE_FORMAT_VERSION
+        {
             match snapshot::decode(&blob) {
                 Ok(decoded) => {
                     state = decoded;
@@ -1353,7 +1354,7 @@ async fn write_snapshot(
          state_format_version = excluded.state_format_version, seq = excluded.seq, \
          state_blob = excluded.state_blob",
     )
-    .bind(SCHEMA_VERSION)
+    .bind(crate::schema::build_schema_version())
     .bind(STATE_FORMAT_VERSION)
     .bind(seq.as_i64())
     .bind(blob)
@@ -1743,6 +1744,7 @@ impl RecordBackend for PostgresStore {
 
 #[cfg(test)]
 mod tests {
+    use crate::schema::SCHEMA_VERSION;
     use neha::record::{Author, EventDraft, EventKind};
     use neha::seq::Seq;
     use serde_json::json;

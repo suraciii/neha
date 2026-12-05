@@ -8,7 +8,33 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 35;
+pub const SCHEMA_VERSION: i64 = 36;
+
+/// Returns the PostgreSQL schema version this process presents during a
+/// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
+/// The test-only override lets the chaos suite exercise an N-1 reader without
+/// maintaining a second binary.
+#[must_use]
+pub fn build_schema_version() -> i64 {
+    #[cfg(feature = "test-support")]
+    if let Ok(value) = std::env::var("NEHA_TEST_SCHEMA_BUILD_VERSION")
+        && let Ok(version) = value.trim().parse::<i64>()
+        && (1..=SCHEMA_VERSION).contains(&version)
+    {
+        return version;
+    }
+    SCHEMA_VERSION
+}
+
+/// Returns the build label stored in `cluster_nodes.app_version`.
+#[must_use]
+pub fn schema_build_label() -> String {
+    format!(
+        "{}-schema{}",
+        env!("CARGO_PKG_VERSION"),
+        build_schema_version()
+    )
+}
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -288,6 +314,11 @@ const VERSION_THIRTY_FIVE_STATEMENTS: [&str; 3] = [
      ON device_logins(code_hash) WHERE owner IS NULL AND denied_at IS NULL",
 ];
 
+/// Version 36 adds the Cluster rollout compatibility markers. SQLite keeps the
+/// same physical schema; PostgreSQL applies the additive DDL explicitly through
+/// `neha migrate-schema --expand`.
+const VERSION_THIRTY_SIX_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -331,6 +362,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_THIRTY_THREE_STATEMENTS,
     &VERSION_THIRTY_FOUR_STATEMENTS,
     &VERSION_THIRTY_FIVE_STATEMENTS,
+    &VERSION_THIRTY_SIX_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
