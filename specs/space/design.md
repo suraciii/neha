@@ -446,6 +446,6 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
-- The optional PostgreSQL backend and its single-writer leases are implemented. `host_config` and `neha migrate-db` are not yet implemented.
+- The optional PostgreSQL backend, its single-writer leases, and `neha migrate-db` are implemented. `host_config` is not yet implemented.
 - Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
 - Binary role flags, `neha-gateway`, cross-Pod administrative control requests, and PostgreSQL expand-and-contract migration rollout are not yet implemented. Transitional versioned `space_snapshots` exist.

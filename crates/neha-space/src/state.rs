@@ -1631,7 +1631,7 @@ impl QuestionView {
 }
 
 /// What a Bot's shell may do with its short-lived token.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BotToken {
     /// The Bot the run works for.
     pub bot: Id,
@@ -1675,7 +1675,7 @@ pub struct PageRecord {
 }
 
 /// The billed Model calls of one Run, without counting a step summary twice.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct RunUsage {
     total: Usage,
     /// Steps whose billed Model reply is already counted.
@@ -1695,7 +1695,7 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
 }
 
 /// The Space's record, projected into memory.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     /// The Users, by identifier.
     pub users: HashMap<Id, UserView>,

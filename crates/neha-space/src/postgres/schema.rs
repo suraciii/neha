@@ -40,6 +40,15 @@ const SPACE_TABLES: [&str; 24] = [
 
 const CREATE_SPACE_MASTER_KEYS: &str = "CREATE TABLE IF NOT EXISTS space_master_keys (space_id UUID PRIMARY KEY, ciphertext BYTEA NOT NULL, created_at BIGINT NOT NULL, kek_version BIGINT NOT NULL DEFAULT 1 CHECK(kek_version = 1))";
 
+const MIGRATE_READER: &str = "neha_migrate_reader";
+const MIGRATE_READER_TABLES: [&str; 5] = [
+    "space_cursors",
+    "space_leases",
+    "space_snapshots",
+    "space_master_keys",
+    "space_next_wakeups",
+];
+
 const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS neha_schema (version BIGINT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS meta (space_id UUID NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(space_id, key))",
@@ -112,6 +121,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         baseline_versions(&mut transaction, "neha_schema", "host_schema").await?;
     if space_version == Some(SCHEMA_VERSION) && host_version == Some(HOST_SCHEMA_VERSION) {
         ensure_cluster_schema(&mut transaction).await?;
+        ensure_migrate_reader(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
         transaction.commit().await?;
@@ -133,6 +143,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
             .execute(&mut *transaction)
             .await?;
         ensure_cluster_schema(&mut transaction).await?;
+        ensure_migrate_reader(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
         transaction.commit().await?;
@@ -147,6 +158,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
     check_version(&mut transaction, "host_schema", HOST_SCHEMA_VERSION).await?;
+    ensure_migrate_reader(&mut transaction).await?;
     enable_space_security(&mut transaction).await?;
     grant_runtime_role(&mut transaction).await?;
     transaction.commit().await?;
@@ -168,6 +180,69 @@ async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), Sche
             .await?;
     }
     Ok(())
+}
+
+/// Grants the optional read-only migration catalog role access to Space ids.
+///
+/// The role is a normal NOSUPERUSER/NOBYPASSRLS login. A permissive SELECT
+/// policy lets it enumerate ids without weakening the runtime role's forced
+/// row-level security. Standalone deployments that do not run `migrate-db` can
+/// omit the role; initialization only emits an actionable warning.
+async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let role: Option<(bool, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT rolcanlogin, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole \
+         FROM pg_roles WHERE rolname = $1",
+    )
+    .bind(MIGRATE_READER)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some((login, bypass, superuser, createdb, createrole)) = role else {
+        tracing::warn!(
+            target: "neha::postgres",
+            event = "postgres.migrate_reader.missing",
+            "neha_migrate_reader is absent; migrate-db needs NEHA_PG_CATALOG_DATABASE_URL and the DBA-created role"
+        );
+        return Ok(());
+    };
+    if !login || bypass || superuser || createdb || createrole {
+        tracing::warn!(
+            target: "neha::postgres",
+            event = "postgres.migrate_reader.invalid",
+            "neha_migrate_reader must be LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; migration catalog policies were not installed"
+        );
+        return Ok(());
+    }
+    let schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    let schema = quote_pg_identifier(&schema);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "GRANT USAGE ON SCHEMA {schema} TO {MIGRATE_READER}"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    for table in MIGRATE_READER_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "GRANT SELECT ON {schema}.{table} TO {MIGRATE_READER}"
+        )))
+        .execute(&mut *connection)
+        .await?;
+        let policy = format!("{table}_migrate_read");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DO $$ BEGIN \
+             IF NOT EXISTS (SELECT 1 FROM pg_policies \
+             WHERE schemaname = current_schema() AND tablename = '{table}' AND policyname = '{policy}') THEN \
+             CREATE POLICY {policy} ON {schema}.{table} FOR SELECT TO {MIGRATE_READER} USING (true); \
+             END IF; END $$"
+        )))
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
+fn quote_pg_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {

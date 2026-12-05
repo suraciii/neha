@@ -7,6 +7,9 @@ use std::sync::Arc;
 use crate::config::DeploymentMode;
 use crate::{Home, Secrets, Store, StoreError};
 
+#[cfg(feature = "postgres")]
+pub mod migrate;
+
 /// Opens a restored Space, migrates its database, and clears every credential
 /// that could authenticate a Client or Worker from before the restore.
 ///
