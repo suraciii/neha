@@ -151,6 +151,10 @@ describe("Plugins Added and Manual add", () => {
     expect(added.document).toContain("daily-notes");
     expect(added.document).toContain("Write one note.");
     expect(added.scripts).toEqual([{ name: "daily.py", content: 'print("daily")' }]);
+    await waitFor(() => expect(view.container.querySelector("[data-manual-add]")).toBeNull());
+    expect(element(view, '[data-plugins-tab-button="added"]').getAttribute("aria-pressed")).toBe(
+      "true",
+    );
   });
 
   it("edits a custom Skill while keeping its Bot switches and script modes", async () => {

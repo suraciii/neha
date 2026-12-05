@@ -18,6 +18,7 @@ import {
   packageConnection,
   packageServerIds,
 } from "../model/selectors";
+import { packageDescription } from "../model/text";
 import ConnectionMark from "./ConnectionMark";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
@@ -160,10 +161,10 @@ export default function AddedView(props: AddedViewProps) {
         <div class="library__server">
           <div class="library__name">
             <h3>{pkg.name}</h3>
-            <Show when={entry()?.description}>
-              {(description) => <span class="muted">{description()}</span>}
-            </Show>
           </div>
+          <Show when={packageDescription(pkg.name, entry()?.description ?? null)}>
+            {(description) => <p class="library__description">{description()}</p>}
+          </Show>
           <div class="plugin-row__meta">
             <ConnectionMark state={() => packageConnection(packageServers(pkg))} />
             <span class="muted">{botCount(count())}</span>
@@ -174,7 +175,7 @@ export default function AddedView(props: AddedViewProps) {
         </div>
         <div class="library__actions">
           <button
-            class="btn btn--quiet"
+            class="plugin-row__action"
             type="button"
             disabled={props.busy}
             onClick={() => run(() => props.onPackageOpen(pkg.plugin))}
@@ -193,6 +194,9 @@ export default function AddedView(props: AddedViewProps) {
     return (
       <>
         <div class="library__row" data-server={server.server}>
+          <div class="plugin-row__glyph" aria-hidden="true">
+            <Icon name="server" size="md" />
+          </div>
           <div class="library__server">
             <div class="library__name">
               <h3>{server.name}</h3>
@@ -206,7 +210,7 @@ export default function AddedView(props: AddedViewProps) {
           </div>
           <div class="library__actions">
             <button
-              class="btn btn--quiet"
+              class="plugin-row__action"
               type="button"
               aria-expanded={open() ? "true" : "false"}
               disabled={props.busy}
@@ -244,6 +248,7 @@ export default function AddedView(props: AddedViewProps) {
                 confirmLabel={t("common.remove")}
                 hint={t("plugins.customMcp.removeHint", { name: server.name })}
                 disabled={props.busy}
+                actionClass="btn btn--danger btn--compact"
                 onArm={() => setRemoveArmed(true)}
                 onCancel={() => setRemoveArmed(false)}
                 onConfirm={async () => {
@@ -271,6 +276,9 @@ export default function AddedView(props: AddedViewProps) {
     return (
       <>
         <div class="library__row" data-skill={skill().id}>
+          <div class="plugin-row__glyph" aria-hidden="true">
+            <Icon name="book" size="md" />
+          </div>
           <div class="library__server">
             <div class="library__name">
               <h3>{skill().name}</h3>
@@ -280,7 +288,7 @@ export default function AddedView(props: AddedViewProps) {
           </div>
           <div class="library__actions">
             <button
-              class="btn btn--quiet"
+              class="plugin-row__action"
               type="button"
               aria-expanded={open() ? "true" : "false"}
               disabled={props.busy}
@@ -338,6 +346,7 @@ export default function AddedView(props: AddedViewProps) {
                 confirmLabel={t("common.remove")}
                 hint={t("plugins.customSkill.removeHint", { name: skill().name })}
                 disabled={props.busy}
+                actionClass="btn btn--danger btn--compact"
                 onArm={() => setRemoveArmed(true)}
                 onCancel={() => setRemoveArmed(false)}
                 onConfirm={async () => {

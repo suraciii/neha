@@ -143,9 +143,7 @@ describe("Plugins Discover", () => {
     click(rowButton(row(view, "search"), "Add"));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
     expect(space.asked).not.toContain("plugin_install_index");
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
-      "Back to Discover",
-    );
+    expect(view.container.querySelector("[data-plugins-back]")).toBeTruthy();
 
     click(button(view, "Install"));
     click(button(view, "Confirm"));
@@ -165,7 +163,11 @@ describe("Plugins Discover", () => {
     const installedDigest = space.packages.find((pkg) => pkg.plugin === "g1")?.digest;
     click(rowButton(row(view, "reports"), "Update"));
 
-    await waitFor(() => expect(row(view, "reports").textContent).toContain("Installed 1.3.0"));
+    await waitFor(() => {
+      const text = row(view, "reports").textContent ?? "";
+      expect(text).toContain("1.3.0");
+      expect(text).toContain("Installed");
+    });
     expect(maybeButton(view, "Update")).toBeNull();
     expect(space.packages.find((pkg) => pkg.plugin === "g1")?.version).toBe("1.3.0");
     expect(space.frames.find((frame) => frame.name === "plugin_preview_index")?.args).toEqual({
@@ -395,7 +397,7 @@ describe("Plugins Discover", () => {
       click(button(view, "Confirm"));
       await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
 
-      click(button(view, "Back to Discover"));
+      click(element(view, "[data-plugins-back]"));
       click(rowButton(row(view, "github"), "github"));
       await waitFor(() =>
         expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
@@ -425,7 +427,7 @@ describe("Plugins Discover", () => {
       click(button(view, "Confirm"));
       await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
 
-      click(button(view, "Back to Discover"));
+      click(element(view, "[data-plugins-back]"));
       release();
       await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
       await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "search")).toBe(true));

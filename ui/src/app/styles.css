@@ -610,6 +610,11 @@ code,
   background: var(--danger-soft);
 }
 
+.btn--compact {
+  min-height: 32px;
+  padding: 0 10px;
+}
+
 .link-btn {
   display: inline-flex;
   align-items: center;
@@ -2858,7 +2863,7 @@ button.page-card:active {
   min-height: 0;
   width: min(100% - 40px, 880px);
   margin: 0 auto;
-  padding: clamp(24px, 4vh, 48px) 0 48px;
+  padding: var(--sp-4) 0 var(--sp-8);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -2897,12 +2902,6 @@ button.page-card:active {
   font-size: var(--text-sm);
 }
 
-.library__back {
-  width: min(100% - 40px, 880px);
-  margin: 0 auto;
-  padding-top: 14px;
-}
-
 .library__head {
   display: flex;
   flex-wrap: wrap;
@@ -2911,12 +2910,14 @@ button.page-card:active {
   flex: none;
   width: min(100% - 40px, 880px);
   margin: 0 auto;
-  padding-top: var(--sp-2);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .library__back-button {
-  width: 44px;
-  height: 44px;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
   flex: none;
   padding: 0;
   border-radius: 50%;
@@ -2931,26 +2932,12 @@ button.page-card:active {
 }
 
 .library__group {
-  margin-top: 30px;
+  margin-top: var(--sp-6);
 }
 
 .library__group > .muted {
   padding: 10px 0;
   font-size: var(--text-sm);
-}
-
-.library__back {
-  width: min(100% - 40px, 880px);
-  margin: 0 auto;
-  padding-top: 14px;
-}
-
-.library__head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-bottom: var(--sp-2);
-  border-bottom: 1px solid var(--line);
 }
 
 .library__head h2 {
@@ -2985,8 +2972,19 @@ button.page-card:active {
   border-radius: var(--r-sm);
 }
 
+.plugin-row__glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+}
+
 .plugin-row__name {
-  min-height: 40px;
+  min-height: 24px;
   padding: 0;
   text-align: left;
 }
@@ -3005,7 +3003,7 @@ button.page-card:active {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-2) var(--sp-3);
+  gap: var(--sp-1) var(--sp-3);
   font-size: var(--text-sm);
 }
 
@@ -3017,7 +3015,7 @@ button.page-card:active {
 }
 
 .plugin-filters {
-  margin-top: var(--sp-3);
+  margin-top: var(--sp-2);
   gap: 6px;
 }
 
@@ -3028,11 +3026,81 @@ button.page-card:active {
   color: var(--accent);
 }
 
+/* A row action is a text control with a 40px touch line. The line is the hit
+   area, not a filled box: four Adds down a list must not read as four primary
+   actions. */
+.plugin-row__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.plugin-row__action:hover:not(:disabled) {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.plugin-row__action--muted {
+  color: var(--ink-4);
+  cursor: default;
+}
+
+.plugin-version {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.plugin-version__arrow {
+  margin: 0 4px;
+  color: var(--ink-4);
+}
+
+/* Manual add is a quiet page action, per the Plugins contract. */
+.plugin-manual-add {
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.plugin-manual-add:hover:not(:disabled) {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+/* Discover's category groups are index taxonomy, not page sections: a quiet
+   label above a hairline list keeps them below the page title in the
+   hierarchy. */
+.browse__group {
+  margin-top: var(--sp-5);
+}
+
+.browse__group .library__head {
+  padding-bottom: var(--sp-2);
+  border-bottom-color: var(--line-soft);
+}
+
+.browse__group .library__head h2 {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
 .plugin-manual {
   display: grid;
   gap: var(--sp-4);
-  width: min(100% - 40px, 880px);
-  margin: var(--sp-5) auto 0;
+  width: min(100% - 40px, 640px);
+  margin: var(--sp-4) auto 0;
   padding: var(--sp-4) 0 var(--sp-6);
   border-bottom: 1px solid var(--line);
 }
@@ -3061,8 +3129,19 @@ button.page-card:active {
 .plugin-manage {
   display: grid;
   gap: var(--sp-4);
-  padding: var(--sp-2) 0 var(--sp-5);
+  padding: var(--sp-2) 0 var(--sp-5) 52px;
   border-bottom: 1px solid var(--line-soft);
+}
+
+.plugin-manage > .btn,
+.plugin-manage > .link-btn {
+  justify-self: start;
+}
+
+.plugin-manage > .plugin-bots,
+.plugin-manage > .plugin-connections,
+.plugin-manage > .inline-confirm {
+  max-width: 640px;
 }
 
 .plugin-connections {
@@ -3091,7 +3170,7 @@ button.page-card:active {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  min-height: 56px;
+  min-height: 48px;
   padding: var(--sp-2) 0;
   border-bottom: 1px solid var(--line-soft);
   cursor: pointer;
@@ -3173,7 +3252,8 @@ button.page-card:active {
   margin-top: var(--sp-2);
 }
 
-.plugin-flow__actions {
+.library__actions.plugin-flow__actions {
+  justify-content: flex-start;
   margin-top: var(--sp-4);
 }
 
@@ -3192,9 +3272,9 @@ button.page-card:active {
 
 .library__row {
   display: flex;
-  align-items: flex-start;
-  gap: 18px;
-  padding: var(--sp-4) 0;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 0;
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -3202,7 +3282,14 @@ button.page-card:active {
   flex: 1;
   min-width: 0;
   display: grid;
-  gap: 10px;
+  gap: var(--sp-1);
+}
+
+/* A button inside the text column keeps its own width; a grid would otherwise
+   stretch a compact action across the whole row. */
+.library__server > .btn,
+.library__server > .link-btn {
+  justify-self: start;
 }
 
 .library__name {
@@ -3218,10 +3305,10 @@ button.page-card:active {
 }
 
 .library__description {
-  max-width: 68ch;
+  max-width: 72ch;
   color: var(--ink-3);
   font-size: var(--text-sm);
-  line-height: 1.5;
+  line-height: 1.45;
   text-wrap: pretty;
 }
 
@@ -3229,8 +3316,9 @@ button.page-card:active {
   display: flex;
   flex: none;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-2);
+  gap: var(--sp-1);
 }
 
 .library__row .chips label {
@@ -3284,7 +3372,7 @@ textarea.library__script__content {
   flex-wrap: wrap;
   align-items: flex-start;
   gap: var(--sp-4);
-  margin-top: var(--sp-3);
+  margin-top: var(--sp-1);
 }
 
 .package-detail__icon {
@@ -3297,7 +3385,7 @@ textarea.library__script__content {
 }
 
 .package-detail__title {
-  flex: 1 1 260px;
+  flex: 1 1 180px;
   min-width: 0;
 }
 
@@ -3322,11 +3410,11 @@ textarea.library__script__content {
 }
 
 .package-detail > .facts {
-  margin-top: 18px;
+  margin-top: var(--sp-3);
 }
 
 .package-detail__admin {
-  margin-top: var(--sp-5);
+  margin-top: var(--sp-6);
 }
 
 .package-detail__technical {
@@ -3363,18 +3451,44 @@ textarea.library__script__content {
 .package-detail__scripts,
 .package-detail__script {
   display: grid;
-  gap: var(--sp-2);
+  gap: var(--sp-1);
+}
+
+.package-detail__tool {
+  padding: var(--sp-2) 0;
+  border-top: 1px solid var(--line-soft);
 }
 
 .package-detail__tool h4,
 .package-detail__script h4 {
   margin: 0;
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .package-detail__tool p {
   margin: 0;
+}
+
+.package-detail__tool-text {
+  display: -webkit-box;
+  max-width: 72ch;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.package-detail__tool-text.is-open {
+  display: block;
+  -webkit-line-clamp: unset;
+}
+
+.package-detail__tool-toggle {
+  justify-self: start;
+  min-height: 24px;
+  padding: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
 }
 
 .package-detail__body {
@@ -3416,6 +3530,7 @@ textarea.library__script__content {
 .plugin-skill-editor {
   display: grid;
   gap: var(--sp-4);
+  max-width: 640px;
   padding-top: var(--sp-4);
   border-top: 1px solid var(--line-soft);
 }
@@ -3429,22 +3544,36 @@ textarea.library__script__content {
   border: 0;
 }
 
-/* Discover and Added share the page head and the same selected-chip state. */
+/* Discover and Added are quiet tabs, the same 32px/8px pattern the Bot details
+   panel uses; filter chips stay pills and keep a different role. */
 .library__tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 18px;
+  gap: 4px;
+  margin-top: 0;
 }
 
 .library__head .library__tabs {
   margin-top: 0;
 }
 
+.library__tabs .chip--button {
+  height: 32px;
+  padding: 0 10px;
+  border-color: transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font-weight: 500;
+}
+
+.library__tabs .chip--button:hover {
+  background: var(--ink-hover-soft);
+}
+
 .library__tabs .chip--button.is-active {
-  border-color: var(--accent-line);
-  background: var(--accent-wash);
-  color: var(--accent);
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--ink);
 }
 
 /* The Browse tab: the search row, the quiet index warnings, and one row per
@@ -3452,14 +3581,21 @@ textarea.library__script__content {
    the tab reads as the installed list beside it. */
 .browse__search {
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  margin-top: 18px;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
 }
 
 .browse__search .field {
   flex: 1;
   min-width: 0;
+}
+
+.browse__refresh {
+  flex: none;
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
 }
 
 .browse__search .btn {
@@ -3505,11 +3641,6 @@ textarea.library__script__content {
   color: var(--ink-3);
   font-size: var(--text-sm);
   line-height: 1.5;
-}
-
-.browse__version {
-  color: var(--ink-4);
-  font-size: var(--text-sm);
 }
 
 .browse__installed {
@@ -5721,8 +5852,24 @@ textarea.library__script__content {
     padding-top: var(--sp-5);
   }
   .library__row {
-    flex-direction: column;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
     gap: var(--sp-3);
+  }
+  .library__row > .plugin-row__icon {
+    width: 32px;
+    height: 32px;
+  }
+  .library__row > .plugin-row__glyph {
+    width: 32px;
+    height: 32px;
+  }
+  .library__row:has(> .plugin-row__icon, > .plugin-row__glyph) > .library__server {
+    flex: 1 1 calc(100% - 44px);
+  }
+  .library__row > .library__server {
+    flex: 1 1 100%;
   }
   .library__script {
     grid-template-columns: minmax(0, 1fr);
@@ -5732,7 +5879,25 @@ textarea.library__script__content {
   }
   .library__actions {
     justify-content: flex-start;
+    flex-basis: 100%;
     width: 100%;
+  }
+  .library__row:has(> .plugin-row__icon, > .plugin-row__glyph) > .library__actions {
+    margin-left: 44px;
+  }
+  .library__back-button {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+  .plugin-manual-add {
+    min-height: 40px;
+  }
+  .plugin-row__action {
+    min-height: 40px;
+  }
+  .plugin-manage {
+    padding-left: 44px;
   }
   .plugin-row__member-note {
     max-width: none;

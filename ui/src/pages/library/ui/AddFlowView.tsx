@@ -51,7 +51,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
         </div>
         <p class="library__description">{t("plugins.add.failedHint")}</p>
         <div class="library__actions plugin-flow__actions">
-          <button class="btn btn--quiet" type="button" onClick={done}>
+          <button class="btn btn--quiet btn--compact" type="button" onClick={done}>
             {t("plugins.add.back")}
           </button>
         </div>
@@ -96,7 +96,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
               <Show when={props.flow.bots().length > 1}>
                 <div class="library__actions plugin-flow__actions">
                   <button
-                    class="btn btn--quiet"
+                    class="btn btn--quiet btn--compact"
                     type="button"
                     disabled={props.busy}
                     onClick={() => void props.flow.actions.enableAll()}
@@ -116,7 +116,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
                 {t("plugins.add.enabledFor", { bot: bot() })}
               </span>
               <button
-                class="btn btn--quiet"
+                class="btn btn--quiet btn--compact"
                 type="button"
                 disabled={props.busy}
                 onClick={() => void props.flow.actions.undoAutomatic()}
@@ -130,13 +130,18 @@ export default function AddFlowView(props: AddFlowViewProps) {
 
       <Show when={props.flow.step() === "enable" || props.flow.step() === "connect"}>
         <div class="library__actions plugin-flow__actions">
-          <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={done}>
+          <button
+            class="btn btn--quiet btn--compact"
+            type="button"
+            disabled={props.busy}
+            onClick={done}
+          >
             {t("plugins.add.done")}
           </button>
           <Show when={props.flow.packageView()?.plugin}>
             {(_plugin) => (
               <button
-                class="btn btn--primary"
+                class="btn btn--quiet btn--compact"
                 type="button"
                 disabled={props.busy}
                 onClick={() => viewDetails()}

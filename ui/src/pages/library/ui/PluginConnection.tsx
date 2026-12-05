@@ -127,7 +127,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       onInput={(event) => setToken(event.currentTarget.value)}
                     />
                   </label>
-                  <button class="btn btn--quiet" type="submit" disabled={props.busy}>
+                  <button class="btn btn--quiet btn--compact" type="submit" disabled={props.busy}>
                     {personal(server)
                       ? t("integrations.replaceCredential")
                       : t("integrations.connect")}
@@ -145,7 +145,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 }
               >
                 <button
-                  class="btn btn--quiet"
+                  class="btn btn--quiet btn--compact"
                   type="button"
                   disabled={props.busy}
                   onClick={() => run(() => props.onSignIn(server.server, connectionScope(server)))}
@@ -165,7 +165,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 }
               >
                 <button
-                  class="btn btn--quiet"
+                  class="btn btn--quiet btn--compact"
                   type="button"
                   disabled={props.busy}
                   onClick={() => run(() => props.onRetry(server.server))}
@@ -175,7 +175,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
               </Show>
               <Show when={connectable(server)}>
                 <button
-                  class="btn btn--quiet"
+                  class="btn btn--quiet btn--compact"
                   type="button"
                   disabled={props.busy}
                   onClick={() => toggle(server.server)}

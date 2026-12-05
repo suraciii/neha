@@ -334,6 +334,7 @@ describe("installed package details", () => {
     space.mcpTools.s2 = [{ name: "recovered_report", description: "Build a recovered report." }];
     const view = renderApp();
     await openDetails(view);
+    expect(view.container.querySelector('[data-plugins-tab-button="discover"]')).toBeNull();
     await waitFor(() =>
       expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
         "Sign in to view this server's tools.",
@@ -346,8 +347,9 @@ describe("installed package details", () => {
     space.servers = space.servers.map((server) =>
       server.server === "s2" ? { ...server, connected: true, reason: undefined } : server,
     );
-    click(button(view, "Back to Plugins"));
+    click(element(view, "[data-plugins-back]"));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
+    expect(view.container.querySelector('[data-plugins-tab-button="discover"]')).toBeTruthy();
     const manage = [...element(view, '[data-package="g1"]').querySelectorAll("button")].find(
       (known) => known.textContent?.trim() === "Manage",
     );

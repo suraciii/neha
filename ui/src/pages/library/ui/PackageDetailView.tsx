@@ -5,6 +5,7 @@ import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
 import { ownedBots } from "../model/selectors";
+import { packageDescription } from "../model/text";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
 import SkillScriptView from "./SkillScriptView";
@@ -21,8 +22,6 @@ export interface PackageDetailViewProps {
   updateAvailable: boolean;
   scope: "space" | "user";
   onScopeChange: (scope: "space" | "user") => void;
-  onBack: () => void;
-  backLabel?: string;
   onEnabled?: (enabled: boolean) => Promise<boolean>;
   onRemove?: (plugin: string) => Promise<boolean>;
   onUpdate?: (plugin: string) => Promise<boolean>;
@@ -51,6 +50,26 @@ function run(action: () => Promise<unknown>) {
   void action().catch(() => undefined);
 }
 
+function ToolDescription(props: { text: string }) {
+  const [open, setOpen] = createSignal(false);
+  const long = () => props.text.length > 100 || props.text.includes("\n");
+  return (
+    <>
+      <p class={`muted package-detail__tool-text${open() ? " is-open" : ""}`}>{props.text}</p>
+      <Show when={long()}>
+        <button
+          class="link-btn package-detail__tool-toggle"
+          type="button"
+          aria-expanded={open() ? "true" : "false"}
+          onClick={() => setOpen((current) => !current)}
+        >
+          {open() ? t("plugins.tools.less") : t("plugins.tools.more")}
+        </button>
+      </Show>
+    </>
+  );
+}
+
 // Installed packages and previews share one readable page. Connection and Bot
 // controls precede the package's contents; machine facts stay collapsed.
 export default function PackageDetailView(props: PackageDetailViewProps) {
@@ -59,6 +78,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   const preview = () => props.onInstall !== undefined || enabled() === null;
   const homepageAddress = () => homepage(view().homepage);
   const hasContents = () => view().servers.length > 0 || view().skills.length > 0;
+  const bots = () => ownedBots(props.bots, props.accountId);
   const [confirming, setConfirming] = createSignal(false);
   const [removeArmed, setRemoveArmed] = createSignal(false);
   const removeHint = () => t("plugins.remove.hint", { name: view().name });
@@ -112,13 +132,6 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       data-package-detail={view().plugin ?? "preview"}
       aria-busy={props.busy ? "true" : undefined}
     >
-      <div class="library__back">
-        <button class="btn btn--quiet" type="button" onClick={props.onBack}>
-          <Icon name="chevron-left" size="sm" />
-          {props.backLabel ?? t("package.back")}
-        </button>
-      </div>
-
       <Show when={props.error}>
         <p class="banner banner--error" role="alert">
           <Icon name="alert" size="sm" />
@@ -138,7 +151,9 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </Show>
           </h1>
           <Show when={view().description}>
-            {(description) => <p class="library__description">{description()}</p>}
+            {(description) => (
+              <p class="library__description">{packageDescription(view().name, description())}</p>
+            )}
           </Show>
           <Show when={!preview() && enabled() !== null}>
             <span class={`badge${enabled() ? " browse__installed" : ""}`}>
@@ -162,13 +177,18 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
               </button>
             </Show>
             <Show when={!preview() && props.onEnabled}>
-              <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={toggle}>
+              <button
+                class="btn btn--quiet btn--compact"
+                type="button"
+                disabled={props.busy}
+                onClick={toggle}
+              >
                 {enabled() ? t("integrations.disable") : t("integrations.enable")}
               </button>
             </Show>
             <Show when={!preview() && props.isAdmin && props.updateAvailable && props.onUpdate}>
               <button
-                class="btn btn--primary"
+                class="btn btn--primary btn--compact"
                 type="button"
                 disabled={props.busy}
                 onClick={() => {
@@ -267,14 +287,14 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         </section>
       </Show>
 
-      <Show when={!preview() && hasContents()}>
+      <Show when={!preview() && hasContents() && bots().length > 0}>
         <section class="library__group" data-group="bots" aria-label={t("plugins.bots.title")}>
           <div class="library__head">
             <h2>{t("plugins.bots.title")}</h2>
           </div>
           <PluginBotControls
             contents={view()}
-            bots={ownedBots(props.bots, props.accountId)}
+            bots={bots()}
             busy={props.busy}
             onSet={props.onBot}
           />
@@ -316,7 +336,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {t("plugins.tools.authRequired")}
                         </p>
                         <button
-                          class="btn btn--quiet"
+                          class="btn btn--quiet btn--compact"
                           type="button"
                           aria-label={t("plugins.tools.signInNamed", { name: server.name })}
                           onClick={signIn}
@@ -331,7 +351,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {t("plugins.tools.unreachable")}
                         </p>
                         <button
-                          class="btn btn--quiet"
+                          class="btn btn--quiet btn--compact"
                           type="button"
                           aria-label={t("plugins.tools.retryNamed", { name: server.name })}
                           onClick={retry}
@@ -344,7 +364,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {t("plugins.tools.connectionFailed")}
                         </p>
                         <button
-                          class="btn btn--quiet"
+                          class="btn btn--quiet btn--compact"
                           type="button"
                           aria-label={t("plugins.tools.retryNamed", { name: server.name })}
                           onClick={retry}
@@ -357,7 +377,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {read()?.error ?? t("plugins.tools.failed")}
                         </p>
                         <button
-                          class="btn btn--quiet"
+                          class="btn btn--quiet btn--compact"
                           type="button"
                           aria-label={t("plugins.tools.retryNamed", { name: server.name })}
                           onClick={reload}
@@ -368,7 +388,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                       <Match when={result()?.connected === false}>
                         <p class="muted">{t("plugins.tools.connect")}</p>
                         <button
-                          class="btn btn--quiet"
+                          class="btn btn--quiet btn--compact"
                           type="button"
                           aria-label={t("plugins.tools.signInNamed", { name: server.name })}
                           onClick={signIn}
@@ -385,7 +405,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                             <div class="package-detail__tool">
                               <h4 class="mono">{tool.name}</h4>
                               <Show when={tool.description}>
-                                {(description) => <p class="muted">{description()}</p>}
+                                {(description) => <ToolDescription text={description()} />}
                               </Show>
                             </div>
                           )}
@@ -434,7 +454,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {read()?.error ?? t("plugins.skills.failed")}
                         </p>
                         <Show when={skill.skill !== null}>
-                          <button class="btn btn--quiet" type="button" onClick={retry}>
+                          <button class="btn btn--quiet btn--compact" type="button" onClick={retry}>
                             {t("common.retry")}
                           </button>
                         </Show>
@@ -493,28 +513,6 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             }}
           </For>
         </section>
-      </Show>
-
-      <Show when={!preview() && props.isAdmin && props.onRemove}>
-        <div class="package-detail__admin">
-          <InlineConfirm
-            armed={removeArmed()}
-            label={t("common.remove")}
-            ariaLabel={t("plugins.remove.named", { name: view().name })}
-            confirmLabel={t("plugins.remove.confirm", { name: view().name })}
-            hint={removeHint()}
-            disabled={props.busy}
-            onArm={() => setRemoveArmed(true)}
-            onCancel={() => setRemoveArmed(false)}
-            onConfirm={async () => {
-              const plugin = view().plugin;
-              const action = props.onRemove;
-              if (plugin === null || action === undefined) return;
-              const removed = await action(plugin);
-              if (removed) setRemoveArmed(false);
-            }}
-          />
-        </div>
       </Show>
 
       <section class="library__group" data-group="contents" aria-label={t("package.contents")}>
@@ -622,6 +620,29 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           </Show>
         </div>
       </details>
+
+      <Show when={!preview() && props.isAdmin && props.onRemove}>
+        <div class="package-detail__admin">
+          <InlineConfirm
+            armed={removeArmed()}
+            label={t("common.remove")}
+            ariaLabel={t("plugins.remove.named", { name: view().name })}
+            confirmLabel={t("plugins.remove.confirm", { name: view().name })}
+            hint={removeHint()}
+            disabled={props.busy}
+            actionClass="btn btn--danger btn--compact"
+            onArm={() => setRemoveArmed(true)}
+            onCancel={() => setRemoveArmed(false)}
+            onConfirm={async () => {
+              const plugin = view().plugin;
+              const action = props.onRemove;
+              if (plugin === null || action === undefined) return;
+              const removed = await action(plugin);
+              if (removed) setRemoveArmed(false);
+            }}
+          />
+        </div>
+      </Show>
     </div>
   );
 }

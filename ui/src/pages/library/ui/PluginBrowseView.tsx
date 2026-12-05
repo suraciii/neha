@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { IndexEntryView, PackageBrowseView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import { categoryLabel, packageDescription } from "../model/text";
 
 export interface PluginBrowseViewProps {
   data: PackageBrowseView | null;
@@ -17,8 +18,14 @@ export interface PluginBrowseViewProps {
 }
 
 interface CategoryGroup {
+  value: string;
   label: string;
   entries: IndexEntryView[];
+}
+
+interface CategoryChoice {
+  value: string;
+  label: string;
 }
 
 type Source = "all" | "builtin" | "remote";
@@ -53,23 +60,29 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
     });
   }
 
-  function categories(): string[] {
-    const values = new Set<string>();
+  function categories(): CategoryChoice[] {
+    const values = new Map<string, CategoryChoice>();
     for (const entry of props.data?.packages ?? []) {
-      const label = entry.category?.trim() ?? "";
-      if (label !== "") values.add(label);
+      const value = entry.category?.trim() ?? "";
+      if (value !== "" && !values.has(value)) {
+        values.set(value, { value, label: categoryLabel(value) });
+      }
     }
-    return [...values];
+    return [...values.values()];
+  }
+
+  function hasRemote(): boolean {
+    return (props.data?.packages ?? []).some((entry) => !builtin(props.data, entry));
   }
 
   function groups(): CategoryGroup[] {
     const byLabel = new Map<string, CategoryGroup>();
     for (const entry of shown()) {
-      const label = entry.category?.trim() || t("browse.category.other");
-      let group = byLabel.get(label);
+      const value = entry.category?.trim() ?? "";
+      let group = byLabel.get(value);
       if (!group) {
-        group = { label, entries: [] };
-        byLabel.set(label, group);
+        group = { value, label: categoryLabel(value), entries: [] };
+        byLabel.set(value, group);
       }
       group.entries.push(entry);
     }
@@ -105,16 +118,30 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             >
               <span class="plugin-row__name-text">{entry.name}</span>
             </button>
-            <Show when={entry.version}>
-              {(version) => <span class="mono browse__version">{version()}</span>}
-            </Show>
-            <Show when={entry.installed_version}>
-              {(version) => (
-                <span class="badge">{t("plugins.installedVersion", { version: version() })}</span>
+            <Show
+              when={entry.installed_version}
+              fallback={
+                <Show when={entry.version}>
+                  {(version) => <span class="mono plugin-version">{version()}</span>}
+                </Show>
+              }
+            >
+              {(installed) => (
+                <>
+                  <span class="mono plugin-version">{installed()}</span>
+                  <Show when={entry.update_available ? entry.version : null}>
+                    {(version) => (
+                      <>
+                        <span class="plugin-version__arrow">→</span>
+                        <span class="mono plugin-version">{version()}</span>
+                      </>
+                    )}
+                  </Show>
+                </>
               )}
             </Show>
           </div>
-          <Show when={entry.description}>
+          <Show when={packageDescription(entry.name, entry.description)}>
             {(description) => <p class="library__description">{description()}</p>}
           </Show>
         </div>
@@ -125,7 +152,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           >
             <Show when={entry.update_available && entry.installed}>
               <button
-                class="btn btn--primary"
+                class="plugin-row__action"
                 type="button"
                 disabled={props.busy}
                 onClick={() => run(() => props.onUpdate(entry))}
@@ -133,11 +160,8 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                 {t("plugins.update")}
               </button>
             </Show>
-            <Show when={entry.update_available && !entry.installed}>
-              <span class="plugin-row__member-note">{t("plugins.updateAvailable")}</span>
-            </Show>
             <Show when={!entry.update_available && entry.installed}>
-              <span class="badge browse__installed">
+              <span class="plugin-row__action plugin-row__action--muted">
                 <Icon name="check" size="sm" />
                 {t("browse.installed")}
               </span>
@@ -150,7 +174,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                 }
               >
                 <button
-                  class="btn btn--primary"
+                  class="plugin-row__action"
                   type="button"
                   disabled={props.busy}
                   onClick={() => run(() => props.onInstall(entry))}
@@ -182,86 +206,93 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
       </Show>
 
       <div class="browse__search">
-        <label class="field">
-          <span class="field__label">{t("browse.search")}</span>
-          <input
-            class="input"
-            name="browse_search"
-            type="search"
-            autocomplete="off"
-            placeholder={t("browse.search.placeholder")}
-            value={query()}
-            onInput={(event) => setQuery(event.currentTarget.value)}
-          />
-        </label>
+        <input
+          class="input"
+          name="browse_search"
+          type="search"
+          autocomplete="off"
+          aria-label={t("browse.search")}
+          placeholder={t("browse.search.placeholder")}
+          value={query()}
+          onInput={(event) => setQuery(event.currentTarget.value)}
+        />
         <button
-          class="btn btn--quiet"
+          class="btn btn--quiet browse__refresh"
           type="button"
+          aria-label={t("browse.refresh")}
+          title={t("browse.refresh")}
           disabled={props.busy}
           onClick={() => run(props.onRefresh)}
         >
           <Icon name="repeat" size="sm" />
-          {props.busy && props.data !== null ? t("browse.refreshing") : t("browse.refresh")}
         </button>
       </div>
 
       <Show when={props.data}>
         {(data) => (
           <>
-            {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
-            <div class="chips plugin-filters" role="group" aria-label={t("plugins.filters.source")}>
-              <button
-                class={`chip chip--button${source() === "all" ? " is-active" : ""}`}
-                type="button"
-                aria-pressed={source() === "all" ? "true" : "false"}
-                onClick={() => setSource("all")}
+            <Show when={hasRemote()}>
+              {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
+              <div
+                class="chips plugin-filters"
+                role="group"
+                aria-label={t("plugins.filters.source")}
               >
-                {t("plugins.source.all")}
-              </button>
-              <button
-                class={`chip chip--button${source() === "builtin" ? " is-active" : ""}`}
-                type="button"
-                aria-pressed={source() === "builtin" ? "true" : "false"}
-                onClick={() => setSource("builtin")}
+                <button
+                  class={`chip chip--button${source() === "all" ? " is-active" : ""}`}
+                  type="button"
+                  aria-pressed={source() === "all" ? "true" : "false"}
+                  onClick={() => setSource("all")}
+                >
+                  {t("plugins.source.all")}
+                </button>
+                <button
+                  class={`chip chip--button${source() === "builtin" ? " is-active" : ""}`}
+                  type="button"
+                  aria-pressed={source() === "builtin" ? "true" : "false"}
+                  onClick={() => setSource("builtin")}
+                >
+                  {t("plugins.source.builtin")}
+                </button>
+                <button
+                  class={`chip chip--button${source() === "remote" ? " is-active" : ""}`}
+                  type="button"
+                  aria-pressed={source() === "remote" ? "true" : "false"}
+                  onClick={() => setSource("remote")}
+                >
+                  {t("plugins.source.remote")}
+                </button>
+              </div>
+            </Show>
+            <Show when={categories().length > 0}>
+              {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
+              <div
+                class="chips plugin-filters"
+                role="group"
+                aria-label={t("plugins.filters.category")}
               >
-                {t("plugins.source.builtin")}
-              </button>
-              <button
-                class={`chip chip--button${source() === "remote" ? " is-active" : ""}`}
-                type="button"
-                aria-pressed={source() === "remote" ? "true" : "false"}
-                onClick={() => setSource("remote")}
-              >
-                {t("plugins.source.remote")}
-              </button>
-            </div>
-            {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
-            <div
-              class="chips plugin-filters"
-              role="group"
-              aria-label={t("plugins.filters.category")}
-            >
-              <button
-                class={`chip chip--button${category() === "all" ? " is-active" : ""}`}
-                type="button"
-                aria-pressed={category() === "all" ? "true" : "false"}
-                onClick={() => setCategory("all")}
-              >
-                {t("plugins.category.all")}
-              </button>
-              <For each={categories()}>
-                {(label) => (
-                  <button
-                    class={`chip chip--button${category() === label ? " is-active" : ""}`}
-                    type="button"
-                    aria-pressed={category() === label ? "true" : "false"}
-                    onClick={() => setCategory(label)}
-                  >
-                    {label}
-                  </button>
-                )}
-              </For>
-            </div>
+                <button
+                  class={`chip chip--button${category() === "all" ? " is-active" : ""}`}
+                  type="button"
+                  aria-pressed={category() === "all" ? "true" : "false"}
+                  onClick={() => setCategory("all")}
+                >
+                  {t("plugins.category.all")}
+                </button>
+                <For each={categories()}>
+                  {(choice) => (
+                    <button
+                      class={`chip chip--button${category() === choice.value ? " is-active" : ""}`}
+                      type="button"
+                      aria-pressed={category() === choice.value ? "true" : "false"}
+                      onClick={() => setCategory(choice.value)}
+                    >
+                      {choice.label}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
 
             <Show when={unavailable().length > 0}>
               <div class="browse__indexes">
@@ -298,8 +329,8 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             <For each={groups()}>
               {(group) => (
                 <section
-                  class="library__group"
-                  data-browse-category={group.label}
+                  class="library__group browse__group"
+                  data-browse-category={group.value}
                   aria-label={group.label}
                 >
                   <div class="library__head">
