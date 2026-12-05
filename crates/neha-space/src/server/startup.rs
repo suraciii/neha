@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(feature = "postgres")]
+use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, State};
 use axum::http::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -37,6 +39,19 @@ use crate::ticket::{self, PairLimiter};
 use super::client::shell_recovery;
 use super::sessions::logout_space;
 use super::*;
+
+#[cfg(feature = "postgres")]
+type ClusterNodeHandle = Arc<crate::postgres::cluster::ClusterNode>;
+#[cfg(not(feature = "postgres"))]
+type ClusterNodeHandle = ();
+#[cfg(feature = "postgres")]
+type DatabaseSelection = Option<crate::postgres::Database>;
+#[cfg(not(feature = "postgres"))]
+type DatabaseSelection = Option<()>;
+
+#[cfg(feature = "test-support")]
+static FAIL_NEXT_OPEN: std::sync::LazyLock<Mutex<std::collections::HashSet<Id>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
 /// Moves a Hosted Workspace written before one root per Computer into the
 /// current layout.
@@ -296,12 +311,9 @@ impl SpaceServer {
         .await
     }
 
-    /// Opens a Space whose sign-ins belong to the multi-Space hosting layer.
-    ///
-    /// The Space runs the same runtime as a local one; only the authentication
-    /// authority and the Space identifier differ.
+    /// Opens a delegated Space under the Hosting process's Pod membership.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn open_delegated(
+    pub(crate) async fn open_delegated_with_cluster(
         home: Home,
         ui: Option<PathBuf>,
         public_url: Option<String>,
@@ -309,9 +321,10 @@ impl SpaceServer {
         proxy: ProxyConfig,
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
+        cluster_node: Option<ClusterNodeHandle>,
     ) -> Result<Self, ServerError> {
         let authority = public_url.as_deref().and_then(authority_of);
-        let server = Self::open_with_ui_workers_with_clock(
+        let server = Self::open_with_ui_workers_with_clock_and_cluster(
             home,
             ui,
             neha_computer::local::DEFAULT_TIMEOUT,
@@ -321,6 +334,9 @@ impl SpaceServer {
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Delegated { space_id, auth },
+            cluster_node,
+            None,
+            None,
         )
         .await?;
         let authority = authority.unwrap_or_else(|| server.browser_host.clone());
@@ -339,6 +355,64 @@ impl SpaceServer {
         Ok(server)
     }
 
+    /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    pub(crate) fn fail_next_open_for_test(space_id: Id) {
+        FAIL_NEXT_OPEN
+            .lock()
+            .expect("activation failure injection")
+            .insert(space_id);
+    }
+
+    /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    pub(crate) async fn open_postgres_for_test(
+        home: Home,
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+        space_id: Id,
+    ) -> Result<Self, ServerError> {
+        Self::open_postgres_for_test_with_clock(
+            home,
+            pool,
+            control_pool,
+            space_id,
+            Arc::new(crate::expiry::SystemClock),
+        )
+        .await
+    }
+
+    /// Opens a PostgreSQL test runtime with an injected expiry clock.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    pub(crate) async fn open_postgres_for_test_with_clock(
+        home: Home,
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+        space_id: Id,
+        clock: Arc<dyn crate::expiry::Clock>,
+    ) -> Result<Self, ServerError> {
+        let proxy = ProxyConfig::local_for_test();
+        let pools = Arc::new(crate::postgres::PgPools {
+            business: Arc::new(pool),
+            control: Arc::new(control_pool),
+        });
+        Self::open_with_ui_workers_with_clock_and_cluster(
+            home,
+            None,
+            neha_computer::local::DEFAULT_TIMEOUT,
+            None,
+            None,
+            proxy,
+            clock,
+            Box::new(crate::presence::SystemClock),
+            super::AuthMode::Local,
+            None,
+            Some(crate::postgres::Database::Postgres(pools)),
+            Some(space_id),
+        )
+        .await
+    }
+
     /// Recovers Runs interrupted before this start.
     pub(crate) async fn recover_interrupted_runs(&self) -> Result<(), crate::store::StoreError> {
         recover_interrupted(&self.store, &self.state).await
@@ -346,6 +420,35 @@ impl SpaceServer {
 
     #[allow(clippy::too_many_arguments)]
     async fn open_with_ui_workers_with_clock(
+        home: Home,
+        ui: Option<PathBuf>,
+        tool_timeout: Duration,
+        public_url: Option<String>,
+        worker_config: Option<crate::workers::WorkerConfig>,
+        proxy: ProxyConfig,
+        clock: Arc<dyn crate::expiry::Clock>,
+        presence_clock: Box<dyn crate::presence::Clock>,
+        auth_mode: super::AuthMode,
+    ) -> Result<Self, ServerError> {
+        Self::open_with_ui_workers_with_clock_and_cluster(
+            home,
+            ui,
+            tool_timeout,
+            public_url,
+            worker_config,
+            proxy,
+            clock,
+            presence_clock,
+            auth_mode,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn open_with_ui_workers_with_clock_and_cluster(
         mut home: Home,
         ui: Option<PathBuf>,
         tool_timeout: Duration,
@@ -355,6 +458,9 @@ impl SpaceServer {
         clock: Arc<dyn crate::expiry::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
         auth_mode: super::AuthMode,
+        _cluster_node: Option<ClusterNodeHandle>,
+        _database_override: DatabaseSelection,
+        _space_id_override: Option<Id>,
     ) -> Result<Self, ServerError> {
         let deployment_mode = proxy.deployment();
         // Cluster policy tests predate the PostgreSQL requirement. Keep an
@@ -376,7 +482,7 @@ impl SpaceServer {
         // touched: a second server that replayed a stale projection would undo
         // changes the first one appends, and it must not clear the running
         // Space's scratch or rename its database while it is refused.
-        let home_lock = HomeLock::acquire(&home)?;
+        let home_lock = Arc::new(HomeLock::acquire(&home)?);
         home.prepare_after_lock(worker_config.is_some())?;
         let worker_backed = worker_config.is_some();
         let delegated = auth_mode.is_delegated();
@@ -390,7 +496,9 @@ impl SpaceServer {
         let space_config = std::sync::Arc::new(config.runtime());
         let storage = config.storage.clone();
         #[cfg(feature = "postgres")]
-        let database = if sqlite_cluster_for_test {
+        let database = if let Some(database) = _database_override {
+            database
+        } else if sqlite_cluster_for_test {
             crate::postgres::Database::Sqlite
         } else {
             crate::postgres::startup_database(deployment_mode, Some(&storage))
@@ -414,32 +522,70 @@ impl SpaceServer {
         let local = (!worker_backed && !deployment_mode.is_cluster())
             .then(|| LocalSandboxRoot::from_home(&home));
         #[cfg(feature = "postgres")]
-        let (store, identity) = match database {
+        let (store, identity, ownership): (
+            Arc<Store>,
+            Identity,
+            Arc<dyn crate::ownership::OwnershipGuard>,
+        ) = match database {
             crate::postgres::Database::Postgres(pools) => {
-                let space_id = crate::postgres::space_id_for_home(&home, auth_mode.space_id())
-                    .map_err(|error| ServerError::Postgres(error.to_string()))?;
+                let space_id = if let Some(space_id) = _space_id_override {
+                    space_id
+                } else {
+                    crate::postgres::space_id_for_home(&home, auth_mode.space_id())
+                        .map_err(|error| ServerError::Postgres(error.to_string()))?
+                };
                 let store = Arc::new(
-                    Store::open_postgres_with_control(
+                    Store::open_postgres_with_node(
                         (*pools.business).clone(),
                         (*pools.control).clone(),
                         space_id,
+                        _cluster_node,
                     )
                     .await?,
                 );
-                let identity = Identity::open_postgres((*pools.business).clone(), space_id).await?;
-                (store, identity)
+                if FAIL_NEXT_OPEN
+                    .lock()
+                    .expect("activation failure injection")
+                    .remove(&space_id)
+                {
+                    return Err(ServerError::Postgres(
+                        "injected activation failure".to_owned(),
+                    ));
+                }
+                let ownership = store
+                    .ownership_guard()
+                    .expect("a PostgreSQL Store holds its lease");
+                let identity = Identity::open_postgres_fenced(
+                    (*pools.business).clone(),
+                    space_id,
+                    ownership.fencing_token(),
+                )
+                .await?;
+                (store, identity, ownership)
             }
             crate::postgres::Database::Sqlite => {
                 let store = Arc::new(Store::open_with_space(&home, auth_mode.space_id()).await?);
                 let identity = Identity::open(&home).await?;
-                (store, identity)
+                (
+                    store,
+                    identity,
+                    home_lock.clone() as Arc<dyn crate::ownership::OwnershipGuard>,
+                )
             }
         };
         #[cfg(not(feature = "postgres"))]
-        let (store, identity) = {
+        let (store, identity, ownership): (
+            Arc<Store>,
+            Identity,
+            Arc<dyn crate::ownership::OwnershipGuard>,
+        ) = {
             let store = Arc::new(Store::open_with_space(&home, auth_mode.space_id()).await?);
             let identity = Identity::open(&home).await?;
-            (store, identity)
+            (
+                store,
+                identity,
+                home_lock.clone() as Arc<dyn crate::ownership::OwnershipGuard>,
+            )
         };
         let blobs = Blobs::open(&home, &storage)?;
         match blobs.check().await {
@@ -469,7 +615,10 @@ impl SpaceServer {
         let (stopping, _) = broadcast::channel(1);
         let worker_runtime = match worker_config {
             Some(config) => {
-                Some(crate::workers::WorkerRuntime::new(config).map_err(ServerError::Worker)?)
+                let runtime =
+                    crate::workers::WorkerRuntime::new(config).map_err(ServerError::Worker)?;
+                runtime.set_epoch(ownership.fencing_token());
+                Some(runtime)
             }
             None => None,
         };
@@ -477,7 +626,8 @@ impl SpaceServer {
         let state = Arc::new(Mutex::new(state));
         crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
         let server = Self {
-            _home_lock: Arc::new(home_lock),
+            _home_lock: home_lock,
+            ownership,
             plane: Arc::new(crate::commands::plane::CommandPlane {
                 config: space_config.clone(),
                 local,
@@ -539,6 +689,8 @@ impl SpaceServer {
             start_ticket: Mutex::new(None),
             closed: Arc::new(AtomicBool::new(false)),
             ws_clients: AtomicU64::new(0),
+            #[cfg(feature = "postgres")]
+            idle_since: Mutex::new(None),
             live_sockets: AtomicU64::new(0),
             workers_running: AtomicU64::new(0),
             uploads: Mutex::new(std::collections::HashMap::new()),
@@ -577,6 +729,78 @@ impl SpaceServer {
     /// Returns whether the Space has stopped accepting work.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Returns the shared Pod membership for PostgreSQL Spaces.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
+        self.store.cluster_node()
+    }
+
+    /// Marks the Pod draining before shutdown releases any Space.
+    pub(crate) async fn begin_drain(&self) {
+        #[cfg(feature = "postgres")]
+        if let Some(node) = self.cluster_node()
+            && let Err(error) = node.drain().await
+        {
+            tracing::warn!(
+                target: "neha::cluster",
+                event = "cluster.drain_failed",
+                error = %error,
+                "the Pod could not persist its draining marker"
+            );
+        }
+    }
+
+    /// Returns whether all four passivity conditions held for the idle window.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn passivation_due(&self, idle_window: Duration) -> bool {
+        let busy_runs = self.state.lock().is_ok_and(|state| {
+            state.runs.values().any(|run| {
+                matches!(
+                    run.status,
+                    crate::state::RunStatus::Queued
+                        | crate::state::RunStatus::Running
+                        | crate::state::RunStatus::Waiting
+                )
+            })
+        });
+        let busy = self.ws_clients.load(Ordering::SeqCst) > 0
+            || busy_runs
+            || self.workers_running.load(Ordering::SeqCst) > 0
+            || self.links.connected() > 0;
+        let mut since = self.idle_since.lock().expect("passivation clock");
+        if busy {
+            *since = None;
+            return false;
+        }
+        let started = *since.get_or_insert_with(Instant::now);
+        started.elapsed() >= idle_window
+    }
+
+    /// Closes this runtime immediately after local or database self-fencing.
+    pub(crate) async fn fence_local(&self) -> bool {
+        let lost = self.ownership.assert_live().is_err() || {
+            #[cfg(feature = "postgres")]
+            {
+                self.cluster_node().is_some_and(|node| node.is_fenced())
+            }
+            #[cfg(not(feature = "postgres"))]
+            {
+                false
+            }
+        };
+        if !lost {
+            return false;
+        }
+        self.close();
+        self.runs.shutdown().await;
+        true
+    }
+
+    /// Starts due background work after a cold Space is activated.
+    pub(crate) fn wake(&self) {
+        self.runs.wake_all_deps(&self.run_deps());
     }
 
     /// Returns the narrow capabilities a Run pump owns.
@@ -645,6 +869,7 @@ impl SpaceServer {
         let mut router = Router::new()
             .route("/healthz", get(health))
             .route("/readyz", get(ready))
+            .route("/internal/spaces/{id}/wake", post(wake_space))
             .route("/metrics", any(metrics))
             .route("/api/me", get(me))
             .route("/api/diagnostics", get(diagnostics))
@@ -757,18 +982,34 @@ async fn internal_gateway_guard(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    if server.proxy.internal_auth_required()
-        && request.uri().path().starts_with("/internal/")
-        && !server.proxy.internal_allowed(
+    if request.uri().path().starts_with("/internal/") {
+        let allowed = server.proxy.internal_allowed(
             peer.ip(),
             request.method(),
             request.uri(),
             request.headers(),
-        )
-    {
-        return StatusCode::FORBIDDEN.into_response();
+        ) || (!server.proxy.internal_auth_required() && peer.ip().is_loopback());
+        if !allowed {
+            return StatusCode::FORBIDDEN.into_response();
+        }
     }
     next.run(request).await
+}
+
+/// Activates due background work without admitting a cold Space to ordinary traffic.
+async fn wake_space(
+    State(server): State<Arc<SpaceServer>>,
+    AxumPath(id): AxumPath<Id>,
+) -> Response {
+    if server
+        .auth_mode
+        .space_id()
+        .is_some_and(|space_id| space_id != id.to_string())
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    server.wake();
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// Notes old Vault files without importing or deleting them.

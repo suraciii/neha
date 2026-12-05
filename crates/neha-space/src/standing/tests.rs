@@ -1372,3 +1372,53 @@ fn latest_only_catchup_skips_handled_occurrences_and_throttling_rearms() {
     assert_eq!(latest_due(&state, &view, third), Some(third));
     assert_eq!(next_unhandled(&state, &view), Some(third));
 }
+
+#[cfg(feature = "postgres")]
+#[test]
+fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
+    let (state, user, bot, chat) = base_state();
+    let mut state = state.into_inner().unwrap();
+    let due = at("2025-01-01T00:05:00Z");
+    let approval_id = Id::new();
+    let mut run = run_view(Id::new(), bot, chat, user, RunStatus::Waiting);
+    run.approval = Some(approval_id);
+    let run_id = run.id;
+    state.runs.insert(run.id, run);
+    state.approvals.push(crate::state::ApprovalView {
+        approval: approval_id,
+        run: run_id,
+        bot,
+        computer: Id::new(),
+        chat,
+        acting: user,
+        action: Id::new(),
+        index: 0,
+        step: 0,
+        call: "call".to_owned(),
+        tool: "shell".to_owned(),
+        arguments: json!({}),
+        summary: "run".to_owned(),
+        reason: neha::record::ApprovalReason::FirstUseLocal,
+        ambiguous: false,
+        rule: None,
+        lasting_scope: None,
+        lasting_scope_display: None,
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        grant_folder: None,
+        cwd: None,
+        path_style: None,
+        cautions: Vec::new(),
+        decided: None,
+        expires_at: Some(due),
+        expired: false,
+        handoff: false,
+        seq: Seq::from_i64(1).unwrap(),
+    });
+    assert_eq!(
+        next_wakeup_at(&state, at("2025-01-01T00:00:00Z")),
+        Some(due)
+    );
+}

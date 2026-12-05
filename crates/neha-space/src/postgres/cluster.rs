@@ -1,0 +1,404 @@
+//! Cluster membership, Pod liveness, and the Space wakeup index.
+//!
+//! PostgreSQL `now()` decides lease and heartbeat expiry. The monotonic clock
+//! only decides when this Pod must self-fence after failed renewals.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use neha::id::Id;
+use neha::time::Timestamp;
+use sqlx::Row;
+use sqlx::postgres::{PgConnection, PgPool};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use super::{space_query, space_query_scalar};
+use crate::store::StoreError;
+
+/// How often the single Pod membership row is renewed.
+pub const HEARTBEAT: Duration = Duration::from_secs(3);
+/// How long a Pod may go without a successful renewal before local self-fencing.
+pub const WATCHDOG: Duration = Duration::from_secs(8);
+/// How often the independent monotonic deadline task checks for self-fencing.
+const WATCHDOG_TICK: Duration = Duration::from_millis(250);
+/// How long another Pod waits before it may take an expired owner's Spaces.
+#[allow(dead_code)]
+pub const LEASE_EXPIRY: Duration = Duration::from_secs(15);
+/// The transaction-scoped advisory lock that elects one wakeup scanner.
+pub const WAKE_SCANNER_LOCK: i64 = 734_220_004;
+
+/// One running Pod's membership and heartbeat.
+pub struct ClusterNode {
+    pool: PgPool,
+    pod_id: Uuid,
+    last_send: std::sync::Mutex<tokio::time::Instant>,
+    last_success: std::sync::Mutex<tokio::time::Instant>,
+    fenced_signal: Notify,
+    fenced: AtomicBool,
+    draining: AtomicBool,
+    heartbeat: std::sync::Mutex<Option<JoinHandle<()>>>,
+    watchdog: std::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ClusterNode {
+    /// Registers this Pod and starts its reserved-capacity heartbeat.
+    pub async fn start(pool: PgPool, pod_addr: String) -> Result<Arc<Self>, StoreError> {
+        Self::start_with(pool, pod_addr, |node| {
+            Box::pin(async move { node.renew().await })
+        })
+        .await
+    }
+
+    async fn start_with<F>(
+        pool: PgPool,
+        pod_addr: String,
+        renewal: F,
+    ) -> Result<Arc<Self>, StoreError>
+    where
+        F: Fn(Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> + Send + Sync + 'static,
+    {
+        let pod_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+             VALUES ($1, $2, now(), false) \
+             ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
+             last_heartbeat = now(), draining = false",
+        )
+        .bind(pod_id)
+        .bind(pod_addr)
+        .execute(&pool)
+        .await?;
+        let node = Arc::new(Self {
+            pool,
+            pod_id,
+            last_send: std::sync::Mutex::new(tokio::time::Instant::now()),
+            last_success: std::sync::Mutex::new(tokio::time::Instant::now()),
+            fenced_signal: Notify::new(),
+            fenced: AtomicBool::new(false),
+            draining: AtomicBool::new(false),
+            heartbeat: std::sync::Mutex::new(None),
+            watchdog: std::sync::Mutex::new(None),
+        });
+        Ok(Self::spawn_tasks(node, renewal))
+    }
+
+    fn spawn_tasks<F>(node: Arc<Self>, renewal: F) -> Arc<Self>
+    where
+        F: Fn(Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> + Send + Sync + 'static,
+    {
+        let heartbeat_node = Arc::clone(&node);
+        let heartbeat = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(HEARTBEAT);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                *heartbeat_node
+                    .last_send
+                    .lock()
+                    .expect("Pod heartbeat send clock") = tokio::time::Instant::now();
+                let fenced = heartbeat_node.fenced_signal.notified();
+                tokio::pin!(fenced);
+                tokio::select! {
+                    result = renewal(heartbeat_node.clone()) => {
+                        if let Err(error) = result {
+                            tracing::warn!(
+                                target: "neha::cluster",
+                                event = "cluster.heartbeat_failed",
+                                error = %error,
+                                "the Pod heartbeat did not renew"
+                            );
+                        }
+                    }
+                    _ = fenced => break,
+                }
+                if heartbeat_node.is_fenced() {
+                    break;
+                }
+            }
+        });
+        *node.heartbeat.lock().expect("Pod heartbeat task") = Some(heartbeat);
+        let watchdog_node = Arc::clone(&node);
+        let watchdog = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(WATCHDOG_TICK);
+            loop {
+                interval.tick().await;
+                if watchdog_node.check_watchdog() {
+                    break;
+                }
+            }
+        });
+        *node.watchdog.lock().expect("Pod watchdog task") = Some(watchdog);
+        node
+    }
+
+    /// Returns this Pod's stable identifier.
+    #[must_use]
+    pub fn pod_id(&self) -> Uuid {
+        self.pod_id
+    }
+
+    /// Renews only the Pod row through the isolated control pool.
+    pub async fn renew(&self) -> Result<(), StoreError> {
+        let renewed =
+            sqlx::query("UPDATE cluster_nodes SET last_heartbeat = now() WHERE pod_id = $1")
+                .bind(self.pod_id)
+                .execute(&self.pool)
+                .await?;
+        if renewed.rows_affected() != 1 {
+            return Err(StoreError::AlreadyOwned);
+        }
+        *self.last_success.lock().expect("Pod heartbeat clock") = tokio::time::Instant::now();
+        Ok(())
+    }
+
+    /// Marks this Pod unavailable for new work before any Space is released.
+    pub async fn drain(&self) -> Result<(), StoreError> {
+        sqlx::query("UPDATE cluster_nodes SET draining = true WHERE pod_id = $1")
+            .bind(self.pod_id)
+            .execute(&self.pool)
+            .await?;
+        self.draining.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Returns whether this Pod stopped accepting new Spaces.
+    #[must_use]
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
+    /// Returns whether the watchdog or a membership loss fenced this Pod.
+    #[must_use]
+    pub fn is_fenced(&self) -> bool {
+        self.fenced.load(Ordering::SeqCst)
+    }
+
+    /// Self-fences after eight seconds without a successful renewal.
+    pub fn check_watchdog(&self) -> bool {
+        let now = tokio::time::Instant::now();
+        let last_send = *self.last_send.lock().expect("Pod heartbeat send clock");
+        let last_success = *self.last_success.lock().expect("Pod heartbeat clock");
+        let expired = now.duration_since(last_send) >= WATCHDOG
+            || now.duration_since(last_success) >= WATCHDOG;
+        if expired {
+            self.fenced.store(true, Ordering::SeqCst);
+            self.fenced_signal.notify_one();
+        }
+        self.is_fenced()
+    }
+
+    /// Stops the heartbeat after a test controls expiry directly.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code)]
+    pub fn stop_heartbeat_for_test(&self) {
+        if let Some(heartbeat) = self.heartbeat.lock().expect("Pod heartbeat task").take() {
+            heartbeat.abort();
+        }
+        if let Some(watchdog) = self.watchdog.lock().expect("Pod watchdog task").take() {
+            watchdog.abort();
+        }
+    }
+
+    /// Makes the watchdog's monotonic deadline reachable without sleeping.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code)]
+    pub fn expire_watchdog_for_test(&self) {
+        let past = tokio::time::Instant::now() - WATCHDOG;
+        *self.last_send.lock().expect("Pod heartbeat send clock") = past;
+        *self.last_success.lock().expect("Pod heartbeat clock") = past;
+        self.check_watchdog();
+    }
+}
+
+impl Drop for ClusterNode {
+    fn drop(&mut self) {
+        if let Some(heartbeat) = self.heartbeat.lock().expect("Pod heartbeat task").take() {
+            heartbeat.abort();
+        }
+        if let Some(watchdog) = self.watchdog.lock().expect("Pod watchdog task").take() {
+            watchdog.abort();
+        }
+    }
+}
+
+/// Writes the earliest Standing Work or Request expiry for one Space.
+pub(crate) async fn write_next_wakeup(
+    transaction: &mut PgConnection,
+    space_id: Id,
+    next_due_at: Option<Timestamp>,
+) -> Result<(), StoreError> {
+    match next_due_at {
+        Some(at) => {
+            space_query(
+                space_id,
+                "INSERT INTO space_next_wakeups (next_due_at) VALUES (?) \
+                 ON CONFLICT(space_id) DO UPDATE SET next_due_at = excluded.next_due_at",
+            )
+            .bind(at.as_microseconds())
+            .execute(transaction)
+            .await?;
+        }
+        None => {
+            space_query(space_id, "DELETE FROM space_next_wakeups")
+                .execute(transaction)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns one Space's persisted wakeup deadline.
+#[allow(dead_code)]
+pub async fn next_wakeup(pool: &PgPool, space_id: Id) -> Result<Option<Timestamp>, StoreError> {
+    let due: Option<i64> =
+        space_query_scalar(space_id, "SELECT next_due_at FROM space_next_wakeups")
+            .fetch_optional(pool)
+            .await?;
+    Ok(due.and_then(Timestamp::from_microseconds))
+}
+
+/// Atomically invalidates every old owner and returns the new Supervisor epoch.
+pub async fn bump_fencing_token(pool: &PgPool, space_id: Id) -> Result<u64, StoreError> {
+    let mut transaction = pool.begin().await?;
+    let token: i64 = space_query_scalar(
+        space_id,
+        "INSERT INTO space_leases (fencing_token, draining) VALUES (1, true) \
+         ON CONFLICT(space_id) DO UPDATE SET owner_id = NULL, owner_pod_id = NULL, \
+         draining = true, heartbeat_at = NULL, \
+         fencing_token = space_leases.fencing_token + 1 \
+         RETURNING fencing_token",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(u64::try_from(token).unwrap_or(0))
+}
+
+/// Takes the cross-process wake-scanner lock for one maintenance transaction.
+pub async fn try_wake_scanner_lock(
+    pool: &PgPool,
+) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, StoreError> {
+    let mut transaction = pool.begin().await?;
+    let elected: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(WAKE_SCANNER_LOCK)
+        .fetch_one(&mut *transaction)
+        .await?;
+    Ok(elected.then_some(transaction))
+}
+
+/// Reads due Space identifiers inside an already elected scanner transaction.
+pub async fn due_wakeups_in(
+    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    candidates: &[Id],
+) -> Result<Vec<Id>, StoreError> {
+    let mut due = Vec::new();
+    for space_id in candidates {
+        let next: Option<i64> = space_query_scalar(
+            *space_id,
+            "SELECT next_due_at FROM space_next_wakeups \
+             WHERE next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT",
+        )
+        .fetch_optional(&mut **transaction)
+        .await?;
+        if next.is_some() {
+            due.push(*space_id);
+        }
+    }
+    Ok(due)
+}
+
+/// Reads a lease for failure-injection assertions.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
+pub async fn lease_for_test(
+    pool: &PgPool,
+    space_id: Id,
+) -> Result<Option<(Option<Uuid>, i64, bool)>, StoreError> {
+    let row = space_query(
+        space_id,
+        "SELECT owner_pod_id, fencing_token, draining FROM space_leases",
+    )
+    .fetch_optional(pool)
+    .await?;
+    row.map(|row| -> Result<_, sqlx::Error> {
+        Ok((
+            row.try_get("owner_pod_id")?,
+            row.try_get("fencing_token")?,
+            row.try_get("draining")?,
+        ))
+    })
+    .transpose()
+    .map_err(StoreError::Database)
+}
+
+/// Expires a Pod through PostgreSQL's clock for deterministic takeover tests.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
+pub async fn expire_pod_for_test(pool: &PgPool, pod_id: Uuid) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE cluster_nodes SET last_heartbeat = now() - interval '16 seconds' WHERE pod_id = $1",
+    )
+    .bind(pod_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Takes the current fencing token without changing it.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
+pub async fn fencing_token_for_test(pool: &PgPool, space_id: Id) -> Result<u64, StoreError> {
+    let token: i64 = space_query_scalar(space_id, "SELECT fencing_token FROM space_leases")
+        .fetch_one(pool)
+        .await?;
+    Ok(u64::try_from(token).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_independent_watchdog_fences_at_eight_seconds_during_a_hung_renewal() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused")
+            .unwrap();
+        let now = tokio::time::Instant::now();
+        let node = Arc::new(ClusterNode {
+            pool,
+            pod_id: Uuid::new_v4(),
+            last_send: std::sync::Mutex::new(now),
+            last_success: std::sync::Mutex::new(now),
+            fenced_signal: Notify::new(),
+            fenced: AtomicBool::new(false),
+            draining: AtomicBool::new(false),
+            heartbeat: std::sync::Mutex::new(None),
+            watchdog: std::sync::Mutex::new(None),
+        });
+        let started = Arc::new(AtomicBool::new(false));
+        let renewal_started = Arc::clone(&started);
+        let node = ClusterNode::spawn_tasks(node, move |_| {
+            renewal_started.store(true, Ordering::SeqCst);
+            Box::pin(async { std::future::pending::<Result<(), StoreError>>().await })
+        });
+        for _ in 0..100 {
+            if started.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(started.load(Ordering::SeqCst), "the renewal future started");
+        assert!(!node.is_fenced());
+        tokio::time::advance(WATCHDOG - Duration::from_millis(1)).await;
+        assert!(!node.is_fenced());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(
+            node.is_fenced(),
+            "the watchdog fires at the eight-second boundary"
+        );
+    }
+}

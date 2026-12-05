@@ -7,12 +7,12 @@ use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::role::Role;
 use serde_json::Value;
-use sqlx::postgres::PgConnection;
+use sqlx::postgres::{PgConnection, PgQueryResult};
 use sqlx::{PgPool, Row};
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::passkey::PasskeyView;
-use crate::postgres::{space_query, space_query_scalar};
+use crate::postgres::{PgQuery, space_query, space_query_scalar};
 
 use super::{
     Account, AuthenticatorSeed, DEVICE_BYTES, IdentityBackend, IdentityBackendInternal,
@@ -44,17 +44,44 @@ use account::account_from_row;
 pub(crate) struct PostgresIdentity {
     pool: PgPool,
     space_id: Id,
+    fencing_token: Option<i64>,
 }
 
 impl PostgresIdentity {
     /// Opens the Identity tables in the process-wide PostgreSQL pool.
+    #[cfg(test)]
     pub async fn open_postgres(pool: PgPool, space_id: Id) -> Result<Self, IdentityError> {
-        Ok(Self { pool, space_id })
+        let fencing_token: i64 =
+            space_query_scalar(space_id, "SELECT fencing_token FROM space_leases")
+                .fetch_one(&pool)
+                .await?;
+        Ok(Self {
+            pool,
+            space_id,
+            fencing_token: Some(fencing_token),
+        })
+    }
+
+    /// Opens Identity access with the exact token acquired by this Space.
+    pub async fn open_postgres_fenced(
+        pool: PgPool,
+        space_id: Id,
+        fencing_token: u64,
+    ) -> Result<Self, IdentityError> {
+        Ok(Self {
+            pool,
+            space_id,
+            fencing_token: Some(i64::try_from(fencing_token).map_err(|_| IdentityError::Corrupt)?),
+        })
     }
 
     /// Opens read-only Identity access without taking a writer lease.
     pub fn open_read_only(pool: PgPool, space_id: Id) -> Self {
-        Self { pool, space_id }
+        Self {
+            pool,
+            space_id,
+            fencing_token: None,
+        }
     }
 
     async fn begin_permitted(
@@ -71,8 +98,26 @@ impl PostgresIdentity {
             .acquire_owned()
             .await
             .map_err(|_| IdentityError::Corrupt)?;
-        let transaction = self.pool.begin().await?;
+        let mut transaction = self.pool.begin().await?;
+        let token = self.fencing_token.ok_or(IdentityError::Fenced)?;
+        let owned: Option<i64> = space_query_scalar(
+            self.space_id,
+            "SELECT 1 FROM space_leases WHERE fencing_token = ? FOR SHARE",
+        )
+        .bind(token)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if owned.is_none() {
+            return Err(IdentityError::Fenced);
+        }
         Ok((permit, transaction))
+    }
+
+    /// Runs one standalone Identity mutation under the same lease proof.
+    async fn execute_write(&self, query: PgQuery) -> Result<PgQueryResult, IdentityError> {
+        let (_permit, mut transaction) = self.begin_permitted().await?;
+        let result = query.execute(&mut *transaction).await;
+        finish_transaction(transaction, result.map_err(IdentityError::Database)).await
     }
 
     /// Forgets every local ticket.
@@ -80,8 +125,7 @@ impl PostgresIdentity {
     /// A local ticket is bound to one start of the Space, so a new start
     /// forgets whatever a previous one left before it issues its own.
     pub async fn clear_local_tickets(&self) -> Result<(), IdentityError> {
-        space_query(self.space_id, "DELETE FROM computer_tickets")
-            .execute(&self.pool)
+        self.execute_write(space_query(self.space_id, "DELETE FROM computer_tickets"))
             .await?;
 
         Ok(())
@@ -220,6 +264,7 @@ impl PostgresIdentity {
         .await?;
         let recorded: std::collections::HashSet<String> =
             recorded.iter().map(ToString::to_string).collect();
+        let (_identity_permit, mut transaction) = self.begin_permitted().await?;
         let mut removed = 0;
         for computer in computers {
             if !recorded.contains(&computer) {
@@ -228,11 +273,12 @@ impl PostgresIdentity {
                     "DELETE FROM computer_tokens WHERE computer_id = ?",
                 )
                 .bind(&computer)
-                .execute(&self.pool)
+                .execute(&mut *transaction)
                 .await?
                 .rows_affected() as usize;
             }
         }
+        transaction.commit().await?;
 
         Ok(removed)
     }
@@ -246,15 +292,16 @@ impl PostgresIdentity {
         computer: Id,
         credential: &str,
     ) -> Result<(), IdentityError> {
-        space_query(
-            self.space_id,
-            "INSERT INTO computer_tokens (token_hash, computer_id, created_at, finalized) \
-             VALUES (?, ?, ?, 1)",
+        self.execute_write(
+            space_query(
+                self.space_id,
+                "INSERT INTO computer_tokens (token_hash, computer_id, created_at, finalized) \
+                 VALUES (?, ?, ?, 1)",
+            )
+            .bind(digest(credential).as_slice())
+            .bind(computer.to_string())
+            .bind(now()),
         )
-        .bind(digest(credential).as_slice())
-        .bind(computer.to_string())
-        .bind(now())
-        .execute(&self.pool)
         .await?;
 
         Ok(())
@@ -269,14 +316,16 @@ impl PostgresIdentity {
         computer: Id,
         credential: &str,
     ) -> Result<(), IdentityError> {
-        space_query(self.space_id,
-            "INSERT OR IGNORE INTO computer_tokens (token_hash, computer_id, created_at, finalized) \
-             VALUES (?, ?, ?, 1)",
+        self.execute_write(
+            space_query(
+                self.space_id,
+                "INSERT OR IGNORE INTO computer_tokens \
+                 (token_hash, computer_id, created_at, finalized) VALUES (?, ?, ?, 1)",
+            )
+            .bind(digest(credential).as_slice())
+            .bind(computer.to_string())
+            .bind(now()),
         )
-        .bind(digest(credential).as_slice())
-        .bind(computer.to_string())
-        .bind(now())
-        .execute(&self.pool)
         .await?;
 
         Ok(())
@@ -284,12 +333,13 @@ impl PostgresIdentity {
 
     /// Forgets a Computer token whose Computer could not be recorded.
     pub async fn forget_computer_token(&self, credential: &str) -> Result<(), IdentityError> {
-        space_query(
-            self.space_id,
-            "DELETE FROM computer_tokens WHERE token_hash = ?",
+        self.execute_write(
+            space_query(
+                self.space_id,
+                "DELETE FROM computer_tokens WHERE token_hash = ?",
+            )
+            .bind(digest(credential).as_slice()),
         )
-        .bind(digest(credential).as_slice())
-        .execute(&self.pool)
         .await?;
 
         Ok(())

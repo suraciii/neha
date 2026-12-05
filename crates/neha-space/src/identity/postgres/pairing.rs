@@ -161,13 +161,14 @@ impl PostgresIdentity {
         owner: Id,
         computer: Id,
     ) -> Result<(), IdentityError> {
-        space_query(
-            self.space_id,
-            "UPDATE computer_codes SET expires_at = 0 WHERE owner = ? AND computer = ?",
+        self.execute_write(
+            space_query(
+                self.space_id,
+                "UPDATE computer_codes SET expires_at = 0 WHERE owner = ? AND computer = ?",
+            )
+            .bind(owner.to_string())
+            .bind(computer.to_string()),
         )
-        .bind(owner.to_string())
-        .bind(computer.to_string())
-        .execute(&self.pool)
         .await?;
 
         Ok(())

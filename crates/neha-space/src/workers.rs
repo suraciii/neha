@@ -687,6 +687,7 @@ pub(crate) async fn stop_space_workers(
     config: &WorkerConfig,
     space_id: &str,
     keep_data: bool,
+    epoch: u64,
 ) -> Result<(), String> {
     let space_id = space_id
         .parse::<Id>()
@@ -696,7 +697,7 @@ pub(crate) async fn stop_space_workers(
         .client
         .delete(format!("{}/v1/spaces/{space_id}/workers", client.base))
         .bearer_auth(&client.token)
-        .header("X-Neha-Epoch", "0")
+        .header("X-Neha-Epoch", epoch.to_string())
         .query(&[("keep_data", if keep_data { "true" } else { "false" })]);
     let response = client.send("delete Space workers", response).await?;
     if response.status() != reqwest::StatusCode::NO_CONTENT {
@@ -1517,18 +1518,18 @@ mod tests {
         let space = "01a22190-0000-7000-8000-000000000000";
 
         status.store(204, Ordering::Relaxed);
-        stop_space_workers(&config, space, true).await.unwrap();
+        stop_space_workers(&config, space, true, 7).await.unwrap();
         status.store(404, Ordering::Relaxed);
-        assert!(stop_space_workers(&config, space, false).await.is_err());
+        assert!(stop_space_workers(&config, space, false, 7).await.is_err());
         status.store(502, Ordering::Relaxed);
-        assert!(stop_space_workers(&config, space, true).await.is_err());
+        assert!(stop_space_workers(&config, space, true, 7).await.is_err());
 
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 3);
         for (path, _, authorization, epoch) in calls.iter() {
             assert_eq!(path, &format!("/v1/spaces/{space}/workers"));
             assert_eq!(authorization.as_deref(), Some("Bearer secret"));
-            assert_eq!(epoch.as_deref(), Some("0"));
+            assert_eq!(epoch.as_deref(), Some("7"));
         }
         assert_eq!(calls[0].1, "keep_data=true");
         assert_eq!(calls[1].1, "keep_data=false");

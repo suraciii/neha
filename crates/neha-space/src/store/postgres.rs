@@ -19,6 +19,8 @@ use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgPool, PgRow};
 use tokio::sync::{Mutex, Semaphore};
 
+use crate::ownership::OwnershipGuard;
+use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
 use crate::postgres::snapshot;
 use crate::postgres::{
@@ -94,7 +96,7 @@ impl PostgresStore {
         let control_pool = crate::postgres::control_pool_from(&pool)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        Self::open_postgres_with_control(pool, control_pool, space_id).await
+        Self::open_postgres_with_control(pool, control_pool, space_id, None).await
     }
 
     /// Opens a Space with the process-wide isolated control pool.
@@ -102,6 +104,7 @@ impl PostgresStore {
         pool: PgPool,
         control_pool: PgPool,
         space_id: Id,
+        node: Option<Arc<ClusterNode>>,
     ) -> Result<Self, StoreError> {
         verify_runtime_role(&pool)
             .await
@@ -109,28 +112,47 @@ impl PostgresStore {
         verify_schema_versions(&pool)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        let lease = SpaceLease::acquire(&pool, control_pool.clone(), space_id).await?;
-        let space_scope = initialize_metadata(&pool, space_id).await?;
-        let (state, seq) = load_projection(&pool, space_id).await?;
-        Ok(Self {
-            pool,
-            space_id,
-            space_scope,
-            semaphore: space_semaphore(space_id),
-            lease,
-            projection: Mutex::new(ProjectionState {
-                state,
-                seq,
-                valid: true,
-            }),
-            closed: AtomicBool::new(false),
-            #[cfg(feature = "test-support")]
-            refused_appends: std::sync::Mutex::new(Vec::new()),
-            #[cfg(feature = "test-support")]
-            refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
-            #[cfg(feature = "test-support")]
-            refused_push_saves: AtomicU32::new(0),
-        })
+        let node = if let Some(node) = node {
+            node
+        } else {
+            ClusterNode::start(
+                control_pool.clone(),
+                std::env::var("NEHA_POD_ADDR").unwrap_or_default(),
+            )
+            .await?
+        };
+        let lease = SpaceLease::acquire(control_pool, space_id, node).await?;
+        let opened = async {
+            let space_scope = initialize_metadata(&pool, space_id, &lease).await?;
+            let (state, seq) = load_projection(&pool, space_id).await?;
+            Ok::<Self, StoreError>(Self {
+                pool,
+                space_id,
+                space_scope,
+                semaphore: space_semaphore(space_id),
+                lease: lease.clone(),
+                projection: Mutex::new(ProjectionState {
+                    state,
+                    seq,
+                    valid: true,
+                }),
+                closed: AtomicBool::new(false),
+                #[cfg(feature = "test-support")]
+                refused_appends: std::sync::Mutex::new(Vec::new()),
+                #[cfg(feature = "test-support")]
+                refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
+                #[cfg(feature = "test-support")]
+                refused_push_saves: AtomicU32::new(0),
+            })
+        }
+        .await;
+        match opened {
+            Ok(store) => Ok(store),
+            Err(error) => {
+                let _ = lease.release().await;
+                Err(error)
+            }
+        }
     }
 
     /// Returns the stable scope bound into auxiliary-secret ciphertext.
@@ -138,18 +160,23 @@ impl PostgresStore {
         &self.space_scope
     }
 
+    /// Returns the shared Pod membership.
+    pub fn cluster_node(&self) -> Arc<ClusterNode> {
+        self.lease.node().clone()
+    }
+
     async fn begin_write(
         &self,
     ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, i64), StoreError> {
         self.lease.assert_live()?;
         let mut transaction = self.pool.begin().await?;
+        self.lease.assert_owner(&mut transaction).await?;
         let last: i64 = space_query_scalar(
             self.space_id,
             "SELECT last_seq FROM space_cursors FOR UPDATE",
         )
         .fetch_one(&mut *transaction)
         .await?;
-        self.lease.assert_owner(&mut transaction).await?;
         Ok((transaction, last))
     }
 
@@ -721,6 +748,19 @@ impl PostgresStore {
         if let Some((state, seq)) = &snapshot_state {
             write_snapshot(&mut transaction, self.space_id, *seq, state).await?;
         }
+        if events.iter().any(|event| event_affects_wakeup(event.kind)) {
+            if !projection.valid {
+                return Err(corrupt(
+                    "the projection needed for the wakeup index is unavailable",
+                ));
+            }
+            let mut projected = projection.state.clone();
+            for event in &events {
+                projected.apply(event).map_err(StoreError::Corrupt)?;
+            }
+            let next = crate::standing::next_wakeup_at(&projected, Timestamp::now());
+            cluster::write_next_wakeup(&mut transaction, self.space_id, next).await?;
+        }
         if refuse_before_commit {
             return Err(StoreError::Corrupt(
                 "a test refused this append before commit".to_owned(),
@@ -1028,10 +1068,13 @@ impl PostgresStore {
 
     /// Checkpoints and releases only this Space's resources.
     pub async fn close(&self) -> Result<(), StoreError> {
-        if self.closed.swap(true, Ordering::SeqCst) {
+        if self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let projection = self.projection.lock().await;
         let (mut transaction, _) = self.begin_write().await?;
         if projection.valid {
@@ -1045,12 +1088,42 @@ impl PostgresStore {
         }
         transaction.commit().await?;
         drop(projection);
-        self.lease.release().await
+        self.lease.release().await?;
+        self.closed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Writes the final snapshot and wakeup deadline without releasing ownership.
+    pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let projection = self.projection.lock().await;
+        if !projection.valid {
+            return Err(corrupt(
+                "the projection needed for passivation is unavailable",
+            ));
+        }
+        let (mut transaction, _) = self.begin_write().await?;
+        write_snapshot(
+            &mut transaction,
+            self.space_id,
+            projection.seq,
+            &projection.state,
+        )
+        .await?;
+        let next = crate::standing::next_wakeup_at(&projection.state, Timestamp::now());
+        cluster::write_next_wakeup(&mut transaction, self.space_id, next).await?;
+        transaction.commit().await?;
+        Ok(())
     }
 }
 
-async fn initialize_metadata(pool: &PgPool, space_id: Id) -> Result<String, StoreError> {
+async fn initialize_metadata(
+    pool: &PgPool,
+    space_id: Id,
+    lease: &SpaceLease,
+) -> Result<String, StoreError> {
     let mut transaction = pool.begin().await?;
+    lease.assert_owner(&mut transaction).await?;
     space_query(
         space_id,
         "INSERT INTO space_cursors (last_seq) VALUES (0) ON CONFLICT DO NOTHING",
@@ -1169,21 +1242,33 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
         .await
         .unwrap();
     let mut transaction = pool.begin().await?;
-    let lease = space_query(
-        space_id,
-        "SELECT owner_id::text AS owner_id, \
-         COALESCE(heartbeat_at > now() - interval '15 seconds', false) AS live \
-         FROM space_leases FOR UPDATE",
-    )
-    .fetch_optional(&mut *transaction)
-    .await?;
+    let lease = space_query(space_id, "SELECT owner_pod_id FROM space_leases FOR UPDATE")
+        .fetch_optional(&mut *transaction)
+        .await?;
     if let Some(row) = lease {
-        let owner: Option<String> = row.try_get("owner_id")?;
-        let live: bool = row.try_get("live")?;
-        if owner.is_some() && live {
-            return Err(StoreError::AlreadyOwned);
+        let owner: Option<uuid::Uuid> = row.try_get("owner_pod_id")?;
+        if let Some(owner) = owner {
+            let live: Option<bool> = sqlx::query_scalar(
+                "SELECT NOT draining AND last_heartbeat >= now() - interval '15 seconds' \
+                 FROM cluster_nodes WHERE pod_id = $1",
+            )
+            .bind(owner)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if live.unwrap_or(false) {
+                return Err(StoreError::AlreadyOwned);
+            }
         }
     }
+    space_query(
+        space_id,
+        "INSERT INTO space_leases (fencing_token, draining) VALUES (1, true) \
+         ON CONFLICT(space_id) DO UPDATE SET owner_id = NULL, owner_pod_id = NULL, \
+         draining = true, heartbeat_at = NULL, \
+         fencing_token = space_leases.fencing_token + 1",
+    )
+    .execute(&mut *transaction)
+    .await?;
     for table in [
         "meta",
         "events",
@@ -1207,7 +1292,7 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
         "space_master_keys",
         "space_cursors",
         "space_snapshots",
-        "space_leases",
+        "space_next_wakeups",
     ] {
         space_query(space_id, &format!("DELETE FROM {table}"))
             .execute(&mut *transaction)
@@ -1215,6 +1300,42 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
     }
     transaction.commit().await?;
     Ok(())
+}
+
+/// Whether an append can change the durable wakeup deadline.
+fn event_affects_wakeup(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::StandingWorkAdded
+            | EventKind::StandingWorkUpdated
+            | EventKind::StandingWorkRemoved
+            | EventKind::StandingWorkFired
+            | EventKind::StandingWorkFingerprint
+            | EventKind::StandingWorkAutoPaused
+            | EventKind::StandingWorkStopped
+            | EventKind::BotDeleted
+            | EventKind::GroupDeleted
+            | EventKind::GroupMemberRemoved
+            | EventKind::GroupGrantRevoked
+            | EventKind::UserRemoved
+            | EventKind::SpaceUpdated
+            | EventKind::ApprovalRequested
+            | EventKind::ApprovalDecided
+            | EventKind::ApprovalExpired
+            | EventKind::VaultRequested
+            | EventKind::VaultSaved
+            | EventKind::VaultDeclined
+            | EventKind::VaultAnswered
+            | EventKind::CredentialExpired
+            | EventKind::QuestionRequested
+            | EventKind::QuestionDecided
+            | EventKind::QuestionExpired
+            | EventKind::RunQueued
+            | EventKind::RunStarted
+            | EventKind::RunWaiting
+            | EventKind::RunResumed
+            | EventKind::RunFinished
+    )
 }
 
 async fn write_snapshot(
@@ -1408,6 +1529,14 @@ impl RecordBackend for PostgresStore {
         self.space_scope()
     }
 
+    fn ownership_guard(&self) -> Option<Arc<dyn OwnershipGuard>> {
+        Some(Arc::new(self.lease.clone()))
+    }
+
+    fn cluster_node(&self) -> Option<Arc<ClusterNode>> {
+        Some(self.cluster_node())
+    }
+
     fn put_secret(
         &self,
         name: String,
@@ -1567,6 +1696,35 @@ impl RecordBackend for PostgresStore {
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.close())
     }
+
+    #[cfg(feature = "test-support")]
+    fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.lease.release())
+    }
+
+    fn prepare_passivation(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.prepare_passivation())
+    }
+
+    #[cfg(feature = "test-support")]
+    fn set_next_wakeup_for_test(
+        &self,
+        at: Option<Timestamp>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+            let (mut transaction, _) = self.begin_write().await?;
+            cluster::write_next_wakeup(&mut transaction, self.space_id, at).await?;
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
+    #[cfg(feature = "test-support")]
+    fn simulate_crash_for_test(&self) {
+        self.lease.suppress_drop_release_for_test();
+        self.lease.node().stop_heartbeat_for_test();
+    }
 }
 
 #[cfg(test)]
@@ -1644,6 +1802,265 @@ mod tests {
             Err(StoreError::AlreadyOwned)
         ));
         second.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_fresh_legacy_lease_is_not_taken_over_during_a_rolling_upgrade() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!(
+                "skipping PostgreSQL mixed-version lease test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        space_query(
+            space,
+            "INSERT INTO space_leases (owner_id, fencing_token, heartbeat_at) \
+             VALUES (?, 1, now())",
+        )
+        .bind(uuid::Uuid::new_v4())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            PostgresStore::open((*pool).clone(), space).await,
+            Err(StoreError::AlreadyOwned)
+        ));
+        space_query(
+            space,
+            "UPDATE space_leases SET heartbeat_at = now() - interval '16 seconds'",
+        )
+        .execute(&*pool)
+        .await
+        .unwrap();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        assert_eq!(fencing_token_for_test(&pool, space).await.unwrap(), Some(2));
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn standing_work_changes_update_the_wakeup_index_in_the_same_transaction() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL wakeup test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let user = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let mut state = State::default();
+        state.users.insert(
+            user,
+            crate::state::UserView {
+                id: user,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+        state.bots.insert(
+            bot,
+            crate::state::BotView {
+                id: bot,
+                owner: user,
+                access: neha::record::BotAccess::OwnerOnly,
+                manage_bots: false,
+                name: "Scout".to_owned(),
+                computer: Id::new(),
+                chat,
+                created: Timestamp::UNIX_EPOCH,
+                full_access: false,
+                grants: Vec::new(),
+                thinking: None,
+                model: None,
+                model_name: None,
+                skills: Vec::new(),
+                mcps: Vec::new(),
+                picture: None,
+                response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
+            },
+        );
+        state.chats.insert(
+            chat,
+            crate::state::ChatView {
+                id: chat,
+                owner: user,
+                bot,
+                status: crate::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+            },
+        );
+        {
+            let mut projection = store.projection.lock().await;
+            projection.state = state;
+            projection.seq = Seq::ZERO;
+            projection.valid = true;
+        }
+        let now = Timestamp::now();
+        let day = 86_400_000_000;
+        let due = Timestamp::from_microseconds(now.as_microseconds() + 2 * day).unwrap();
+        let scheduled_at =
+            Timestamp::from_microseconds(now.as_microseconds() - 60 * 60 * 1_000_000).unwrap();
+        let stale = Timestamp::from_microseconds(scheduled_at.as_microseconds() + day).unwrap();
+        let added = neha::record::StandingWorkAdded {
+            work,
+            bot,
+            conversation: chat,
+            creator: user,
+            name: "daily".to_owned(),
+            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                at: Some(due),
+                ..Default::default()
+            }),
+            prompt: "do the work".to_owned(),
+            time_zone: "UTC".to_owned(),
+        };
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:add",
+                vec![
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        serde_json::to_value(added).unwrap(),
+                    )
+                    .acting(user),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cluster::next_wakeup(&pool, space).await.unwrap(), Some(due));
+
+        let run = Id::new();
+        let command = Id::new();
+        let message = Id::new();
+        let queued = neha::record::RunQueued {
+            run,
+            chat,
+            bot,
+            command,
+            message,
+            settles_command: true,
+            allow_silent: false,
+            origin: neha::record::RunOrigin::StandingWork,
+            standing_work: Some(work),
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: Some(scheduled_at),
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+        };
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:queue-standing-run",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        serde_json::to_value(queued).unwrap(),
+                    )
+                    .acting(user),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            cluster::next_wakeup(&pool, space).await.unwrap(),
+            Some(stale)
+        );
+
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:start-standing-run",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": command,
+                            "message": message
+                        }),
+                    )
+                    .acting(user),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cluster::next_wakeup(&pool, space).await.unwrap(), Some(due));
+
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:remove",
+                vec![
+                    EventDraft::new(
+                        EventKind::StandingWorkRemoved,
+                        Author::Bot(bot),
+                        serde_json::to_value(neha::record::StandingWorkRemoved { work }).unwrap(),
+                    )
+                    .acting(user),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cluster::next_wakeup(&pool, space).await.unwrap(), None);
+        store.close().await.unwrap();
+    }
+
+    #[test]
+    fn every_projection_change_refreshes_the_wakeup_index() {
+        for kind in [
+            EventKind::StandingWorkAdded,
+            EventKind::StandingWorkUpdated,
+            EventKind::StandingWorkRemoved,
+            EventKind::StandingWorkFired,
+            EventKind::StandingWorkFingerprint,
+            EventKind::StandingWorkAutoPaused,
+            EventKind::StandingWorkStopped,
+            EventKind::BotDeleted,
+            EventKind::GroupDeleted,
+            EventKind::GroupMemberRemoved,
+            EventKind::GroupGrantRevoked,
+            EventKind::UserRemoved,
+            EventKind::SpaceUpdated,
+            EventKind::ApprovalRequested,
+            EventKind::ApprovalDecided,
+            EventKind::ApprovalExpired,
+            EventKind::VaultRequested,
+            EventKind::VaultSaved,
+            EventKind::VaultDeclined,
+            EventKind::VaultAnswered,
+            EventKind::CredentialExpired,
+            EventKind::QuestionRequested,
+            EventKind::QuestionDecided,
+            EventKind::QuestionExpired,
+            EventKind::RunQueued,
+            EventKind::RunStarted,
+            EventKind::RunWaiting,
+            EventKind::RunResumed,
+            EventKind::RunFinished,
+        ] {
+            assert!(
+                event_affects_wakeup(kind),
+                "{kind:?} must refresh the wakeup index"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1908,6 +2325,24 @@ mod tests {
                 supported,
             })) if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
         ));
+        let failed_activation = crate::postgres::cluster::lease_for_test(&pool, space)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            failed_activation.0, None,
+            "a failed activation releases its lease"
+        );
+        space_query(
+            space,
+            "UPDATE meta SET value = ? WHERE key = 'min_reader_version'",
+        )
+        .bind(SCHEMA_VERSION.to_string())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        let reopened = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        reopened.close().await.unwrap();
     }
 
     #[tokio::test]
@@ -1979,7 +2414,7 @@ mod tests {
             "space_master_keys",
             "space_cursors",
             "space_snapshots",
-            "space_leases",
+            "space_next_wakeups",
         ] {
             let count: i64 = space_query_scalar(space, &format!("SELECT COUNT(*) FROM {table}"))
                 .fetch_one(&*pool)
@@ -1987,6 +2422,12 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 0, "{table} still has rows for the purged Space");
         }
+        let tombstone = crate::postgres::cluster::lease_for_test(&pool, space)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tombstone.0, None);
+        assert!(tombstone.2, "purge keeps the fencing tombstone");
     }
 
     #[tokio::test]
@@ -1997,6 +2438,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
+        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
             .await
             .unwrap();
@@ -2027,6 +2469,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
+        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
             .await
             .unwrap();
@@ -2061,6 +2504,7 @@ mod tests {
             .await
             .unwrap();
         let space = Id::new();
+        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
             .await
             .unwrap();
@@ -2119,6 +2563,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
+        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
             .await
             .unwrap();
@@ -2159,6 +2604,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
+        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
             .await
             .unwrap();

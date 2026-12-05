@@ -11,7 +11,7 @@ use sqlx::{Acquire, Arguments, Encode, Type};
 use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
-const SPACE_TABLES: [&str; 23] = [
+const SPACE_TABLES: [&str; 24] = [
     "meta",
     "events",
     "commands",
@@ -35,6 +35,7 @@ const SPACE_TABLES: [&str; 23] = [
     "space_cursors",
     "space_snapshots",
     "space_leases",
+    "space_next_wakeups",
 ];
 
 pub(crate) enum Target<'a> {
@@ -136,18 +137,6 @@ impl PgQuery {
                     .await
             }
         }
-    }
-
-    /// Executes a control-plane statement on its physically isolated pool.
-    pub async fn execute_control(self, pool: &PgPool) -> Result<PgQueryResult, sqlx::Error> {
-        let (sql, arguments, space_id, _) = self.into_parts();
-        let mut connection = pool.acquire().await?;
-        let mut transaction = connection.begin().await?;
-        set_space(&mut transaction, space_id).await?;
-        let result = sqlx::query_with(sqlx::AssertSqlSafe(sql), arguments)
-            .execute(&mut *transaction)
-            .await;
-        finish(transaction, result).await
     }
 
     /// Fetches one row.

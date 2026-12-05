@@ -183,6 +183,8 @@ pub struct RunningHosting {
     hosting: Arc<Hosting>,
     task: JoinHandle<()>,
     maintenance: JoinHandle<()>,
+    #[cfg(feature = "postgres")]
+    cluster_task: Option<JoinHandle<()>>,
 }
 
 /// The deployment's hosting state.
@@ -210,6 +212,10 @@ pub struct Hosting {
     directory_sync: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
     max_spaces: Option<u32>,
+    #[cfg(feature = "postgres")]
+    cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
+    #[cfg(feature = "postgres")]
+    cluster_pool: Option<sqlx::PgPool>,
 }
 
 type OpeningCell = Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
@@ -276,16 +282,42 @@ impl RunningHosting {
 
     /// Stops the listener and every Space this deployment opened.
     pub async fn shutdown(self) {
+        #[cfg(feature = "postgres")]
+        if let Some(node) = &self.hosting.cluster_node
+            && let Err(error) = node.drain().await
+        {
+            tracing::warn!(
+                target: "neha::cluster",
+                event = "cluster.drain_failed",
+                error = %error,
+                "the Pod could not persist its draining marker"
+            );
+        }
         self.task.abort();
         self.maintenance.abort();
-        for (_, space) in self.hosting.spaces.lock().await.drain() {
-            space.server.close();
-            space.server.runs.shutdown().await;
-            for task in &space.tasks {
-                task.abort();
-            }
-            let _ = space.server.store.checkpoint().await;
-            drop(space);
+        #[cfg(feature = "postgres")]
+        if let Some(task) = self.cluster_task {
+            task.abort();
+            let _ = task.await;
+        }
+        let policy = if self.hosting.proxy.deployment().is_cluster() {
+            runtime::DrainPolicy::from_env()
+        } else {
+            runtime::DrainPolicy::immediate()
+        };
+        let mut spaces = self
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        spaces.extend(self.hosting.opening.lock().await.keys().copied());
+        spaces.sort_unstable();
+        for id in spaces {
+            self.hosting.drain_space(id).await;
+            policy.wait().await;
         }
     }
 }
@@ -329,6 +361,10 @@ impl Hosting {
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
             max_spaces: None,
+            #[cfg(feature = "postgres")]
+            cluster_node: None,
+            #[cfg(feature = "postgres")]
+            cluster_pool: None,
         })
     }
 
@@ -435,8 +471,21 @@ impl Hosting {
         }
         let key = key::HostKeyStore::from_env(&config.root)?.load_or_create()?;
         #[cfg(feature = "postgres")]
+        let mut cluster_node = None;
+        #[cfg(feature = "postgres")]
+        let mut cluster_pool = None;
+        #[cfg(feature = "postgres")]
         let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = match database {
             crate::postgres::Database::Postgres(pools) => {
+                cluster_node = Some(
+                    crate::postgres::cluster::ClusterNode::start(
+                        (*pools.control).clone(),
+                        addr.to_string(),
+                    )
+                    .await
+                    .map_err(|error| HostingError::Message(error.to_string()))?,
+                );
+                cluster_pool = Some((*pools.business).clone());
                 let store = HostStore::open_postgres_with_control(
                     (*pools.business).clone(),
                     (*pools.control).clone(),
@@ -446,6 +495,9 @@ impl Hosting {
                     Arc::new(crate::space_backend::postgres::PgSpaceBackend::new(
                         (*pools.business).clone(),
                         (*pools.control).clone(),
+                        cluster_node
+                            .clone()
+                            .expect("the Pod membership was just registered"),
                     ));
                 (store, space_backend)
             }
@@ -498,6 +550,10 @@ impl Hosting {
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
             max_spaces,
+            #[cfg(feature = "postgres")]
+            cluster_node,
+            #[cfg(feature = "postgres")]
+            cluster_pool,
         });
         hosting.prepare_operator_token().await?;
         hosting.reconcile_spaces().await?;
@@ -535,12 +591,37 @@ impl Hosting {
                 tokio::time::sleep(SPACE_PURGE_INTERVAL).await;
             }
         });
+        #[cfg(feature = "postgres")]
+        let cluster_task = {
+            let cluster_hosting = Arc::downgrade(&hosting);
+            Some(tokio::spawn(async move {
+                let mut ticks = 0_u8;
+                loop {
+                    let Some(hosting) = cluster_hosting.upgrade() else {
+                        break;
+                    };
+                    if let Err(error) = hosting.cluster_round(ticks.is_multiple_of(5)).await {
+                        tracing::warn!(
+                            target: "neha::cluster",
+                            event = "cluster.maintenance_failed",
+                            error = %error,
+                            "Cluster maintenance will be retried"
+                        );
+                    }
+                    drop(hosting);
+                    ticks = ticks.wrapping_add(1);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }))
+        };
 
         Ok(RunningHosting {
             addr,
             hosting,
             task,
             maintenance,
+            #[cfg(feature = "postgres")]
+            cluster_task,
         })
     }
 
@@ -1122,16 +1203,31 @@ impl Hosting {
         ConnectInfo(peer): ConnectInfo<SocketAddr>,
         request: Request<Body>,
     ) -> Response {
-        if hosting.proxy.internal_auth_required()
-            && request.uri().path().starts_with("/internal/")
-            && !hosting.proxy.internal_allowed(
+        if request.uri().path().starts_with("/internal/") {
+            let allowed = hosting.proxy.internal_allowed(
                 peer.ip(),
                 request.method(),
                 request.uri(),
                 request.headers(),
-            )
-        {
-            return StatusCode::FORBIDDEN.into_response();
+            ) || (!hosting.proxy.internal_auth_required() && peer.ip().is_loopback());
+            if !allowed {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            if request.method() == axum::http::Method::POST
+                && let Some(id) = request
+                    .uri()
+                    .path()
+                    .strip_prefix("/internal/spaces/")
+                    .and_then(|path| path.strip_suffix("/wake"))
+            {
+                let Ok(id) = id.parse::<Id>() else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                return match hosting.wake_space(id).await {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+            }
         }
         let Some(host) = request
             .headers()

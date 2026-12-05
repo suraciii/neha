@@ -15,6 +15,8 @@ use neha::seq::Seq;
 use thiserror::Error;
 
 use crate::home::Home;
+#[cfg(feature = "postgres")]
+use crate::ownership::OwnershipGuard;
 use crate::schema::SchemaError;
 
 #[cfg(feature = "postgres")]
@@ -231,6 +233,16 @@ pub(crate) trait ReadBackend: Send + Sync {
 pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn reader(&self) -> Arc<dyn ReadBackend>;
     fn space_scope(&self) -> &str;
+    /// Returns the PostgreSQL ownership proof, when this backend has one.
+    #[cfg(feature = "postgres")]
+    fn ownership_guard(&self) -> Option<Arc<dyn OwnershipGuard>> {
+        None
+    }
+    /// Returns the Pod membership shared by this PostgreSQL Space.
+    #[cfg(feature = "postgres")]
+    fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
+        None
+    }
     fn put_secret(
         &self,
         name: String,
@@ -311,6 +323,26 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         Box::pin(async { Ok(None) })
     }
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Releases the writer lease without deleting its monotonic row.
+    #[cfg(feature = "test-support")]
+    fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Persists a passivation snapshot and verifies the wakeup index.
+    fn prepare_passivation(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.close())
+    }
+    /// Writes a wakeup deadline through the normal fenced transaction path.
+    #[cfg(feature = "test-support")]
+    fn set_next_wakeup_for_test(
+        &self,
+        _at: Option<neha::time::Timestamp>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Simulates process death without running the Drop release safety net.
+    #[cfg(feature = "test-support")]
+    fn simulate_crash_for_test(&self) {}
 }
 
 #[cfg(feature = "test-support")]
@@ -372,17 +404,23 @@ impl Store {
         ))
     }
 
-    /// Opens a Space with the process-wide isolated control pool.
+    /// Opens a Space under an existing Pod membership row.
     #[cfg(feature = "postgres")]
-    pub(crate) async fn open_postgres_with_control(
+    pub(crate) async fn open_postgres_with_node(
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
         space_id: Id,
+        node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
     ) -> Result<Self, StoreError> {
         Ok(Self::from_backend(
             Arc::new(
-                postgres::PostgresStore::open_postgres_with_control(pool, control_pool, space_id)
-                    .await?,
+                postgres::PostgresStore::open_postgres_with_control(
+                    pool,
+                    control_pool,
+                    space_id,
+                    node,
+                )
+                .await?,
             ),
             None,
         ))
@@ -422,6 +460,18 @@ impl Store {
     #[must_use]
     pub fn space_scope(&self) -> &str {
         self.backend.space_scope()
+    }
+
+    /// Returns the active single-writer proof for teardown and Worker epochs.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn ownership_guard(&self) -> Option<Arc<dyn OwnershipGuard>> {
+        self.backend.ownership_guard()
+    }
+
+    /// Returns the Pod membership for heartbeat-driven self-fencing.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
+        self.backend.cluster_node()
     }
 
     /// Appends the events of one command, or returns the ones it wrote before.
@@ -642,9 +692,35 @@ impl Store {
         self.backend.close().await
     }
 
+    /// Releases this Store's ownership proof after its runtime unloaded.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn release(&self) -> Result<(), StoreError> {
+        self.backend.release().await
+    }
+
     /// Checkpoints and releases backend resources while keeping the handle.
     pub(crate) async fn checkpoint(&self) -> Result<(), StoreError> {
         self.backend.close().await
+    }
+
+    /// Persists the snapshot and wakeup index before local unloading.
+    pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
+        self.backend.prepare_passivation().await
+    }
+
+    /// Writes a wakeup deadline through the normal fenced transaction path.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn set_next_wakeup_for_test(
+        &self,
+        at: Option<neha::time::Timestamp>,
+    ) -> Result<(), StoreError> {
+        self.backend.set_next_wakeup_for_test(at).await
+    }
+
+    /// Simulates process death without running the Drop release safety net.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn simulate_crash_for_test(&self) {
+        self.backend.simulate_crash_for_test();
     }
 }
 

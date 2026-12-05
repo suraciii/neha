@@ -142,6 +142,7 @@ impl From<BlobsError> for ApiError {
 
 pub(crate) fn identity_error(error: IdentityError) -> ApiError {
     match error {
+        IdentityError::Fenced => ApiError::unavailable("this Space is moving to another owner"),
         IdentityError::InvalidName
         | IdentityError::InvalidPasskeyName
         | IdentityError::WeakPassword => ApiError::new(

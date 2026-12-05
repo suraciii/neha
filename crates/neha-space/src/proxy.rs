@@ -65,6 +65,21 @@ impl std::fmt::Debug for GatewayAuth {
 }
 
 impl GatewayAuth {
+    /// Produces the internal request signature used by the Host wake scanner.
+    pub(crate) fn sign(&self, method: &Method, uri: &Uri, host: &str) -> Option<String> {
+        let timestamp = (self.now)();
+        let target = uri
+            .path_and_query()
+            .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned());
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts any key size");
+        mac.update(format!("{} {}\n{}\n{}", method.as_str(), target, timestamp, host).as_bytes());
+        Some(format!(
+            "t={timestamp},v={}",
+            hex(&mac.finalize().into_bytes())
+        ))
+    }
+
     /// Reads `NEHA_GATEWAY_SECRET`; absent keeps the existing proxy behavior.
     pub(crate) fn from_env() -> Result<Option<Self>, String> {
         let Some(value) = std::env::var_os("NEHA_GATEWAY_SECRET") else {
@@ -149,6 +164,17 @@ impl GatewayAuth {
     }
 }
 
+/// Lowercase hexadecimal without another encoding dependency.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(DIGITS[(byte >> 4) as usize] as char);
+        output.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
 /// The proxy trust configuration of one listener.
 #[derive(Clone, Debug)]
 pub(crate) struct ProxyConfig {
@@ -158,6 +184,23 @@ pub(crate) struct ProxyConfig {
 }
 
 impl ProxyConfig {
+    /// Builds the loopback-only policy used by independently opened test runtimes.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn local_for_test() -> Self {
+        Self {
+            deployment: DeploymentMode::Local,
+            trusted: None,
+            gateway: None,
+        }
+    }
+
+    /// Signs one internal Gateway request when Gateway authentication is configured.
+    pub(crate) fn sign_internal(&self, method: &Method, uri: &Uri, host: &str) -> Option<String> {
+        self.gateway
+            .as_ref()
+            .and_then(|gateway| gateway.sign(method, uri, host))
+    }
+
     /// Reads the proxy and Gateway settings for one deployment mode.
     pub(crate) fn from_env(deployment: DeploymentMode) -> Result<Self, String> {
         let trusted = TrustedProxies::from_env_for(deployment)?;

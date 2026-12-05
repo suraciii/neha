@@ -173,13 +173,15 @@ impl PostgresIdentity {
     /// An invitation a join is already claiming stays: the join owns it until
     /// it finishes or the start-up repair releases it.
     pub async fn revoke_invitation(&self, invitation: Id) -> Result<bool, IdentityError> {
-        let deleted = space_query(
-            self.space_id,
-            "DELETE FROM invitations WHERE id = ? AND claimed_by IS NULL",
-        )
-        .bind(invitation.to_string())
-        .execute(&self.pool)
-        .await?;
+        let deleted = self
+            .execute_write(
+                space_query(
+                    self.space_id,
+                    "DELETE FROM invitations WHERE id = ? AND claimed_by IS NULL",
+                )
+                .bind(invitation.to_string()),
+            )
+            .await?;
 
         Ok(deleted.rows_affected() > 0)
     }
@@ -281,12 +283,13 @@ impl PostgresIdentity {
 
     /// Forgets a notice whose event the record now holds.
     pub async fn clear_notice(&self, command: Id) -> Result<(), IdentityError> {
-        space_query(
-            self.space_id,
-            "DELETE FROM invitation_notices WHERE command_id = ?",
+        self.execute_write(
+            space_query(
+                self.space_id,
+                "DELETE FROM invitation_notices WHERE command_id = ?",
+            )
+            .bind(command.to_string()),
         )
-        .bind(command.to_string())
-        .execute(&self.pool)
         .await?;
 
         Ok(())

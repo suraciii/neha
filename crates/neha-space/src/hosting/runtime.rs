@@ -3,12 +3,53 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use neha::id::Id;
 use neha::time::Timestamp;
 
 use super::*;
+
+/// The bounded rate at which a draining Pod releases Spaces.
+#[derive(Clone, Copy, Debug)]
+pub struct DrainPolicy {
+    interval: Duration,
+}
+
+impl DrainPolicy {
+    /// Reads the deployment's release rate; eight Spaces per second is default.
+    pub fn from_env() -> Self {
+        let rate = std::env::var("NEHA_DRAIN_SPACES_PER_SECOND")
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|rate| *rate > 0)
+            .unwrap_or(8);
+        Self::for_rate(rate)
+    }
+
+    /// Builds a policy from a positive Spaces-per-second rate.
+    pub(crate) fn for_rate(rate: u32) -> Self {
+        let rate = if rate == 0 { 8 } else { rate };
+        Self {
+            interval: Duration::from_nanos(1_000_000_000 / u64::from(rate)),
+        }
+    }
+
+    /// Keeps the historical immediate shutdown outside Cluster deployments.
+    pub fn immediate() -> Self {
+        Self {
+            interval: Duration::ZERO,
+        }
+    }
+
+    /// Waits before releasing the next Space.
+    pub async fn wait(&self) {
+        if !self.interval.is_zero() {
+            tokio::time::sleep(self.interval).await;
+        }
+    }
+}
 
 impl Hosting {
     /// Runs one cross-process singleton maintenance round.
@@ -65,6 +106,7 @@ impl Hosting {
                 let mut spaces = self.spaces.lock().await;
                 if let Err(error) = self.store.activate_space(id).await {
                     drop(spaces);
+                    Self::abort_runtime(&runtime).await;
                     let _ = self.store.forget_space(id).await;
                     if !existed {
                         let _ = std::fs::remove_dir_all(&path);
@@ -167,8 +209,8 @@ impl Hosting {
                 Timestamp::now().as_microseconds(),
             )
             .await?;
-        self.stop_space_runtime(id).await;
-        if let Err(error) = self.stop_space_workers(id, true).await {
+        let epoch = self.fence_space(id).await?;
+        if let Err(error) = self.stop_space_workers_at(id, true, epoch).await {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.delete_workers_failed",
@@ -177,6 +219,7 @@ impl Hosting {
                 "a deleted Space could not stop every worker; their cleanup will be retried"
             );
         }
+        self.stop_space_runtime(id).await;
         Ok(deleted)
     }
 
@@ -225,9 +268,10 @@ impl Hosting {
             ));
         }
 
+        let epoch = self.fence_space(id).await?;
         self.stop_space_runtime(id).await;
         let cleanup = async {
-            if self.stop_space_workers(id, true).await.is_err() {
+            if self.stop_space_workers_at(id, true, epoch).await.is_err() {
                 return Err(HostingError::RestoreIncomplete);
             }
             self.space_backend.prepare_restore(id).await?;
@@ -316,7 +360,8 @@ impl Hosting {
             if current.status != "deleted" || !current.deleted_at.is_some_and(|at| at <= before) {
                 continue;
             }
-            if let Err(error) = self.stop_space_workers(id, false).await {
+            let epoch = self.fence_space(id).await?;
+            if let Err(error) = self.stop_space_workers_at(id, false, epoch).await {
                 tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.purge_workers_failed",
@@ -436,10 +481,29 @@ impl Hosting {
 
     /// Stops every worker that belongs to one deleted Space.
     async fn stop_space_workers(&self, id: Id, keep_data: bool) -> Result<(), String> {
+        let epoch = self
+            .fence_space(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.stop_space_workers_at(id, keep_data, epoch).await
+    }
+
+    /// Invalidates the old owner before any lifecycle Supervisor request.
+    async fn fence_space(&self, id: Id) -> Result<u64, HostingError> {
+        Ok(self.store.bump_space_fencing(id).await?)
+    }
+
+    /// Stops every Worker with the epoch produced by the durable fence.
+    async fn stop_space_workers_at(
+        &self,
+        id: Id,
+        keep_data: bool,
+        epoch: u64,
+    ) -> Result<(), String> {
         let Some(config) = &self.config.worker_config else {
             return Ok(());
         };
-        crate::workers::stop_space_workers(config, &id.to_string(), keep_data).await
+        crate::workers::stop_space_workers(config, &id.to_string(), keep_data, epoch).await
     }
 
     async fn open_space(
@@ -455,7 +519,11 @@ impl Hosting {
                 .with_space(space.id.to_string())
                 .with_public_host(public_host)
         });
-        let server = SpaceServer::open_delegated(
+        #[cfg(feature = "postgres")]
+        let cluster_node = self.cluster_node.clone();
+        #[cfg(not(feature = "postgres"))]
+        let cluster_node = None;
+        let server = SpaceServer::open_delegated_with_cluster(
             home,
             self.config.ui.clone(),
             Some(public_url),
@@ -463,42 +531,51 @@ impl Hosting {
             self.proxy.for_delegated_space(),
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn DelegatedAuth>,
+            cluster_node,
         )
         .await?;
         let server = Arc::new(server);
-        let owner = self
-            .store
-            .account(space.owner_account_id)
-            .await?
-            .ok_or_else(|| HostingError::Message("the Space Owner is gone".to_owned()))?;
-        server
-            .provision_delegated_owner(&self.subject(space.id, owner.id), &owner.display_name)
-            .await?;
-        // The Record may be ahead of the host cache after an ownership
-        // transfer committed while this Space was closed.
-        self.sync_directory(space.id, &server).await?;
-        server.catalog.clone().spawn_background();
-        // Take the cursor before recovery: a Run this recovery fails must be
-        // seen by the push follower too.
-        let cursor = server.store.last_seq().await?;
-        server.recover_interrupted_runs().await?;
         let mut tasks = Vec::new();
-        tasks.push(crate::push::spawn(Arc::clone(&server), cursor));
-        tasks.push(
-            crate::expiry::spawn(Arc::clone(&server))
-                .await
-                .map_err(HostingError::Task)?,
-        );
-        tasks.push(
-            crate::standing::spawn(Arc::clone(&server))
-                .await
-                .map_err(HostingError::Task)?,
-        );
-        if let Some(runtime) = server.worker_runtime.clone() {
-            tasks.push(crate::workers::spawn(Arc::clone(&server), runtime));
+        let opened = async {
+            let owner = self
+                .store
+                .account(space.owner_account_id)
+                .await?
+                .ok_or_else(|| HostingError::Message("the Space Owner is gone".to_owned()))?;
+            server
+                .provision_delegated_owner(&self.subject(space.id, owner.id), &owner.display_name)
+                .await?;
+            // The Record may be ahead of the host cache after an ownership
+            // transfer committed while this Space was closed.
+            self.sync_directory(space.id, &server).await?;
+            server.catalog.clone().spawn_background();
+            // Take the cursor before recovery: a Run this recovery fails must be
+            // seen by the push follower too.
+            let cursor = server.store.last_seq().await?;
+            server.recover_interrupted_runs().await?;
+            tasks.push(crate::push::spawn(Arc::clone(&server), cursor));
+            tasks.push(
+                crate::expiry::spawn(Arc::clone(&server))
+                    .await
+                    .map_err(HostingError::Task)?,
+            );
+            tasks.push(
+                crate::standing::spawn(Arc::clone(&server))
+                    .await
+                    .map_err(HostingError::Task)?,
+            );
+            if let Some(runtime) = server.worker_runtime.clone() {
+                tasks.push(crate::workers::spawn(Arc::clone(&server), runtime));
+            }
+            server.runs.wake_all_deps(&server.run_deps());
+            tasks.retain(|task| !task.is_finished());
+            Ok::<(), HostingError>(())
         }
-        server.runs.wake_all_deps(&server.run_deps());
-        tasks.retain(|task| !task.is_finished());
+        .await;
+        if let Err(error) = opened {
+            Self::abort_server(&server, &tasks).await;
+            return Err(error);
+        }
 
         let router = server.router();
         Ok(Arc::new(SpaceRuntime {
@@ -535,6 +612,14 @@ impl Hosting {
         self: &Arc<Self>,
         address: &str,
     ) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        #[cfg(feature = "postgres")]
+        if self
+            .cluster_node
+            .as_ref()
+            .is_some_and(|node| node.is_draining() || node.is_fenced())
+        {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
         let space = self
             .store
             .space_by_address(address)
@@ -582,8 +667,7 @@ impl Hosting {
                 }) {
                     drop(spaces);
                     self.opening.lock().await.remove(&space.id);
-                    runtime.server.close();
-                    runtime.server.runs.shutdown().await;
+                    Self::abort_runtime(runtime).await;
                     return Err(StatusCode::NOT_FOUND);
                 }
                 spaces.insert(space.id, Arc::clone(runtime));
@@ -602,6 +686,240 @@ impl Hosting {
                 Err(StatusCode::INTERNAL_SERVER_ERROR)
             }
         }
+    }
+
+    /// Releases one Space during a bounded Pod drain.
+    pub(super) async fn drain_space(&self, id: Id) {
+        if let Err(error) = self.unload_runtime(id, true, false).await {
+            tracing::warn!(
+                target: "neha::cluster",
+                event = "cluster.drain_space_failed",
+                space = %id,
+                error = %error,
+                "the Space could not finish its drain checkpoint"
+            );
+        }
+    }
+
+    /// Runs fencing, idle passivation, and the elected wakeup scan.
+    #[cfg(feature = "postgres")]
+    pub(super) async fn cluster_round(
+        self: &Arc<Self>,
+        scan_wakeups: bool,
+    ) -> Result<(), HostingError> {
+        let Some(node) = &self.cluster_node else {
+            return Ok(());
+        };
+        if node.is_fenced() {
+            let spaces = self.spaces.lock().await.keys().copied().collect::<Vec<_>>();
+            for id in &spaces {
+                if let Some(runtime) = self.spaces.lock().await.get(id) {
+                    runtime.server.close();
+                }
+            }
+            for id in spaces {
+                let _ = self.unload_runtime(id, false, false).await;
+            }
+            return Ok(());
+        }
+        let closed = self
+            .spaces
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, runtime)| {
+                runtime.server.is_closed() || runtime.server.ownership.assert_live().is_err()
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in closed {
+            self.unload_runtime(id, true, false).await?;
+        }
+        if self.proxy.deployment().is_cluster() && !node.is_draining() {
+            let idle_window = std::env::var("NEHA_PASSIVATION_IDLE_SECONDS")
+                .ok()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .filter(|seconds| *seconds > 0)
+                .map(Duration::from_secs)
+                .unwrap_or(Duration::from_secs(300));
+            let idle = self
+                .spaces
+                .lock()
+                .await
+                .iter()
+                .filter(|(_, runtime)| runtime.server.passivation_due(idle_window))
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>();
+            for id in idle {
+                self.unload_runtime(id, true, true).await?;
+            }
+        }
+        if scan_wakeups {
+            self.wake_round().await?;
+        }
+        Ok(())
+    }
+
+    /// Closes and removes one runtime, optionally persisting passivation state.
+    async fn unload_runtime(
+        &self,
+        id: Id,
+        release: bool,
+        prepare_passivation: bool,
+    ) -> Result<(), HostingError> {
+        let shutdown = {
+            let mut shutdowns = self.shutdowns.lock().await;
+            Arc::clone(
+                shutdowns
+                    .entry(id)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _shutdown = shutdown.lock().await;
+        let opening = self.opening.lock().await.remove(&id);
+        let runtime = self.spaces.lock().await.get(&id).cloned();
+        let runtime = match (runtime, opening) {
+            (Some(runtime), _) => Some(runtime),
+            (None, Some(cell)) => cell
+                .get_or_init(|| async {
+                    Err::<Arc<SpaceRuntime>, String>("the Space is draining".to_owned())
+                })
+                .await
+                .as_ref()
+                .ok()
+                .cloned(),
+            (None, None) => None,
+        };
+        let Some(runtime) = runtime else {
+            return Ok(());
+        };
+        runtime.server.close();
+        runtime.server.runs.shutdown().await;
+        for task in &runtime.tasks {
+            task.abort();
+        }
+        if release {
+            let _ = Self::park_workers(&runtime).await;
+            if prepare_passivation {
+                runtime.server.store.prepare_passivation().await?;
+            }
+            runtime.server.store.checkpoint().await?;
+        }
+        self.spaces.lock().await.remove(&id);
+        drop(runtime);
+        Ok(())
+    }
+
+    /// Scans due wakeups once and activates cold Spaces without a Gateway.
+    #[cfg(feature = "postgres")]
+    async fn wake_round(self: &Arc<Self>) -> Result<(), HostingError> {
+        if !self.proxy.deployment().is_cluster()
+            || self
+                .cluster_node
+                .as_ref()
+                .is_some_and(|node| node.is_draining())
+        {
+            return Ok(());
+        }
+        let Some(pool) = &self.cluster_pool else {
+            return Ok(());
+        };
+        let candidates = self
+            .store
+            .all_spaces()
+            .await?
+            .into_iter()
+            .filter(|space| space.deleted_at.is_none() && space.status == "active")
+            .map(|space| space.id)
+            .collect::<Vec<_>>();
+        let Some(mut scanner) = crate::postgres::cluster::try_wake_scanner_lock(pool)
+            .await
+            .map_err(|error| {
+                HostingError::Message(format!("the wakeup scanner lock failed: {error}"))
+            })?
+        else {
+            return Ok(());
+        };
+        let due = crate::postgres::cluster::due_wakeups_in(&mut scanner, &candidates)
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        scanner
+            .commit()
+            .await
+            .map_err(|error| HostingError::Message(format!("the wakeup scan failed: {error}")))?;
+        for id in due {
+            if let Err(error) = self.wake_space(id).await {
+                tracing::warn!(
+                    target: "neha::cluster",
+                    event = "cluster.wake_failed",
+                    space = %id,
+                    error = %error,
+                    "the due Space could not be woken; its deadline remains pending"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Wakes one active Space through the Gateway, or locally when none exists.
+    pub(super) async fn wake_space(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
+        let Some(space) = self.store.space(id).await? else {
+            return Ok(());
+        };
+        if space.deleted_at.is_some() || space.status != "active" {
+            return Ok(());
+        }
+        if let Some(gateway) = std::env::var("NEHA_GATEWAY_URL")
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_owned())
+            .filter(|value| !value.is_empty())
+        {
+            let url = reqwest::Url::parse(&format!("{gateway}/internal/spaces/{id}/wake"))
+                .map_err(|error| HostingError::Message(format!("the Gateway URL: {error}")))?;
+            let host = match (url.host_str(), url.port()) {
+                (Some(host), Some(port)) => format!("{host}:{port}"),
+                (Some(host), None) => host.to_owned(),
+                (None, _) => {
+                    return Err(HostingError::Message(
+                        "the Gateway URL has no host".to_owned(),
+                    ));
+                }
+            };
+            let path = url.path().to_owned();
+            let method = axum::http::Method::POST;
+            let uri = path.parse::<axum::http::Uri>().map_err(|_| {
+                HostingError::Message("the Gateway wake path is invalid".to_owned())
+            })?;
+            let signature = self
+                .proxy
+                .sign_internal(&method, &uri, &host)
+                .ok_or_else(|| {
+                    HostingError::Message("the Gateway secret is not configured".to_owned())
+                })?;
+            let response = self
+                .mail_http
+                .post(url)
+                .header("host", host)
+                .header("x-neha-gateway-signature", signature)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+                .map_err(|error| {
+                    HostingError::Message(format!("the Gateway wake failed: {error}"))
+                })?;
+            if !response.status().is_success() {
+                return Err(HostingError::Message(format!(
+                    "the Gateway wake returned {}",
+                    response.status()
+                )));
+            }
+            return Ok(());
+        }
+        let runtime = self.open_runtime(&space.address).await.map_err(|status| {
+            HostingError::Message(format!("the cold Space wake returned {status}"))
+        })?;
+        runtime.server.wake();
+        Ok(())
     }
 
     /// Stops every Hosted Computer worker before a Space stops serving.
@@ -637,6 +955,21 @@ impl Hosting {
         Ok(())
     }
 
+    /// Closes a partially activated Space and releases its lease.
+    async fn abort_server(server: &Arc<SpaceServer>, tasks: &[JoinHandle<()>]) {
+        server.close();
+        server.runs.shutdown().await;
+        for task in tasks {
+            task.abort();
+        }
+        let _ = server.store.checkpoint().await;
+    }
+
+    /// Closes a fully constructed runtime that failed a later activation step.
+    async fn abort_runtime(runtime: &SpaceRuntime) {
+        Self::abort_server(&runtime.server, &runtime.tasks).await;
+    }
+
     /// Disables or restores one Space for an Operator.
     pub async fn set_space_disabled(
         self: &Arc<Self>,
@@ -659,6 +992,7 @@ impl Hosting {
             ));
         }
         if disabled {
+            let epoch = self.fence_space(id).await?;
             if space.status == "active" {
                 {
                     let _spaces = self.spaces.lock().await;
@@ -668,7 +1002,7 @@ impl Hosting {
                 }
                 self.stop_space_runtime(id).await;
             }
-            if let Err(error) = self.stop_space_workers(id, true).await {
+            if let Err(error) = self.stop_space_workers_at(id, true, epoch).await {
                 tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.freeze_workers_failed",
@@ -718,7 +1052,10 @@ impl Hosting {
         for space in creating {
             match self.open_space(&space).await {
                 Ok(runtime) => {
-                    self.store.activate_space(space.id).await?;
+                    if let Err(error) = self.store.activate_space(space.id).await {
+                        Self::abort_runtime(&runtime).await;
+                        return Err(error.into());
+                    }
                     self.spaces.lock().await.insert(space.id, runtime);
                 }
                 Err(error) => {
@@ -733,5 +1070,97 @@ impl Hosting {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DrainPolicy;
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn drain_defaults_to_eight_spaces_per_second() {
+        assert_eq!(
+            DrainPolicy::for_rate(8).interval,
+            Duration::from_millis(125)
+        );
+        assert_eq!(
+            DrainPolicy::for_rate(10).interval,
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            DrainPolicy::for_rate(0).interval,
+            Duration::from_millis(125)
+        );
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn drain_and_passivation_release_the_lease_and_remove_the_runtime() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL drain test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        let mut hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        for passivate in [false, true] {
+            let space = Id::new();
+            let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+            let server = Arc::new(
+                SpaceServer::open_postgres_for_test(
+                    Home::open(directory.path().join(space.to_string())).unwrap(),
+                    (*pool).clone(),
+                    control,
+                    space,
+                )
+                .await
+                .unwrap(),
+            );
+            Arc::get_mut(&mut hosting)
+                .expect("the test Hosting is not shared yet")
+                .cluster_node = Some(server.cluster_node().unwrap());
+            hosting.spaces.lock().await.insert(
+                space,
+                Arc::new(SpaceRuntime {
+                    server,
+                    router: Router::new(),
+                    tasks: Vec::new(),
+                }),
+            );
+            if passivate {
+                hosting.unload_runtime(space, true, true).await.unwrap();
+                let snapshots: i64 = crate::postgres::space_query_scalar(
+                    space,
+                    "SELECT COUNT(*) FROM space_snapshots",
+                )
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+                assert_eq!(snapshots, 1);
+            } else {
+                hosting.drain_space(space).await;
+            }
+            assert!(!hosting.spaces.lock().await.contains_key(&space));
+            let lease = crate::postgres::cluster::lease_for_test(&pool, space)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(lease.0, None);
+            assert!(lease.2);
+        }
     }
 }

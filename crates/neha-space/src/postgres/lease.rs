@@ -1,97 +1,121 @@
-//! Minimal PostgreSQL single-writer lease.
+//! PostgreSQL single-writer lease over a Pod-level heartbeat.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use neha::id::Id;
 use sqlx::postgres::{PgConnection, PgPool};
 use uuid::Uuid;
 
-#[cfg(test)]
-use super::space_query;
+use super::cluster::ClusterNode;
 use super::{space_query_control, space_query_scalar};
 use crate::store::StoreError;
 
-const HEARTBEAT: Duration = Duration::from_secs(3);
-
-/// The process's ownership of one Space.
-pub struct SpaceLease {
+struct LeaseInner {
     control_pool: PgPool,
     space_id: Id,
-    owner_id: Uuid,
+    owner_pod_id: Uuid,
     fencing_token: i64,
-    lost: Arc<AtomicBool>,
-    heartbeat: tokio::task::JoinHandle<()>,
+    node: Arc<ClusterNode>,
+    lost: AtomicBool,
+    released: AtomicBool,
+}
+
+/// The process's ownership of one Space.
+///
+/// Clones share one monotonic fencing token. No per-Space heartbeat task exists:
+/// liveness is one `cluster_nodes` update per Pod every three seconds.
+#[derive(Clone)]
+pub struct SpaceLease {
+    inner: Arc<LeaseInner>,
 }
 
 impl SpaceLease {
     /// Atomically claims a free or expired Space lease.
     pub async fn acquire(
-        pool: &PgPool,
         control_pool: PgPool,
         space_id: Id,
+        node: Arc<ClusterNode>,
     ) -> Result<Self, StoreError> {
+        if node.is_fenced() || node.is_draining() {
+            return Err(StoreError::AlreadyOwned);
+        }
         let owner_id = Uuid::new_v4();
+        let owner_pod_id = node.pod_id();
+        let mut transaction = control_pool.begin().await?;
         let fencing_token: Option<i64> = space_query_scalar(
             space_id,
-            "INSERT INTO space_leases (owner_id, fencing_token, heartbeat_at) \
-             VALUES (?, 1, now()) \
+            "INSERT INTO space_leases \
+             (owner_id, owner_pod_id, fencing_token, heartbeat_at, draining) \
+             VALUES (?, ?, 1, now(), false) \
              ON CONFLICT(space_id) DO UPDATE SET \
-               owner_id = ?, fencing_token = space_leases.fencing_token + 1, heartbeat_at = now() \
-             WHERE space_leases.owner_id IS NULL \
-                OR space_leases.heartbeat_at < now() - interval '15 seconds' \
+                owner_id = excluded.owner_id, owner_pod_id = excluded.owner_pod_id, \
+                fencing_token = space_leases.fencing_token + 1, \
+                heartbeat_at = now(), draining = false \
+             WHERE (space_leases.owner_pod_id IS NULL \
+                    AND (space_leases.owner_id IS NULL \
+                         OR space_leases.heartbeat_at < now() - interval '15 seconds')) \
+                 OR (space_leases.owner_pod_id IS NOT NULL AND NOT EXISTS ( \
+                   SELECT 1 FROM cluster_nodes owner \
+                 WHERE owner.pod_id = space_leases.owner_pod_id \
+                   AND (owner.draining \
+                         OR owner.last_heartbeat >= now() - interval '15 seconds') \
+                )) \
              RETURNING fencing_token",
         )
         .bind(owner_id)
-        .bind(owner_id)
-        .fetch_optional(pool)
+        .bind(owner_pod_id)
+        .fetch_optional(&mut *transaction)
         .await?;
         let Some(fencing_token) = fencing_token else {
             return Err(StoreError::AlreadyOwned);
         };
-        let lost = Arc::new(AtomicBool::new(false));
-        let heartbeat_pool = control_pool.clone();
-        let heartbeat_space = space_id;
-        let heartbeat_owner = owner_id;
-        let heartbeat_lost = Arc::clone(&lost);
-        let heartbeat = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(HEARTBEAT);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                let renewed = space_query_control(
-                    heartbeat_space,
-                    "UPDATE space_leases SET heartbeat_at = now() \
-                     WHERE owner_id = ? AND fencing_token = ?",
-                )
-                .bind(heartbeat_owner)
-                .bind(fencing_token)
-                .execute_control(&heartbeat_pool)
-                .await;
-                match renewed {
-                    Ok(result) if result.rows_affected() == 1 => {}
-                    _ => {
-                        heartbeat_lost.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                }
-            }
-        });
-
+        transaction.commit().await?;
         Ok(Self {
-            control_pool,
-            space_id,
-            owner_id,
-            fencing_token,
-            lost,
-            heartbeat,
+            inner: Arc::new(LeaseInner {
+                control_pool,
+                space_id,
+                owner_pod_id,
+                fencing_token,
+                node,
+                lost: AtomicBool::new(false),
+                released: AtomicBool::new(false),
+            }),
         })
     }
 
-    /// Fails closed after a missed heartbeat or a lease takeover.
+    /// Returns the Space this lease protects.
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn space_id(&self) -> Id {
+        self.inner.space_id
+    }
+
+    /// Returns the Pod that owns this lease.
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn owner_pod_id(&self) -> Uuid {
+        self.inner.owner_pod_id
+    }
+
+    /// Returns the epoch sent to the Supervisor.
+    #[must_use]
+    pub fn fencing_token(&self) -> u64 {
+        u64::try_from(self.inner.fencing_token).unwrap_or(0)
+    }
+
+    /// Returns the Pod membership shared by every Space on this process.
+    #[must_use]
+    pub fn node(&self) -> &Arc<ClusterNode> {
+        &self.inner.node
+    }
+
+    /// Fails closed after a missed Pod heartbeat or a lease takeover.
     pub fn assert_live(&self) -> Result<(), StoreError> {
-        if self.lost.load(Ordering::SeqCst) {
+        if self.inner.lost.load(Ordering::SeqCst)
+            || self.inner.released.load(Ordering::SeqCst)
+            || self.inner.node.is_fenced()
+        {
             return Err(StoreError::AlreadyOwned);
         }
         Ok(())
@@ -99,16 +123,18 @@ impl SpaceLease {
 
     /// Pins this owner for one write transaction.
     pub async fn assert_owner(&self, connection: &mut PgConnection) -> Result<(), StoreError> {
+        self.assert_live()?;
         let owned: Option<i64> = space_query_scalar(
-            self.space_id,
+            self.inner.space_id,
             "SELECT 1 FROM space_leases \
-             WHERE owner_id = ? AND fencing_token = ? FOR SHARE",
+             WHERE owner_pod_id = ? AND fencing_token = ? FOR SHARE",
         )
-        .bind(self.owner_id)
-        .bind(self.fencing_token)
+        .bind(self.inner.owner_pod_id)
+        .bind(self.inner.fencing_token)
         .fetch_optional(connection)
         .await?;
         if owned.is_none() {
+            self.inner.lost.store(true, Ordering::SeqCst);
             return Err(StoreError::AlreadyOwned);
         }
         Ok(())
@@ -116,32 +142,102 @@ impl SpaceLease {
 
     /// Releases this owner without deleting the monotonic lease row.
     pub async fn release(&self) -> Result<(), StoreError> {
-        self.heartbeat.abort();
-        space_query_control(
-            self.space_id,
-            "UPDATE space_leases SET owner_id = NULL, heartbeat_at = NULL \
-             WHERE owner_id = ? AND fencing_token = ?",
+        self.assert_live()?;
+        release_row(
+            &self.inner.control_pool,
+            self.inner.space_id,
+            self.inner.owner_pod_id,
+            self.inner.fencing_token,
         )
-        .bind(self.owner_id)
-        .bind(self.fencing_token)
-        .execute_control(&self.control_pool)
         .await?;
+        self.inner.released.store(true, Ordering::SeqCst);
         Ok(())
     }
-}
 
-impl Drop for SpaceLease {
-    fn drop(&mut self) {
-        self.heartbeat.abort();
+    /// Suppresses the Drop safety net when a test simulates process death.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn suppress_drop_release_for_test(&self) {
+        self.inner.released.store(true, Ordering::SeqCst);
     }
 }
 
-/// Moves a lease heartbeat past its expiry for a deterministic test.
-#[cfg(test)]
-pub async fn expire_lease_for_test(pool: &PgPool, space_id: Id) -> Result<(), sqlx::Error> {
-    space_query(
+/// Releases one lease row without requiring a live local watchdog.
+async fn release_row(
+    control_pool: &PgPool,
+    space_id: Id,
+    owner_pod_id: Uuid,
+    fencing_token: i64,
+) -> Result<(), StoreError> {
+    let mut transaction = control_pool.begin().await?;
+    let held: Option<i64> = space_query_scalar(
         space_id,
-        "UPDATE space_leases SET heartbeat_at = now() - interval '16 seconds'",
+        "SELECT 1 FROM space_leases \
+             WHERE owner_pod_id = ? AND fencing_token = ? FOR SHARE",
+    )
+    .bind(owner_pod_id)
+    .bind(fencing_token)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    if held.is_none() {
+        return Err(StoreError::AlreadyOwned);
+    }
+    space_query_control(
+        space_id,
+        "UPDATE space_leases SET owner_id = NULL, owner_pod_id = NULL, \
+             heartbeat_at = NULL, draining = true \
+             WHERE owner_pod_id = ? AND fencing_token = ?",
+    )
+    .bind(owner_pod_id)
+    .bind(fencing_token)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+impl Drop for LeaseInner {
+    fn drop(&mut self) {
+        if self.released.load(Ordering::SeqCst) {
+            return;
+        }
+        let space_id = self.space_id;
+        let owner_pod_id = self.owner_pod_id;
+        let fencing_token = self.fencing_token;
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            eprintln!(
+                "neha: best-effort lease release skipped without a Tokio runtime: \
+                 space_id={space_id} owner_pod_id={owner_pod_id} fencing_token={fencing_token}; \
+                 PostgreSQL expiry remains the fallback"
+            );
+            return;
+        };
+        let control_pool = self.control_pool.clone();
+        runtime.spawn(async move {
+            if let Err(error) =
+                release_row(&control_pool, space_id, owner_pod_id, fencing_token).await
+            {
+                tracing::warn!(
+                    target: "neha::cluster",
+                    event = "cluster.lease_release_failed",
+                    space_id = %space_id,
+                    owner_pod_id = %owner_pod_id,
+                    fencing_token,
+                    error = %error,
+                    "best-effort lease release failed; PostgreSQL expiry remains the fallback"
+                );
+            }
+        });
+    }
+}
+
+/// Moves a lease's owning Pod past its expiry for a deterministic test.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
+pub async fn expire_lease_for_test(pool: &PgPool, space_id: Id) -> Result<(), sqlx::Error> {
+    super::space_query(
+        space_id,
+        "UPDATE cluster_nodes SET last_heartbeat = now() - interval '16 seconds' \
+         WHERE pod_id = (SELECT owner_pod_id FROM space_leases)",
     )
     .execute(pool)
     .await?;
@@ -149,33 +245,40 @@ pub async fn expire_lease_for_test(pool: &PgPool, space_id: Id) -> Result<(), sq
 }
 
 /// Stops renewal while a test controls expiry.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
 pub fn stop_heartbeat_for_test(lease: &SpaceLease) {
-    lease.heartbeat.abort();
+    lease.inner.node.stop_heartbeat_for_test();
 }
 
-/// Runs the heartbeat statement through its reserved-capacity path.
-#[cfg(test)]
+/// Runs the Pod heartbeat through its reserved-capacity path.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
 pub async fn renew_for_test(lease: &SpaceLease) -> Result<bool, sqlx::Error> {
-    let result = space_query_control(
-        lease.space_id,
-        "UPDATE space_leases SET heartbeat_at = now() \
-         WHERE owner_id = ? AND fencing_token = ?",
-    )
-    .bind(lease.owner_id)
-    .bind(lease.fencing_token)
-    .execute_control(&lease.control_pool)
-    .await?;
-    Ok(result.rows_affected() == 1)
+    lease
+        .inner
+        .node
+        .renew()
+        .await
+        .map_err(|error| match error {
+            StoreError::Database(error) => error,
+            other => sqlx::Error::Protocol(other.to_string()),
+        })?;
+    Ok(true)
 }
 
 /// Reads the current fencing token for assertions.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
 pub async fn fencing_token_for_test(
     pool: &PgPool,
     space_id: Id,
 ) -> Result<Option<i64>, sqlx::Error> {
-    space_query_scalar(space_id, "SELECT fencing_token FROM space_leases")
-        .fetch_optional(pool)
+    super::cluster::fencing_token_for_test(pool, space_id)
         .await
+        .map(|token| i64::try_from(token).ok())
+        .map_err(|error| match error {
+            StoreError::Database(error) => error,
+            other => sqlx::Error::Protocol(other.to_string()),
+        })
 }

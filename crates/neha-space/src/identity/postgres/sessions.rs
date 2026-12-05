@@ -66,15 +66,16 @@ impl PostgresIdentity {
         if !live {
             // The row goes only while it is still expired, so a request that
             // refreshed it meanwhile keeps it.
-            space_query(
-                self.space_id,
-                "DELETE FROM sessions \
-                 WHERE token_hash = ? AND (last_seen <= ? OR created_at <= ?)",
+            self.execute_write(
+                space_query(
+                    self.space_id,
+                    "DELETE FROM sessions \
+                     WHERE token_hash = ? AND (last_seen <= ? OR created_at <= ?)",
+                )
+                .bind(digest.as_slice())
+                .bind(idle)
+                .bind(aged),
             )
-            .bind(digest.as_slice())
-            .bind(idle)
-            .bind(aged)
-            .execute(&self.pool)
             .await?;
 
             return Ok(None);
@@ -84,7 +85,7 @@ impl PostgresIdentity {
 
         // A write on every request would make the database a bottleneck; one a
         // minute keeps a session's last activity honest enough.
-        touch_session(&self.pool, self.space_id, session.id, now).await?;
+        self.touch_session(session.id, now).await?;
 
         Ok(Some(Authenticated { account, session }))
     }
@@ -150,23 +151,24 @@ impl PostgresIdentity {
         if live.is_none() {
             // A socket whose session ran out of time learns it before acting,
             // and the dead row goes with the answer.
-            space_query(
-                self.space_id,
-                "DELETE FROM sessions \
-                 WHERE id = ? AND account_id = ? \
-                   AND (last_seen <= ? OR created_at <= ?)",
+            self.execute_write(
+                space_query(
+                    self.space_id,
+                    "DELETE FROM sessions \
+                     WHERE id = ? AND account_id = ? \
+                       AND (last_seen <= ? OR created_at <= ?)",
+                )
+                .bind(session.to_string())
+                .bind(account.to_string())
+                .bind(idle)
+                .bind(aged),
             )
-            .bind(session.to_string())
-            .bind(account.to_string())
-            .bind(idle)
-            .bind(aged)
-            .execute(&self.pool)
             .await?;
 
             return Ok(false);
         }
 
-        touch_session(&self.pool, self.space_id, session, now).await?;
+        self.touch_session(session, now).await?;
 
         Ok(true)
     }
@@ -194,14 +196,16 @@ impl PostgresIdentity {
 
     /// Ends one of the account's sessions, as a sign-out does.
     pub async fn end_session(&self, account: Id, session: Id) -> Result<bool, IdentityError> {
-        let removed = space_query(
-            self.space_id,
-            "DELETE FROM sessions WHERE id = ? AND account_id = ?",
-        )
-        .bind(session.to_string())
-        .bind(account.to_string())
-        .execute(&self.pool)
-        .await?;
+        let removed = self
+            .execute_write(
+                space_query(
+                    self.space_id,
+                    "DELETE FROM sessions WHERE id = ? AND account_id = ?",
+                )
+                .bind(session.to_string())
+                .bind(account.to_string()),
+            )
+            .await?;
 
         Ok(removed.rows_affected() > 0)
     }
@@ -382,6 +386,21 @@ impl PostgresIdentity {
         transaction.commit().await?;
         Ok(issued)
     }
+
+    /// Records a session's activity under the current lease proof.
+    async fn touch_session(&self, session: Id, now: i64) -> Result<(), IdentityError> {
+        self.execute_write(
+            space_query(
+                self.space_id,
+                "UPDATE sessions SET last_seen = ? WHERE id = ? AND last_seen < ?",
+            )
+            .bind(now)
+            .bind(session.to_string())
+            .bind(now - SESSION_SEEN_INTERVAL),
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 /// Inserts a session for an account, inside a transaction or on its own.
@@ -449,25 +468,6 @@ pub const SESSION_AGE_TTL_SECS: i64 = 180 * 24 * 60 * 60;
 
 /// Records a session's activity at most once a minute, so reading a token
 /// does not write on every request.
-async fn touch_session(
-    pool: &sqlx::PgPool,
-    space_id: Id,
-    session: Id,
-    now: i64,
-) -> Result<(), IdentityError> {
-    space_query(
-        space_id,
-        "UPDATE sessions SET last_seen = ? WHERE id = ? AND last_seen < ?",
-    )
-    .bind(now)
-    .bind(session.to_string())
-    .bind(now - SESSION_SEEN_INTERVAL)
-    .execute(pool)
-    .await?;
-
-    Ok(())
-}
-
 fn session_from_row(row: &sqlx::postgres::PgRow) -> Result<Session, IdentityError> {
     let id: String = row.try_get("session_id")?;
     Ok(Session {

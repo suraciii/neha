@@ -591,7 +591,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
     }))
 }
 
-fn pending_expiries(state: &State) -> Vec<(Timestamp, DueRequest)> {
+pub(crate) fn pending_expiries(state: &State) -> Vec<(Timestamp, DueRequest)> {
     let mut due = Vec::new();
     for approval in &state.approvals {
         if approval.decided.is_none()

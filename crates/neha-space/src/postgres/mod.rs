@@ -6,6 +6,7 @@
 //! forced row-level-security policy. Neither mechanism uses session state, so
 //! PgBouncer transaction pooling can reuse any connection.
 
+pub(crate) mod cluster;
 pub(crate) mod lease;
 mod query;
 mod schema;
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use neha::id::Id;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use sqlx::Connection;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use thiserror::Error;
@@ -25,8 +26,8 @@ use crate::config::Storage;
 use crate::home::Home;
 
 pub(crate) use query::{
-    pg_query, pg_query_as, pg_query_scalar, space_query, space_query_as, space_query_control,
-    space_query_scalar,
+    PgQuery, pg_query, pg_query_as, pg_query_scalar, space_query, space_query_as,
+    space_query_control, space_query_scalar,
 };
 pub(crate) use schema::initialize;
 pub(crate) use snapshot::STATE_FORMAT_VERSION;
@@ -246,7 +247,7 @@ pub async fn shared_pools(url: &str) -> Result<Arc<PgPools>, PostgresError> {
 }
 
 /// Builds a two-connection pool with the same endpoint and session options.
-pub(crate) async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PostgresError> {
+pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PostgresError> {
     Ok(PgPoolOptions::new()
         .max_connections(2)
         .connect_with(pool.connect_options().as_ref().clone())
@@ -283,7 +284,7 @@ async fn build_pool(url: &str, options: Option<PgConnectOptions>) -> Result<PgPo
 }
 
 /// Creates an isolated schema and pool for contract tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
     let schema = format!("neha_test_{}", uuid::Uuid::new_v4().simple());
     let mut connection = sqlx::postgres::PgConnection::connect(url).await?;
@@ -356,7 +357,7 @@ pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError
 }
 
 /// Opens an owner-role pool for failure-injection tests in one fixture schema.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn test_admin_pool(url: &str, schema: &str) -> Result<PgPool, PostgresError> {
     let options = url
         .parse::<PgConnectOptions>()?
@@ -701,7 +702,10 @@ mod tests {
         assert_eq!(semaphore.available_permits(), max.saturating_sub(2).max(1));
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let control_pool = super::control_pool_from(&pool).await.unwrap();
-        let lease = super::lease::SpaceLease::acquire(&pool, control_pool.clone(), hot)
+        let node = super::cluster::ClusterNode::start(control_pool.clone(), "test".to_owned())
+            .await
+            .unwrap();
+        let lease = super::lease::SpaceLease::acquire(control_pool.clone(), hot, node)
             .await
             .unwrap();
         let mut held = Vec::new();
@@ -736,10 +740,14 @@ mod tests {
         let control_pool = super::control_pool_from(&pool).await.unwrap();
         let first = Id::new();
         let second = Id::new();
-        let first_lease = super::lease::SpaceLease::acquire(&pool, control_pool.clone(), first)
+        let node = super::cluster::ClusterNode::start(control_pool.clone(), "test".to_owned())
             .await
             .unwrap();
-        let second_lease = super::lease::SpaceLease::acquire(&pool, control_pool.clone(), second)
+        let first_lease =
+            super::lease::SpaceLease::acquire(control_pool.clone(), first, node.clone())
+                .await
+                .unwrap();
+        let second_lease = super::lease::SpaceLease::acquire(control_pool.clone(), second, node)
             .await
             .unwrap();
         let host = crate::hosting::HostStore::open_postgres_with_control(

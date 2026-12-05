@@ -523,12 +523,26 @@ pub struct Identity {
 impl Identity {
     /// Opens the Identity tables in the process-wide PostgreSQL pool.
     #[cfg(feature = "postgres")]
+    #[cfg(test)]
     pub(crate) async fn open_postgres(
         pool: sqlx::PgPool,
         space_id: Id,
     ) -> Result<Self, IdentityError> {
         let backend: Arc<dyn IdentityBackendInternal> =
             Arc::new(postgres::PostgresIdentity::open_postgres(pool, space_id).await?);
+        Ok(Self::from_backend(backend))
+    }
+
+    /// Opens Identity access with the Record's acquired fencing token.
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn open_postgres_fenced(
+        pool: sqlx::PgPool,
+        space_id: Id,
+        fencing_token: u64,
+    ) -> Result<Self, IdentityError> {
+        let backend: Arc<dyn IdentityBackendInternal> = Arc::new(
+            postgres::PostgresIdentity::open_postgres_fenced(pool, space_id, fencing_token).await?,
+        );
         Ok(Self::from_backend(backend))
     }
 
@@ -704,6 +718,9 @@ fn random_base64(bytes: usize) -> String {
 /// Accounts or sign-in failed.
 #[derive(Debug, Error)]
 pub enum IdentityError {
+    /// Another Pod acquired a newer fencing token.
+    #[error("this process no longer owns this Space")]
+    Fenced,
     /// The database failed.
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),

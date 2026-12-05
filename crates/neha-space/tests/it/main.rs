@@ -5,6 +5,7 @@ mod commands;
 mod identity;
 mod multiuser;
 mod passkey;
+mod postgres_cluster;
 mod search;
 mod server;
 mod workers;

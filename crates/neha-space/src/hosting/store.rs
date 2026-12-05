@@ -623,6 +623,11 @@ pub trait HostBackend: Send + Sync {
 }
 
 pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
+    /// Invalidates a Space's old owner before a lifecycle action.
+    fn bump_space_fencing(&self, _space_id: Id) -> BoxFuture<'_, Result<u64, HostError>> {
+        Box::pin(async { Ok(0) })
+    }
+
     /// Takes the cross-process maintenance lease when the backend has one.
     fn try_maintenance_lock(
         &self,
@@ -657,6 +662,11 @@ pub struct HostStore {
 }
 
 impl HostStore {
+    /// Invalidates a Space's old owner before a lifecycle action.
+    pub(crate) async fn bump_space_fencing(&self, space_id: Id) -> Result<u64, HostError> {
+        self.backend.bump_space_fencing(space_id).await
+    }
+
     /// Takes the cross-process maintenance lease.
     pub(crate) async fn try_maintenance_lock(
         &self,
