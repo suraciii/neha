@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use neha::file::is_sha256;
+use neha::id::Id;
 use opendal::services::{Fs, S3};
 use opendal::{ErrorKind, FuturesBytesStream, Operator};
 use sha2::{Digest, Sha256};
@@ -439,6 +440,22 @@ impl Blobs {
     }
 }
 
+/// Removes every object that belongs to one Space.
+///
+/// The deployment store is always scoped through `for_space` here, so an
+/// empty base prefix still removes only `spaces/<space_id>/`. Deleting an
+/// absent prefix is already the requested state.
+pub(crate) async fn purge_s3_space(base: &S3Storage, space_id: Id) -> Result<(), BlobsError> {
+    let scoped = base.for_space(space_id);
+    let operator = s3_operator(&scoped)?;
+    operator
+        .delete_with("")
+        .recursive(true)
+        .await
+        .map(|_| ())
+        .map_err(BlobsError::Backend)
+}
+
 /// One opened File body, with its length known before response headers are sent.
 // The stream is moved straight into the response body; boxing it would add an
 // allocation to every download only to shrink this short-lived enum.
@@ -794,10 +811,86 @@ pub mod test_s3 {
 mod tests {
     use futures_util::StreamExt as _;
 
-    use super::{BlobStream, Blobs, BlobsError, test_s3};
+    use super::{BlobStream, Blobs, BlobsError, Id, test_s3};
     use crate::config::{S3Storage, Storage};
     use crate::home::Home;
     use bytes::Bytes;
+
+    #[test]
+    fn s3_space_purge_removes_only_the_scoped_prefix_and_is_idempotent() {
+        async fn seed_space(base: &S3Storage, home: &Home, space_id: Id) -> Vec<(String, u64)> {
+            let blobs = Blobs::open(home, &Storage::S3(base.for_space(space_id))).unwrap();
+            blobs.put_slice(b"abc").await.unwrap();
+            blobs.put_plugin_archive(ABC, b"archive").await.unwrap();
+            vec![
+                (format!("spaces/{space_id}/{}/{}", &ABC[..2], ABC), 3),
+                (format!("spaces/{space_id}/plugins/{ABC}.tar.gz"), 7),
+            ]
+        }
+
+        test_s3::block_on(async {
+            let Some(base) = test_s3::storage() else {
+                return;
+            };
+            let directory = tempfile::tempdir().unwrap();
+            let home = Home::open(directory.path()).unwrap();
+            let first = Id::new();
+            let second = Id::new();
+            seed_space(&base, &home, first).await;
+            let remaining = seed_space(&base, &home, second).await;
+
+            super::purge_s3_space(&base, first).await.unwrap();
+            assert_eq!(test_s3::objects(&base).await, remaining);
+            super::purge_s3_space(&base, first).await.unwrap();
+            assert_eq!(test_s3::objects(&base).await, remaining);
+
+            let canary = S3Storage {
+                prefix: test_s3::unique_prefix(),
+                ..base.clone()
+            };
+            test_s3::write_object(&canary, ABC, b"keep").await;
+            let empty_base = S3Storage {
+                prefix: String::new(),
+                ..base
+            };
+            let first = Id::new();
+            let second = Id::new();
+            seed_space(&empty_base, &home, first).await;
+            seed_space(&empty_base, &home, second).await;
+            let remaining = vec![
+                (format!("{}/{}", &ABC[..2], ABC), 3),
+                (format!("plugins/{ABC}.tar.gz"), 7),
+            ];
+
+            super::purge_s3_space(&empty_base, first).await.unwrap();
+            assert!(
+                test_s3::objects(&empty_base.for_space(first))
+                    .await
+                    .is_empty()
+            );
+            assert_eq!(
+                test_s3::objects(&empty_base.for_space(second)).await,
+                remaining
+            );
+            assert_eq!(
+                test_s3::objects(&canary).await,
+                [(format!("{}/{}", &ABC[..2], ABC), 4)],
+                "an empty base prefix must not remove the rest of the bucket"
+            );
+            super::purge_s3_space(&empty_base, first).await.unwrap();
+            assert_eq!(
+                test_s3::objects(&empty_base.for_space(second)).await,
+                remaining
+            );
+            super::purge_s3_space(&empty_base, second).await.unwrap();
+            assert!(
+                test_s3::objects(&empty_base.for_space(second))
+                    .await
+                    .is_empty()
+            );
+            test_s3::delete(&canary, ABC).await;
+        });
+    }
 
     // The SHA-256 of `abc`, from FIPS 180-2.
     const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";

@@ -436,6 +436,16 @@ impl Hosting {
                 );
                 continue;
             }
+            if let Err(error) = self.purge_space_blobs(id).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_blobs_failed",
+                    space = %id,
+                    error_kind = error.kind(),
+                    "an expired Space's File store objects could not be purged; its row was retained"
+                );
+                continue;
+            }
             if let Err(error) = self.remove_space_directory(id).await {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -460,6 +470,14 @@ impl Hosting {
             purged.push((id, address));
         }
         Ok(purged)
+    }
+
+    /// Removes the deployment-level objects that belong to one expired Space.
+    async fn purge_space_blobs(&self, id: Id) -> Result<(), crate::blobs::BlobsError> {
+        match &self.storage {
+            Storage::Local => Ok(()),
+            Storage::S3(base) => crate::blobs::purge_s3_space(base, id).await,
+        }
     }
 
     /// Removes one cold Space directory without following a symlink outside the

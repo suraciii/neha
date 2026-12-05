@@ -393,7 +393,11 @@ name; the deployment then stops serving it, removes it from every Space listing,
 and releases the Owner's Space quota at once. Its address stays sealed, so a
 new Space cannot reuse it.
 
-The data stays on disk for seven days and is then removed. Within that window
+The data stays on disk and in the deployment's File store for seven days and is
+then removed: the purge stops the Space's Workers, removes its database, deletes
+every object under its File store prefix, removes its home, and removes its
+Hosting row. A File store that is unreachable keeps the row for the next
+maintenance round to retry. Within those seven days
 an Operator may restore it with `neha operator space restore <address-or-id>`
 or the Restore button on `/admin`. Restoration returns the Space to its Owner,
 keeps the address sealed, and ends every old Session, invitation, handoff, and
@@ -401,8 +405,8 @@ Worker token, and every Local Computer must pair again; everyone signs in
 again, and hosted Workers are recreated when the Space runs.
 
 A Space that was paused when it was deleted comes back active; pause it again
-if needed. After the seven days the row and directory are gone and restore
-answers 404. An Operator may release a sealed address with
+if needed. After the seven days the row, directory, and File store prefix are
+gone and restore answers 404. An Operator may release a sealed address with
 `neha operator address release <address>`. While a retained Space still holds
 the address, release does not make it reusable; after purge it does. Releasing
 an address does not restore anything.

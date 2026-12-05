@@ -124,6 +124,7 @@ identifiers that connect it to the record, and no content.
 | `space.start.failed` | error | `phase`, `error_kind`, `error_message`, and `file` when a report was saved, `write_error` when it could not be, or neither when the home is unknown | the Space cannot start |
 | `space.storage.unavailable` | warn | `storage_kind`, `error_kind` | a Space starts while its File store is temporarily unreachable |
 | `hosting.storage.unavailable` | warn | `storage_kind`, `error_kind` | Hosting starts while the deployment File store is temporarily unreachable |
+| `hosting.space.purge_blobs_failed` | warn | `space`, `error_kind` | an expired Space's File store objects could not be purged and its row was retained for retry |
 | `http.request` | debug | `request_id`, `method`, `route`, `status`, `duration_ms` | one HTTP request finished |
 | `http.failed` | error | `request_id`, `status`, `error_kind` | one HTTP request answered 5xx |
 | `ws.connect` | debug | `connection_id` | a client WebSocket connected |

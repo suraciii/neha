@@ -184,6 +184,20 @@ A single-Space deployment can share a bucket by giving each Space its own prefix
 
 An empty `prefix` gives the Space the whole bucket. Use it only when the bucket belongs to one Space.
 
+## Delete a Space
+
+An active Space never deletes its objects, including when a Plugin Package is removed. A Deleted Space keeps its File bytes through the seven-day retention, when the deployment's purge removes them:
+
+1. The deployment stops the Space's Workers and removes the record that lets it open or be restored.
+2. It deletes every object under the Space's derived prefix: `<prefix>/spaces/<space-id>/`, or `spaces/<space-id>/` with no deployment prefix.
+3. It removes the Space home and the Hosting row that lists and reserves the Space.
+
+A File store that is temporarily unreachable keeps the Hosting row, and the next maintenance round retries the whole purge. Repeating a purge is idempotent.
+
+The deployment credentials need to list and delete objects under every derived prefix (`s3:ListBucket` and `s3:DeleteObject`, or the service's equivalent). A permanent permission failure keeps the row and retries every maintenance round until an Operator fixes it.
+
+Turn on Object Versioning for the bucket and add a lifecycle rule that expires noncurrent versions. A delete removes the current object; the versioned copies remain until the lifecycle rule expires them. The bucket backup or snapshot is the recovery path after a purge.
+
 ## Use PostgreSQL
 
 Build the server with the optional `postgres` feature:

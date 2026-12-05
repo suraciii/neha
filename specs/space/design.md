@@ -133,7 +133,9 @@ An object in the File store is named by its content hash, and the name is the sa
 
 The Space writes a File's bytes before the record that names it. The record never names bytes the Space does not hold.
 
-The File store only grows: the Space never overwrites an object and never deletes one.
+An active Space's File store only grows: the Space never overwrites an object and never deletes one.
+
+When a Deleted Space's retention period ends, the deployment's purge removes every object under that Space's derived prefix. A purge removes the objects only after the Space's record is gone, never touches another Space's prefix, and is idempotent. A failure keeps the Space's Hosting row so the next maintenance round retries.
 
 Durable per-Space and Cluster auxiliary state lives in the database or File store so Cluster Space nodes hold no persistent local volumes:
 
