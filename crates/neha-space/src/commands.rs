@@ -144,13 +144,12 @@ use bots::{
     bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
     user_primary_bot_set,
 };
-pub use chats::file_upload;
 use chats::{
     chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list,
     group_bot_subscribe, group_create, group_delete, group_grant_revoke, group_grant_set,
     group_leave, group_list, group_member_add, group_member_remove, group_show, group_threads_list,
-    record_file,
 };
+pub(crate) use chats::{prepare_file, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
     computer_delete, computer_rename, computer_reset, computer_revoke, computer_stop,
@@ -328,7 +327,7 @@ pub struct FileUpload {
     /// Its media type.
     pub media_type: String,
     /// Its bytes.
-    pub bytes: Vec<u8>,
+    pub bytes: bytes::Bytes,
 }
 
 /// The Space connections one command handler reads and writes through.
@@ -1503,37 +1502,6 @@ pub(crate) fn ensure_bot_token_live(
     }
 }
 
-/// Records a File a Bot's shell uploaded into its own Chat.
-pub async fn bot_file_upload(
-    store: &Store,
-    state: &Mutex<State>,
-    blobs: &Blobs,
-    token: &crate::state::BotToken,
-    chat: Id,
-    upload: FileUpload,
-) -> Result<Outcome, ApiError> {
-    if chat != token.chat {
-        return Err(ApiError::forbidden(
-            "a Bot's run token is bound to its own Chat",
-        ));
-    }
-    {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        ensure_bot_token_live(&state, token)?;
-    }
-
-    record_file(
-        store,
-        state,
-        blobs,
-        token.acting,
-        Author::Bot(token.bot),
-        chat,
-        upload,
-    )
-    .await
-}
-
 /// One Page save a Bot's shell posts to its Chat.
 pub struct PageSave {
     /// The Page to update, or `None` to create one.
@@ -1578,7 +1546,7 @@ pub async fn bot_page_save(
     if let Some(title) = &title {
         check_page_title(title).map_err(|error| ApiError::invalid_argument(error.to_string()))?;
     }
-    let sha256 = blobs.put(&save.bytes).await?;
+    let sha256 = blobs.put_slice(&save.bytes).await?;
     let target = save
         .page
         .map_or_else(|| "new".to_owned(), |page| page.to_string());

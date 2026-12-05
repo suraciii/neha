@@ -504,11 +504,42 @@ async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
         .as_str()
         .expect("the finished screenshot names its picture");
     let sent = worker_picture();
+    let picture = URL_SAFE_NO_PAD.decode(&sent.bytes).unwrap();
     assert_eq!(
         running.test_fields().blobs.get(digest).await.unwrap(),
-        URL_SAFE_NO_PAD.decode(&sent.bytes).unwrap(),
+        picture,
         "the record names the picture the worker sent"
     );
+
+    let token = sign_in(&running, "Ada").await;
+    let action: Id = serde_json::from_value(finished.data["action"].clone()).unwrap();
+    let url = format!("{}/api/runs/{run}/actions/{action}/image", running.url());
+    let client = reqwest::Client::new();
+    let response = client.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        response.headers()[reqwest::header::CONTENT_TYPE],
+        "image/jpeg"
+    );
+    assert_eq!(
+        response.headers()[reqwest::header::CONTENT_LENGTH],
+        picture.len().to_string()
+    );
+    let etag = response.headers()[reqwest::header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(etag, format!("\"{digest}\""));
+    assert_eq!(response.bytes().await.unwrap().as_ref(), picture.as_slice());
+    let cached = client
+        .get(&url)
+        .bearer_auth(&token)
+        .header(reqwest::header::IF_NONE_MATCH, format!("W/{etag}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert!(cached.bytes().await.unwrap().is_empty());
 
     // The Model that reads images gets the picture the action made with its
     // result on the request after it.

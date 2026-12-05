@@ -1,34 +1,99 @@
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { FileSummary } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import FileLightbox from "./FileLightbox";
 
 interface FileCardProps {
   id: string;
   file: FileSummary | null;
 }
 
-// A File a Message carries, linking to its download.
+const SAFE_RASTER_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+function isSafeRasterImage(mediaType: string | null | undefined): boolean {
+  const normalized = mediaType?.split(";")[0]?.trim().toLowerCase();
+  return normalized !== undefined && SAFE_RASTER_MEDIA_TYPES.has(normalized);
+}
+
+// A File a Message carries. Safe raster images preview inline; every File keeps
+// its own download control.
 export default function FileCard(props: FileCardProps) {
   const name = () => props.file?.name ?? props.id;
+  const downloadUrl = () => `/api/files/${encodeURIComponent(props.id)}`;
+  const previewUrl = () => `${downloadUrl()}?inline=1`;
+  const [previewFailed, setPreviewFailed] = createSignal(false);
+  const [lightboxOpen, setLightboxOpen] = createSignal(false);
+  let previewButton: HTMLButtonElement | undefined;
+  const canPreview = () => !previewFailed() && isSafeRasterImage(props.file?.media_type);
+
+  function openLightbox() {
+    // The dialog remembers this control and returns focus to it on close.
+    previewButton?.focus();
+    setLightboxOpen(true);
+  }
+
   return (
-    <a
-      class="file-card"
-      href={`/api/files/${props.id}`}
-      download={name()}
-      aria-label={t("chat.file.download", { name: name() })}
+    <Show
+      when={canPreview()}
+      fallback={
+        <a
+          class="file-card"
+          href={downloadUrl()}
+          download={name()}
+          aria-label={t("chat.file.download", { name: name() })}
+        >
+          <span class="file-card__icon">
+            <Icon name="file" size="sm" />
+          </span>
+          <span class="file-card__text">
+            <span class="file-card__name">{name()}</span>
+            <Show when={props.file}>
+              {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
+            </Show>
+          </span>
+          <Icon name="download" size="sm" class="file-card__action" />
+        </a>
+      }
     >
-      <span class="file-card__icon">
-        <Icon name="file" size="sm" />
-      </span>
-      <span class="file-card__text">
-        <span class="file-card__name">{name()}</span>
-        <Show when={props.file}>
-          {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
+      <div class="file-card file-card--preview">
+        <button
+          class="file-card__preview"
+          type="button"
+          ref={previewButton}
+          aria-label={t("chat.file.view", { name: name() })}
+          onClick={openLightbox}
+        >
+          <img
+            class="file-card__image"
+            src={previewUrl()}
+            alt={name()}
+            loading="lazy"
+            decoding="async"
+            onError={() => setPreviewFailed(true)}
+          />
+        </button>
+        <div class="file-card__details">
+          <span class="file-card__text">
+            <span class="file-card__name">{name()}</span>
+            <Show when={props.file}>
+              {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
+            </Show>
+          </span>
+          <a
+            class="file-card__download"
+            href={downloadUrl()}
+            download={name()}
+            aria-label={t("chat.file.download", { name: name() })}
+          >
+            <Icon name="download" size="sm" />
+          </a>
+        </div>
+        <Show when={lightboxOpen()}>
+          <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
         </Show>
-      </span>
-      <Icon name="download" size="sm" class="file-card__action" />
-    </a>
+      </div>
+    </Show>
   );
 }

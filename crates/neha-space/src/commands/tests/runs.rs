@@ -2129,7 +2129,7 @@ fn screenshot_waiting_state(image: Option<&str>) -> (State, crate::state::RunVie
 async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
     let space = TestSpace::open().await;
     let bytes = test_jpeg();
-    let digest = space.blobs.put(&bytes).await.unwrap();
+    let digest = space.blobs.put_slice(&bytes).await.unwrap();
     let (state, run, approved_action) = screenshot_waiting_state(Some(&digest));
 
     let pictures = super::super::recorded_pictures(&space.blobs, &run).await;
@@ -2169,7 +2169,7 @@ async fn a_replayed_picture_that_does_not_decode_is_not_forwarded() {
     // The bytes are stored under their own digest, so the recorded digest
     // matches: only the decode can tell they are no picture.
     let bytes = b"not a JPEG".to_vec();
-    let digest = space.blobs.put(&bytes).await.unwrap();
+    let digest = space.blobs.put_slice(&bytes).await.unwrap();
     let (state, run, _approved_action) = screenshot_waiting_state(Some(&digest));
 
     let pictures = super::super::recorded_pictures(&space.blobs, &run).await;

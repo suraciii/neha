@@ -442,7 +442,9 @@ Every User who reads the Chat sees a marker where a compacted part ends, and it 
 
 The Chat still shows every Message. The marker and its summary come from the record, so a reload shows them again in the same place.
 
-A Message that carries a File shows a file card with the File's name and size. Choosing the card downloads the File, and the browser opens no File itself. [Message](../messaging/message/product.md#files) owns what a File is and where its bytes live.
+A Message that carries a File shows a file card with the File's name and size. A PNG, JPEG, WebP, or GIF shows a lazy inline preview; choosing the preview opens the original image in a closeable dialog with a download control. Every card keeps an independent download control, and every other media type stays a download-only card.
+
+[Message](../messaging/message/product.md#files) owns what a File is and where its bytes live.
 
 The Chat header names the Bot with its picture in one quiet line, with no rule under it. On a phone the picture and name ride in one floating pill. The Computer kind (Local Computer or Hosted Computer) and whether the Computer is online stay in the Bot's details panel, which the name opens, and in the Computer panel.
 
@@ -466,7 +468,7 @@ A waiting Question Card renders the Bot's recorded Question:
 
 An Approval for a server's tool names the server and the tool.
 
-The Approval Card, the Question Card, the Credential request Card, and the activity row share one shell: a raised surface with a hairline border. An answer Card uses an ink primary control, a quiet secondary where one applies, and a danger-outlined denial where one applies. A File card stays a compact row inside the Message bubble.
+The Approval Card, the Question Card, the Credential request Card, and the activity row share one shell: a raised surface with a hairline border. An answer Card uses an ink primary control, a quiet secondary where one applies, and a danger-outlined denial where one applies. A File card stays inside the Message bubble.
 
 On a phone every inline card takes the reference's 16px corner.
 

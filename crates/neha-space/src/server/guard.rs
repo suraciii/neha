@@ -173,9 +173,10 @@ pub(super) async fn guard(
     let mut response = next.run(request).await;
     add_security_headers(&mut response, &server, host);
     if path == "/healthz" || path == "/api" || path.starts_with("/api/") {
-        response
-            .headers_mut()
-            .insert("cache-control", HeaderValue::from_static("no-store"));
+        let headers = response.headers_mut();
+        if !headers.contains_key("cache-control") {
+            headers.insert("cache-control", HeaderValue::from_static("no-store"));
+        }
     }
     response
 }

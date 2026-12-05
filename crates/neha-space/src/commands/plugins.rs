@@ -1687,7 +1687,7 @@ async fn publish_package(
     for skill in &plan.skills {
         let mut scripts = Vec::with_capacity(skill.scripts.len());
         for script in &skill.scripts {
-            let sha256 = context.blobs.put(script.content.as_bytes()).await?;
+            let sha256 = context.blobs.put_slice(script.content.as_bytes()).await?;
             scripts.push(SkillScript {
                 name: script.name.clone(),
                 sha256,
@@ -1697,14 +1697,14 @@ async fn publish_package(
         for reference in &skill.references {
             references.push(SkillFile {
                 name: reference.name.clone(),
-                sha256: context.blobs.put(&reference.content).await?,
+                sha256: context.blobs.put_slice(&reference.content).await?,
             });
         }
         let mut assets = Vec::with_capacity(skill.assets.len());
         for asset in &skill.assets {
             assets.push(SkillFile {
                 name: asset.name.clone(),
-                sha256: context.blobs.put(&asset.content).await?,
+                sha256: context.blobs.put_slice(&asset.content).await?,
             });
         }
         stored.push(StoredSkillFiles {

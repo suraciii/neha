@@ -752,37 +752,22 @@ async fn open_chat_outcome(
     }))
 }
 
-/// Stores a File's bytes and records the File in a Chat the account owns.
-pub async fn file_upload(
-    store: &Store,
-    state: &Mutex<State>,
-    blobs: &Blobs,
-    account: &crate::identity::Account,
-    chat: Id,
-    upload: FileUpload,
-) -> Result<Outcome, ApiError> {
-    record_file(
-        store,
-        state,
-        blobs,
-        account.id,
-        Author::User(account.id),
-        chat,
-        upload,
-    )
-    .await
+/// A validated File whose bytes are already in the store.
+pub(crate) struct PreparedFile {
+    pub(crate) name: String,
+    pub(crate) media_type: String,
+    pub(crate) sha256: String,
+    pub(crate) size: u64,
 }
 
-/// Records a File for a Chat its owner or acting User may write.
-pub(super) async fn record_file(
-    store: &Store,
+/// Checks and stores a File without holding any Conversation or Bot lock.
+pub(crate) async fn prepare_file(
     state: &Mutex<State>,
     blobs: &Blobs,
     owner: Id,
-    author: Author,
     chat: Id,
     upload: FileUpload,
-) -> Result<Outcome, ApiError> {
+) -> Result<PreparedFile, ApiError> {
     let FileUpload {
         name,
         media_type,
@@ -790,16 +775,7 @@ pub(super) async fn record_file(
     } = upload;
     {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        if !state.reads_conversation(chat, owner) {
-            return Err(ApiError::not_found("no such Conversation"));
-        }
-        if state.groups.contains_key(&chat)
-            && !state
-                .group_role(chat, owner)
-                .is_some_and(|role| role.includes(GroupRole::Post))
-        {
-            return Err(ApiError::forbidden("a Group reader cannot post a File"));
-        }
+        require_file_post(&state, owner, chat)?;
     }
     // The name and type are refused before the bytes take any room.
     FileAdded::check_name(&name)
@@ -807,7 +783,39 @@ pub(super) async fn record_file(
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
     // The bytes are written before the record that names them, so the record
     // never names bytes the Space does not hold.
-    let sha256 = blobs.put(&bytes).await?;
+    let size = bytes.len() as u64;
+    let sha256 = blobs.put(bytes).await?;
+
+    Ok(PreparedFile {
+        name,
+        media_type,
+        sha256,
+        size,
+    })
+}
+
+/// Rechecks permission, then deduplicates and records one prepared File.
+///
+/// The caller holds the Chat's upload lock and, for a Group or Bot Chat, the
+/// corresponding Group or Bot lock across this permission check and append.
+pub(crate) async fn record_prepared_file(
+    store: &Store,
+    state: &Mutex<State>,
+    owner: Id,
+    author: Author,
+    chat: Id,
+    prepared: PreparedFile,
+) -> Result<Outcome, ApiError> {
+    {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        require_file_post(&state, owner, chat)?;
+    }
+    let PreparedFile {
+        name,
+        media_type,
+        sha256,
+        size,
+    } = prepared;
     // A retried upload answers with the File it already recorded: the same
     // bytes, name, and type in the same Chat are the same File.
     let recorded = {
@@ -833,7 +841,7 @@ pub(super) async fn record_file(
         chat,
         name,
         media_type,
-        size: bytes.len() as u64,
+        size,
         sha256,
     };
     // A Bot's File acts for the User the run works for; a User's File has no
@@ -876,6 +884,22 @@ pub(super) async fn record_file(
         events: appended.events,
     })
 }
+
+fn require_file_post(state: &State, owner: Id, chat: Id) -> Result<(), ApiError> {
+    if !state.reads_conversation(chat, owner) {
+        return Err(ApiError::not_found("no such Conversation"));
+    }
+    if state.groups.contains_key(&chat)
+        && !state
+            .group_role(chat, owner)
+            .is_some_and(|role| role.includes(GroupRole::Post))
+    {
+        return Err(ApiError::forbidden("a Group reader cannot post a File"));
+    }
+
+    Ok(())
+}
+
 /// Lists every Chat the caller owns, with its Bot's current identity.
 pub(super) fn chat_list(
     context: &CommandContext<'_>,

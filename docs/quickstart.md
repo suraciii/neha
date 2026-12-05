@@ -325,9 +325,9 @@ target/debug/neha chat send --file notes.txt --bot "$RUNNER_ID" "Read the attach
 
 ## Open a File in the browser
 
-A Bot delivers a File with a Bot Message. Open that Chat in the browser: the Message shows a file card with the File's name and size, and choosing the card downloads the File.
+A Bot delivers a File with a Bot Message. Open that Chat in the browser: the Message shows a file card with the File's name and size. PNG, JPEG, WebP, and GIF files show a preview, and choosing the preview opens the original image in the client; every card keeps its own download control.
 
-The browser downloads every File and opens none itself, so a downloaded File opens in the application the machine names for its type. The CLI downloads the same File with `neha file get <file-id>`, from an id that `neha chat files` prints.
+Every file type keeps a download control, so a downloaded File opens in the application the machine names for its type. The CLI downloads the same File with `neha file get <file-id>`, from an id that `neha chat files` prints.
 
 ## Search the record
 
@@ -418,7 +418,7 @@ Signing in saves a Space beside the others on this machine, so a second terminal
 - Boards are outside this guide. Groups support shared history, member management, mentions, replies, parallel Bots, and Approvals; [Chat in a Group](groups.md) covers their limits.
 - Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions are outside this guide.
 - The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals, Questions, and Credential requests that wait, plus search, the Bot details panel, the Settings dialog, and the Personal and Space Computers sections. It does not show Tasks. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
-- The browser client downloads a File and opens no preview of it. Choosing a file card downloads the File.
+- The browser client previews PNG, JPEG, WebP, and GIF Files in the Message and in the image viewer; every other file type, and every download control, downloads the File.
 - The Bot's details panel shows a Bot's picture and who can use it. The owner can choose another picture color and roll a new result in the Info tab. Other Users read the picture.
 - A Bot on a worker-backed Hosted Computer asks before only the first use of its screen, and that answer writes the screen rules; its details panel adds no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.
 - The browser client does not stream a reply. It shows a working state while the Run works, and one activity card starts collapsed. A Run with a plan shows a progress bar and the count of done lines in its title row, and the plan appears when the card expands. A Run without a plan keeps the state, the step, and the tools in use in its title row. An action appears when it starts and updates with its result, and a failed Run expands the card to its reason.
