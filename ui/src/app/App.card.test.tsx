@@ -215,7 +215,7 @@ function teardownsTo(spy: PostSpy) {
 
 // Opens the roster's second Chat, the way a reader switches Chats.
 function switchToOtherChat(view: View) {
-  fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
+  fireEvent.click(element(view, ".roster__item:nth-of-type(2) .roster__row"));
 }
 
 // The title of the Chat on screen: the pane that is not leaving.
@@ -1142,7 +1142,7 @@ describe("App with an app Card", () => {
     // Opening that Chat reads an empty record: the live Message must not
     // surface in its stream. (The sidebar preview does name it, as it names any
     // new Message, but the Chat itself never received it.)
-    fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
+    fireEvent.click(element(view, ".roster__item:nth-of-type(2) .roster__row"));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     await drain();
     expect(element<HTMLElement>(view, ".chat__stream").textContent).not.toContain(

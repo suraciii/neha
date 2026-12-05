@@ -238,11 +238,14 @@ async fn a_local_control_pauses_other_bots_on_the_same_computer_until_release() 
     assert_eq!(approval["reason"], "first_app_control");
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     decide_approval(&mut socket, approval_id, true, false).await;
-    let (id, named, action) = match next_host_frame(&mut device).await {
-        HostFrame::Action {
-            id, bot, action, ..
-        } => (id, bot, action),
-        other => panic!("expected Beta's resumed app action, got {other:?}"),
+    let (id, named, action) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::ScreenClose { .. } => {}
+            HostFrame::Action {
+                id, bot, action, ..
+            } => break (id, bot, action),
+            other => panic!("expected Beta's resumed app action, got {other:?}"),
+        }
     };
     assert_eq!(named, bot_b.to_string());
     assert!(matches!(
@@ -258,6 +261,410 @@ async fn a_local_control_pauses_other_bots_on_the_same_computer_until_release() 
     device.close(None).await.ok();
     socket.close(None).await.unwrap();
     provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_bot_resumes_another_bot_on_the_same_local_computer() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("app_windows", json!({})),
+        tool("app_windows", json!({})),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot_a, _chat_a) = local_bot(&mut socket, computer, "Alpha").await;
+    let (bot_b, chat_b) = local_bot(&mut socket, computer, "Beta").await;
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+
+    let mut viewer = open_viewer(&running, bot_a, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    let claim_generation = match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            controlled,
+            generation,
+            ..
+        } => {
+            assert!(controlled);
+            generation
+        }
+        other => panic!("expected Alpha's control, got {other:?}"),
+    };
+
+    let run = run_of(&submit(&mut socket, chat_b, "list the windows", None).await);
+    let waiting = wait_status(&mut socket, run, "waiting").await;
+    assert_eq!(waiting["waiting"]["reason"], "control", "{waiting}");
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotDelete { bot: bot_a },
+    )
+    .await;
+    let mut screen_closed = false;
+    let mut control_ended = false;
+    while !screen_closed || !control_ended {
+        match next_host_frame(&mut device).await {
+            HostFrame::ScreenClose {
+                session: closed_session,
+            } => {
+                assert_eq!(closed_session, session);
+                screen_closed = true;
+            }
+            HostFrame::ControlMode {
+                controlled,
+                held,
+                generation,
+                ..
+            } => {
+                assert!(!controlled);
+                assert!(!held);
+                assert!(generation > claim_generation);
+                control_ended = true;
+            }
+            other => panic!("expected the delete's screen notices, got {other:?}"),
+        }
+    }
+
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "first_app_control");
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, false).await;
+    let (id, named, action) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::ScreenClose { .. } => {}
+            HostFrame::Action {
+                id, bot, action, ..
+            } => break (id, bot, action),
+            other => panic!("expected Beta's resumed app action, got {other:?}"),
+        }
+    };
+    assert_eq!(named, bot_b.to_string());
+    assert!(matches!(
+        action,
+        WireAction::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::AppWindows
+        }
+    ));
+    reply_action(&mut device, id, ActionStatus::Succeeded, "one window").await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner_token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("app_windows", json!({})),
+        tool("app_windows", json!({})),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let owner = running
+        .test_fields()
+        .identity
+        .authenticate_session(&owner_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .account;
+    let member_token = add_joined_account(&running, "Leaving").await;
+    let member = running
+        .test_fields()
+        .identity
+        .authenticate_session(&member_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .account;
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let (computer, machine) = paired_computer(&mut member_socket, &running).await;
+    let bot_b = Id::new();
+    let chat_b = Id::new();
+    let leaving_bot = Id::new();
+    let leaving_chat = Id::new();
+    {
+        let fields = running.test_fields();
+        neha_space::commands::test_support::append(
+            fields.store,
+            fields.state,
+            vec![
+                neha::record::EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot_b,
+                        "owner": owner.id,
+                        "name": "Beta",
+                        "computer": computer,
+                        "chat": chat_b,
+                    }),
+                ),
+                neha::record::EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner.id),
+                    json!({"chat": chat_b, "owner": owner.id, "bot": bot_b}),
+                ),
+                neha::record::EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(member.id),
+                    json!({
+                        "bot": leaving_bot,
+                        "owner": member.id,
+                        "name": "Leaving Bot",
+                        "computer": computer,
+                        "chat": leaving_chat,
+                    }),
+                ),
+                neha::record::EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(member.id),
+                    json!({"chat": leaving_chat, "owner": member.id, "bot": leaving_bot}),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut member_socket, computer).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: bot_b,
+            access: neha::record::BotAccess::Everyone,
+        }),
+    )
+    .await;
+    let opened = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::ChatOpen { bot: bot_b },
+    )
+    .await;
+    let member_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+
+    let mut viewer = open_viewer(&running, leaving_bot, &member_token).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the leaving Bot's control, got {other:?}"),
+    }
+
+    let running = std::sync::Arc::new(running);
+    let (started, release_start) = neha_space::test_support::server::pause_member_leave(member.id);
+    let (reached, release_computers) =
+        neha_space::test_support::server::pause_member_leave_computers(member.id);
+    let leaving_running = std::sync::Arc::clone(&running);
+    let leaving_member = member.clone();
+    let leaving = tokio::spawn(async move {
+        neha_space::test_support::server::remove_account(&leaving_running, &leaving_member, 1).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("the leave stops the Member's existing Runs");
+    let run = run_of(&submit(&mut member_socket, member_chat, "list the windows", None).await);
+    let waiting = wait_status(&mut member_socket, run, "waiting").await;
+    assert_eq!(waiting["waiting"]["reason"], "control", "{waiting}");
+    release_start.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the leave pauses before Computer cleanup");
+
+    let mut screen_closed = false;
+    let mut control_ended = false;
+    while !screen_closed || !control_ended {
+        match next_host_frame(&mut device).await {
+            HostFrame::ScreenClose {
+                session: closed_session,
+            } => {
+                assert_eq!(closed_session, session);
+                screen_closed = true;
+            }
+            HostFrame::ControlMode {
+                controlled, held, ..
+            } => {
+                assert!(!controlled);
+                assert!(!held);
+                control_ended = true;
+            }
+            other => panic!("expected the leave's screen notices, got {other:?}"),
+        }
+    }
+
+    let approval = approval_for_run(&mut member_socket, run).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut member_socket, approval_id, true, false).await;
+    let (id, named, action) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::ScreenClose { .. } => {}
+            HostFrame::Action {
+                id, bot, action, ..
+            } => break (id, bot, action),
+            other => panic!("expected Beta's resumed app action, got {other:?}"),
+        }
+    };
+    assert_eq!(named, bot_b.to_string());
+    assert!(matches!(
+        action,
+        WireAction::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::AppWindows
+        }
+    ));
+    reply_action(&mut device, id, ActionStatus::Succeeded, "one window").await;
+    assert_eq!(
+        wait_run(&mut member_socket, run).await["status"],
+        "succeeded"
+    );
+
+    release_computers.notify_one();
+    leaving.await.unwrap().unwrap();
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    member_socket.close(None).await.ok();
+    provider_task.abort();
+    std::sync::Arc::try_unwrap(running)
+        .ok()
+        .unwrap()
+        .shutdown()
+        .await;
+}
+
+#[tokio::test]
+async fn a_failed_bot_delete_keeps_the_local_watch_for_retry() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = local_daemon(&running, &machine, computer, true, false).await;
+    wait_online(&mut socket, computer).await;
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+
+    let call = CommandCall::BotDelete { bot };
+    let id = Id::new();
+    let fingerprint = command_fingerprint(&call);
+    running
+        .test_fields()
+        .store
+        .refuse_next_append_matching_for_test(fingerprint);
+    assert!(try_command(&mut socket, id, call.clone()).await.is_err());
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .watched_bots()
+            .iter()
+            .any(|(_, known)| *known == bot)
+    );
+    expect_control_state(&mut viewer, true).await;
+
+    command(&mut socket, id, call).await;
+    let mut screen_closed = false;
+    let mut control_ended = false;
+    while !screen_closed || !control_ended {
+        match next_host_frame(&mut device).await {
+            HostFrame::ScreenClose {
+                session: closed_session,
+            } => {
+                assert_eq!(closed_session, session);
+                screen_closed = true;
+            }
+            HostFrame::ControlMode {
+                controlled, held, ..
+            } => {
+                assert!(!controlled);
+                assert!(!held);
+                control_ended = true;
+            }
+            other => panic!("expected the retry's screen notices, got {other:?}"),
+        }
+    }
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_viewer_registration_during_delete_cannot_attach_after_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = local_daemon(&running, &machine, computer, true, false).await;
+    wait_online(&mut socket, computer).await;
+
+    let (reached, release_delete) = neha_space::test_support::server::pause_move_for_test(bot);
+    let mut deleter = open_socket(&running, &owner).await;
+    let deleting = tokio::spawn(async move {
+        command(&mut deleter, Id::new(), CommandCall::BotDelete { bot }).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the delete waits after inspecting its screen");
+    assert!(
+        running
+            .test_fields()
+            .computer_assignments
+            .try_lock()
+            .is_err(),
+        "the delete holds viewer registration behind its commit"
+    );
+
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {owner}").parse().unwrap());
+    let attaching = tokio::spawn(async move { tokio_tungstenite::connect_async(request).await });
+    tokio::task::yield_now().await;
+    release_delete.notify_one();
+    deleting.await.unwrap();
+    match attaching.await.unwrap() {
+        Ok((mut viewer, _)) => {
+            let refused = next_viewer_text(&mut viewer).await;
+            assert_eq!(refused["code"], "moved");
+            viewer.close(None).await.ok();
+        }
+        Err(tokio_tungstenite::tungstenite::Error::Http(response))
+            if response.status() == reqwest::StatusCode::NOT_FOUND =>
+        {
+            // The route can refuse the deleted Bot before the upgrade starts.
+        }
+        other => panic!("the late viewer was not refused: {other:?}"),
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut device))
+            .await
+            .is_err(),
+        "the late viewer never opens the deleted Bot's screen"
+    );
+
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 

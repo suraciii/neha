@@ -19,8 +19,8 @@ use crate::screens::control::{claim_control, inherit_control};
 use crate::screens::control::{claim_control_with_pause, inherit_control_with_pause};
 
 pub(crate) use crate::screens::control::{
-    control_change_draft, control_moved_draft, notify_control_change, notify_control_moved,
-    screen_generation,
+    control_change_draft, control_moved_draft, control_released_draft, notify_control_change,
+    notify_control_moved, screen_generation,
 };
 
 #[cfg(any(test, feature = "test-support"))]

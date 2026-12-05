@@ -221,10 +221,10 @@ describe("App with credential requests", () => {
     expect(space.vaultRequests[0]?.saved).toBe(true);
 
     // Another Chat takes the screen, and then this one comes back.
-    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(2)")));
+    flush(() => fireEvent.click(element(view, ".roster__item:nth-of-type(2) .roster__row")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     expect(view.container.querySelector(".credential")).toBeNull();
-    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(1)")));
+    flush(() => fireEvent.click(element(view, ".roster__item:nth-of-type(1) .roster__row")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
 
     // The verdict is still in the stream, and the value is still nowhere.
@@ -249,9 +249,9 @@ describe("App with credential requests", () => {
     await waitFor(() => expect(card(view)).toContain("Declined"));
     expect(space.vaultRequests[0]?.declined).toBe(true);
 
-    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(2)")));
+    flush(() => fireEvent.click(element(view, ".roster__item:nth-of-type(2) .roster__row")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
-    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(1)")));
+    flush(() => fireEvent.click(element(view, ".roster__item:nth-of-type(1) .roster__row")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
 
     await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());

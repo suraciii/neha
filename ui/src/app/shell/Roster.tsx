@@ -1,5 +1,13 @@
 import { Portal } from "@solidjs/web";
-import { createEffect, createSignal, createTrackedEffect, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createTrackedEffect,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+} from "solid-js";
 import { computerLabel } from "@/pages/chat";
 import type {
   Account,
@@ -40,6 +48,9 @@ export type ShellView = "chats" | "bots" | "plugins" | "boards" | "all-tasks";
 // What one roster row says about its Chat, from the record and this page's own
 // memory of it. Waiting comes before Working, and Working before Unread.
 type RowState = "waiting" | "working" | "unread" | null;
+
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_MOVE_PX = 10;
 
 interface RosterProps {
   account: Account;
@@ -92,6 +103,10 @@ interface RosterProps {
   mobile: boolean;
   // Makes a Bot the caller's Primary Bot.
   onPrimaryBot?: (bot: string) => Promise<boolean>;
+  // Opens the Bot's Chat and then its details panel.
+  onDetails: (bot: Bot) => void;
+  // Asks the App to confirm deletion of this Bot.
+  onDelete: (bot: Bot) => void;
   // Creates a Bot, and answers what the Space said when it made none.
   onCreateBot: (
     name: string,
@@ -402,9 +417,17 @@ export default function Roster(props: RosterProps) {
   let list: HTMLDivElement | undefined;
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [botMenu, setBotMenu] = createSignal<string | null>(null);
-  const [botMenuAt, setBotMenuAt] = createSignal({ top: 0, left: 0 });
+  const [botMenuAt, setBotMenuAt] = createSignal({
+    top: 0,
+    left: 0,
+    maxHeight: window.innerHeight - 16,
+  });
   const [botMuteError, setBotMuteError] = createSignal(false);
   const [botPrimaryError, setBotPrimaryError] = createSignal(false);
+  let botMenuTrigger: HTMLElement | undefined;
+  let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
+  let longPressTrigger: HTMLElement | null = null;
+  let longPressMouseDown: HTMLElement | null = null;
 
   // Chats and Groups share one scrolling list. Whichever Conversation a link,
   // search result, or creation opened is the row the reader needs to see.
@@ -569,19 +592,49 @@ export default function Roster(props: RosterProps) {
   }
 
   function openBotMenu(bot: Bot, row: HTMLElement) {
+    botMenuTrigger = row;
     const rect = row.getBoundingClientRect();
+    const width = Math.min(240, window.innerWidth - 16);
     setBotMenuAt({
-      top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 80)),
-      left: rect.left,
+      top: rect.bottom + 4,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+      maxHeight: window.innerHeight - 16,
     });
     setBotMuteError(false);
     setBotMenu(bot.id);
+    queueMicrotask(() => {
+      const panel = document.querySelector<HTMLElement>(`[data-bot-menu-panel="${bot.id}"]`);
+      if (!panel) return;
+      const placed = row.getBoundingClientRect();
+      const owner = bot.owner === props.account.id;
+      const primary = owner && bot.primary !== true && props.onPrimaryBot;
+      const items = 2 + (primary ? 1 : 0) + (owner ? 1 : 0);
+      const measured = panel.offsetHeight || 12 + items * 40 + (owner ? 11 : 0);
+      const margin = 8;
+      const gap = 4;
+      const belowSpace = window.innerHeight - placed.bottom - gap - margin;
+      const aboveSpace = placed.top - gap - margin;
+      const below = belowSpace >= aboveSpace;
+      const available = below ? belowSpace : aboveSpace;
+      const height = Math.min(measured, available);
+      const top = below ? placed.bottom + gap : placed.top - gap - height;
+      const panelWidth = panel.offsetWidth || width;
+      setBotMenuAt({
+        top,
+        left: Math.max(8, Math.min(placed.left, window.innerWidth - panelWidth - 8)),
+        maxHeight: Math.max(0, available),
+      });
+    });
   }
 
   function closeBotMenu() {
     const id = botMenu();
     setBotMenu(null);
-    if (id !== null) list?.querySelector<HTMLElement>(`[data-bot-row="${id}"]`)?.focus();
+    if (id !== null) {
+      const trigger = botMenuTrigger;
+      botMenuTrigger = undefined;
+      (trigger ?? list?.querySelector<HTMLElement>(`[data-bot-row="${id}"]`))?.focus();
+    }
   }
 
   async function setPrimary(bot: Bot) {
@@ -700,7 +753,8 @@ export default function Roster(props: RosterProps) {
   }
   function onMenuKeydown(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
     const items = [
-      ...(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []),
+      ...(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ??
+        []),
     ];
     if (items.length === 0) return;
     const at = items.indexOf(document.activeElement as HTMLElement);
@@ -711,9 +765,34 @@ export default function Roster(props: RosterProps) {
           ? (at + 1) % items.length
           : (at - 1 + items.length) % items.length;
       items[next]?.focus();
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      items[event.key === "Home" ? 0 : items.length - 1]?.focus();
     }
   }
   onSettled(() => {
+    const cancelLongPressElsewhere = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        longPressTrigger !== null &&
+        (!(target instanceof Node) || !longPressTrigger.contains(target))
+      ) {
+        longPressTrigger = null;
+      }
+      if (
+        longPressMouseDown !== null &&
+        (!(target instanceof Node) || !longPressMouseDown.contains(target))
+      ) {
+        longPressMouseDown = null;
+      }
+      if (
+        pendingLongPress !== null &&
+        (!(target instanceof Node) || !pendingLongPress.row.contains(target))
+      ) {
+        pendingLongPress.cancel();
+      }
+    };
+    document.addEventListener("pointerdown", cancelLongPressElsewhere, true);
     const dismiss = (event: MouseEvent) => {
       if (
         botMenu() !== null &&
@@ -741,6 +820,7 @@ export default function Roster(props: RosterProps) {
     };
     document.addEventListener("mousedown", dismiss);
     return () => {
+      document.removeEventListener("pointerdown", cancelLongPressElsewhere, true);
       document.removeEventListener("mousedown", dismiss);
     };
   });
@@ -981,8 +1061,52 @@ export default function Roster(props: RosterProps) {
                         : state() === "unread"
                           ? "unread"
                           : "idle";
+                  let longPress: ReturnType<typeof setTimeout> | undefined;
+                  let pressPoint: { x: number; y: number } | null = null;
+                  let pressPointer: number | null = null;
+                  function cancelLongPress() {
+                    if (longPress !== undefined) clearTimeout(longPress);
+                    longPress = undefined;
+                    pressPoint = null;
+                    pressPointer = null;
+                    if (pendingLongPress?.cancel === cancelLongPress) pendingLongPress = null;
+                  }
+                  function startLongPress(
+                    event: PointerEvent & { currentTarget: HTMLButtonElement },
+                  ) {
+                    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+                    if (event.isPrimary === false) {
+                      cancelLongPress();
+                      return;
+                    }
+                    cancelLongPress();
+                    const row = event.currentTarget;
+                    pressPointer = event.pointerId;
+                    pressPoint = { x: event.clientX, y: event.clientY };
+                    pendingLongPress = { row, cancel: cancelLongPress };
+                    longPress = setTimeout(() => {
+                      longPress = undefined;
+                      pressPoint = null;
+                      pressPointer = null;
+                      if (pendingLongPress?.cancel === cancelLongPress) pendingLongPress = null;
+                      longPressTrigger = row;
+                      longPressMouseDown = row;
+                      openBotMenu(bot, row);
+                    }, LONG_PRESS_MS);
+                  }
+                  function moveLongPress(event: PointerEvent) {
+                    if (pressPoint === null) return;
+                    if (
+                      event.pointerId !== pressPointer ||
+                      Math.hypot(event.clientX - pressPoint.x, event.clientY - pressPoint.y) >
+                        LONG_PRESS_MOVE_PX
+                    ) {
+                      cancelLongPress();
+                    }
+                  }
+                  onCleanup(cancelLongPress);
                   return (
-                    <>
+                    <div class="roster__item" data-bot-item={bot.id}>
                       <button
                         class={`roster__row${active() ? " is-active" : ""}`}
                         type="button"
@@ -990,7 +1114,33 @@ export default function Roster(props: RosterProps) {
                         aria-keyshortcuts="ContextMenu Shift+F10"
                         title={t("notify.rowMenu", { name: bot.name })}
                         data-bot-row={bot.id}
-                        onClick={() => open(bot, chat())}
+                        onClick={(event) => {
+                          if (longPressTrigger === event.currentTarget) {
+                            longPressTrigger = null;
+                            longPressMouseDown = null;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            return;
+                          }
+                          open(bot, chat());
+                        }}
+                        onMouseDown={(event) => {
+                          if (longPressMouseDown !== event.currentTarget) return;
+                          longPressMouseDown = null;
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }}
+                        onPointerDown={(event) => {
+                          if (longPressTrigger === event.currentTarget) {
+                            longPressTrigger = null;
+                            longPressMouseDown = null;
+                          }
+                          startLongPress(event);
+                        }}
+                        onPointerMove={moveLongPress}
+                        onPointerUp={cancelLongPress}
+                        onPointerCancel={cancelLongPress}
+                        onPointerLeave={cancelLongPress}
                         onContextMenu={(event) => {
                           event.preventDefault();
                           openBotMenu(bot, event.currentTarget);
@@ -1058,6 +1208,18 @@ export default function Roster(props: RosterProps) {
                           </Show>
                         </span>
                       </button>
+                      <Show when={!props.mobile}>
+                        <button
+                          class="roster__row-more"
+                          type="button"
+                          aria-label={t("notify.rowMenu", { name: bot.name })}
+                          aria-haspopup="menu"
+                          aria-expanded={botMenu() === bot.id ? "true" : "false"}
+                          onClick={(event) => openBotMenu(bot, event.currentTarget)}
+                        >
+                          <Icon name="more" />
+                        </button>
+                      </Show>
                       <Show when={botMenu() === bot.id}>
                         <div
                           class="roster__row-menu-panel"
@@ -1066,12 +1228,27 @@ export default function Roster(props: RosterProps) {
                           aria-label={t("notify.rowMenu", { name: bot.name })}
                           data-bot-menu={bot.id}
                           data-bot-menu-panel={bot.id}
-                          style={`top: ${botMenuAt().top}px; left: ${botMenuAt().left}px;`}
+                          style={`top: ${botMenuAt().top}px; left: ${botMenuAt().left}px; max-height: ${botMenuAt().maxHeight}px; overflow-y: auto;`}
+                          onKeyDown={onMenuKeydown}
                         >
                           <button
                             class="roster__menu-item"
                             type="button"
                             role="menuitem"
+                            aria-label={t("roster.menu.detailsFor", { name: bot.name })}
+                            onClick={() => {
+                              closeBotMenu();
+                              props.onDetails(bot);
+                            }}
+                          >
+                            <Icon name="info" size="sm" />
+                            {t("roster.menu.details")}
+                          </button>
+                          <button
+                            class="roster__menu-item"
+                            type="button"
+                            role="menuitem"
+                            data-mute-action={bot.id}
                             disabled={props.notificationBusy({ kind: "bot", bot: bot.id })}
                             onClick={() => void toggleBotMute(bot)}
                           >
@@ -1097,6 +1274,7 @@ export default function Roster(props: RosterProps) {
                               type="button"
                               role="menuitem"
                               data-primary-action={bot.id}
+                              aria-label={t("roster.primary.setFor", { name: bot.name })}
                               onClick={() => void setPrimary(bot)}
                             >
                               <Icon name="arrow-up" size="sm" />
@@ -1108,9 +1286,25 @@ export default function Roster(props: RosterProps) {
                               </p>
                             </Show>
                           </Show>
+                          <Show when={bot.owner === props.account.id}>
+                            <hr class="roster__menu-sep" />
+                            <button
+                              class="roster__menu-item roster__menu-item--danger"
+                              type="button"
+                              role="menuitem"
+                              data-delete-action={bot.id}
+                              onClick={() => {
+                                closeBotMenu();
+                                props.onDelete(bot);
+                              }}
+                            >
+                              <Icon name="trash" size="sm" />
+                              {t("roster.menu.delete", { name: bot.name })}
+                            </button>
+                          </Show>
                         </div>
                       </Show>
-                    </>
+                    </div>
                   );
                 }}
               </For>

@@ -2771,6 +2771,25 @@ pub mod test_support {
     use crate::state::ActionView;
     use crate::store::Store;
 
+    /// Applies test fixture events through the same projection as a command.
+    pub async fn append(
+        store: &Store,
+        state: &std::sync::Mutex<crate::state::State>,
+        drafts: Vec<neha::record::EventDraft>,
+    ) -> Result<(), ApiError> {
+        super::append(
+            store,
+            state,
+            Id::new(),
+            format!("test-fixture:{}", Id::new()),
+            drafts,
+            None,
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// A test seam: pauses the next User send with one command id after its
     /// replay checks and while it holds its lock plan, before it appends.
     pub mod send_pause {

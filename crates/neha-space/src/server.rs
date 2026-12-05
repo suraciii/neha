@@ -108,7 +108,8 @@ pub use startup::{
 #[cfg(any(test, feature = "test-support"))]
 pub use startup::{start_with_clock, start_with_worker_config};
 pub(crate) use viewer::{
-    control_change_draft, control_moved_draft, notify_control_change, notify_control_moved,
+    control_change_draft, control_moved_draft, control_released_draft, notify_control_change,
+    notify_control_moved,
 };
 use viewer::{screen, screen_generation};
 
@@ -461,7 +462,7 @@ pub mod test_support {
     use axum::http::{HeaderMap, Method, Uri};
     use tokio::sync::Notify;
 
-    use super::{PairingAttempts, Running, ServerError, SpaceServer, StreamError};
+    use super::{ApiError, PairingAttempts, Running, ServerError, SpaceServer, StreamError};
     use crate::catalog::CatalogStore;
     use crate::computer_link::ComputerLinks;
     use crate::home::{Home, HomeError};
@@ -472,6 +473,25 @@ pub mod test_support {
     use crate::store::{Store, StoreReader};
 
     pub use super::{start_with_clock, start_with_presence_clock};
+
+    /// Runs the Member-leave cleanup for an already resolved Account.
+    pub async fn remove_account(
+        running: &Running,
+        account: &crate::identity::Account,
+        generation: i64,
+    ) -> Result<(), ApiError> {
+        crate::commands::member_leave::remove_account(&running.server, account, generation).await
+    }
+
+    /// Pauses Member-leave after Bot deletion and before Computer cleanup.
+    pub fn pause_member_leave_computers(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::commands::member_leave::pause_member_leave_computers_for_test(account)
+    }
+
+    /// Pauses Member-leave after it stops the departing Account's Runs.
+    pub fn pause_member_leave(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::commands::member_leave::pause_member_leave_for_test(account)
+    }
 
     /// The longest machine name or workspace a pairing request may carry.
     pub const MAX_PAIRING_FIELD_BYTES: usize = super::MAX_PAIRING_FIELD_BYTES;

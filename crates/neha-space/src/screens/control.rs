@@ -234,7 +234,7 @@ pub struct EndedScreen {
     pub computer: Id,
 }
 
-/// The sessions and the control one Bot's move ended.
+/// The sessions and the control one Bot's end closed.
 #[derive(Default)]
 pub struct EndedBotScreens {
     /// The sessions the Space ended.
@@ -783,45 +783,71 @@ impl Screens {
         self.close_for_bot_locked(bot)
     }
 
+    /// Inspects the sessions and control a Bot's end will close, without
+    /// ending them. The caller holds the control guards and the Computer
+    /// assignment lock, so the inspected set cannot gain a viewer before it
+    /// commits the end.
+    pub(crate) fn inspect_for_bot_locked(&self, bot: Id) -> EndedBotScreens {
+        let Ok(inner) = self.inner.lock() else {
+            return EndedBotScreens::default();
+        };
+        let sessions = inner
+            .sessions
+            .iter()
+            .filter(|(_, entry)| entry.bot == bot)
+            .map(|(session, entry)| EndedScreen {
+                session: session.clone(),
+                computer: entry.computer,
+            })
+            .collect::<Vec<_>>();
+        let mut control = sessions.iter().find_map(|screen| {
+            inner
+                .controls
+                .get(&(screen.computer, bot))
+                .map(|held| EndedControl {
+                    computer: screen.computer,
+                    session: held.last_session.clone(),
+                    controller: held.account,
+                })
+        });
+        if control.is_none() {
+            let mut waiting = inner
+                .controls
+                .keys()
+                .filter(|(_, controlled_bot)| *controlled_bot == bot)
+                .copied()
+                .collect::<Vec<_>>();
+            waiting.sort_unstable();
+            control = waiting.into_iter().next().map(|(computer, _)| {
+                let held = &inner.controls[&(computer, bot)];
+                EndedControl {
+                    computer,
+                    session: held.last_session.clone(),
+                    controller: held.account,
+                }
+            });
+        }
+        EndedBotScreens { sessions, control }
+    }
+
     /// Ends every session and control for one Bot while their guards are held.
     ///
     /// The caller takes [`Screens::lock_controls_for_bot`] first and records
     /// what the end does before dropping them.
     pub(crate) fn close_for_bot_locked(&self, bot: Id) -> EndedBotScreens {
+        let ended = self.inspect_for_bot_locked(bot);
         let Ok(mut inner) = self.inner.lock() else {
-            return EndedBotScreens::default();
+            return ended;
         };
-        let sessions: Vec<String> = inner
-            .sessions
-            .iter()
-            .filter(|(_, entry)| entry.bot == bot)
-            .map(|(session, _)| session.clone())
-            .collect();
-        let mut ended = EndedBotScreens::default();
-        for session in sessions {
-            let Some(entry) = inner.sessions.remove(&session) else {
-                continue;
-            };
-            // The relay's own signal ends it even when its picture queue is
-            // full; the event is a courtesy for a viewer still reading.
-            let _ = entry.cancel.send(true);
-            let _ = entry.to_viewer.try_send(ScreenEvent::Moved);
-            if let Some(control) = inner.controls.remove(&(entry.computer, entry.bot))
-                && ended.control.is_none()
-            {
-                ended.control = Some(EndedControl {
-                    computer: entry.computer,
-                    session: control.last_session,
-                    controller: control.account,
-                });
+        for screen in &ended.sessions {
+            if let Some(entry) = inner.sessions.remove(&screen.session) {
+                // The relay's own signal ends it even when its picture queue is
+                // full; the event is a courtesy for a viewer still reading.
+                let _ = entry.cancel.send(true);
+                let _ = entry.to_viewer.try_send(ScreenEvent::Moved);
             }
-            ended.sessions.push(EndedScreen {
-                session,
-                computer: entry.computer,
-            });
+            inner.controls.remove(&(screen.computer, bot));
         }
-        // A screen can also wait for its account inside the grace while the
-        // Bot moves: no session names it, so the sessions above miss it.
         let waiting: Vec<(Id, Id)> = inner
             .controls
             .keys()
@@ -829,15 +855,7 @@ impl Screens {
             .copied()
             .collect();
         for key in waiting {
-            if let Some(control) = inner.controls.remove(&key)
-                && ended.control.is_none()
-            {
-                ended.control = Some(EndedControl {
-                    computer: key.0,
-                    session: control.last_session,
-                    controller: control.account,
-                });
-            }
+            inner.controls.remove(&key);
         }
         ended
     }
@@ -1363,6 +1381,14 @@ pub(crate) fn control_change_draft(change: &crate::screens::ControlChange) -> Ev
 /// The record event a Bot's move writes for the control its old screen lost.
 pub(crate) fn control_moved_draft(control: &crate::screens::EndedControl, bot: Id) -> EventDraft {
     control_draft(&control.session, bot, control.controller, "moved")
+}
+
+/// The record event a Bot's deletion writes for the control its screen lost.
+pub(crate) fn control_released_draft(
+    control: &crate::screens::EndedControl,
+    bot: Id,
+) -> EventDraft {
+    control_draft(&control.session, bot, control.controller, "released")
 }
 
 /// The record event one control change writes, under its action's name.

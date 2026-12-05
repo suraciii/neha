@@ -5,12 +5,13 @@ use neha::record::{Author, EventDraft, EventKind, PageAccess, PageTransferred, U
 use neha::time::Timestamp;
 use serde_json::json;
 
+use crate::identity::Account;
 use crate::server::{ApiError, SpaceServer, identity_error};
 use crate::state::RunStatus;
 
 use super::{
     CommandContext, Outcome, append, append_confirming,
-    bots::bot_delete,
+    bots::bot_delete_inner,
     computers::{computer_delete_for_member_leave, computer_revoke},
     mcp::mcp_remove,
     page::page_delete,
@@ -27,6 +28,10 @@ type TestPause = (
 
 #[cfg(feature = "test-support")]
 static LEAVE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, TestPause>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(feature = "test-support")]
+static LEAVE_COMPUTER_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, TestPause>>> =
     std::sync::Mutex::new(None);
 
 #[cfg(feature = "test-support")]
@@ -56,6 +61,32 @@ pub(crate) fn pause_member_leave_for_test(
 #[cfg(feature = "test-support")]
 async fn pause_member_leave(account: Id) {
     let pause = LEAVE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn pause_member_leave_computers_for_test(account: Id) -> TestPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    LEAVE_COMPUTER_PAUSES
+        .lock()
+        .expect("leave computer pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(account, pause.clone());
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_member_leave_computers(account: Id) {
+    let pause = LEAVE_COMPUTER_PAUSES
         .lock()
         .ok()
         .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
@@ -114,6 +145,14 @@ pub(crate) async fn remove(
     else {
         return Ok(());
     };
+    remove_account(server, &account, generation).await
+}
+
+pub(crate) async fn remove_account(
+    server: &SpaceServer,
+    account: &Account,
+    generation: i64,
+) -> Result<(), ApiError> {
     let context = server.command_context();
     let exists = context
         .state
@@ -151,7 +190,7 @@ pub(crate) async fn remove(
     for work in standing {
         let outcome = standing_remove(
             &context,
-            &account,
+            account,
             command("standing", account.id, work, generation),
             fingerprint("standing", account.id, work, generation),
             work,
@@ -165,7 +204,7 @@ pub(crate) async fn remove(
     for page in private_pages(&context, account.id) {
         let outcome = page_delete(
             &context,
-            &account,
+            account,
             command("page", account.id, page, generation),
             fingerprint("page", account.id, page, generation),
             page,
@@ -229,16 +268,23 @@ pub(crate) async fn remove(
     notify_affected_creators(&context, account.id, generation).await?;
     let bots = owned_bots(&context, account.id);
     for bot in bots {
-        let outcome = bot_delete(
+        let outcome = bot_delete_inner(
             &context,
-            &account,
+            account,
             command("bot", account.id, bot, generation),
             fingerprint("bot", account.id, bot, generation),
             bot,
+            None,
         )
         .await?;
         broadcast(&context, &outcome);
+        for bot in outcome.queued {
+            server.runs.enqueue_deps(&server.run_deps(), bot);
+        }
     }
+
+    #[cfg(feature = "test-support")]
+    pause_member_leave_computers(account.id).await;
 
     for computer in owned_computers(&context, account.id) {
         let kind = context
@@ -250,11 +296,11 @@ pub(crate) async fn remove(
             .map(|view| view.kind.clone())
             .ok_or_else(|| ApiError::internal("a Computer vanished during leave"))?;
         let outcome = if kind == "local" {
-            computer_revoke(&context, &account, computer).await?
+            computer_revoke(&context, account, computer).await?
         } else {
             computer_delete_for_member_leave(
                 &context,
-                &account,
+                account,
                 command("computer", account.id, computer, generation),
                 fingerprint("computer", account.id, computer, generation),
                 computer,
@@ -267,7 +313,7 @@ pub(crate) async fn remove(
     for entry in owned_vault_entries(&context, account.id) {
         let outcome = vault_remove(
             &context,
-            &account,
+            account,
             command("vault", account.id, entry, generation),
             fingerprint("vault", account.id, entry, generation),
             entry,
@@ -289,7 +335,7 @@ pub(crate) async fn remove(
             })?;
         let outcome = mcp_remove(
             &context,
-            &account,
+            account,
             command("mcp", account.id, server_id, generation),
             fingerprint("mcp", account.id, server_id, generation),
             server_id,
@@ -489,20 +535,18 @@ fn shared_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
         .collect()
 }
 
-/// Tells each other Member whose Standing Work runs on a departing Member's
-/// Bots that it stops when those Bots are deleted.
+/// Tells each other Member whose Standing Work ran on a deleted Bot that it
+/// stopped. The notice names no Bot, Page, or Standing Work title.
 pub(crate) async fn notify_affected_creators(
     context: &CommandContext<'_>,
     account: Id,
     generation: i64,
 ) -> Result<(), ApiError> {
+    let notices = affected_work_by_others(context, account);
     // A Bot owner may also own a Group that was already deleted. Its Standing
     // Work is already invisible and no Message may be appended to that dead
     // Conversation: a committed event that cannot replay corrupts the Space.
-    let conversations: Vec<Id> = affected_work_by_others(context, account)
-        .into_iter()
-        .map(|notice| notice.conversation)
-        .collect();
+    let conversations: Vec<Id> = notices.iter().map(|notice| notice.conversation).collect();
     if conversations.is_empty() {
         return Ok(());
     }
@@ -510,54 +554,9 @@ pub(crate) async fn notify_affected_creators(
     // append below cannot interleave with it.
     let _groups = context.groups.lock_many(&conversations).await;
     let notices = affected_work_by_others(context, account);
-    let groups = {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        notices
-            .iter()
-            .filter(|notice| {
-                state.groups.contains_key(&notice.conversation)
-                    && state.can_act_in_conversation(
-                        notice.conversation,
-                        notice.bot,
-                        notice.creator,
-                    )
-            })
-            .map(|notice| notice.work)
-            .collect::<std::collections::HashSet<_>>()
-    };
-    for notice in notices {
-        let mut drafts = vec![
-            EventDraft::new(
-                EventKind::StandingWorkStopped,
-                Author::Bot(notice.bot),
-                json!({
-                    "work": notice.work,
-                    "bot": notice.bot,
-                    "creator": notice.creator,
-                    "conversation": notice.conversation,
-                }),
-            )
-            .acting(notice.creator),
-        ];
-        if groups.contains(&notice.work) {
-            drafts.push(
-                EventDraft::new(
-                    EventKind::MessageAdded,
-                    Author::Bot(notice.bot),
-                    json!({
-                        "message": Id::new(),
-                        "chat": notice.conversation,
-                        "text": "A Standing Work you created stopped because its Bot's owner left this Space.",
-                        "mentions": [],
-                        "all_bots": false,
-                    }),
-                )
-                .acting(notice.creator),
-            );
-        }
+    let draft_groups =
+        affected_work_drafts(context, &notices, "its Bot's owner left this Space", false)?;
+    for (notice, drafts) in notices.into_iter().zip(draft_groups) {
         let appended = append(
             context.store,
             context.state,
@@ -583,25 +582,23 @@ pub(crate) async fn notify_affected_creators(
     Ok(())
 }
 
-struct AffectedWork {
-    work: Id,
-    bot: Id,
-    creator: Id,
-    conversation: Id,
+pub(crate) struct AffectedWork {
+    pub(crate) work: Id,
+    pub(crate) bot: Id,
+    pub(crate) creator: Id,
+    pub(crate) conversation: Id,
 }
 
-fn affected_work_by_others(context: &CommandContext<'_>, account: Id) -> Vec<AffectedWork> {
+pub(crate) fn affected_work_by_others_for_bot(
+    context: &CommandContext<'_>,
+    account: Id,
+    bot: Id,
+) -> Vec<AffectedWork> {
     let state = context.state.lock().expect("leave state lock");
-    let owned = state
-        .bots
-        .values()
-        .filter(|bot| bot.owner == account)
-        .map(|bot| bot.id)
-        .collect::<Vec<_>>();
     let mut work = state
         .standing_work
         .values()
-        .filter(|work| work.creator != account && owned.contains(&work.bot))
+        .filter(|work| work.creator != account && work.bot == bot)
         .map(|work| AffectedWork {
             work: work.work,
             bot: work.bot,
@@ -611,6 +608,93 @@ fn affected_work_by_others(context: &CommandContext<'_>, account: Id) -> Vec<Aff
         .collect::<Vec<_>>();
     work.sort_by_key(|work| work.work);
     work
+}
+
+pub(crate) fn affected_work_by_others(
+    context: &CommandContext<'_>,
+    account: Id,
+) -> Vec<AffectedWork> {
+    let owned = {
+        let state = context.state.lock().expect("leave state lock");
+        state
+            .bots
+            .values()
+            .filter(|bot| bot.owner == account)
+            .map(|bot| bot.id)
+            .collect::<Vec<_>>()
+    };
+    let mut work = owned
+        .into_iter()
+        .flat_map(|bot| affected_work_by_others_for_bot(context, account, bot))
+        .collect::<Vec<_>>();
+    work.sort_by_key(|work| work.work);
+    work.dedup_by_key(|work| work.work);
+    work
+}
+
+/// Builds each creator's notice while the caller holds the Conversation locks.
+/// The drafts can travel in the Bot's deletion append, so a committed delete
+/// cannot lose its notices to a later failed write.
+pub(crate) fn affected_work_drafts(
+    context: &CommandContext<'_>,
+    notices: &[AffectedWork],
+    reason: &str,
+    include_surviving_groups: bool,
+) -> Result<Vec<Vec<EventDraft>>, ApiError> {
+    let groups = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        notices
+            .iter()
+            .filter(|notice| {
+                state.groups.contains_key(&notice.conversation)
+                    && (include_surviving_groups
+                        || state.can_act_in_conversation(
+                            notice.conversation,
+                            notice.bot,
+                            notice.creator,
+                        ))
+            })
+            .map(|notice| notice.work)
+            .collect::<std::collections::HashSet<_>>()
+    };
+    notices
+        .iter()
+        .map(|notice| {
+            let mut drafts = vec![
+                EventDraft::new(
+                    EventKind::StandingWorkStopped,
+                    Author::Bot(notice.bot),
+                    json!({
+                        "work": notice.work,
+                        "bot": notice.bot,
+                        "creator": notice.creator,
+                        "conversation": notice.conversation,
+                    }),
+                )
+                .acting(notice.creator),
+            ];
+            if groups.contains(&notice.work) {
+                drafts.push(
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(notice.bot),
+                        json!({
+                            "message": Id::new(),
+                            "chat": notice.conversation,
+                            "text": format!("A Standing Work you created stopped because {reason}."),
+                            "mentions": [],
+                            "all_bots": false,
+                        }),
+                    )
+                    .acting(notice.creator),
+                );
+            }
+            Ok(drafts)
+        })
+        .collect()
 }
 
 async fn stop_member_runs(

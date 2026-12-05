@@ -773,6 +773,25 @@ pub(super) async fn bot_delete(
     fingerprint: String,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
+    bot_delete_inner(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        bot,
+        Some("its Bot was deleted"),
+    )
+    .await
+}
+
+pub(super) async fn bot_delete_inner(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+    notice_reason: Option<&str>,
+) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -800,6 +819,10 @@ pub(super) async fn bot_delete(
     let _groups = context.groups.lock_many(&groups).await;
     let _admit = context.runs.admit(bot).await;
     let _gate = context.runs.gate(bot).await;
+    // Viewer registration and its final ScreenOpen take this lock. The run
+    // guards precede it in the established order, so a watch cannot attach
+    // between deletion's inspection and its commit.
+    let _assignment = context.computer_assignments.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -871,6 +894,14 @@ pub(super) async fn bot_delete(
         runs.sort_by_key(|run| run.seq);
         runs
     };
+    let notice_drafts = match notice_reason {
+        Some(reason) => {
+            let affected_work =
+                super::member_leave::affected_work_by_others_for_bot(context, account.id, bot);
+            super::member_leave::affected_work_drafts(context, &affected_work, reason, true)?
+        }
+        None => Vec::new(),
+    };
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
     for run in runs {
@@ -904,11 +935,33 @@ pub(super) async fn bot_delete(
             .map_err(json_error)?,
         ));
     }
+    // Inspect the screen before BotDeleted removes the Bot's Computer. The
+    // release and the waits it settles commit with the delete, while a shared
+    // Local screen's generation can still advance for the Bots that survive.
+    let guards = context.screens.lock_controls_for_bot(bot).await;
+    let ended = context.screens.inspect_for_bot_locked(bot);
+    #[cfg(any(test, feature = "test-support"))]
+    context.screens.pause_move(bot).await;
+    let mut resumed = match &ended.control {
+        Some(control) => {
+            crate::screens::control_resume_drafts(context.state, control.computer, bot)
+        }
+        None => Vec::new(),
+    };
+    resumed.retain(|draft| !matches!(draft.author, Author::Bot(owner) if owner == bot));
+    let queued = crate::screens::control::resumed_bots(&resumed);
+    if let Some(control) = &ended.control {
+        drafts.push(crate::server::control_released_draft(control, bot));
+    }
+    drafts.extend(resumed);
     drafts.push(EventDraft::new(
         EventKind::BotDeleted,
         Author::User(account.id),
         json!({"bot": bot, "deleted_by": account.id, "groups": tombstone_groups}),
     ));
+    for notice in notice_drafts {
+        drafts.extend(notice);
+    }
     let result = json!({"bot": bot, "deleted": true, "user": account.id});
     let appended = append_confirming(
         context.store,
@@ -923,10 +976,25 @@ pub(super) async fn bot_delete(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    // Nothing was torn down before the append. A failed delete left the watch
+    // and its control intact for a retry; a committed delete now ends both.
+    let closed = context.screens.close_for_bot_locked(bot);
+    for screen in &closed.sessions {
+        if let Some(link) = context.links.link(screen.computer) {
+            link.notify(neha_computer::HostFrame::ScreenClose {
+                session: screen.session.clone(),
+            });
+        }
+    }
+    if let Some(control) = &ended.control {
+        crate::server::notify_control_moved(context.links, context.state, control, bot);
+    }
+    drop(guards);
+
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
-        queued: Vec::new(),
+        queued,
         events: appended.events,
     })
 }

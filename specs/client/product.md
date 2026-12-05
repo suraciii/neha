@@ -267,7 +267,15 @@ Replying to a Bot's Message addresses that Bot when the composer has no explicit
 
 The Group header offers Mute for every Group. A private Group also offers Leave for a non-owner and Delete for the Group Owner. Leave and Delete ask for confirmation; deleting removes the Group from every reader's surface.
 
-The Bot owner can delete a Bot from its details panel after a confirmation. The Bot and its Chats leave the client, and Group Messages from that Bot keep their place with a deleted-name marker.
+The Bot owner can delete a Bot from its row's menu or from the bottom of Info, and each asks for confirmation first.
+
+The confirmation names the Bot and states what deletion removes: its private Chats, Pages, memory, and Standing Work. It adds what applies: the other Users who lose the Bot, the requests that stop, the files that stay on its Computer, and whether another Bot becomes the Primary Bot.
+
+Cancel takes the focus. [Bot](../bot/product.md#deleting-a-bot) owns what deletion does.
+
+The Bot and its Chats leave the client. Group Messages from that Bot keep their place with a deleted-name marker.
+
+On a wide viewport the client then opens the Primary Bot's Chat. On a phone it returns to the list. A deletion another client made only cleans up and never moves the reader from a newer view.
 
 A Group Message names its author. A Bot's picture and name resolve from that Message's author, not from one Group Bot.
 
@@ -358,6 +366,21 @@ The Chat list is the roster of Bots: one row for each Bot the User owns or can u
 On a wide viewport, the client opens the Primary Bot's Chat when no Chat is selected and no link names one. Without a Primary Bot Chat, it opens the first Chat. A phone restores its history instead.
 
 The owner sets the Primary Bot from the Bot row's menu as well as from Info; [Primary Bot](../bot/product.md#primary-bot) owns the slot.
+
+A Bot row opens its menu with a right-click, with Shift+F10 or the Context menu key, with a long press, and on a wide viewport with the **…** control that hover or keyboard focus reveals in place of the time.
+
+Moving the finger or pressing elsewhere before the long press completes cancels it. A completed long press swallows the click that follows.
+
+The menu opens on the side with more room and never leaves the viewport. It scrolls when it is taller than that room. The arrow keys skip a disabled item.
+
+| Item | Who sees it | What it does |
+| --- | --- | --- |
+| Details | Every reader | Opens the Bot's details panel |
+| Mute or Unmute | Every reader | Mutes or unmutes the Bot's Notifications |
+| Set as Primary Bot | The owner, on a Bot that is not the Primary Bot | Makes this Bot the Primary Bot |
+| Delete {name} | The owner | Asks for confirmation, then deletes the Bot |
+
+The menu draws Delete last, apart from the other items.
 
 A row shows the Bot's picture and name, the time of the latest Message, and one line under the name. That line is the Chat's state when one applies, and otherwise the latest Message's preview.
 
@@ -1067,3 +1090,5 @@ A failed command keeps the record the client already shows. The client retries n
 - **Spaces** belongs to one computer: another device adds its Spaces again.
 - A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.
 - The deployment page opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.
+- A User cannot hide a Bot from the roster yet.
+- A Group's member sheet opens no Bot details panel yet.

@@ -27,6 +27,8 @@ const base = {
   mobile: false,
   onCreateBot: async () => null,
   onChat: () => {},
+  onDetails: () => {},
+  onDelete: () => {},
   onStart: () => {},
   onNameBot: () => {},
   onSearch: () => {},
