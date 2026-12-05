@@ -32,6 +32,29 @@ wire-types:
 test-s3:
     cargo test --locked -p neha-space --all-features
 
+# Run the tests that need a real PostgreSQL, against a throwaway container.
+#
+# The gate needs no database: these tests skip without NEHA_TEST_DATABASE_URL.
+# One instance serves the run because every test makes its own schema, and a
+# single database serializes the role and pool setup they share.
+test-pg:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    name="neha-test-pg-$$"
+    port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+    cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+    trap cleanup EXIT
+    docker run -d --name "$name" \
+        -e POSTGRES_USER=neha -e POSTGRES_PASSWORD=neha -e POSTGRES_DB=neha \
+        -p "127.0.0.1:${port}:5432" postgres:16-alpine >/dev/null
+    for _ in $(seq 1 60); do
+        docker exec "$name" pg_isready -U neha -d neha >/dev/null 2>&1 && break
+        sleep 1
+    done
+    docker exec "$name" pg_isready -U neha -d neha >/dev/null
+    NEHA_TEST_DATABASE_URL="postgres://neha:neha@127.0.0.1:${port}/neha" \
+        cargo test --locked -p neha-space --all-features --lib -- --test-threads=1 postgres
+
 # Replay synthetic records of 10^5, 10^6, and 10^7 events and report time and
 # memory. Not part of the gate: the largest record needs about 5 GB of disk.
 bench-replay:

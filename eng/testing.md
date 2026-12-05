@@ -42,6 +42,31 @@ A test that takes minutes has no value: an assertion nobody runs protects nothin
 
 A change that adds more than 30 seconds to `just ci` reports the measured cost in its pull request.
 
+## Database-backed tests
+
+`just ci` needs no database. A test that needs PostgreSQL reads
+`NEHA_TEST_DATABASE_URL` and returns early without it, and `just test-pg` runs
+those tests against a throwaway container that is removed when the run ends.
+
+Most database behaviour is tested once, through the record contract: the same
+assertions run against the SQLite and PostgreSQL fixtures, so an adapter that
+drifts from the contract fails without a second test. A PostgreSQL-only test is
+for what the contract cannot express — row-level security, advisory locks, the
+query rewriter, a baseline upgrade — and it earns its place by covering a
+statement the other backend does not run.
+
+Test the database where it behaves like itself. An emulator or the other
+backend's SQL diverges exactly where these tests are worth having: partial
+indexes, `ON CONFLICT`, locked reads, and privileges.
+
+One instance serves a run. Each test makes its own schema, and the run is
+serial because the tests create and verify the shared runtime role. Start from
+the same image tag CI uses so a failure is about the code, not the server.
+
+A schema change adds a test that upgrades a database from the previous
+baseline, not only one that creates it: a fresh database never proves that an
+existing Space still starts.
+
 ## Placement
 
 - Unit tests live in the module they test.
