@@ -478,6 +478,40 @@ async fn upgrades_a_version_two_database_and_keeps_its_tokens_final() {
 }
 
 #[tokio::test]
+async fn a_declined_code_leaves_its_place_for_a_new_login() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+
+    // A declined row keeps no owner, so the code index must ignore it. Two rows
+    // with one code hash can exist only when the declined one holds no place,
+    // which is what a later login needs to reuse that code.
+    let declined = "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, \
+         client, created_at, expires_at, tries, denied_at) \
+         VALUES ('declined', x'01', x'02', x'03', 'laptop', 0, 1, 0, 1)";
+    let later = "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, \
+         client, created_at, expires_at, tries, denied_at) \
+         VALUES ('later', x'01', x'02', x'03', 'laptop', 0, 1, 0, NULL)";
+    for statement in [declined, later] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .expect("a declined code leaves its place");
+    }
+
+    let predicate: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' \
+         AND name = 'device_logins_unclaimed_code'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        predicate.contains("denied_at IS NULL"),
+        "the index must ignore declined rows: {predicate}"
+    );
+}
+
+#[tokio::test]
 async fn upgrades_a_version_three_database_and_keeps_its_pairings() {
     let mut connection = connection_at_version_three().await;
     sqlx::query(

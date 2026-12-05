@@ -1750,6 +1750,21 @@ async fn a_declined_device_login_answers_everyone_once() {
             .await
             .unwrap()
     );
+
+    // Once the code expires, the poll answers as gone rather than denied, so
+    // the terminal stops for the reason its own clock gives.
+    sqlx::query("UPDATE device_logins SET expires_at = 0")
+        .execute(pool(&identity))
+        .await
+        .unwrap();
+    assert_eq!(
+        identity
+            .device_login(&started.device, "poll-secret")
+            .await
+            .unwrap(),
+        None,
+        "an expired decision is a gone login"
+    );
 }
 
 #[tokio::test]

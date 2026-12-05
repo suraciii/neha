@@ -1301,6 +1301,53 @@ async fn a_declined_device_login_never_signs_the_terminal_in() {
         "a declined code is not deniable twice: {refused:?}"
     );
 
+    // A refused denial that a lost answer hid stays a refusal when it is
+    // replayed: the page must not learn that a terminal was told.
+    let unknown = Id::new();
+    let failed = try_command(
+        &mut socket,
+        unknown,
+        CommandCall::DeviceDeny {
+            code: "ZZZZ-ZZZZ".to_owned(),
+        },
+    )
+    .await;
+    assert!(matches!(failed, Err((ErrorCode::InvalidArgument, _))));
+    let replayed = try_command(
+        &mut socket,
+        unknown,
+        CommandCall::DeviceDeny {
+            code: "ZZZZ-ZZZZ".to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(replayed, Err((ErrorCode::InvalidArgument, _))),
+        "a refusal replays as the refusal it was: {replayed:?}"
+    );
+
+    // Denying wrong codes costs pairing attempts exactly as approving does.
+    let mut limited = false;
+    for _ in 0..14 {
+        match try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::DeviceDeny {
+                code: "ZZZZ-ZZZZ".to_owned(),
+            },
+        )
+        .await
+        {
+            Err((ErrorCode::RateLimited, _)) => {
+                limited = true;
+                break;
+            }
+            Err((ErrorCode::InvalidArgument, _)) => {}
+            other => panic!("unexpected answer: {other:?}"),
+        }
+    }
+    assert!(limited, "denying wrong codes is rate limited");
+
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

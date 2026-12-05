@@ -485,6 +485,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn postgres_declines_a_device_login_the_way_sqlite_does() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL denial: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let identity = Identity::open_postgres((*pool).clone(), space)
+            .await
+            .unwrap();
+        let (owner, _token) = identity
+            .create_owner("Owner", "correct horse battery staple")
+            .await
+            .unwrap();
+        let token = crate::identity::test_support::digest("cli-token");
+        let poll = crate::identity::test_support::digest("poll-secret");
+        let started = identity
+            .begin_device_login("", "laptop", &token, &poll)
+            .await
+            .unwrap();
+
+        identity
+            .deny_device_login(&started.code, Id::new())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            identity
+                .device_login(&started.device, "poll-secret")
+                .await
+                .unwrap()
+                .map(|state| format!("{state:?}")),
+            Some("Denied".to_owned()),
+            "the terminal learns the decision"
+        );
+        assert!(
+            identity
+                .device_login_preview(&started.code)
+                .await
+                .unwrap()
+                .is_none(),
+            "a declined code describes nothing"
+        );
+        assert!(
+            identity
+                .approve_device_login(&started.code, owner.id, Id::new())
+                .await
+                .is_err(),
+            "a declined code admits nothing"
+        );
+        assert!(
+            matches!(
+                identity.deny_device_login(&started.code, Id::new()).await,
+                Err(crate::identity::IdentityError::InvalidDeviceCode)
+            ),
+            "a declined code cannot be declined twice"
+        );
+    }
+
+    #[tokio::test]
     async fn postgres_record_round_trip_and_fail_closed_isolation() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             eprintln!("skipping PostgreSQL contract: NEHA_TEST_DATABASE_URL is not set");

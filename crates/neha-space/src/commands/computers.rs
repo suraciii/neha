@@ -901,20 +901,9 @@ pub(super) async fn device_deny(
 ) -> Result<Outcome, ApiError> {
     // A replay answers before taking a rate-limit place: the command already
     // succeeded once, and a later throttle must not hide its answer.
-    if let Some(record) = context
-        .store
-        .command(command_id)
-        .await
-        .map_err(store_error)?
-    {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         if let Some(result) = record.result {
-            context.pairings.lock().await.settle(account.id, false);
-            return Ok(Outcome {
-                committed: Some(record.last_seq),
-                result,
-                queued: Vec::new(),
-                events: Vec::new(),
-            });
+            return replayed_device_denial(result);
         }
         if context
             .identity
@@ -951,12 +940,7 @@ pub(super) async fn device_deny(
     if let Some(record) = claimed {
         context.pairings.lock().await.settle(account.id, false);
         if let Some(result) = record.result {
-            return Ok(Outcome {
-                committed: Some(record.last_seq),
-                result,
-                queued: Vec::new(),
-                events: Vec::new(),
-            });
+            return replayed_device_denial(result);
         }
         return recorded_device_denial(context, command_id, fingerprint).await;
     }
@@ -981,6 +965,23 @@ pub(super) async fn device_deny(
         .settle_command(command_id, result.clone())
         .await
         .map_err(store_error)?;
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Answers a stored denial result.
+///
+/// A refusal settles its command with an empty result, and that answer must
+/// stay a refusal: replaying it as a success would tell the User a terminal
+/// was told when the code was never declined.
+fn replayed_device_denial(result: serde_json::Value) -> Result<Outcome, ApiError> {
+    if result["denied"] != serde_json::json!(true) {
+        return Err(ApiError::invalid_argument("the device code is not usable"));
+    }
     Ok(Outcome {
         committed: None,
         result,

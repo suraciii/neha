@@ -133,22 +133,31 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         transaction.commit().await?;
         return Ok(());
     }
-    if SCHEMA_VERSION == 34
-        && space_version == Some(33)
-        && host_version == Some(HOST_SCHEMA_VERSION)
+    // A baseline older than this build but still one the PostgreSQL backend
+    // has issued. Both steps below are idempotent, so one branch serves every
+    // issued baseline: the fourth version added the master key table, and the
+    // fifth adds the column and index a declined device code needs.
+    if host_version == Some(HOST_SCHEMA_VERSION)
+        && space_version.is_some_and(|version| (33..SCHEMA_VERSION).contains(&version))
     {
         if !space_tables_present(&mut transaction).await? {
             return Err(SchemaError::Database(sqlx::Error::Configuration(
-                "the PostgreSQL schema 33 baseline is incomplete".into(),
+                format!(
+                    "the PostgreSQL schema {} baseline is incomplete",
+                    space_version.unwrap_or_default()
+                )
+                .into(),
             )));
         }
         sqlx::query(CREATE_SPACE_MASTER_KEYS)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query("UPDATE neha_schema SET version = 34")
+        ensure_cluster_schema(&mut transaction).await?;
+        ensure_device_login_schema(&mut transaction).await?;
+        sqlx::query("UPDATE neha_schema SET version = $1")
+            .bind(SCHEMA_VERSION)
             .execute(&mut *transaction)
             .await?;
-        ensure_cluster_schema(&mut transaction).await?;
         ensure_migrate_reader(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
