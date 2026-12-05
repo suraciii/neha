@@ -425,7 +425,7 @@ export interface McpSignInState {
 export type ResponseMode = BotResponseMode;
 export type Bot = Omit<BotView, "response_mode"> & {
   viewer_chat?: string | null;
-  // `bot_list` marks the caller's Primary Bot on the Bot it points at.
+  // `bot_list` marks the Bot the caller resolves as Primary.
   primary?: boolean;
   // Added by the Group response-mode contract; older records default to mentions.
   response_mode?: ResponseMode;

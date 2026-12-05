@@ -63,7 +63,7 @@ pub(super) enum BotCommand {
         #[arg(long, value_parser = parse_full_access)]
         manage_bots: Option<bool>,
     },
-    /// Show, set, or clear the Bot you open first.
+    /// Show or set the Bot you open first.
     Primary {
         #[command(subcommand)]
         command: Option<BotPrimaryCommand>,
@@ -194,8 +194,6 @@ pub(super) enum BotPrimaryCommand {
         /// The Bot identifier.
         bot: Id,
     },
-    /// Open no particular Bot first.
-    Clear,
 }
 
 #[derive(Subcommand)]
@@ -465,7 +463,7 @@ async fn set(
     Ok(())
 }
 
-/// Sets, clears, or shows the Primary Bot.
+/// Sets or shows the Primary Bot.
 async fn primary(credential: &Credential, command: Option<BotPrimaryCommand>) -> Result<()> {
     match command {
         Some(BotPrimaryCommand::Set { bot }) => {
@@ -478,10 +476,6 @@ async fn primary(credential: &Credential, command: Option<BotPrimaryCommand>) ->
                 .as_str()
                 .context("the answer names no Primary Bot")?;
             println!("Primary Bot set: {bot}.");
-        }
-        Some(BotPrimaryCommand::Clear) => {
-            client::command(credential, CommandCall::UserPrimaryBotSet { bot: None }).await?;
-            println!("Primary Bot cleared.");
         }
         None => {
             let result = client::command(credential, CommandCall::BotList).await?;

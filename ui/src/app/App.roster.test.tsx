@@ -222,9 +222,14 @@ describe("App roster", () => {
     await drain();
   });
 
-  it("sets and clears the Primary Bot from the roster row menu", async () => {
+  it("sets the Primary Bot from the roster row menu and offers no Clear", async () => {
     space.chats = [space.chat, space.otherChat];
     const view = await openChat();
+    space.primaryBot = space.otherBot.id;
+    record("neha.user.primary_bot_set", { user: "u1", bot: space.otherBot.id });
+    await waitFor(() =>
+      expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
+    );
 
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
     const set = element<HTMLButtonElement>(view, `[data-primary-action="${space.bot.id}"]`);
@@ -241,45 +246,36 @@ describe("App roster", () => {
     );
 
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
-    const clear = element<HTMLButtonElement>(view, `[data-primary-action="${space.bot.id}"]`);
-    expect(clear.textContent).toContain("Clear Primary Bot");
-    flush(() => fireEvent.click(clear));
-    await waitFor(() =>
-      expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set").at(-1)).toEqual({
-        name: "user_primary_bot_set",
-        args: { bot: null },
-      }),
-    );
-    await waitFor(() =>
-      expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")).toBeNull(),
-    );
+    expect(view.container.querySelector(`[data-primary-action="${space.bot.id}"]`)).toBeNull();
+    expect(view.container.textContent).not.toContain("Clear Primary Bot");
+    expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set")).toHaveLength(1);
     await drain();
   });
 
-  it("clears the Primary Bot from its row while another Bot's page is open", async () => {
+  it("sets the Primary Bot from its row while another Bot's page is open", async () => {
     space.primaryBot = space.bot.id;
     space.chats = [space.chat, space.otherChat];
     space.extraBots = [space.sharedBot];
     const view = await openChat();
-    // A Bot shared with this User is open when the owner clears the slot; its
+    // A Bot shared with this User is open when the owner changes the slot; its
     // read carries no Models, and the shell must keep the Space's list.
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     await openBotPanel(view);
     expect(element(view, ".roster__new")).toBeTruthy();
 
-    flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
-    const clear = element<HTMLButtonElement>(view, `[data-primary-action="${space.bot.id}"]`);
-    expect(clear.textContent).toContain("Clear Primary Bot");
-    flush(() => fireEvent.click(clear));
+    flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
+    const set = element<HTMLButtonElement>(view, `[data-primary-action="${space.otherBot.id}"]`);
+    expect(set.textContent).toContain("Set as Primary Bot");
+    flush(() => fireEvent.click(set));
     await waitFor(() =>
       expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set").at(-1)).toEqual({
         name: "user_primary_bot_set",
-        args: { bot: null },
+        args: { bot: space.otherBot.id },
       }),
     );
     await waitFor(() =>
-      expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")).toBeNull(),
+      expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
     );
     await drain();
     // The shared page's empty Model list never reached the shell.

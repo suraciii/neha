@@ -142,7 +142,7 @@ target/debug/neha bot primary
 target/debug/neha chat send "hello"
 ```
 
-`neha bot primary set <bot>` points the slot at another Bot you own, and `neha bot primary clear` empties it.
+`neha bot primary set <bot>` points the slot at another Bot you own. The slot never sits empty while you own a Bot: when the Primary Bot is deleted, your first Bot takes the slot.
 
 The CLI prints the Bot's reply and the run that produced it. Read the whole Chat:
 

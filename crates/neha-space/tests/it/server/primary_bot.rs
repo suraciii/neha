@@ -71,7 +71,38 @@ async fn a_default_model_offers_the_owner_neha_as_primary() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cleared_slot_is_never_offered_again() {
+async fn a_legacy_clear_before_a_default_model_does_not_suppress_the_offer() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, token) = admin(&running, &invite).await;
+    assert!(bots(&mut owner).await.is_empty());
+
+    command(
+        &mut owner,
+        Id::new(),
+        CommandCall::UserPrimaryBotSet { bot: None },
+    )
+    .await;
+    command(
+        &mut owner,
+        Id::new(),
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await;
+
+    let known = bots(&mut owner).await;
+    assert_eq!(known.len(), 1, "the legacy clear does not spend the offer");
+    assert_eq!(known[0]["name"], "Neha");
+    assert_eq!(known[0]["primary"], true);
+
+    let mut again = open_socket(&running, &token).await;
+    assert_eq!(bots(&mut again).await.len(), 1, "the offer happens once");
+    again.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_clients_clear_falls_back_to_the_owned_bot() {
     let (_dir, running, invite) = running().await;
     let (mut owner, token) = admin(&running, &invite).await;
     command(
@@ -91,21 +122,22 @@ async fn a_cleared_slot_is_never_offered_again() {
     )
     .await;
     assert_eq!(cleared["primary_bot"], json!(null));
-    assert_eq!(bots(&mut owner).await[0]["primary"], false);
+    assert_eq!(bots(&mut owner).await[0]["primary"], true);
 
-    // The User had the offer and cleared it; a reconnect adds nothing.
+    // The old clear leaves no pointer; the resolver keeps the owned Bot
+    // Primary, and a reconnect adds no second offer.
     let mut again = open_socket(&running, &token).await;
     let known = bots(&mut again).await;
     assert_eq!(known.len(), 1, "no second offer");
     assert_eq!(known[0]["id"], json!(bot));
-    assert_eq!(known[0]["primary"], false);
+    assert_eq!(known[0]["primary"], true);
     again.close(None).await.unwrap();
     owner.close(None).await.unwrap();
     running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_deleted_primary_bot_is_never_offered_again() {
+async fn a_deleted_primary_bot_falls_back_without_another_offer() {
     let (_dir, running, invite) = running().await;
     let (mut owner, token) = admin(&running, &invite).await;
     command(
@@ -117,16 +149,47 @@ async fn a_deleted_primary_bot_is_never_offered_again() {
     let known = bots(&mut owner).await;
     let bot: Id = serde_json::from_value(known[0]["id"].clone()).unwrap();
     assert_eq!(known[0]["primary"], true);
+    let writer = command(&mut owner, Id::new(), add_bot("Writer", None)).await;
+    let writer: Id = serde_json::from_value(writer["bot"]["id"].clone()).unwrap();
+    let editor = command(&mut owner, Id::new(), add_bot("Editor", None)).await;
+    let editor: Id = serde_json::from_value(editor["bot"]["id"].clone()).unwrap();
+    assert!(writer < editor, "Writer is first in Bot id order");
 
-    // Deleting the Bot while it is still the slot exercises the ordering the
-    // pointer has to survive.
+    // Deleting the pointed-at Bot leaves the first remaining owned Bot in Bot
+    // id order, and both the list and the Bot view report it.
     command(&mut owner, Id::new(), CommandCall::BotDelete { bot }).await;
-    assert!(bots(&mut owner).await.is_empty());
+    let known = bots(&mut owner).await;
+    assert_eq!(known.len(), 2, "the deleted Bot stays gone");
+    let primary = known
+        .iter()
+        .find(|bot| bot["primary"].as_bool() == Some(true))
+        .expect("the first remaining owned Bot is Primary");
+    assert_eq!(primary["id"], json!(writer));
+    assert!(
+        known
+            .iter()
+            .filter(|bot| bot["id"] != json!(writer))
+            .all(|bot| bot["primary"].as_bool() == Some(false))
+    );
+    let shown = command(&mut owner, Id::new(), CommandCall::BotShow { bot: writer }).await;
+    assert_eq!(shown["bot"]["primary"], true);
 
     let mut again = open_socket(&running, &token).await;
-    assert!(
-        bots(&mut again).await.is_empty(),
-        "a deleted Bot stays gone"
+    let reconnected = bots(&mut again).await;
+    assert_eq!(reconnected.len(), 2, "no second offer");
+    assert_eq!(
+        reconnected
+            .iter()
+            .find(|bot| bot["id"] == json!(writer))
+            .expect("Writer remains")["primary"],
+        true
+    );
+    assert_eq!(
+        reconnected
+            .iter()
+            .filter(|bot| bot["primary"].as_bool() == Some(true))
+            .count(),
+        1
     );
     again.close(None).await.unwrap();
     owner.close(None).await.unwrap();
@@ -135,10 +198,40 @@ async fn a_deleted_primary_bot_is_never_offered_again() {
     running.shutdown().await;
     let restarted = crate::start(home, 0).await.expect("the record replays");
     let mut after = open_socket(&restarted, &token).await;
-    assert!(
-        bots(&mut after).await.is_empty(),
+    let replayed = bots(&mut after).await;
+    assert_eq!(
+        replayed.len(),
+        2,
         "the deleted Bot is not offered after a restart"
     );
+    assert_eq!(
+        replayed
+            .iter()
+            .find(|bot| bot["id"] == json!(writer))
+            .expect("Writer remains")["primary"],
+        true
+    );
+
+    // The recorded offer is spent even after every Bot it created is gone.
+    command(
+        &mut after,
+        Id::new(),
+        CommandCall::BotDelete { bot: writer },
+    )
+    .await;
+    command(
+        &mut after,
+        Id::new(),
+        CommandCall::BotDelete { bot: editor },
+    )
+    .await;
+    assert!(bots(&mut after).await.is_empty());
+    let mut no_offer = open_socket(&restarted, &token).await;
+    assert!(
+        bots(&mut no_offer).await.is_empty(),
+        "deleting every owned Bot still offers no second Bot"
+    );
+    no_offer.close(None).await.unwrap();
     after.close(None).await.unwrap();
     restarted.shutdown().await;
 }
@@ -149,7 +242,7 @@ async fn a_deleted_primary_bot_is_never_offered_again() {
 /// exactly this event. The projection drops the pointer instead of refusing
 /// the record, so the Space still starts.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stale_pointer_replays_as_an_empty_slot() {
+async fn a_stale_pointer_replays_without_a_primary_when_no_bot_is_owned() {
     use neha::record::{Author, EventDraft};
 
     let (_dir, running, invite) = running().await;
@@ -190,7 +283,7 @@ async fn a_stale_pointer_replays_as_an_empty_slot() {
         !known
             .iter()
             .any(|view| view["primary"].as_bool() == Some(true)),
-        "the stale pointer leaves the slot empty"
+        "the stale pointer selects no Bot when the User owns none"
     );
 
     again.close(None).await.unwrap();
@@ -230,6 +323,17 @@ async fn turning_first_bot_off_offers_nothing() {
     let token = session["token"].as_str().unwrap();
     let mut member = open_socket(&running, token).await;
     assert!(bots(&mut member).await.is_empty());
+    let member_id: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    assert_eq!(
+        running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .primary_bot(member_id),
+        None,
+        "a User who owns no Bot has no Primary Bot"
+    );
 
     member.close(None).await.unwrap();
     owner.close(None).await.unwrap();
@@ -387,6 +491,30 @@ async fn the_slot_names_only_a_bot_the_caller_owns() {
             .clone(),
     )
     .unwrap();
+    // With no pointer, the older shared Bot must not become the fallback:
+    // only the Member's own Bot qualifies.
+    command(
+        &mut member,
+        Id::new(),
+        CommandCall::UserPrimaryBotSet { bot: None },
+    )
+    .await;
+    let fallback = bots(&mut member).await;
+    assert_eq!(
+        fallback
+            .iter()
+            .find(|bot| bot["id"] == json!(owner_bot))
+            .expect("the shared Bot remains listed")["primary"],
+        false
+    );
+    assert_eq!(
+        fallback
+            .iter()
+            .find(|bot| bot["id"] == json!(own))
+            .expect("the owned Bot remains listed")["primary"],
+        true
+    );
+
     let set = command(
         &mut member,
         Id::new(),

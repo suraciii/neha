@@ -35,7 +35,7 @@ use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_noti
 use super::bot::{BotCommand, BotPrimaryCommand, confirm_bot_delete, confirm_full_access};
 
 #[test]
-fn bot_primary_parses_view_set_and_clear() {
+fn bot_primary_parses_view_and_set_but_not_clear() {
     assert!(matches!(
         parse(&["bot", "primary"]),
         Top::Bot {
@@ -55,14 +55,10 @@ fn bot_primary_parses_view_set_and_clear() {
     };
     assert_eq!(shown, bot);
 
-    assert!(matches!(
-        parse(&["bot", "primary", "clear"]),
-        Top::Bot {
-            command: BotCommand::Primary {
-                command: Some(BotPrimaryCommand::Clear)
-            }
-        }
-    ));
+    assert!(
+        Cli::try_parse_from(["neha", "bot", "primary", "clear"]).is_err(),
+        "no command clears the Primary Bot"
+    );
 }
 
 /// Parses a CLI command line.

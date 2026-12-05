@@ -100,7 +100,7 @@ interface BotPanelProps {
   onClose: () => void;
   onRename: (name: string) => void | Promise<void>;
   onPicture: (picture: BotPicture) => Promise<boolean>;
-  onPrimaryBot: (bot: string | null) => Promise<boolean>;
+  onPrimaryBot: (bot: string) => Promise<boolean>;
   onManageBots: (on: boolean) => Promise<boolean>;
   // Changes who else may use the Bot. Only the owner's page offers it.
   onAccess: (access: BotAccess) => void | Promise<unknown>;
@@ -168,9 +168,9 @@ export default function BotPanel(props: BotPanelProps) {
   const [settingsError, setSettingsError] = createSignal<"primary" | "manage" | null>(null);
   const [pictureError, setPictureError] = createSignal<string | null>(null);
   const [pictureSaving, setPictureSaving] = createSignal(false);
-  // The switch shows the User's answer until the Space's projection answers,
-  // so a refused write returns to the value the Bot really has.
-  const [pendingPrimary, setPendingPrimary] = createSignal<boolean | null>(null);
+  // The action stays disabled until the Space's projection answers, so a
+  // refused write leaves the Bot's real Primary state unchanged.
+  const [pendingPrimary, setPendingPrimary] = createSignal(false);
   const [pendingManage, setPendingManage] = createSignal<boolean | null>(null);
   const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
   const [thinkingPreference, setThinkingPreference] = createSignal<ThinkingLevel | null>(null);
@@ -201,7 +201,7 @@ export default function BotPanel(props: BotPanelProps) {
     setPictureError(null);
     setPictureSaving(false);
     pictureRequest += 1;
-    setPendingPrimary(null);
+    setPendingPrimary(false);
     setPendingManage(null);
     if (!props.standing.supported) setTab("activity");
   });
@@ -320,13 +320,13 @@ export default function BotPanel(props: BotPanelProps) {
     if (!saved) setPictureError(t("bot.info.picture.error"));
   }
 
-  async function setPrimary(on: boolean) {
+  async function setPrimary() {
     const known = props.bot;
-    if (!known || props.busy) return;
+    if (!known || props.busy || pendingPrimary()) return;
     setSettingsError(null);
-    setPendingPrimary(on);
-    const saved = await props.onPrimaryBot(on ? known.id : null);
-    setPendingPrimary(null);
+    setPendingPrimary(true);
+    const saved = await props.onPrimaryBot(known.id);
+    setPendingPrimary(false);
     if (!saved) setSettingsError("primary");
   }
 
@@ -834,26 +834,29 @@ export default function BotPanel(props: BotPanelProps) {
                       <span>{ownerName()}</span>
                     </Row>
                     <Show when={isOwner()}>
-                      <CheckRow
-                        label={t("bot.primary.label")}
-                        note={t("bot.primary.note")}
-                        name="bot_primary"
-                        checked={pendingPrimary() ?? bot().primary === true}
-                        status={
-                          (pendingPrimary() ?? bot().primary === true)
-                            ? t("settings.general.state.on")
-                            : t("settings.general.state.off")
-                        }
-                        disabled={props.busy}
-                        rowClass="detail-row"
-                        onChange={(checked) => void setPrimary(checked)}
-                      >
+                      <Row label={t("bot.primary.label")} note={t("bot.primary.note")}>
+                        <Show
+                          when={bot().primary === true}
+                          fallback={
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              data-primary-action={bot().id}
+                              disabled={props.busy || pendingPrimary()}
+                              onClick={() => void setPrimary()}
+                            >
+                              {t("bot.primary.set")}
+                            </button>
+                          }
+                        >
+                          <span>{t("roster.primary")}</span>
+                        </Show>
                         <Show when={settingsError() === "primary"}>
                           <p class="field__error" role="alert">
                             {t("bot.primary.error")}
                           </p>
                         </Show>
-                      </CheckRow>
+                      </Row>
                       <CheckRow
                         label={t("bot.manage.label")}
                         note={t("bot.manage.note")}

@@ -60,6 +60,7 @@ import type {
   Usage,
   User,
 } from "@/shared/api";
+import { compareBotIds } from "@/shared/lib/domain/botOrder";
 import { boardTaskCommand, resetBoardTask } from "./fakeSpace/boards";
 import { groupCommand, resetGroups } from "./fakeSpace/groups";
 import { providerCommand, providerState, resetProviders } from "./fakeSpace/providers";
@@ -829,6 +830,27 @@ function canUseBot(known: Bot): boolean {
   return false;
 }
 
+// The Bots this account owns, in the same set bot_list reads.
+function ownedBots(): Bot[] {
+  const known = [...space.chats.map((chat) => botFor(chat.bot)), ...space.extraBots].filter(
+    (bot) => bot.owner === account.id,
+  );
+  return [...new Map(known.map((bot) => [bot.id, bot])).values()];
+}
+
+// The Space resolves the pointer only while it names an owned Bot; otherwise
+// the first owned Bot in the client's identifier order is Primary.
+function primaryBotId(): string | null {
+  const owned = ownedBots();
+  if (space.primaryBot !== null && owned.some((bot) => bot.id === space.primaryBot)) {
+    return space.primaryBot;
+  }
+  return owned.reduce<string | null>(
+    (first, bot) => (first === null || compareBotIds(bot.id, first) < 0 ? bot.id : first),
+    null,
+  );
+}
+
 // One Bot as the caller sees it: a Bot the caller does not own keeps its name,
 // access, Model, and Computer kind, but not the owner's machine configuration.
 // `viewer_chat` is the caller's own Chat with it, or null.
@@ -839,7 +861,7 @@ function viewerBot(known: Bot): Bot {
   return {
     ...known,
     viewer_chat: known.owner === space.account.id ? known.chat : (own?.id ?? null),
-    primary: known.owner === space.account.id && known.id === space.primaryBot,
+    primary: known.owner === space.account.id && known.id === primaryBotId(),
     ...(known.owner === space.account.id ? {} : { grants: [], full_access: false }),
   };
 }
@@ -855,9 +877,7 @@ function ensureInitialBot() {
   if (
     !space.welcomeBot ||
     space.primaryBotInitialized ||
-    space.primaryBot !== null ||
-    space.chats.length > 0 ||
-    space.groups.length > 0 ||
+    primaryBotId() !== null ||
     !space.models.some((model) => model.is_default)
   ) {
     return;

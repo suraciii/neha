@@ -280,6 +280,7 @@ fn read(
 }
 
 fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
+    let primary = state.primary_bot(acting);
     let mut bots = state
         .bots
         .values()
@@ -333,7 +334,7 @@ fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
                 "id": bot.id,
                 "name": bot.name,
                 "owner": bot.owner,
-                "is_primary": state.primary_bot(acting) == Some(bot.id),
+                "is_primary": primary == Some(bot.id),
                 "manage_bots": bot.manage_bots,
                 "computer": bot.computer,
                 "computer_online": online,

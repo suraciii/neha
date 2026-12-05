@@ -293,7 +293,6 @@ const en = {
   "roster.sharedBy": "Shared by {name}",
   "roster.primary": "Primary",
   "roster.primary.set": "Set as Primary Bot",
-  "roster.primary.clear": "Clear Primary Bot",
   "roster.primary.error": "The Primary Bot could not be changed.",
   "roster.openChat": "Open Chat",
   "roster.file": "Sent a File",
@@ -1352,6 +1351,7 @@ const en = {
   "bot.info.owner.note": "Only the owner changes this Bot.",
   "bot.primary.label": "Primary Bot",
   "bot.primary.note": "Keep this Bot first in the roster and open its Chat first on a wide screen.",
+  "bot.primary.set": "Set as Primary Bot",
   "bot.primary.error": "The Primary Bot could not be changed.",
   "bot.manage.label": "Manage your Bots & Groups",
   "bot.manage.note":
@@ -2356,7 +2356,6 @@ const zh: Record<MessageKey, string> = {
   "roster.sharedBy": "共享自 {name}",
   "roster.primary": "常用",
   "roster.primary.set": "设为常用 Bot",
-  "roster.primary.clear": "取消常用 Bot",
   "roster.primary.error": "无法更改常用 Bot。",
   "roster.openChat": "打开聊天",
   "roster.file": "已发送文件",
@@ -3394,6 +3393,7 @@ const zh: Record<MessageKey, string> = {
   "bot.info.owner.note": "只有所有者可以更改这个 Bot。",
   "bot.primary.label": "常用 Bot",
   "bot.primary.note": "把它置顶在 Bot 列表里，并在大屏上默认打开它的聊天。",
+  "bot.primary.set": "设为常用 Bot",
   "bot.primary.error": "无法更改常用 Bot。",
   "bot.manage.label": "管理你的 Bot 与群组",
   "bot.manage.note":

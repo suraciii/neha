@@ -50,9 +50,13 @@ The record stores one subscription per `(Group, Bot)` as `mentions` or `new_thre
 
 Group routing reads the subscription after Group Grant rechecks. Old `BotResponseMode` values remain readable for replay and never drive routing. A silent success is a succeeded Run with no reply; it writes no Message and therefore no unread or Notification projection.
 
-The record holds a User's Primary Bot as `neha.user.primary_bot_set` Events with `{user, bot}`, authored by that User; a clear writes the Event with no `bot`. The projection keeps the newest Event and drops the pointer when its Bot is deleted, so a replay never points at a gone Bot.
+The record holds a User's Primary Bot as `neha.user.primary_bot_set` Events with `{user, bot}`, authored by that User; a legacy client's clear writes the Event with no `bot`, so the record then holds no pointer for that User.
 
-The initial Bot is one command per User: its create, its Chat, and its pointer are written together, and the command is deterministic. The Store answers every later offer with that recorded command, so a User who deletes the Bot or clears the slot gets no second one.
+The projection keeps the newest Event and drops the pointer when its Bot is deleted, so a replay never points at a gone Bot.
+
+The pointer counts only while it names an existing Bot the User owns. A User's Primary Bot is that Bot or, otherwise, the first Bot the User owns in Bot id order, and the fallback writes no Event. The slot is therefore never empty while the User owns a Bot.
+
+The initial Bot is one command per User: its create, its Chat, and its pointer are written together, and the command is deterministic. The Store answers every later offer with that recorded command, so a User who deletes the Bot gets no second one.
 
 The slot changes no Grant and starts no Run. It is the User's pointer, not a Bot property, so no other User reads it.
 

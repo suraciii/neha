@@ -49,7 +49,7 @@ fn a_bot_owner_chooses_the_primary_bot_from_the_cli() {
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
 
-    // A Space that never offered a Bot has an empty slot.
+    // A User who owns no Bot has no Primary Bot.
     assert_eq!(
         run(&home, &credential, &["bot", "primary"]).trim(),
         "No Primary Bot."
@@ -83,24 +83,82 @@ fn a_bot_owner_chooses_the_primary_bot_from_the_cli() {
         .expect("Writer is listed");
     assert!(!writer_line.ends_with("primary"), "{writer_line}");
 
-    // The slot replaces, and clearing it is the answer the record keeps.
+    // The choice replaces the earlier one, and no command clears it.
     run(&home, &credential, &["bot", "primary", "set", &writer]);
     let viewed = run(&home, &credential, &["bot", "primary"]);
     assert!(viewed.contains(&writer), "{viewed}");
-    run(&home, &credential, &["bot", "primary", "clear"]);
-    assert_eq!(
-        run(&home, &credential, &["bot", "primary"]).trim(),
-        "No Primary Bot."
-    );
+    let removed = cli(&home, &credential, &["bot", "primary", "clear"]);
+    assert!(!removed.status.success(), "primary clear is removed");
 
-    // The cleared slot replays from the record after a restart.
+    // Deleting the Primary Bot makes the first remaining owned Bot Primary.
+    run(&home, &credential, &["bot", "delete", &writer, "--yes"]);
+    let viewed = run(&home, &credential, &["bot", "primary"]);
+    assert!(viewed.contains(&scout), "{viewed}");
+    assert!(viewed.contains("Scout"), "{viewed}");
+
+    // The fallback replays from the record after a restart.
     let port = space_port(&url);
     drop(server);
     let (_server, _url, _invite) = serve_on(&home, port);
+    let viewed = run(&home, &credential, &["bot", "primary"]);
+    assert!(viewed.contains(&scout), "{viewed}");
+    assert!(viewed.contains("Scout"), "{viewed}");
+}
+
+#[test]
+fn a_shared_only_user_has_no_primary_and_needs_a_chat_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let (server, _url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let member = directory.path().join("member").join("credential.json");
+
+    // Joining before a default Model exists leaves the Member no initial Bot.
+    let invitation = run(&home, &credential, &["invitation", "create"]);
+    let link = field(&invitation, "Invitation: ");
+    run(&home, &member, &["join", &link, "--name", "Eve"]);
+    let scout = first_word(&field(
+        &run(&home, &credential, &["bot", "create", "Scout"]),
+        "Created Bot ",
+    ));
+    let writer = first_word(&field(
+        &run(&home, &credential, &["bot", "create", "Writer"]),
+        "Created Bot ",
+    ));
+    for bot in [&scout, &writer] {
+        run(&home, &credential, &["bot", "share", bot, "--user", "Eve"]);
+    }
+
+    let listed = run(&home, &member, &["bot", "list"]);
+    assert!(
+        listed.contains("Scout") && listed.contains("Writer"),
+        "{listed}"
+    );
     assert_eq!(
-        run(&home, &credential, &["bot", "primary"]).trim(),
+        run(&home, &member, &["bot", "primary"]).trim(),
         "No Primary Bot."
     );
+
+    // Shared Bots give the Member Chats, but never a Primary Bot.
+    run(
+        &home,
+        &member,
+        &["chat", "send", "--bot", &scout, "--no-wait", "one"],
+    );
+    run(
+        &home,
+        &member,
+        &["chat", "send", "--bot", &writer, "--no-wait", "two"],
+    );
+    let ambiguous = cli(&home, &member, &["chat", "send", "again"]);
+    assert!(!ambiguous.status.success());
+    let stderr = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(
+        stderr.contains("pass --chat or --bot"),
+        "several shared Chats need an identifier: {stderr}"
+    );
+
+    drop(server);
 }
 
 #[test]
@@ -206,14 +264,19 @@ async fn chat_send_uses_the_primary_bot_when_a_space_has_several_chats() {
         "the other Chat stays untouched"
     );
 
-    // Without a Primary Bot, several Chats stay ambiguous.
-    run(&home, &credential, &["bot", "primary", "clear"]);
-    let ambiguous = cli(&home, &credential, &["chat", "send", "again"]);
-    assert!(!ambiguous.status.success());
-    let stderr = String::from_utf8_lossy(&ambiguous.stderr);
+    // Deleting the Primary Bot selects the first remaining owned Bot, so the
+    // same identifier-free send still has one target.
+    run(&home, &credential, &["bot", "delete", &writer, "--yes"]);
+    let primary = run(&home, &credential, &["bot", "primary"]);
+    assert!(primary.contains("Neha"), "{primary}");
+    let neha = first_word(&field(&primary, "Primary Bot: "));
+    let neha_chat = chat_of(&neha);
+    script.say("Hello from the fallback.");
+    let sent = run(&home, &credential, &["chat", "send", "again"]);
+    assert!(sent.contains("Hello from the fallback."), "{sent}");
     assert!(
-        stderr.contains("pass --chat or --bot"),
-        "several Chats need an identifier: {stderr}"
+        run(&home, &credential, &["chat", "read", &neha_chat]).contains("User: again"),
+        "the fallback Primary Bot receives the send"
     );
 
     drop(server);

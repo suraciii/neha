@@ -346,13 +346,28 @@ impl State {
         self.in_flight_modes.get(&user).copied().unwrap_or_default()
     }
 
-    /// Returns the Bot one User opens first, when they chose one.
+    /// Returns the Bot one User opens first.
+    ///
+    /// The User's pointer wins while it names a Bot they own. With no usable
+    /// pointer, the first Bot they own in Bot id order is Primary, so a User who
+    /// owns a Bot always has one and a shared Bot is never the fallback. Id
+    /// order is UUID byte order, matching the client's canonical id text order.
     #[must_use]
     pub fn primary_bot(&self, user: Id) -> Option<Id> {
-        self.primary_bots.get(&user).copied()
+        self.primary_bots
+            .get(&user)
+            .copied()
+            .filter(|bot| self.owned_bot(*bot, user).is_some())
+            .or_else(|| {
+                self.bots
+                    .values()
+                    .filter(|bot| bot.owner == user)
+                    .map(|bot| bot.id)
+                    .min()
+            })
     }
 
-    /// Returns whether the User's entry point was ever written.
+    /// Returns whether the User's one initial Bot offer was recorded.
     #[must_use]
     pub fn primary_bot_initialized(&self, user: Id) -> bool {
         self.primary_bot_initialized.contains(&user)

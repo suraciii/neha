@@ -198,9 +198,9 @@ export function createBotPage(deps: BotPageDeps) {
 
   // The Primary Bot is a User setting, but the details panel is where the owner
   // changes it. The page and the roster read the same projection after the write.
-  async function setPrimaryBot(bot: string | null): Promise<boolean> {
+  async function setPrimaryBot(bot: string): Promise<boolean> {
     const known = pageBot();
-    // A roster row sets the slot without its page being open, and may clear it
+    // A roster row sets the slot without its page being open, and may set it
     // while another Bot's page is. The Space checks the target is owned.
     if (!known) {
       updateSettings({ managing: true, manageError: null });
