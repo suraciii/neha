@@ -543,6 +543,7 @@ impl SpaceServer {
                     )
                     .await?,
                 );
+                #[cfg(feature = "test-support")]
                 if FAIL_NEXT_OPEN
                     .lock()
                     .expect("activation failure injection")

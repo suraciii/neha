@@ -10,6 +10,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::time::Timestamp;
+#[cfg(any(test, feature = "test-support"))]
 use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgPool};
 use tokio::sync::Notify;
