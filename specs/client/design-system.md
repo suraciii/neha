@@ -182,7 +182,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/pages/chat/ui/CredentialCard.tsx) |
 | Composer | Pill, attach control, field, circular send control, activity line, wait or queue notice, attachment chip; a Group keeps a separate mention control | Empty, attached, disabled, queued, working | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx), [Composer.tsx](../../ui/src/pages/chat/ui/chat/Composer.tsx) |
 | Group action | Compact alert dialog, consequence text, Cancel, Leave or Delete | Ready, working, refused | [GroupActionDialog.tsx](../../ui/src/pages/chat/ui/GroupActionDialog.tsx) |
-| Screen | Picture of a Bot's desktop, who holds it, Take control or I'm done, Retry | Starting, live, watching, controlling, failed, closed | [ScreenPanel.tsx](../../ui/src/pages/chat/ui/ScreenPanel.tsx) |
+| Screen | Picture of a Bot's desktop with Fit and zoom controls and who holds it; a phone's room adds Back, and a wider card adds Full screen | Starting, live, watching, controlling, fitted, zoomed, failed, closed | [ScreenPanel.tsx](../../ui/src/pages/chat/ui/ScreenPanel.tsx) |
 | Takeover Card | Bot's reason, Take control and Not now | Waiting, answered | [TakeoverCard.tsx](../../ui/src/pages/chat/ui/TakeoverCard.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/pages/chat/ui/AppCard.tsx) |
@@ -290,6 +290,8 @@ The reference's panel, dialog, and card values the client applies:
 | Computer panel | 320px beside the Chat; white surface; 1px `--line` column border; 10px inner rhythm |
 | Panel head | One 32px line: 13px medium tertiary title and a 13px medium Bot name beside its picture |
 | Screen frame | A 16:10 box for a Computer with a screen. The compact status row uses the same sunken ground |
+| Screen card | The inline card on the reading column: the picture fills a frame of at most 60vh or 520px, and a 36px foot holds the gesture hint, Fit, zoom out, zoom in, and Full screen |
+| Screen room | One full-viewport surface over the Chat: a safe-area head with a 44px Back circle, then the picture between the head and a safe-area foot with 44px Fit and zoom controls |
 | Screen caption | Centred under the frame, 13px `--ink-4` |
 | Panel section label | 13px medium `--ink-4` |
 | Panel row | 8px vertical padding; hairline rules; 13px label in `--ink-4` and 13px value in `--ink-2` |
@@ -330,7 +332,7 @@ The reference's phone composition values the client applies at 900px and narrowe
 | Phone composer | At a 560px viewport and narrower, one 48px white pill (50px with its edge) carries the 1px `--control-line` border. A 40px `+` hit area and a 40px hit area around a 38px ink send circle sit inside it, with no second field edge. The 561–900px band keeps the 44px `+` circle beside the 44px pill field and the 40px ink send circle. Both use 16px text; the placeholder asks the Bot (`Ask {name}`) |
 | Phone bubble | 24px corner; 12px 16px padding; 84% of the reading column from 561 to 900px and 86% at a 560px viewport and narrower; 4–5px between same-author turns and about 16–19px where the author changes |
 | Phone inline card | 16px corner on the raised white shell the wide card carries; the takeover Card keeps the Approval Card's shell and its two 40px actions |
-| Phone screen | The Bot's screen as an inline card on the stream's 14px gutter with a 16px corner and a 44px head; its view is capped at 42vh or 360px, its type keeps the 13px floor, and Close and Retry keep 40px targets |
+| Phone screen | The Bot's screen as one full-viewport room above the Chat: a 56px head with a 44px Back circle, the Bot's name, its state, and the 40px control action, then the picture between the head and a foot with the gesture hint and 44px Fit, zoom out, and zoom in controls; the safe areas stay clear |
 | Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, and 12px between picture and text |
 | Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
 | Phone sheet | Rounded 20px top corners over the scrim, a floating 44px title pill, and a 44px close circle; the Bot details pane takes the same sheet and floating header. The Settings title names the full section, including Personal Computers or Space Computers |
@@ -354,7 +356,8 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Plugins: Discover is the default, Added shares the page head, and Manual add stays quiet. Discover draws two-column light cards with a shared 40px icon slot; Added uses hairline rows with the same slot, and a row action is a quiet 40px text control.
 - Plugin details: connection and Bot controls precede read-only Tools and Skills. Tools fold per server, a Skill's details fold in place, technical details stay collapsed, and the page head's single Back hides the list tabs.
 - Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, Share and Delete open the standard dialog with Cancel before the action, and a private Card is text-only.
-- Mobile controls: 40px primary and row-action controls, including the screen's Take control and I'm done, the takeover Card's actions, the Group view pills, the Bot model row and trigger, and the Tool fold.
+- Screen: a phone gives the screen its own room with Back, while a wider card stays in the stream and expands to Full screen. Fit is the first view, and the foot names the gesture the current control allows.
+- Mobile controls: 40px primary and row-action controls, including the screen's Take control and I'm done, the takeover Card's actions, the Group view pills, the Bot model row and trigger, and the Tool fold. The screen room's Fit and zoom controls take 44px.
 - Mobile rows: 40px row Remove, Spaces Close, Space-list actions, and field rows. Bot details keeps its tabs on one scrollable row.
 - Mobile navigation: 44px circles for navigation and attachment, a 44px Page Back, a 44px attachment row, and safe-area padding. The Chat header's Back circle and the compact composer's `+` are 40px exceptions at a 560px viewport and narrower.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus, including the Search select, the Group member role, the Task assignee, the Board attach field, and the Space rename field.
@@ -371,6 +374,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Primary touch controls meet the 40px target.
 - Navigation and attachment circles use 44px, except the Chat header's Back circle and the compact composer's `+` at 560px and narrower. The compact language switch uses its 36px target.
 - A controlled screen takes the keyboard focus, so keys reach the desktop without first clicking it.
+- A watched screen offers Fit and zoom buttons, and the arrow keys pan a focused picture. Those local gestures never send input to the desktop.
 - Reduced motion is honored.
 
 ### Do's and Don'ts
@@ -402,7 +406,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
 | Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colours. The create page rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
-| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone, except the Chat header's 40px Back circle and the compact composer's 40px `+` at 560px and narrower; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
+| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone, including the screen room's Back circle and its Fit and zoom controls, except the Chat header's 40px Back circle and the compact composer's 40px `+` at 560px and narrower; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
 | Link | A link inherits the ink and carries its underline in `--line-strong`; the browser's blue and a visited hue never appear. | the `a` rule in [styles.css](../../ui/src/app/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
 

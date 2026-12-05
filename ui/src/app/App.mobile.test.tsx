@@ -217,6 +217,20 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".chat__screen--open")).toBeTruthy());
     expect(history.state?.settings).toBe(false);
 
+    // The screen is a history step of its own: Back closes it first and keeps
+    // the Chat, and the next Back leaves the Chat for the roster.
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".screen")).toBeNull());
+    expect(view.container.querySelector(".app--detail")).toBeTruthy();
+    expect(view.container.querySelector(".settings")).toBeNull();
+
+    // Forward opens the same room again, so the step and the browser agree.
+    history.forward();
+    await waitFor(() => expect(view.container.querySelector(".screen")).toBeTruthy());
+    expect(view.container.querySelector(".settings")).toBeNull();
+
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".screen")).toBeNull());
     history.back();
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
     expect(view.container.querySelector(".settings")).toBeNull();
@@ -399,6 +413,34 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.nehaChat).toBe(space.chat.id);
     expect(history.length).toBe(before);
+  });
+
+  it("opens and closes a Screen from a Chat an older entry restored", async () => {
+    // The entry names only `nehaChat`; opening the screen must write a step
+    // this client can recognize, so Back closes it and Forward opens it again.
+    history.replaceState({ nehaChat: space.chat.id }, "");
+    space.hostedComputer.space = false;
+    space.hostedComputer.screen = true;
+    space.hostedComputer.online = true;
+    space.bot.computer = "p5";
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    const toggle = view.container.querySelector<HTMLButtonElement>(".chat__screen");
+    if (toggle === null) throw new Error("no Screen control in the Chat header");
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(view.container.querySelector(".screen")).toBeTruthy());
+    expect(history.state?.chat).toBe(space.chat.id);
+    expect(history.state?.nehaChat).toBeUndefined();
+
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".screen")).toBeNull());
+    expect(view.container.querySelector(".app--detail")).toBeTruthy();
+
+    history.forward();
+    await waitFor(() => expect(view.container.querySelector(".screen")).toBeTruthy());
   });
 
   it.each([

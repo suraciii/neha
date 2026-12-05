@@ -1475,12 +1475,18 @@
     background: var(--sunken);
   }
 
-  /* The screen card reads as the stream's inline cards: the same gutter, a
-     rounder corner, and a view height that leaves the Messages and the
-     composer their room on a short phone. */
+  /* A phone gives the screen its own full-viewport room. The card's gutter
+     and corner stay for a wider viewport, and its close and retry controls
+     keep the 40px touch target on the fallback surfaces. */
   .screen {
     margin: 0 var(--chat-gutter) var(--chat-gap);
     border-radius: 16px;
+  }
+
+  .screen.screen--room {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
   }
 
   .screen__head {
@@ -1488,8 +1494,6 @@
     padding: 6px 12px;
   }
 
-  /* The card's own type keeps the phone's 13px floor, and its close and
-     retry controls keep the 40px touch target. */
   .screen__state,
   .screen__control,
   .screen__action,
@@ -1511,8 +1515,8 @@
     font-size: var(--text-sm);
   }
 
-  .screen__view {
-    height: min(42vh, 360px);
+  .screen__action {
+    min-height: 40px;
   }
 
   /* The narrow reading column keeps 14px gutters; the stream and the composer

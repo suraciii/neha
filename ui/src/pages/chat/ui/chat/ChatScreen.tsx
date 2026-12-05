@@ -1,7 +1,9 @@
 import type { Component } from "solid-js";
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
 import { computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import { computerCanControl, localComputerCanWatch } from "../../model/computer";
 import type { ScreenPanelProps } from "../ScreenPanel";
@@ -23,7 +25,77 @@ type ChatScreenProps = Pick<
   | "onScreenToggle"
   | "claim"
   | "onClaimed"
+  | "mobile"
+  | "conversationId"
+  | "retiring"
 >;
+
+// The Screen panel is loaded on demand. While it loads, or when its chunk
+// fails, the Chat still shows a surface with the same room contract: a phone
+// gets the dialog, focus trap, and Escape that the loaded panel would own.
+function ChunkFallback(props: {
+  botName: string | undefined;
+  mobile: boolean;
+  failed: boolean;
+  onClose: () => void;
+}) {
+  let root: HTMLElement | undefined;
+  let close: HTMLButtonElement | undefined;
+  const title = () =>
+    props.botName ? t("screen.titleFor", { name: props.botName }) : t("screen.title");
+
+  // Both the keyboard trap and Escape follow the room as the viewport crosses
+  // the phone boundary, including while this failed fallback stays open.
+  createEffect(
+    () => props.mobile,
+    (mobile) => {
+      if (!mobile) return;
+      close?.focus({ preventScroll: true });
+      const releaseFocus = holdFocusIn({ panel: () => root, fallback: () => close });
+      const removeShortcut = openShortcutLayer({ id: "screen", close: props.onClose });
+      return () => {
+        removeShortcut();
+        releaseFocus();
+      };
+    },
+  );
+
+  return (
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the phone's room is a dialog; the inline fallback is a region.
+    <section
+      ref={root}
+      class={props.mobile ? "screen screen--room" : "screen"}
+      role={props.mobile ? "dialog" : undefined}
+      aria-modal={props.mobile ? "true" : undefined}
+      aria-label={t("screen.aria")}
+    >
+      <header class="screen__head">
+        <h2 class="screen__title">{title()}</h2>
+        <button
+          class={props.mobile ? "screen__back" : "screen__close"}
+          type="button"
+          ref={close}
+          onClick={props.onClose}
+          aria-label={props.mobile ? t("screen.back") : t("screen.close")}
+        >
+          <Icon name={props.mobile ? "chevron-left" : "x"} size="sm" />
+        </button>
+      </header>
+      <div class={props.failed ? "screen__viewport screen__viewport--failed" : "screen__viewport"}>
+        <div class="screen__overlay">
+          <p class="screen__note" role={props.failed ? "alert" : "status"}>
+            <span>{props.failed ? t("screen.note.failed") : t("screen.note.starting")}</span>
+            <Show when={props.failed}>
+              <a class="screen__retry" href="/">
+                {t("screen.retry")}
+              </a>
+            </Show>
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 export default function ChatScreen(props: ChatScreenProps) {
   const [screenPanel, setScreenPanel] = createSignal<ScreenPanelComponent | null>(null);
@@ -37,10 +109,99 @@ export default function ChatScreen(props: ChatScreenProps) {
   // older or watch-only daemon keeps the same viewer locked read-only.
   const readOnly = () =>
     !computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
+
+  // A phone's screen is a history step of its own, above the Chat. The step
+  // lives here rather than in the lazy panel: the loading and failure
+  // surfaces are rooms too, and a phone can change width while the screen is
+  // open. A unique token tells this Chat's step from a stale marker left by a
+  // reload or another viewer.
+  const stepToken = createUniqueId();
+  let screenStep = false;
+  const screenState = (): Record<string, unknown> | null => {
+    const state = history.state as Record<string, unknown> | null;
+    return state !== null && typeof state === "object" ? state : null;
+  };
+  // Keys the entry could name the Chat by: this client writes `chat`, and an
+  // entry the client before this one wrote names only `nehaChat`.
+  const stateChat = (state: Record<string, unknown> | null): unknown =>
+    state?.chat ?? state?.nehaChat;
+  const screenEntry = (): boolean => {
+    const state = screenState();
+    return state?.nehaScreen === stepToken && stateChat(state) === props.conversationId;
+  };
+
+  createEffect(
+    () => ({
+      open: props.screenOpen,
+      mobile: props.mobile === true,
+      chat: props.conversationId,
+      retiring: props.retiring === true,
+    }),
+    ({ open, mobile, chat, retiring }) => {
+      const state = screenState();
+      const current = stateChat(state) === chat;
+      if (retiring) {
+        // A view on its way out releases the step it owns; the Chat on screen
+        // owns the screen from now on. A step another pane owns stays put.
+        if (screenStep && screenEntry()) {
+          screenStep = false;
+          history.back();
+        }
+        return;
+      }
+      if (open && mobile) {
+        if (!screenEntry()) {
+          // Write the current `chat` key and drop the legacy `nehaChat`: the
+          // step must be recognizable after this Chat restored from an older
+          // entry.
+          const { nehaChat: _legacy, ...rest } = state ?? {};
+          history.pushState({ ...rest, chat, nehaScreen: stepToken }, "");
+        }
+        screenStep = true;
+        return;
+      }
+      if (screenStep && screenEntry()) {
+        screenStep = false;
+        history.back();
+        return;
+      }
+      screenStep = false;
+      // A marker on this Chat's own entry that no open screen owns (a reload,
+      // or a screen closed by leaving) is dropped without moving through
+      // history.
+      if (current && state?.nehaScreen !== undefined && state.nehaScreen !== stepToken) {
+        const { nehaScreen: _stale, ...rest } = state;
+        history.replaceState(rest, "");
+      }
+    },
+  );
+
+  // Back closes the room, and Forward opens it again: the browser and the
+  // screen stay one story. The listener lives while this Chat is a phone, not
+  // only while the screen is open, so Forward can restore it.
+  createEffect(
+    () => props.mobile === true && props.retiring !== true,
+    (mobile) => {
+      if (!mobile) return;
+      const onPop = () => {
+        if (screenEntry() === props.screenOpen) return;
+        props.onScreenToggle();
+      };
+      window.addEventListener("popstate", onPop);
+      return () => window.removeEventListener("popstate", onPop);
+    },
+  );
+
+  onCleanup(() => {
+    if (screenStep && screenEntry()) {
+      screenStep = false;
+      history.back();
+    }
+  });
   createEffect(
     () => {
       const bot = props.bot;
-      if (!props.screenOpen || !available() || !bot) return null;
+      if (!props.screenOpen || props.retiring || !available() || !bot) return null;
       return { id: bot.id };
     },
     (request) => {
@@ -57,7 +218,7 @@ export default function ChatScreen(props: ChatScreenProps) {
   );
 
   return (
-    <Show when={props.screenOpen && available() && props.bot}>
+    <Show when={props.screenOpen && !props.retiring && available() && props.bot}>
       {(bot) => (
         <Show
           when={screenPanelFailed()}
@@ -65,22 +226,12 @@ export default function ChatScreen(props: ChatScreenProps) {
             <Show
               when={screenPanel()}
               fallback={
-                <section class="screen" aria-label={t("screen.aria")}>
-                  <header class="screen__head">
-                    <h2 class="screen__title">{t("screen.title")}</h2>
-                    <button
-                      class="screen__close"
-                      type="button"
-                      onClick={props.onScreenToggle}
-                      aria-label={t("screen.close")}
-                    >
-                      <Icon name="x" size="sm" />
-                    </button>
-                  </header>
-                  <p class="screen__note" role="status">
-                    {t("screen.note.starting")}
-                  </p>
-                </section>
+                <ChunkFallback
+                  botName={bot().name}
+                  mobile={props.mobile === true}
+                  failed={false}
+                  onClose={props.onScreenToggle}
+                />
               }
             >
               {(Panel) => {
@@ -88,7 +239,9 @@ export default function ChatScreen(props: ChatScreenProps) {
                 return (
                   <PanelView
                     bot={bot().id}
+                    botName={bot().name}
                     onClose={props.onScreenToggle}
+                    immersive={props.mobile === true}
                     claim={props.claim}
                     onClaimed={props.onClaimed}
                     readOnly={readOnly()}
@@ -98,25 +251,12 @@ export default function ChatScreen(props: ChatScreenProps) {
             </Show>
           }
         >
-          <section class="screen" aria-label={t("screen.aria")}>
-            <header class="screen__head">
-              <h2 class="screen__title">{t("screen.title")}</h2>
-              <button
-                class="screen__close"
-                type="button"
-                onClick={props.onScreenToggle}
-                aria-label={t("screen.close")}
-              >
-                <Icon name="x" size="sm" />
-              </button>
-            </header>
-            <p class="screen__note" role="alert">
-              {t("screen.note.failed")}
-              <a class="screen__retry" href="/">
-                {t("screen.retry")}
-              </a>
-            </p>
-          </section>
+          <ChunkFallback
+            botName={bot().name}
+            mobile={props.mobile === true}
+            failed={true}
+            onClose={props.onScreenToggle}
+          />
         </Show>
       )}
     </Show>

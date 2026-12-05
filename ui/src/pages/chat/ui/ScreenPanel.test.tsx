@@ -24,11 +24,17 @@ vi.mock("../model/screen", async (importOriginal) => {
   return {
     ...actual,
     openScreen: (
-      _target: HTMLElement,
+      target: HTMLElement,
       _bot: string,
       callbacks: ScreenCallbacks,
       options: ScreenOptions,
     ) => {
+      // The real frame buffer appends its canvas while it handshakes. The
+      // panel reads that canvas's pixel size to fit the picture.
+      const canvas = document.createElement("canvas");
+      canvas.width = 1280;
+      canvas.height = 800;
+      target.appendChild(canvas);
       const screen = {
         claim: vi.fn(),
         release: vi.fn(),
@@ -53,6 +59,12 @@ function current() {
 function live() {
   const { callbacks } = current();
   flush(() => callbacks.onState("live", null));
+}
+
+function ariaButton(view: ReturnType<typeof render>, label: string): HTMLButtonElement {
+  const found = view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  if (!found) throw new Error(`no ${label} button in the panel`);
+  return found;
 }
 
 function button(view: ReturnType<typeof render>, className: string): HTMLButtonElement {
@@ -93,7 +105,7 @@ describe("the screen panel's controls", () => {
     expect(view.container.querySelector(".screen__control")?.textContent).toBe(
       "You have the screen",
     );
-    expect(view.container.textContent).toContain("The Bot is paused until you are done.");
+    expect(view.container.textContent).toContain("the Bot is paused");
 
     fireEvent.click(control(view));
     flush();
@@ -249,5 +261,78 @@ describe("the screen panel's controls", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={onClose} />);
     fireEvent.click(button(view, "screen__close"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The reader's own view of the picture: fit, zoom, and the difference between
+// the card and a phone's room. The frame's size is set on the element because
+// jsdom has no layout; a resize then measures it as a browser would.
+function sizeViewport(view: ReturnType<typeof render>, width: number, height: number) {
+  const viewport = view.container.querySelector<HTMLElement>(".screen__viewport");
+  if (!viewport) throw new Error("no screen viewport in the panel");
+  Object.defineProperty(viewport, "clientWidth", { configurable: true, value: width });
+  Object.defineProperty(viewport, "clientHeight", { configurable: true, value: height });
+  window.dispatchEvent(new Event("resize"));
+  flush();
+}
+
+describe("the screen's own view", () => {
+  it("fits the whole display and steps the zoom with its controls", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    sizeViewport(view, 390, 640);
+    flush();
+
+    expect(button(view, "screen__fit").textContent).toBe("Fit");
+    expect(button(view, "screen__fit").getAttribute("aria-pressed")).toBe("true");
+    expect(ariaButton(view, "Zoom out").disabled).toBe(true);
+
+    fireEvent.click(ariaButton(view, "Zoom in"));
+    flush();
+    // 1280 display pixels into 390 CSS pixels fit at about 30%; one step is
+    // 1.5 times that, and the label says how much of the display is shown.
+    expect(button(view, "screen__fit").textContent).toBe("46%");
+    expect(button(view, "screen__fit").getAttribute("aria-pressed")).toBe("false");
+    expect(button(view, "screen__fit").getAttribute("aria-label")).toContain("46%");
+    expect(ariaButton(view, "Zoom out").disabled).toBe(false);
+
+    fireEvent.click(ariaButton(view, "Zoom out"));
+    flush();
+    expect(button(view, "screen__fit").textContent).toBe("Fit");
+    expect(button(view, "screen__fit").getAttribute("aria-pressed")).toBe("true");
+    expect(ariaButton(view, "Zoom out").disabled).toBe(true);
+
+    fireEvent.click(ariaButton(view, "Zoom in"));
+    flush();
+    fireEvent.click(button(view, "screen__fit"));
+    flush();
+    expect(button(view, "screen__fit").textContent).toBe("Fit");
+  });
+
+  it("gives a phone a full-viewport room with Back and no card close", () => {
+    const view = render(() => <ScreenPanel bot="b1" botName="Karl" onClose={() => {}} immersive />);
+    live();
+    expect(view.container.querySelector(".screen--room")).not.toBeNull();
+    expect(view.container.querySelector(".screen__close")).toBeNull();
+    expect(view.container.querySelector(".screen__title")?.textContent).toBe("Karl's screen");
+    expect(ariaButton(view, "Back to the Chat")).toBeTruthy();
+    expect(view.container.querySelector(".screen__tools")).not.toBeNull();
+
+    view.unmount();
+  });
+
+  it("expands the wider card to the whole client and collapses it again", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    expect(view.container.querySelector(".screen--expanded")).toBeNull();
+
+    fireEvent.click(ariaButton(view, "Full screen"));
+    flush();
+    expect(view.container.querySelector(".screen--expanded")).not.toBeNull();
+    expect(ariaButton(view, "Exit full screen")).toBeTruthy();
+
+    fireEvent.click(ariaButton(view, "Exit full screen"));
+    flush();
+    expect(view.container.querySelector(".screen--expanded")).toBeNull();
   });
 });

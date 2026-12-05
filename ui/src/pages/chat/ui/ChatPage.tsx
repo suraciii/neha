@@ -515,13 +515,14 @@ export default function ChatPage(props: ChatPageProps) {
                 onTakeover={(run, takeControl) => {
                   if (!retiring()) void decideTakeover(run, takeControl, localComputerId());
                 }}
-                screenOpen={screenOpen()}
+                screenOpen={!leavingChat() && screenOpen()}
                 claim={takeoverClaim()}
                 onClaimed={() => {
                   clearTakeoverIntent();
                   setTakeoverClaim(false);
                 }}
                 onScreenToggle={() => {
+                  if (leavingChat()) return;
                   setScreenOpen(!screenOpen());
                   setTakeoverClaim(false);
                 }}

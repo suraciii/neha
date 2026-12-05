@@ -166,7 +166,7 @@ describe("Local Computer screen viewing", () => {
     flush(() => opened.callbacks[0]?.onControl(true));
     expect(action().textContent).toBe("I'm done");
     expect(element(view, ".screen__control").textContent).toBe("You have the screen");
-    expect(view.container.textContent).toContain("The Bot is paused until you are done.");
+    expect(view.container.textContent).toContain("the Bot is paused");
 
     fireEvent.click(action());
     expect(opened.screens[0]?.release).toHaveBeenCalledTimes(1);

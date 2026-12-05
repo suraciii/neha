@@ -241,36 +241,56 @@ describe("the phone screen", () => {
     expect(chatView).toContain("chat__screen-long");
   });
 
-  it("draws the screen as the phone's inline card with its touch targets", () => {
-    const card = media(chat, PHONE, ".screen");
-    expect(declaration(card, "margin")).toContain("var(--chat-gutter)");
-    expect(declaration(card, "border-radius")).toBe("16px");
-    expect(declaration(media(chat, PHONE, ".screen__head"), "min-height")).toBe("44px");
-    // The card's own type keeps the phone's 13px floor.
+  it("gives the phone a full-viewport screen room with thumb-sized controls", () => {
+    // The room is one surface above the Chat on a phone, clear of the device's
+    // safe areas, instead of a card inside the stream.
+    const room = sharedRule(styles, ".screen.screen--room");
+    expect(declaration(room, "position")).toBe("fixed");
+    expect(declaration(room, "inset")).toBe("0");
+    expect(declaration(room, "z-index")).toBe("30");
+    expect(declaration(room, "height")).toContain("var(--viewport-height");
+    expect(declaration(sharedRule(styles, ".screen--room .screen__head"), "min-height")).toBe(
+      "56px",
+    );
+    expect(declaration(sharedRule(styles, ".screen--room .screen__head"), "padding")).toContain(
+      "var(--safe-top)",
+    );
+    expect(declaration(sharedRule(styles, ".screen--room .screen__foot"), "padding")).toContain(
+      "var(--safe-bottom)",
+    );
+
+    // The picture owns the room between the head and the foot, clips its own
+    // zoomed stage, and keeps the browser's own gestures off it.
+    const viewport = rule(styles, ".screen__viewport");
+    expect(declaration(viewport, "overflow")).toBe("hidden");
+    expect(declaration(viewport, "touch-action")).toBe("none");
+    expect(declaration(sharedRule(styles, ".screen--room .screen__viewport"), "flex")).toContain(
+      "1",
+    );
+    expect(declaration(rule(styles, ".screen__stage"), "transform-origin")).toBe("0 0");
+
+    // The zoom and fit controls take the phone's 44px step.
+    expect(declaration(rule(styles, ".screen--room .screen__tool"), "width")).toBe("44px");
+    expect(declaration(rule(styles, ".screen--room .screen__tool"), "height")).toBe("44px");
+    expect(declaration(rule(styles, ".screen--room .screen__fit"), "height")).toBe("44px");
+
+    // The phone stylesheet leaves the card's gutter and corner to the room,
+    // and keeps the fallback card's close and retry controls at 40px.
+    const roomCard = media(chat, PHONE, ".screen.screen--room");
+    expect(declaration(roomCard, "margin")).toBe("0");
+    expect(declaration(roomCard, "border")).toBe("0");
+    expect(declaration(roomCard, "border-radius")).toBe("0");
+    expect(declaration(media(chat, PHONE, ".screen__close"), "width")).toBe("40px");
+    expect(declaration(media(chat, PHONE, ".screen__retry"), "min-height")).toBe("40px");
+
     for (const selector of [
-      ".screen__state",
-      ".screen__control",
-      ".screen__action",
-      ".screen__note",
-    ]) {
-      expect(declaration(media(chat, PHONE, selector, true), "font-size")).toBe("var(--text-sm)");
-    }
-    // Its close and retry controls keep the 40px touch target.
-    const close = media(chat, PHONE, ".screen__close");
-    expect(declaration(close, "width")).toBe("40px");
-    expect(declaration(close, "height")).toBe("40px");
-    const retry = media(chat, PHONE, ".screen__retry");
-    expect(declaration(retry, "min-width")).toBe("40px");
-    expect(declaration(retry, "min-height")).toBe("40px");
-    // The view leaves the Messages and the composer their room on a short
-    // phone.
-    expect(declaration(media(chat, PHONE, ".screen__view"), "height")).toBe("min(42vh, 360px)");
-    for (const selector of [
-      "screen__control",
-      "screen__action",
-      "screen__close",
-      "screen__retry",
-      "screen__view",
+      "screen--room",
+      "screen__viewport",
+      "screen__stage",
+      "screen__foot",
+      "screen__tools",
+      "screen__fit",
+      "screen__back",
     ]) {
       expect(screenPanel).toContain(selector);
     }
