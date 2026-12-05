@@ -241,6 +241,26 @@ pub fn install() -> &'static Metrics {
                 .u64_gauge("neha_record_bytes")
                 .with_description("Record database size")
                 .build(),
+            cluster_heartbeat_failures: meter
+                .u64_counter("neha_cluster_heartbeat_failures_total")
+                .with_description("Failed Cluster Pod heartbeats")
+                .build(),
+            cluster_watchdog_fences: meter
+                .u64_counter("neha_cluster_watchdog_fences_total")
+                .with_description("Watchdog self-fencing events")
+                .build(),
+            cluster_lease_acquires: meter
+                .u64_counter("neha_cluster_lease_acquires_total")
+                .with_description("Space lease acquisitions")
+                .build(),
+            cluster_lease_releases: meter
+                .u64_counter("neha_cluster_lease_releases_total")
+                .with_description("Space lease releases")
+                .build(),
+            cluster_lease_fences: meter
+                .u64_counter("neha_cluster_lease_fences_total")
+                .with_description("Space leases rejected by database fencing")
+                .build(),
         }
     })
 }
@@ -310,6 +330,16 @@ pub struct Metrics {
     pub record_seq: Gauge<u64>,
     /// Record database size.
     pub record_bytes: Gauge<u64>,
+    /// Failed Pod heartbeats.
+    pub cluster_heartbeat_failures: Counter<u64>,
+    /// Watchdog self-fencing events.
+    pub cluster_watchdog_fences: Counter<u64>,
+    /// Space lease acquisitions.
+    pub cluster_lease_acquires: Counter<u64>,
+    /// Space lease releases.
+    pub cluster_lease_releases: Counter<u64>,
+    /// Lease writes rejected by fencing.
+    pub cluster_lease_fences: Counter<u64>,
 }
 
 impl Metrics {
@@ -453,13 +483,41 @@ impl Metrics {
         self.ws_events_lagged.add(1, &[]);
     }
 
+    /// Records one failed Pod heartbeat.
+    pub fn cluster_heartbeat_failed(&self) {
+        self.cluster_heartbeat_failures.add(1, &[]);
+    }
+
+    /// Records one Watchdog self-fence.
+    pub fn cluster_watchdog_fenced(&self) {
+        self.cluster_watchdog_fences.add(1, &[]);
+    }
+
+    /// Records one Space lease acquisition.
+    pub fn cluster_lease_acquired(&self) {
+        self.cluster_lease_acquires.add(1, &[]);
+    }
+
+    /// Records one Space lease release.
+    pub fn cluster_lease_released(&self) {
+        self.cluster_lease_releases.add(1, &[]);
+    }
+
+    /// Records one write rejected by the current fencing token.
+    pub fn cluster_lease_fenced(&self) {
+        self.cluster_lease_fences.add(1, &[]);
+    }
+
     /// Records the build identity and uptime for one scrape.
     pub fn scrape(&self) {
         self.build_info.record(
             1,
             &[
                 KeyValue::new("version", env!("CARGO_PKG_VERSION")),
-                KeyValue::new("schema_version", crate::schema::SCHEMA_VERSION.to_string()),
+                KeyValue::new(
+                    "schema_version",
+                    crate::schema::build_schema_version().to_string(),
+                ),
                 KeyValue::new(
                     "protocol_version",
                     neha::surface::PROTOCOL_VERSION.to_string(),

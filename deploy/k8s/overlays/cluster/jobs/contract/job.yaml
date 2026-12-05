@@ -1,0 +1,57 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: neha-schema-contract
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-schema-contract
+    app.kubernetes.io/part-of: neha
+  annotations:
+    neha.io/rollout-phase: post-rollout
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neha-schema-contract
+        app.kubernetes.io/part-of: neha
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: neha-space:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["neha"]
+          args: ["migrate-schema", "--contract"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            privileged: false
+            readOnlyRootFilesystem: true
+          env:
+            - name: NEHA_PG_INIT_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neha-database
+                  key: init-url
+            - name: NEHA_PG_RUNTIME_ROLE
+              value: neha_runtime
+            - name: NEHA_PG_GATEWAY_ROLE
+              value: neha_gateway
+            - name: NEHA_LOG
+              value: info
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi

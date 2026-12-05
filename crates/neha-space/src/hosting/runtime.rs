@@ -728,7 +728,10 @@ impl Hosting {
         if self.proxy.deployment().is_cluster() {
             match self.owner(space.id).await {
                 Ok(control::Owner::Remote { .. }) => return Err(StatusCode::MISDIRECTED_REQUEST),
-                Ok(control::Owner::Unavailable) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+                // An expired or missing Owner is claimable. The atomic lease
+                // acquire below remains the authority and still refuses a
+                // live or draining Owner.
+                Ok(control::Owner::Unavailable) => {}
                 _ => {}
             }
         }

@@ -70,6 +70,21 @@ fn parse(args: &[&str]) -> Top {
         .command
 }
 
+#[cfg(feature = "postgres")]
+#[test]
+fn migrate_schema_requires_exactly_one_rollout_phase() {
+    assert!(matches!(
+        parse(&["migrate-schema", "--expand"]),
+        Top::MigrateSchema(_)
+    ));
+    assert!(matches!(
+        parse(&["migrate-schema", "--contract"]),
+        Top::MigrateSchema(_)
+    ));
+    assert!(Cli::try_parse_from(["neha", "migrate-schema"]).is_err());
+    assert!(Cli::try_parse_from(["neha", "migrate-schema", "--expand", "--contract"]).is_err());
+}
+
 #[test]
 fn bot_delete_parses_and_requires_an_explicit_confirmation() {
     let bot = Id::new();

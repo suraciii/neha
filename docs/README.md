@@ -17,6 +17,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Host many Spaces on one deployment](multi-space.md) — turn on the root domain, create Your Spaces, and keep each Space's data apart.
 - [Use Neha on Android](android.md) — install the APK, connect a Space, and know what the shell does.
 - [Run a Space in containers](container.md) — build and run a Hosted Space with Docker Compose, Caddy, and one worker container per Hosted Computer.
+- [Operate a Neha Cluster](cluster.md) — run the Kubernetes Gateway, Host, Space, and Supervisor roles; roll out schema changes; drain nodes; monitor leases; and back up PostgreSQL and S3.
 - [Notifications](notifications.md) — enable Web Push on a phone or desktop, mute a Bot, Group, or Space, and understand desktop activity.
 - [Computers](computer.md) — the Space Computer a new Bot starts on, extra Hosted Computers and their sharing, pairing the machine that runs the Space, and each write fence.
 - [Let a Bot work on its Computer](tools.md) — the shell and file tools, the Bot's directory inside its Workspace, and their limits.

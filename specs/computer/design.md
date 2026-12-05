@@ -457,3 +457,9 @@ A permission state is the Computer's own report; the Space judges no permission.
 Neha removes a credential from the Vault out of everything a Bot sends back.
 
 On a Local Computer, a Bot uses the machine's own logins.
+
+## Gaps
+
+- Purged-Space epoch ConfigMap tombstones are retained.
+- Safe reclamation requires the Supervisor to verify the PostgreSQL `space_leases.fencing_token` high-water mark and prove that no delayed old-epoch request can arrive.
+- Deleting a tombstone only from Kubernetes can admit a stale Worker create after a purge.

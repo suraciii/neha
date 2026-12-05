@@ -26,7 +26,16 @@ pub(crate) use sqlite::{
 pub const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
+
+/// Returns the Host schema version this process presents during a PostgreSQL
+/// mixed-version rollout.
+#[must_use]
+#[cfg(feature = "postgres")]
+pub fn build_schema_version() -> i64 {
+    let space = crate::schema::build_schema_version();
+    (SCHEMA_VERSION - (crate::schema::SCHEMA_VERSION - space)).max(1)
+}
 
 /// How long a logically deleted Space remains restorable on disk.
 pub const DELETED_SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);

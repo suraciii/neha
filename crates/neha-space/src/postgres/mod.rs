@@ -8,6 +8,7 @@
 
 pub(crate) mod cluster;
 pub(crate) mod lease;
+mod migrate_schema;
 mod query;
 mod schema;
 pub(crate) mod snapshot;
@@ -25,6 +26,7 @@ use crate::config::DeploymentMode;
 use crate::config::Storage;
 use crate::home::Home;
 
+pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 pub(crate) use query::{
     PgQuery, pg_query, pg_query_as, pg_query_scalar, space_query, space_query_as,
     space_query_control, space_query_scalar,
@@ -160,20 +162,55 @@ pub fn validate_cluster_config(storage: Option<&Storage>) -> Result<(), Postgres
 
 /// Reads the baseline versions without performing owner DDL.
 pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> {
-    for (table, supported) in [
-        ("neha_schema", crate::schema::SCHEMA_VERSION),
-        ("host_schema", crate::hosting::store::SCHEMA_VERSION),
+    for (table, supported, current) in [
+        (
+            "neha_schema",
+            crate::schema::build_schema_version(),
+            crate::schema::SCHEMA_VERSION,
+        ),
+        (
+            "host_schema",
+            crate::hosting::store::build_schema_version(),
+            crate::hosting::store::SCHEMA_VERSION,
+        ),
     ] {
         let found: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
                 .fetch_one(pool)
                 .await?;
-        if found > supported {
+        if found > current {
             return Err(crate::schema::SchemaError::TooNew { found, supported }.into());
         }
-        if found < supported {
+        if found < current - 1 {
             return Err(PostgresError::Config(format!(
-                "{table} schema version {found} is older than {supported}"
+                "{table} schema version {found} is older than {}; run migrate-schema --expand before rollout",
+                current - 1
+            )));
+        }
+        let has_minimum: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = $1 \
+             AND column_name = 'min_reader_version')",
+        )
+        .bind(table)
+        .fetch_one(pool)
+        .await?;
+        if has_minimum {
+            let minimum: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT min_reader_version FROM {table}"
+            )))
+            .fetch_one(pool)
+            .await?;
+            if minimum > supported {
+                return Err(crate::schema::SchemaError::ReaderTooNew {
+                    found: minimum,
+                    supported,
+                }
+                .into());
+            }
+        } else if found < current {
+            return Err(PostgresError::Config(format!(
+                "{table} schema version {found} has no minimum reader version; run migrate-schema --expand"
             )));
         }
     }

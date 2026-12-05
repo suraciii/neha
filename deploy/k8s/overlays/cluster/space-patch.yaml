@@ -16,6 +16,18 @@ spec:
       containers:
         - name: space
           args: ["--role", "space"]
+          startupProbe:
+            httpGet: null
+            tcpSocket:
+              port: http
+          readinessProbe:
+            httpGet: null
+            tcpSocket:
+              port: http
+          livenessProbe:
+            httpGet: null
+            tcpSocket:
+              port: http
           env:
             - name: NEHA_DEPLOYMENT_MODE
               value: cluster

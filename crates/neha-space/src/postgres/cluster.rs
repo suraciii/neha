@@ -65,16 +65,30 @@ impl ClusterNode {
         F: Fn(Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> + Send + Sync + 'static,
     {
         let pod_id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
-             VALUES ($1, $2, now(), false) \
-             ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
-             last_heartbeat = now(), draining = false",
-        )
-        .bind(pod_id)
-        .bind(pod_addr)
-        .execute(&pool)
-        .await?;
+        if crate::schema::build_schema_version() == crate::schema::SCHEMA_VERSION {
+            sqlx::query(
+                "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining, app_version) \
+                 VALUES ($1, $2, now(), false, $3) \
+                 ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
+                 last_heartbeat = now(), draining = false, app_version = excluded.app_version",
+            )
+            .bind(pod_id)
+            .bind(pod_addr)
+            .bind(crate::schema::schema_build_label())
+            .execute(&pool)
+            .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+                 VALUES ($1, $2, now(), false) \
+                 ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
+                 last_heartbeat = now(), draining = false",
+            )
+            .bind(pod_id)
+            .bind(pod_addr)
+            .execute(&pool)
+            .await?;
+        }
         let node = Arc::new(Self {
             pool,
             pod_id,
@@ -113,6 +127,7 @@ impl ClusterNode {
                 tokio::select! {
                     result = renewal(heartbeat_node.clone()) => {
                         if let Err(error) = result {
+                            crate::metrics::install().cluster_heartbeat_failed();
                             tracing::warn!(
                                 target: "neha::cluster",
                                 event = "cluster.heartbeat_failed",
@@ -193,6 +208,7 @@ impl ClusterNode {
         let expired = now.duration_since(last_send) >= WATCHDOG
             || now.duration_since(last_success) >= WATCHDOG;
         if expired {
+            crate::metrics::install().cluster_watchdog_fenced();
             self.fenced.store(true, Ordering::SeqCst);
             self.fenced_signal.notify_one();
         }

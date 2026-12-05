@@ -77,6 +77,8 @@ pub use home::{
 };
 pub use identity::{Account, Identity, IdentityError, MAX_PASSKEYS};
 pub use model::{ChatMessage, ChatReply, ChatRole, ModelClient, ModelError, Usage};
+#[cfg(feature = "postgres")]
+pub use postgres::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 pub use secrets::{Secrets, SecretsError};
 pub use server::{
     ServerError, SpaceServer, Startup, prepare_start, start, start_with_ui, start_with_ui_prepared,

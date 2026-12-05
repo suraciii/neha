@@ -137,7 +137,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     // has issued. Both steps below are idempotent, so one branch serves every
     // issued baseline: the fourth version added the master key table, and the
     // fifth adds the column and index a declined device code needs.
-    if host_version == Some(HOST_SCHEMA_VERSION)
+    if host_version == Some(HOST_SCHEMA_VERSION - 1)
         && space_version.is_some_and(|version| (33..SCHEMA_VERSION).contains(&version))
     {
         if !space_tables_present(&mut transaction).await? {
@@ -154,8 +154,14 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
             .await?;
         ensure_cluster_schema(&mut transaction).await?;
         ensure_device_login_schema(&mut transaction).await?;
-        sqlx::query("UPDATE neha_schema SET version = $1")
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
             .bind(SCHEMA_VERSION)
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $2")
+            .bind(HOST_SCHEMA_VERSION)
+            .bind(HOST_SCHEMA_VERSION - 1)
             .execute(&mut *transaction)
             .await?;
         ensure_migrate_reader(&mut transaction).await?;
@@ -167,11 +173,12 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     for statement in SPACE_SCHEMA {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
-    ensure_cluster_schema(&mut transaction).await?;
-    check_version(&mut transaction, "neha_schema", SCHEMA_VERSION).await?;
     for statement in HOST_SCHEMA {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
+    ensure_cluster_schema(&mut transaction).await?;
+    ensure_device_login_schema(&mut transaction).await?;
+    check_version(&mut transaction, "neha_schema", SCHEMA_VERSION).await?;
     check_version(&mut transaction, "host_schema", HOST_SCHEMA_VERSION).await?;
     ensure_migrate_reader(&mut transaction).await?;
     enable_space_security(&mut transaction).await?;
@@ -201,17 +208,23 @@ async fn ensure_device_login_schema(connection: &mut PgConnection) -> Result<(),
 
 /// Adds the Cluster placement tables without rewriting an existing baseline.
 async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let statements: [&str; 10] = [
-        "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false)",
+    let statements: [&str; 16] = [
+        "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, app_version TEXT)",
+        "ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT",
         "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at)",
         "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS owner_pod_id UUID",
         "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false",
+        "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
+        "UPDATE neha_schema SET min_reader_version = version WHERE min_reader_version IS NULL",
+        "ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
+        "UPDATE host_schema SET min_reader_version = version WHERE min_reader_version IS NULL",
         "CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key))",
         "CREATE INDEX IF NOT EXISTS auth_state_expires ON auth_state(expires_at)",
         "CREATE TABLE IF NOT EXISTS rate_limit_attempts (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, at BIGINT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS rate_limit_attempts_key ON rate_limit_attempts(kind, key, at)",
         "CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at)",
+        "CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version)",
     ];
     for statement in statements {
         sqlx::query(sqlx::AssertSqlSafe(statement))
@@ -429,8 +442,9 @@ async fn check_version(
         }
     } else {
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {table} (version) VALUES ($1)"
+            "INSERT INTO {table} (version, min_reader_version) VALUES ($1, $2)"
         )))
+        .bind(supported)
         .bind(supported)
         .execute(&mut *connection)
         .await?;

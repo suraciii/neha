@@ -66,6 +66,11 @@ spec:
                 secretKeyRef:
                   name: neha-host-key
                   key: key
+            - name: NEHA_OPERATOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: neha-operator-token
+                  key: token
             - name: NEHA_KEK
               valueFrom:
                 secretKeyRef:

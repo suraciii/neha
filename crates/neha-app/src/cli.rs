@@ -21,6 +21,8 @@ mod deployment;
 mod mcp;
 #[cfg(feature = "postgres")]
 mod migrate_db;
+#[cfg(feature = "postgres")]
+mod migrate_schema;
 mod operator;
 mod output;
 mod pages;
@@ -126,6 +128,9 @@ enum Top {
     /// Migrate a stopped SQLite Home or deployment to PostgreSQL.
     #[cfg(feature = "postgres")]
     MigrateDb(#[command(flatten)] migrate_db::MigrateDb),
+    /// Expand or contract the PostgreSQL schema for a Cluster rollout.
+    #[cfg(feature = "postgres")]
+    MigrateSchema(#[command(flatten)] migrate_schema::MigrateSchema),
     /// Manage an Authenticator: the app that shows the code a sign-in asks
     /// for after the password.
     Authenticator {
@@ -312,6 +317,8 @@ async fn run_command(cli: Cli) -> Result<()> {
         Top::Deployment { command } => deployment::run(command).await,
         #[cfg(feature = "postgres")]
         Top::MigrateDb(command) => migrate_db::run(command).await,
+        #[cfg(feature = "postgres")]
+        Top::MigrateSchema(command) => migrate_schema::run(command).await,
         Top::Authenticator { command } => account::authenticator(command).await,
         Top::Session { command } => account::session(command).await,
         Top::Logout { all } => account::logout(all).await,
