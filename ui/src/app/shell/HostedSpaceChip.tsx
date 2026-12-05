@@ -160,7 +160,11 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
       ref={wrap}
       onFocusOut={(event) => {
         const next = event.relatedTarget;
-        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        // A removed node and a window that loses focus report no related
+        // target. Neither means the reader tabbed out of the menu, and the
+        // menu's own Escape path removes the focused field.
+        if (!(next instanceof Node)) return;
+        if (event.currentTarget.contains(next)) return;
         setOpen(false);
         setJoining(false);
         setError(null);

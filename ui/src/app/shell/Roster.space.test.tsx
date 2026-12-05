@@ -301,6 +301,28 @@ describe("the roster's Hosted Space chip", () => {
     expect(view.container.querySelector(".spacechip__menu")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(hostedChip(view)));
   });
+
+  it("keeps the menu when a focused node is removed, and closes when focus leaves", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    const first = menuItem(view, "Your Spaces");
+    await waitFor(() => expect(document.activeElement).toBe(first));
+
+    // Removing the focused node, or a window that loses focus, reports no
+    // related target. That is not the reader tabbing out of the menu.
+    flush(() => fireEvent.focusOut(first, { relatedTarget: null }));
+    expect(view.container.querySelector(".spacechip__menu")).not.toBeNull();
+
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    try {
+      flush(() => fireEvent.focusOut(first, { relatedTarget: outside }));
+      expect(view.container.querySelector(".spacechip__menu")).toBeNull();
+    } finally {
+      outside.remove();
+    }
+  });
 });
 
 describe("the roster's active Group", () => {

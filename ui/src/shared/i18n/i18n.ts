@@ -157,7 +157,7 @@ const en = {
   "spaces.add.url": "Space address",
   "spaces.add.placeholder": "https://space.example.com",
   "spaces.add.hint":
-    "Paste a Space address, or the invitation link that Space sent. For another Space on this deployment, open Your Spaces below.",
+    "Paste a Space address, or an invitation link that Space served. To join another Space on a multi-Space deployment, use Your Spaces below.",
   "spaces.add.connect": "Connect",
   "spaces.add.connecting": "Connecting…",
   "spaces.add.invalid": "Enter a Space address such as https://space.example.com.",
@@ -2295,7 +2295,7 @@ const zh: Record<MessageKey, string> = {
   "spaces.add.url": "Space 地址",
   "spaces.add.placeholder": "https://space.example.com",
   "spaces.add.hint":
-    "粘贴 Space 地址，或该 Space 发来的邀请链接。加入此部署的其他 Space，请使用下方的 Your Spaces。",
+    "粘贴 Space 地址，或该 Space 提供的邀请链接。加入多 Space 部署中的其他 Space，请使用下方的 Your Spaces。",
   "spaces.add.connect": "连接",
   "spaces.add.connecting": "正在连接…",
   "spaces.add.invalid": "输入 Space 地址，如 https://space.example.com。",
