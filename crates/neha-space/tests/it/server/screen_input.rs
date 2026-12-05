@@ -60,6 +60,78 @@ async fn a_pending_pointer_move_is_not_sent_after_a_release() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
+// A terminal client gives the account's screen back without a viewer of its
+// own: the viewer still connected learns its keyboard and mouse no longer
+// reach the desktop, and a move it had waiting is dropped rather than sent
+// after the control ended.
+#[tokio::test]
+async fn a_release_from_a_terminal_client_tells_the_viewer_and_drops_its_pending_move() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(300));
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let mut viewer = open_viewer(&running, bot, &token).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    // One move goes at once; the next is coalesced and waits for the interval.
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 10, "y": 20}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control { event, .. } => {
+            assert_eq!(event, ControlEvent::Pointer { x: 10, y: 20 });
+        }
+        other => panic!("expected the first pointer, got {other:?}"),
+    }
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 300, "y": 400}}),
+    )
+    .await;
+    // A heartbeat is answered only after every frame before it was handled,
+    // so the reply proves the move is now waiting for its interval.
+    viewer.send(Message::Ping(Vec::new().into())).await.unwrap();
+    match tokio::time::timeout(Duration::from_secs(5), viewer.next()).await {
+        Ok(Some(Ok(Message::Pong(_)))) => {}
+        other => panic!("expected the heartbeat's reply, got {other:?}"),
+    }
+
+    let account = {
+        let state = running.test_fields().state.lock().unwrap();
+        *state.users.keys().next().expect("the Space has an Admin")
+    };
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .release_held(computer, bot, account)
+            .is_some(),
+        "the account held the screen"
+    );
+    expect_control_state(&mut viewer, false).await;
+    assert!(
+        !running.test_fields().screens.controls(&session),
+        "the viewer no longer controls its screen"
+    );
+
+    // The waiting move's interval passes; it must never reach the Computer.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    expect_no_control(&mut device).await;
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
 // A key-up the bounded Computer queue cannot take ends the input session: the
 // Space gives the screen back and tells the viewer, instead of reporting a
 // delivery it never made.

@@ -286,12 +286,21 @@ async fn serve_viewer(
         let text = crate::screens::control_state(controls_now);
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
     }
-    // Pointer motion is coalesced: a timer sends the freshest waiting position
-    // once the interval passes, and every other event flushes it first.
-    let mut pointer = crate::screens::PointerThrottle::new(server.screens.pointer_interval());
+    // Everything the loop does with the viewer's identity goes through its
+    // session; the loop itself only decides which event is next and owns the
+    // timer that sends a coalesced pointer position.
+    let mut watch = ViewerSession {
+        server: Arc::clone(&server),
+        link: Arc::clone(&link),
+        session: session.clone(),
+        computer,
+        bot,
+        sink,
+        pointer: crate::screens::PointerThrottle::new(server.screens.pointer_interval()),
+        flushing: false,
+    };
     let flush = tokio::time::sleep(std::time::Duration::from_secs(3600));
     tokio::pin!(flush);
-    let mut flushing = false;
     // A viewer that never hears from its Computer says so instead of waiting
     // forever: starting a desktop is slow, but not this slow.
     let mut attaching = true;
@@ -304,8 +313,7 @@ async fn serve_viewer(
     loop {
         tokio::select! {
             _ = liveness.tick() => {
-                if !viewer_session_alive(&server, account, login).await {
-                    refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
+                if watch.refuse_if_ended(account, login).await {
                     break;
                 }
             }
@@ -313,7 +321,8 @@ async fn serve_viewer(
                 let removed =
                     super::sessions::revocation_ends(&server, account, login, revoked).await;
                 if removed {
-                    refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
+                    watch
+                        .refuse("this session was removed", Some("unauthorized"))
                         .await;
                     // The cleanup below ends the session and tells the
                     // Computer, exactly as any other end of the watch does.
@@ -345,153 +354,25 @@ async fn serve_viewer(
                     // A Session can reach its absolute end between heartbeats.
                     // Check without extending it before any frame can change
                     // control or reach the Computer.
-                    if !viewer_session_alive(&server, account, login).await {
-                        refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
-                            .await;
+                    if watch.refuse_if_ended(account, login).await {
                         break;
                     }
                     if is_local && !link.supports_local_control() {
-                        refuse_viewer(&mut sink, "this Local screen is read-only", Some("read_only")).await;
+                        watch
+                            .refuse("this Local screen is read-only", Some("read_only"))
+                            .await;
                         continue;
                     }
                     match frame {
                         crate::screens::ViewerFrame::Control {
                             action: crate::screens::ViewerAction::Claim,
-                        } => {
-                            #[cfg(any(test, feature = "test-support"))]
-                            let outcome = claim_control_with_pause(
-                                &server,
-                                &session,
-                                account,
-                                pause_claim,
-                            )
-                            .await;
-                            #[cfg(not(any(test, feature = "test-support")))]
-                            let outcome = claim_control(&server, &session, account).await;
-                            answer_claim(&mut sink, &mut pointer, &mut flushing, outcome).await;
-                        }
+                        } => watch.claim(account).await,
                         crate::screens::ViewerFrame::Control {
                             action: crate::screens::ViewerAction::Release,
-                        } => {
-                            // A position the viewer moved to but did not send
-                            // before leaving control is not theirs to move.
-                            pointer.reset();
-                            flushing = false;
-                            answer_release(&mut sink, release_control(&server, &session).await).await;
-                        }
+                        } => watch.release().await,
                         crate::screens::ViewerFrame::Input { event } => {
-                            // A viewer without control moves nothing: its
-                            // input is dropped silently.
-                            if server.screens.controls(&session) {
-                                match event {
-                                    neha_computer::channel::ControlEvent::Pointer { x, y } => {
-                                        let now = std::time::Instant::now();
-                                        if let Some(position) = pointer.offer(x, y, now) {
-                                            let sent = matches!(
-                                                forward_control(
-                                                    &server,
-                                                    &link,
-                                                    &session,
-                                                    computer,
-                                                    bot,
-                                                    neha_computer::channel::ControlEvent::Pointer {
-                                                        x: position.0,
-                                                        y: position.1,
-                                                    },
-                                                )
-                                                .await,
-                                                Forwarded::Sent
-                                            );
-                                            if !sent {
-                                                pointer.reset();
-                                                flushing = false;
-                                            }
-                                        } else if let Some(wait) = pointer.wait(now) {
-                                            flush.as_mut().reset(tokio::time::Instant::now() + wait);
-                                            flushing = true;
-                                        }
-                                    }
-                                    event => {
-                                        // A click, a wheel turn, or a key stays
-                                        // behind the position it was made at.
-                                        // The flush is three-way: a queue that
-                                        // cannot take the waiting move loses
-                                        // the ordered transition too, and a key
-                                        // or button the desktop never hears must
-                                        // end the session instead of being
-                                        // reported as delivered.
-                                        let mut forwarded = Forwarded::Sent;
-                                        if let Some(position) =
-                                            pointer.flush(std::time::Instant::now())
-                                        {
-                                            forwarded = forward_control(
-                                                &server,
-                                                &link,
-                                                &session,
-                                                computer,
-                                                bot,
-                                                neha_computer::channel::ControlEvent::Pointer {
-                                                    x: position.0,
-                                                    y: position.1,
-                                                },
-                                            )
-                                            .await;
-                                        }
-                                        if matches!(&forwarded, Forwarded::Sent) {
-                                            forwarded = forward_control(
-                                                &server, &link, &session, computer, bot, event,
-                                            )
-                                            .await;
-                                        }
-                                        match forwarded {
-                                            Forwarded::Sent => {}
-                                            Forwarded::NotControlling => {
-                                                pointer.reset();
-                                                flushing = false;
-                                            }
-                                            Forwarded::Lost => {
-                                                // A key or button the bounded
-                                                // queue cannot take ends the
-                                                // input session: the desktop
-                                                // may be left holding it, and
-                                                // reporting success would hide
-                                                // that.
-                                                pointer.reset();
-                                                flushing = false;
-                                                match end_lost_input(
-                                                    &server, &session, computer, bot,
-                                                )
-                                                .await
-                                                {
-                                                    LostInputEnd::Ended => {
-                                                        let text = crate::screens::control_state(
-                                                            false,
-                                                        );
-                                                        let _ = write_viewer(
-                                                            &mut sink,
-                                                            Message::Text(text.into()),
-                                                        )
-                                                        .await;
-                                                    }
-                                                    LostInputEnd::AlreadyFree => {
-                                                        let text = crate::screens::control_state(
-                                                            false,
-                                                        );
-                                                        let _ = write_viewer(
-                                                            &mut sink,
-                                                            Message::Text(text.into()),
-                                                        )
-                                                        .await;
-                                                    }
-                                                    // The record refused the end:
-                                                    // the viewer keeps the control
-                                                    // the Space still holds.
-                                                    LostInputEnd::Unrecorded => {}
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            if let Some(due) = watch.on_input(event).await {
+                                flush.as_mut().reset(due);
                             }
                         }
                     }
@@ -502,41 +383,11 @@ async fn serve_viewer(
                 // the picture travels as bytes only.
                 Some(Ok(_)) => {}
             },
-            () = &mut flush, if flushing => {
-                flushing = false;
-                if !viewer_session_alive(&server, account, login).await {
-                    refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
-                        .await;
-                    break;
-                }
-                let now = std::time::Instant::now();
-                if let Some(position) = pointer.take_due(now) {
-                    // The ownership check happens when the frame would leave,
-                    // not when it was coalesced: a release in between must
-                    // drop the pending move instead of moving the desktop.
-                    let sent = matches!(
-                        forward_control(
-                            &server,
-                            &link,
-                            &session,
-                            computer,
-                            bot,
-                            neha_computer::channel::ControlEvent::Pointer {
-                                x: position.0,
-                                y: position.1,
-                            },
-                        )
-                        .await,
-                        Forwarded::Sent
-                    );
-                    if !sent {
-                        pointer.reset();
-                    }
-                } else if let Some(wait) = pointer.wait(now) {
-                    // The timer woke early: the position waits for the rest
-                    // of its interval rather than arriving inside it.
-                    flush.as_mut().reset(tokio::time::Instant::now() + wait);
-                    flushing = true;
+            () = &mut flush, if watch.flushing => {
+                match watch.on_flush(account, login).await {
+                    FlushOutcome::Continue => {}
+                    FlushOutcome::RetryAt(due) => flush.as_mut().reset(due),
+                    FlushOutcome::Ended => break,
                 }
             }
             () = &mut deadline, if attaching => {
@@ -545,7 +396,7 @@ async fn serve_viewer(
                     "code": "not_started",
                 })
                 .to_string();
-                let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+                let _ = watch.send(Message::Text(text.into())).await;
                 break;
             }
             _ = link_closed.changed() => break,
@@ -564,20 +415,20 @@ async fn serve_viewer(
                         "code": "moved",
                     })
                     .to_string();
-                    let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+                    let _ = watch.send(Message::Text(text.into())).await;
                 }
                 break;
             }
             event = to_viewer.recv() => match event {
                 Some(crate::screens::ScreenEvent::Bytes(bytes)) => {
                     attaching = false;
-                    if write_viewer(&mut sink, Message::Binary(bytes.into())).await.is_err() {
+                    if watch.send(Message::Binary(bytes.into())).await.is_err() {
                         break;
                     }
                 }
                 Some(crate::screens::ScreenEvent::Failed(reason)) => {
                     let text = serde_json::json!({ "error": reason }).to_string();
-                    let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+                    let _ = watch.send(Message::Text(text.into())).await;
                     break;
                 }
                 Some(crate::screens::ScreenEvent::Moved) => {
@@ -586,22 +437,19 @@ async fn serve_viewer(
                         "code": "moved",
                     })
                     .to_string();
-                    let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+                    let _ = watch.send(Message::Text(text.into())).await;
                     break;
                 }
                 Some(crate::screens::ScreenEvent::Stopped) | None => {
-                    if is_local && !link.supports_local_control() { refuse_viewer(&mut sink, "the Local screen is unavailable", Some("no_screen")).await; }
+                    if is_local && !link.supports_local_control() {
+                        watch
+                            .refuse("the Local screen is unavailable", Some("no_screen"))
+                            .await;
+                    }
                     break;
                 },
                 Some(crate::screens::ScreenEvent::ControlReleased) => {
-                    // Another client gave the screen back: a move the viewer
-                    // made just before is not theirs to send any more, and
-                    // the panel learns its keyboard and mouse no longer reach
-                    // the desktop.
-                    pointer.reset();
-                    flushing = false;
-                    let text = crate::screens::control_state(false);
-                    if write_viewer(&mut sink, Message::Text(text.into())).await.is_err() {
+                    if watch.control_released().await.is_err() {
                         break;
                     }
                 }
@@ -679,48 +527,253 @@ async fn forward_control(
     }
 }
 
-/// Answers one control claim on the viewer's stream.
+/// One viewer's watch of a screen: the session it opened, the Computer's
+/// channel, the stream back to the page, and the pointer it coalesces.
 ///
-/// A viewer that holds the screen is told so and starts from a fresh pointer;
-/// every refusal says why, so the page can name what stands in its way.
-async fn answer_claim(
-    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    pointer: &mut crate::screens::PointerThrottle,
-    flushing: &mut bool,
-    outcome: ClaimOutcome,
-) {
-    match outcome {
-        ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld => {
-            pointer.reset();
-            *flushing = false;
-            let text = crate::screens::control_state(true);
-            let _ = write_viewer(sink, Message::Text(text.into())).await;
-        }
-        ClaimOutcome::Refused(refusal) => {
-            refuse_viewer(sink, &refusal.to_string(), Some("taken")).await;
-        }
-        ClaimOutcome::ReadOnly => {
-            refuse_viewer(sink, "this Local screen is read-only", Some("read_only")).await;
-        }
-        ClaimOutcome::Unrecorded => {
-            refuse_viewer(sink, "the screen's control could not be recorded", None).await;
-        }
-    }
+/// The loop in [`serve_viewer`] decides which event is next and owns the
+/// timer; every control transition and input event is one method here, so the
+/// rules about who holds the screen and what may leave are read in one place.
+struct ViewerSession {
+    server: Arc<SpaceServer>,
+    link: Arc<crate::computer_link::ComputerLink>,
+    session: String,
+    computer: Id,
+    bot: Id,
+    sink: futures_util::stream::SplitSink<WebSocket, Message>,
+    /// Coalesces pointer motion: a timer sends the freshest waiting position
+    /// once the interval passes, and every other event flushes it first.
+    pointer: crate::screens::PointerThrottle,
+    /// Whether a position waits for the loop's timer.
+    flushing: bool,
 }
 
-/// Answers one control release on the viewer's stream.
-async fn answer_release(
-    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    outcome: ReleaseOutcome,
-) {
-    match outcome {
-        ReleaseOutcome::Released | ReleaseOutcome::AlreadyFree => {
-            let text = crate::screens::control_state(false);
-            let _ = write_viewer(sink, Message::Text(text.into())).await;
+/// What the loop does after its timer woke the session.
+enum FlushOutcome {
+    /// The due position left, or nothing waited: no new timer.
+    Continue,
+    /// The timer woke early: the position waits for the rest of its interval.
+    RetryAt(tokio::time::Instant),
+    /// The Session ended: the watch is over.
+    Ended,
+}
+
+impl ViewerSession {
+    /// Claims the screen for the viewer and answers on its stream.
+    ///
+    /// A viewer that holds the screen is told so and starts from a fresh
+    /// pointer; every refusal says why, so the page can name what stands in
+    /// its way.
+    async fn claim(&mut self, account: Id) {
+        #[cfg(any(test, feature = "test-support"))]
+        let outcome =
+            claim_control_with_pause(&self.server, &self.session, account, pause_claim).await;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let outcome = claim_control(&self.server, &self.session, account).await;
+        match outcome {
+            ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld => {
+                self.pointer.reset();
+                self.flushing = false;
+                self.tell_control(true).await;
+            }
+            ClaimOutcome::Refused(refusal) => {
+                self.refuse(&refusal.to_string(), Some("taken")).await;
+            }
+            ClaimOutcome::ReadOnly => {
+                self.refuse("this Local screen is read-only", Some("read_only"))
+                    .await;
+            }
+            ClaimOutcome::Unrecorded => {
+                self.refuse("the screen's control could not be recorded", None)
+                    .await;
+            }
         }
-        ReleaseOutcome::Unrecorded => {
-            refuse_viewer(sink, "the screen's control could not be recorded", None).await;
+    }
+
+    /// Releases the screen for the viewer and answers on its stream.
+    async fn release(&mut self) {
+        // A position the viewer moved to but did not send before leaving
+        // control is not theirs to move.
+        self.pointer.reset();
+        self.flushing = false;
+        match release_control(&self.server, &self.session).await {
+            ReleaseOutcome::Released | ReleaseOutcome::AlreadyFree => {
+                self.tell_control(false).await;
+            }
+            ReleaseOutcome::Unrecorded => {
+                self.refuse("the screen's control could not be recorded", None)
+                    .await;
+            }
         }
+    }
+
+    /// Handles one input event and returns when the loop's timer must fire.
+    async fn on_input(
+        &mut self,
+        event: neha_computer::channel::ControlEvent,
+    ) -> Option<tokio::time::Instant> {
+        // A viewer without control moves nothing: its input is dropped
+        // silently.
+        if !self.server.screens.controls(&self.session) {
+            return None;
+        }
+        match event {
+            neha_computer::channel::ControlEvent::Pointer { x, y } => {
+                let now = std::time::Instant::now();
+                if let Some(position) = self.pointer.offer(x, y, now) {
+                    let sent = matches!(
+                        self.forward(neha_computer::channel::ControlEvent::Pointer {
+                            x: position.0,
+                            y: position.1,
+                        })
+                        .await,
+                        Forwarded::Sent
+                    );
+                    if !sent {
+                        self.pointer.reset();
+                        self.flushing = false;
+                    }
+                    None
+                } else if let Some(wait) = self.pointer.wait(now) {
+                    self.flushing = true;
+                    Some(tokio::time::Instant::now() + wait)
+                } else {
+                    None
+                }
+            }
+            event => {
+                // A click, a wheel turn, or a key stays behind the position it
+                // was made at. The flush is three-way: a queue that cannot
+                // take the waiting move loses the ordered transition too, and
+                // a key or button the desktop never hears must end the session
+                // instead of being reported as delivered.
+                let mut forwarded = Forwarded::Sent;
+                if let Some(position) = self.pointer.flush(std::time::Instant::now()) {
+                    forwarded = self
+                        .forward(neha_computer::channel::ControlEvent::Pointer {
+                            x: position.0,
+                            y: position.1,
+                        })
+                        .await;
+                }
+                if matches!(&forwarded, Forwarded::Sent) {
+                    forwarded = self.forward(event).await;
+                }
+                match forwarded {
+                    Forwarded::Sent => {}
+                    Forwarded::NotControlling => {
+                        self.pointer.reset();
+                        self.flushing = false;
+                    }
+                    Forwarded::Lost => {
+                        // A key or button the bounded queue cannot take ends
+                        // the input session: the desktop may be left holding
+                        // it, and reporting success would hide that.
+                        self.pointer.reset();
+                        self.flushing = false;
+                        match self.end_lost_input().await {
+                            // Ended or already free, the page hears the same:
+                            // its keyboard and mouse no longer reach the
+                            // desktop.
+                            LostInputEnd::Ended | LostInputEnd::AlreadyFree => {
+                                self.tell_control(false).await;
+                            }
+                            // The record refused the end: the viewer keeps
+                            // the control the Space still holds.
+                            LostInputEnd::Unrecorded => {}
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// Sends the position the timer was waiting for, or waits out the rest.
+    async fn on_flush(&mut self, account: Id, login: Id) -> FlushOutcome {
+        self.flushing = false;
+        if !viewer_session_alive(&self.server, account, login).await {
+            self.refuse("this session was removed", Some("unauthorized"))
+                .await;
+            return FlushOutcome::Ended;
+        }
+        let now = std::time::Instant::now();
+        if let Some(position) = self.pointer.take_due(now) {
+            // The ownership check happens when the frame would leave, not
+            // when it was coalesced: a release in between must drop the
+            // pending move instead of moving the desktop.
+            let sent = matches!(
+                self.forward(neha_computer::channel::ControlEvent::Pointer {
+                    x: position.0,
+                    y: position.1,
+                })
+                .await,
+                Forwarded::Sent
+            );
+            if !sent {
+                self.pointer.reset();
+            }
+            FlushOutcome::Continue
+        } else if let Some(wait) = self.pointer.wait(now) {
+            // The timer woke early: the position waits for the rest of its
+            // interval rather than arriving inside it.
+            self.flushing = true;
+            FlushOutcome::RetryAt(tokio::time::Instant::now() + wait)
+        } else {
+            FlushOutcome::Continue
+        }
+    }
+
+    /// Another client gave the screen back: a move the viewer made just
+    /// before is not theirs to send any more, and the panel learns its
+    /// keyboard and mouse no longer reach the desktop.
+    async fn control_released(&mut self) -> Result<(), ()> {
+        self.pointer.reset();
+        self.flushing = false;
+        let text = crate::screens::control_state(false);
+        self.send(Message::Text(text.into())).await
+    }
+
+    /// Forwards one input event while the session still holds its screen.
+    async fn forward(&self, event: neha_computer::channel::ControlEvent) -> Forwarded {
+        forward_control(
+            &self.server,
+            &self.link,
+            &self.session,
+            self.computer,
+            self.bot,
+            event,
+        )
+        .await
+    }
+
+    async fn end_lost_input(&self) -> LostInputEnd {
+        end_lost_input(&self.server, &self.session, self.computer, self.bot).await
+    }
+
+    /// Refuses on the viewer's stream when its Session ended, and says so.
+    async fn refuse_if_ended(&mut self, account: Id, login: Id) -> bool {
+        if viewer_session_alive(&self.server, account, login).await {
+            return false;
+        }
+        self.refuse("this session was removed", Some("unauthorized"))
+            .await;
+        true
+    }
+
+    /// Writes one message to the viewer, giving up when it stopped reading.
+    async fn send(&mut self, message: Message) -> Result<(), ()> {
+        write_viewer(&mut self.sink, message).await
+    }
+
+    /// Tells the viewer who holds its screen.
+    async fn tell_control(&mut self, controls: bool) {
+        let text = crate::screens::control_state(controls);
+        let _ = write_viewer(&mut self.sink, Message::Text(text.into())).await;
+    }
+
+    /// Tells the viewer that a control frame changed nothing, and why.
+    async fn refuse(&mut self, reason: &str, code: Option<&str>) {
+        refuse_viewer(&mut self.sink, reason, code).await;
     }
 }
 
