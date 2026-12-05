@@ -63,6 +63,8 @@ mod skills;
 mod standing;
 mod users;
 mod vault;
+#[cfg(feature = "postgres")]
+pub(crate) mod wakeup;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
 /// A person in the Space.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

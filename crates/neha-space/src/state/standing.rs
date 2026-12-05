@@ -95,15 +95,7 @@ pub(super) fn apply_added(
     if state.standing_work.contains_key(&data.work) {
         return Err("a Standing Work is created once".to_owned());
     }
-    let next_due = match &data.trigger {
-        StandingTrigger::Schedule(schedule) => match schedule.at {
-            Some(at) => Some(at),
-            None => crate::standing::next_due(&data.trigger, event.at, &data.time_zone),
-        },
-        StandingTrigger::Watch(_) => {
-            crate::standing::next_due(&data.trigger, event.at, &data.time_zone)
-        }
-    };
+    let next_due = added_next_due(&data.trigger, event.at, &data.time_zone);
     state.standing_work.insert(
         data.work,
         StandingWorkView {
@@ -128,47 +120,128 @@ pub(super) fn apply_added(
     Ok(())
 }
 
+/// Returns the first due instant of a newly created Standing Work.
+pub(super) fn added_next_due(
+    trigger: &StandingTrigger,
+    at: Timestamp,
+    time_zone: &str,
+) -> Option<Timestamp> {
+    match trigger {
+        StandingTrigger::Schedule(schedule) => schedule
+            .at
+            .or_else(|| crate::standing::next_due(trigger, at, time_zone)),
+        StandingTrigger::Watch(_) => crate::standing::next_due(trigger, at, time_zone),
+    }
+}
+
+/// Applies the schedule-bearing part of a Standing Work update.
+///
+/// The full projection and the PostgreSQL wakeup projection share this
+/// transition so a paused, done, or rescheduled item cannot drift between them.
+pub(super) fn apply_schedule_update(
+    paused: &mut bool,
+    done: bool,
+    next_due: &mut Option<Timestamp>,
+    trigger: &mut StandingTrigger,
+    data: &StandingWorkUpdate,
+    at: Timestamp,
+    time_zone: &str,
+) {
+    if done {
+        *paused = false;
+        *next_due = None;
+        return;
+    }
+    let trigger_changed = data.trigger.is_some();
+    if let Some(updated) = &data.trigger {
+        *trigger = updated.clone();
+    }
+    if let Some(updated) = data.paused {
+        *paused = updated;
+    }
+    if *paused {
+        *next_due = None;
+    } else if trigger_changed || data.paused == Some(false) {
+        *next_due = crate::standing::next_due(trigger, at, time_zone);
+    }
+}
+
+/// Returns the due cursor after one recorded occurrence.
+pub(super) fn next_due_after_firing(
+    next_due: Option<Timestamp>,
+    trigger: &StandingTrigger,
+    time_zone: &str,
+    paused: bool,
+    done: bool,
+    data: &StandingWorkFired,
+) -> Option<Timestamp> {
+    let throttled = data.outcome
+        == StandingOutcome::Skipped {
+            reason: StandingSkipReason::Throttled,
+        };
+    let preserve_due = throttled
+        || matches!(
+            data.outcome,
+            StandingOutcome::Skipped {
+                reason: StandingSkipReason::Paused | StandingSkipReason::BotUnavailable
+            }
+        );
+    let one_time = matches!(trigger, StandingTrigger::Schedule(schedule) if schedule.at.is_some());
+    if one_time {
+        if preserve_due { next_due } else { None }
+    } else if preserve_due || data.manual {
+        next_due
+    } else if paused || done {
+        None
+    } else {
+        crate::standing::next_due(trigger, data.scheduled_at, time_zone)
+    }
+}
+
+/// Whether a terminal Run completes a one-time Standing Work.
+pub(super) fn finishes_one_time(trigger: &StandingTrigger, status: RunStatus) -> bool {
+    matches!(trigger, StandingTrigger::Schedule(schedule) if schedule.at.is_some())
+        && matches!(
+            status,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+        )
+}
+
 impl StandingWorkView {
     /// Applies an update to a cloned view; the projection and atomic command
     /// result share this one transition.
     pub(crate) fn updated(&self, data: &StandingWorkUpdate, at: Timestamp) -> StandingWorkView {
         let mut next = self.clone();
-        if next.done {
-            if let Some(name) = &data.name {
-                next.name = name.clone();
-            }
-            if let Some(prompt) = &data.prompt {
-                next.prompt = prompt.clone();
-            }
-            next.paused = false;
-            next.next_due = None;
-            return next;
-        }
-        let trigger_changed = data.trigger.is_some();
         if let Some(name) = &data.name {
             next.name = name.clone();
         }
         if let Some(prompt) = &data.prompt {
             next.prompt = prompt.clone();
         }
-        if let Some(trigger) = &data.trigger {
-            next.trigger = trigger.clone();
-            next.trigger_generation = next.trigger_generation.saturating_add(1);
-            next.fingerprint = None;
-            next.failures = 0;
-        }
-        if let Some(paused) = data.paused {
-            next.paused = paused;
-            if !paused {
+        if !next.done {
+            if let Some(trigger) = &data.trigger {
+                next.trigger = trigger.clone();
+                next.trigger_generation = next.trigger_generation.saturating_add(1);
+                next.fingerprint = None;
                 next.failures = 0;
-                next.last_failed_run = None;
+            }
+            if let Some(paused) = data.paused {
+                next.paused = paused;
+                if !paused {
+                    next.failures = 0;
+                    next.last_failed_run = None;
+                }
             }
         }
-        if next.paused || next.done {
-            next.next_due = None;
-        } else if trigger_changed || data.paused == Some(false) {
-            next.next_due = crate::standing::next_due(&next.trigger, at, &next.time_zone);
-        }
+        apply_schedule_update(
+            &mut next.paused,
+            next.done,
+            &mut next.next_due,
+            &mut next.trigger,
+            data,
+            at,
+            &next.time_zone,
+        );
         next
     }
 }
@@ -243,19 +316,6 @@ pub(super) fn apply_fired(
     {
         return Err("a Standing Work occurrence fires once".to_owned());
     }
-    let throttled = data.outcome
-        == StandingOutcome::Skipped {
-            reason: StandingSkipReason::Throttled,
-        };
-    let preserve_due = throttled
-        || matches!(
-            data.outcome,
-            StandingOutcome::Skipped {
-                reason: StandingSkipReason::Paused | StandingSkipReason::BotUnavailable
-            }
-        );
-    let one_time =
-        matches!(&work.trigger, StandingTrigger::Schedule(schedule) if schedule.at.is_some());
     let (run_status, run_error) = match &data.outcome {
         StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => (
             state.runs.get(run).map(|run| run.status),
@@ -263,6 +323,14 @@ pub(super) fn apply_fired(
         ),
         StandingOutcome::Skipped { .. } => (None, None),
     };
+    let next_due = next_due_after_firing(
+        work.next_due,
+        &work.trigger,
+        &work.time_zone,
+        work.paused,
+        work.done,
+        &data,
+    );
     history.push(StandingWorkFireView {
         scheduled_at: data.scheduled_at,
         fired_at: event.at,
@@ -274,19 +342,7 @@ pub(super) fn apply_fired(
         .standing_work
         .get_mut(&data.work)
         .expect("checked above");
-    if one_time {
-        if !preserve_due {
-            work.next_due = None;
-        }
-    } else if preserve_due || data.manual {
-        // The limit consumed no occurrence, and Run now does not move a
-        // recurring schedule. History is the durable handled cursor.
-    } else if work.paused || work.done {
-        work.next_due = None;
-    } else {
-        work.next_due =
-            crate::standing::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
-    }
+    work.next_due = next_due;
     Ok(())
 }
 
@@ -364,13 +420,7 @@ pub(super) fn apply_run_finished(
     let Some(work) = state.standing_work.get_mut(&work_id) else {
         return;
     };
-    if matches!(
-        &work.trigger,
-        StandingTrigger::Schedule(schedule) if schedule.at.is_some()
-    ) && matches!(
-        status,
-        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-    ) {
+    if finishes_one_time(&work.trigger, status) {
         work.done = true;
         work.paused = false;
         work.next_due = None;

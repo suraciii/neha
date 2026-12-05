@@ -28,6 +28,7 @@ use crate::postgres::{
     verify_schema_versions,
 };
 use crate::state::State;
+use crate::state::wakeup::WakeupState;
 
 use super::{
     AppendRequest, AppendResult, CommandRecord, EventPage, Projection, ReadBackend, RecordBackend,
@@ -38,6 +39,9 @@ const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, comm
                         FROM events";
 const PAGE_SIZE: usize = 256;
 const SNAPSHOT_EVENTS: i64 = 5_000;
+
+#[cfg(feature = "test-support")]
+type PausedAppend = (String, Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
 
 /// The PostgreSQL Record backend.
 pub(crate) struct PostgresStore {
@@ -53,11 +57,14 @@ pub(crate) struct PostgresStore {
     #[cfg(feature = "test-support")]
     refused_appends_before_commit: std::sync::Mutex<Vec<String>>,
     #[cfg(feature = "test-support")]
+    paused_appends_before_commit: std::sync::Mutex<Vec<PausedAppend>>,
+    #[cfg(feature = "test-support")]
     refused_push_saves: AtomicU32,
 }
 
 struct ProjectionState {
     state: State,
+    wakeup: WakeupState,
     seq: Seq,
     valid: bool,
 }
@@ -124,6 +131,7 @@ impl PostgresStore {
         let opened = async {
             let space_scope = initialize_metadata(&pool, space_id, &lease).await?;
             let (state, seq) = load_projection(&pool, space_id).await?;
+            let wakeup = WakeupState::capture(&state);
             Ok::<Self, StoreError>(Self {
                 pool,
                 space_id,
@@ -132,6 +140,7 @@ impl PostgresStore {
                 lease: lease.clone(),
                 projection: Mutex::new(ProjectionState {
                     state,
+                    wakeup,
                     seq,
                     valid: true,
                 }),
@@ -140,6 +149,8 @@ impl PostgresStore {
                 refused_appends: std::sync::Mutex::new(Vec::new()),
                 #[cfg(feature = "test-support")]
                 refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
+                #[cfg(feature = "test-support")]
+                paused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
                 #[cfg(feature = "test-support")]
                 refused_push_saves: AtomicU32::new(0),
             })
@@ -543,6 +554,23 @@ impl PostgresStore {
             };
         #[cfg(not(feature = "test-support"))]
         let refuse_before_commit = false;
+        #[cfg(feature = "test-support")]
+        let pause_before_commit = if let Ok(mut paused) = self.paused_appends_before_commit.lock() {
+            paused
+                .iter()
+                .position(|(prefix, _, _)| request.fingerprint.starts_with(prefix.as_str()))
+                .map(|index| {
+                    let (_, reached, release) = paused.remove(index);
+                    (reached, release)
+                })
+        } else {
+            None
+        };
+        #[cfg(not(feature = "test-support"))]
+        let pause_before_commit: Option<(
+            Arc<tokio::sync::Barrier>,
+            Arc<tokio::sync::Barrier>,
+        )> = None;
 
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let mut projection = self.projection.lock().await;
@@ -722,6 +750,7 @@ impl PostgresStore {
         }
 
         let next_snapshot = (projection.seq.as_i64() / SNAPSHOT_EVENTS + 1) * SNAPSHOT_EVENTS;
+        let mut projection_valid = projection.valid;
         let mut snapshot_state = if projection.valid && last >= next_snapshot {
             let mut state = projection.state.clone();
             let count = usize::try_from(next_snapshot - projection.seq.as_i64()).unwrap_or(0);
@@ -733,7 +762,7 @@ impl PostgresStore {
             })();
             if let Err(error) = applied {
                 tracing::warn!(target: "neha::startup", %error, "snapshot projection is unavailable; keeping full replay");
-                projection.valid = false;
+                projection_valid = false;
                 None
             } else {
                 Some((
@@ -747,18 +776,23 @@ impl PostgresStore {
         if let Some((state, seq)) = &snapshot_state {
             write_snapshot(&mut transaction, self.space_id, *seq, state).await?;
         }
-        if events.iter().any(|event| event_affects_wakeup(event.kind)) {
-            if !projection.valid {
+        let staged_wakeup = if events.iter().any(|event| event_affects_wakeup(event.kind)) {
+            if !projection_valid {
                 return Err(corrupt(
                     "the projection needed for the wakeup index is unavailable",
                 ));
             }
-            let mut projected = projection.state.clone();
-            for event in &events {
-                projected.apply(event).map_err(StoreError::Corrupt)?;
-            }
-            let next = crate::standing::next_wakeup_at(&projected, Timestamp::now());
+            let mut staged = projection.wakeup.clone();
+            staged.apply_batch(&events).map_err(StoreError::Corrupt)?;
+            let next = staged.next_at(Timestamp::now());
             cluster::write_next_wakeup(&mut transaction, self.space_id, next).await?;
+            Some(staged)
+        } else {
+            None
+        };
+        if let Some((reached, release)) = pause_before_commit {
+            reached.wait().await;
+            release.wait().await;
         }
         if refuse_before_commit {
             return Err(StoreError::Corrupt(
@@ -770,6 +804,8 @@ impl PostgresStore {
             projection.state = state;
             projection.seq = seq;
             projection.valid = true;
+        } else if !projection_valid {
+            projection.valid = false;
         }
         for event in &events {
             if event.seq <= projection.seq {
@@ -780,6 +816,9 @@ impl PostgresStore {
                 tracing::warn!(target: "neha::startup", %error, "live snapshot projection is unavailable; keeping full replay");
             }
             projection.seq = event.seq;
+        }
+        if let Some(wakeup) = staged_wakeup {
+            projection.wakeup = wakeup;
         }
         crate::runs::observe_recorded_events(&events);
         Ok(AppendResult {
@@ -1056,6 +1095,22 @@ impl PostgresStore {
             .push(prefix.into());
     }
 
+    /// Pauses the next matching append after its wakeup write and before commit.
+    #[cfg(feature = "test-support")]
+    #[cfg(test)]
+    pub fn pause_next_append_before_commit_for_test(
+        &self,
+        prefix: impl Into<String>,
+    ) -> (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>) {
+        let reached = Arc::new(tokio::sync::Barrier::new(2));
+        let release = Arc::new(tokio::sync::Barrier::new(2));
+        self.paused_appends_before_commit
+            .lock()
+            .expect("paused append list")
+            .push((prefix.into(), reached.clone(), release.clone()));
+        (reached, release)
+    }
+
     /// Returns the database size metrics gauge.
     pub async fn record_bytes(&self) -> Result<Option<u64>, StoreError> {
         let bytes: i64 =
@@ -1096,20 +1151,17 @@ impl PostgresStore {
     pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let projection = self.projection.lock().await;
-        if !projection.valid {
-            return Err(corrupt(
-                "the projection needed for passivation is unavailable",
-            ));
-        }
         let (mut transaction, _) = self.begin_write().await?;
-        write_snapshot(
-            &mut transaction,
-            self.space_id,
-            projection.seq,
-            &projection.state,
-        )
-        .await?;
-        let next = crate::standing::next_wakeup_at(&projection.state, Timestamp::now());
+        if projection.valid {
+            write_snapshot(
+                &mut transaction,
+                self.space_id,
+                projection.seq,
+                &projection.state,
+            )
+            .await?;
+        }
+        let next = projection.wakeup.next_at(Timestamp::now());
         cluster::write_next_wakeup(&mut transaction, self.space_id, next).await?;
         transaction.commit().await?;
         Ok(())
@@ -1305,38 +1357,7 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
 
 /// Whether an append can change the durable wakeup deadline.
 fn event_affects_wakeup(kind: EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::StandingWorkAdded
-            | EventKind::StandingWorkUpdated
-            | EventKind::StandingWorkRemoved
-            | EventKind::StandingWorkFired
-            | EventKind::StandingWorkFingerprint
-            | EventKind::StandingWorkAutoPaused
-            | EventKind::StandingWorkStopped
-            | EventKind::BotDeleted
-            | EventKind::GroupDeleted
-            | EventKind::GroupMemberRemoved
-            | EventKind::GroupGrantRevoked
-            | EventKind::UserRemoved
-            | EventKind::SpaceUpdated
-            | EventKind::ApprovalRequested
-            | EventKind::ApprovalDecided
-            | EventKind::ApprovalExpired
-            | EventKind::VaultRequested
-            | EventKind::VaultSaved
-            | EventKind::VaultDeclined
-            | EventKind::VaultAnswered
-            | EventKind::CredentialExpired
-            | EventKind::QuestionRequested
-            | EventKind::QuestionDecided
-            | EventKind::QuestionExpired
-            | EventKind::RunQueued
-            | EventKind::RunStarted
-            | EventKind::RunWaiting
-            | EventKind::RunResumed
-            | EventKind::RunFinished
-    )
+    WakeupState::affects(kind)
 }
 
 async fn write_snapshot(
@@ -1791,6 +1812,124 @@ mod tests {
         }
     }
 
+    fn standing_fixture() -> (State, Id, Id, Id) {
+        let user = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let mut state = State::default();
+        state.users.insert(
+            user,
+            crate::state::UserView {
+                id: user,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+        state.bots.insert(
+            bot,
+            crate::state::BotView {
+                id: bot,
+                owner: user,
+                access: neha::record::BotAccess::OwnerOnly,
+                manage_bots: false,
+                name: "Scout".to_owned(),
+                computer: Id::new(),
+                chat,
+                created: Timestamp::UNIX_EPOCH,
+                full_access: false,
+                grants: Vec::new(),
+                thinking: None,
+                model: None,
+                model_name: None,
+                skills: Vec::new(),
+                mcps: Vec::new(),
+                picture: None,
+                response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
+            },
+        );
+        state.chats.insert(
+            chat,
+            crate::state::ChatView {
+                id: chat,
+                owner: user,
+                bot,
+                status: crate::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+            },
+        );
+        (state, user, bot, chat)
+    }
+
+    async fn install_projection(store: &PostgresStore, state: State) {
+        let mut projection = store.projection.lock().await;
+        projection.wakeup = WakeupState::capture(&state);
+        projection.state = state;
+        projection.seq = Seq::ZERO;
+        projection.valid = true;
+    }
+
+    fn standing_added(work: Id, bot: Id, chat: Id, user: Id, due: Timestamp) -> EventDraft {
+        EventDraft::new(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            serde_json::to_value(neha::record::StandingWorkAdded {
+                work,
+                bot,
+                conversation: chat,
+                creator: user,
+                name: "daily".to_owned(),
+                trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                    at: Some(due),
+                    ..Default::default()
+                }),
+                prompt: "do the work".to_owned(),
+                time_zone: "UTC".to_owned(),
+            })
+            .unwrap(),
+        )
+        .acting(user)
+    }
+
+    fn standing_updated(work: Id, bot: Id, user: Id, due: Timestamp) -> EventDraft {
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(bot),
+            serde_json::to_value(neha::record::StandingWorkUpdate {
+                work,
+                trigger: Some(neha::record::StandingTrigger::Schedule(
+                    neha::record::StandingSchedule {
+                        at: Some(due),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .acting(user)
+    }
+
+    async fn projection_snapshot(store: &PostgresStore) -> (State, WakeupState, Seq, bool) {
+        let projection = store.projection.lock().await;
+        (
+            projection.state.clone(),
+            projection.wakeup.clone(),
+            projection.seq,
+            projection.valid,
+        )
+    }
+
+    async fn snapshot_seq(pool: &PgPool, space: Id) -> Option<i64> {
+        space_query_scalar(space, "SELECT seq FROM space_snapshots")
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn a_second_writer_is_refused_until_the_lease_expires() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
@@ -1800,6 +1939,13 @@ mod tests {
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
         let first = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let deadline =
+            Timestamp::from_microseconds(Timestamp::now().as_microseconds() + 86_400_000_000)
+                .unwrap();
+        RecordBackend::set_next_wakeup_for_test(&first, Some(deadline))
+            .await
+            .unwrap();
+        let projection_before = projection_snapshot(&first).await;
         let before = fencing_token_for_test(&pool, space).await.unwrap();
         assert!(matches!(
             PostgresStore::open((*pool).clone(), space).await,
@@ -1813,10 +1959,31 @@ mod tests {
         assert_eq!(after, before.map(|token| token + 1));
         assert!(matches!(
             first
-                .append(AppendRequest::new(Id::new(), "stale", vec![event()]))
+                .append(AppendRequest::new(
+                    Id::new(),
+                    "stale",
+                    vec![
+                        EventDraft::new(
+                            EventKind::StandingWorkStopped,
+                            Author::Bot(Id::new()),
+                            json!({
+                                "work": Id::new(),
+                                "bot": Id::new(),
+                                "creator": Id::new(),
+                                "conversation": Id::new()
+                            }),
+                        )
+                        .acting(Id::new())
+                    ],
+                ))
                 .await,
             Err(StoreError::AlreadyOwned)
         ));
+        assert_eq!(
+            cluster::next_wakeup(&pool, space).await.unwrap(),
+            Some(deadline)
+        );
+        assert_eq!(projection_snapshot(&first).await, projection_before);
         second.close().await.unwrap();
     }
 
@@ -1864,61 +2031,9 @@ mod tests {
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
         let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let user = Id::new();
-        let bot = Id::new();
-        let chat = Id::new();
+        let (state, user, bot, chat) = standing_fixture();
+        install_projection(&store, state).await;
         let work = Id::new();
-        let mut state = State::default();
-        state.users.insert(
-            user,
-            crate::state::UserView {
-                id: user,
-                display_name: "Ada".to_owned(),
-                role: neha::role::Role::Member,
-                authenticator: false,
-            },
-        );
-        state.bots.insert(
-            bot,
-            crate::state::BotView {
-                id: bot,
-                owner: user,
-                access: neha::record::BotAccess::OwnerOnly,
-                manage_bots: false,
-                name: "Scout".to_owned(),
-                computer: Id::new(),
-                chat,
-                created: Timestamp::UNIX_EPOCH,
-                full_access: false,
-                grants: Vec::new(),
-                thinking: None,
-                model: None,
-                model_name: None,
-                skills: Vec::new(),
-                mcps: Vec::new(),
-                picture: None,
-                response_mode: neha::surface::BotResponseMode::Mentions,
-                usage: Default::default(),
-            },
-        );
-        state.chats.insert(
-            chat,
-            crate::state::ChatView {
-                id: chat,
-                owner: user,
-                bot,
-                status: crate::state::ChatStatus::Idle,
-                active_run: None,
-                plan: None,
-                waiting: None,
-            },
-        );
-        {
-            let mut projection = store.projection.lock().await;
-            projection.state = state;
-            projection.seq = Seq::ZERO;
-            projection.valid = true;
-        }
         let now = Timestamp::now();
         let day = 86_400_000_000;
         let due = Timestamp::from_microseconds(now.as_microseconds() + 2 * day).unwrap();
@@ -2039,9 +2154,64 @@ mod tests {
         store.close().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_refused_wakeup_append_rolls_back_the_index_and_projection() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!(
+                "skipping PostgreSQL wakeup rollback test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let (state, user, bot, chat) = standing_fixture();
+        install_projection(&store, state).await;
+        let work = Id::new();
+        let now = Timestamp::now();
+        let due_a = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
+        let due_b =
+            Timestamp::from_microseconds(now.as_microseconds() + 2 * 86_400_000_000).unwrap();
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:rollback:add",
+                vec![standing_added(work, bot, chat, user, due_a)],
+            ))
+            .await
+            .unwrap();
+        let projection_before = projection_snapshot(&store).await;
+        let seq_before = store.last_seq().await.unwrap();
+        let request = AppendRequest::new(
+            Id::new(),
+            "wakeup:rollback:update",
+            vec![standing_updated(work, bot, user, due_b)],
+        );
+        store.refuse_next_append_before_commit_for_test("wakeup:rollback:update");
+        assert!(matches!(
+            store.append(request.clone()).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(
+            cluster::next_wakeup(&pool, space).await.unwrap(),
+            Some(due_a)
+        );
+        assert_eq!(store.last_seq().await.unwrap(), seq_before);
+        assert_eq!(projection_snapshot(&store).await, projection_before);
+
+        store.append(request).await.unwrap();
+        assert_eq!(
+            cluster::next_wakeup(&pool, space).await.unwrap(),
+            Some(due_b)
+        );
+        store.close().await.unwrap();
+    }
+
     #[test]
     fn every_projection_change_refreshes_the_wakeup_index() {
         for kind in [
+            EventKind::ChatCreated,
+            EventKind::GroupCreated,
             EventKind::StandingWorkAdded,
             EventKind::StandingWorkUpdated,
             EventKind::StandingWorkRemoved,
@@ -2052,6 +2222,7 @@ mod tests {
             EventKind::BotDeleted,
             EventKind::GroupDeleted,
             EventKind::GroupMemberRemoved,
+            EventKind::GroupGrantSet,
             EventKind::GroupGrantRevoked,
             EventKind::UserRemoved,
             EventKind::SpaceUpdated,
@@ -2077,6 +2248,169 @@ mod tests {
                 "{kind:?} must refresh the wakeup index"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_paused_wakeup_append_leaves_no_ghost_state() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!(
+                "skipping PostgreSQL wakeup cancellation test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let (state, user, bot, chat) = standing_fixture();
+        install_projection(&store, state).await;
+        let work = Id::new();
+        let now = Timestamp::now();
+        let due_a = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
+        let due_b =
+            Timestamp::from_microseconds(now.as_microseconds() + 2 * 86_400_000_000).unwrap();
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:cancel:add",
+                vec![standing_added(work, bot, chat, user, due_a)],
+            ))
+            .await
+            .unwrap();
+        let projection_before = projection_snapshot(&store).await;
+        let seq_before = store.last_seq().await.unwrap();
+        let request = AppendRequest::new(
+            Id::new(),
+            "wakeup:cancel:update",
+            vec![standing_updated(work, bot, user, due_b)],
+        );
+        let (reached, _release) =
+            store.pause_next_append_before_commit_for_test("wakeup:cancel:update");
+        let task_store = store.clone();
+        let task = tokio::spawn(async move { task_store.append(request).await });
+        tokio::time::timeout(std::time::Duration::from_secs(5), reached.wait())
+            .await
+            .expect("append must reach the pre-commit pause");
+        task.abort();
+        assert!(
+            task.await
+                .expect_err("append task must be cancelled")
+                .is_cancelled()
+        );
+
+        assert_eq!(
+            cluster::next_wakeup(&pool, space).await.unwrap(),
+            Some(due_a)
+        );
+        assert_eq!(store.last_seq().await.unwrap(), seq_before);
+        assert_eq!(projection_snapshot(&store).await, projection_before);
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_boundary_rollback_keeps_both_rows_and_memory_unchanged() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!(
+                "skipping PostgreSQL snapshot wakeup rollback test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let (state, user, bot, chat) = standing_fixture();
+        install_projection(&store, state).await;
+        let work = Id::new();
+        let now = Timestamp::now();
+        let day = 86_400_000_000;
+        let due_a = Timestamp::from_microseconds(now.as_microseconds() + day).unwrap();
+        let due_b = Timestamp::from_microseconds(now.as_microseconds() + 2 * day).unwrap();
+        let due_c = Timestamp::from_microseconds(now.as_microseconds() + 3 * day).unwrap();
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "snapshot-wakeup:add",
+                vec![standing_added(work, bot, chat, user, due_a)],
+            ))
+            .await
+            .unwrap();
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "snapshot-wakeup:fill",
+                (0..4_998).map(|_| event()).collect(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.last_seq().await.unwrap(),
+            Seq::from_i64(4_999).unwrap()
+        );
+        assert_eq!(snapshot_seq(&pool, space).await, None);
+        let projection_before = projection_snapshot(&store).await;
+        let request = AppendRequest::new(
+            Id::new(),
+            "snapshot-wakeup:rollback",
+            vec![
+                standing_updated(work, bot, user, due_b),
+                standing_updated(work, bot, user, due_c),
+            ],
+        );
+        store.refuse_next_append_before_commit_for_test("snapshot-wakeup:rollback");
+        assert!(matches!(
+            store.append(request.clone()).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(snapshot_seq(&pool, space).await, None);
+        assert_eq!(
+            cluster::next_wakeup(&pool, space).await.unwrap(),
+            Some(due_a)
+        );
+        assert_eq!(
+            store.last_seq().await.unwrap(),
+            Seq::from_i64(4_999).unwrap()
+        );
+        assert_eq!(projection_snapshot(&store).await, projection_before);
+
+        store.append(request).await.unwrap();
+        assert_eq!(snapshot_seq(&pool, space).await, Some(5_000));
+        assert_eq!(
+            cluster::next_wakeup(&pool, space).await.unwrap(),
+            Some(due_c)
+        );
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn passivation_writes_the_wakeup_when_the_full_projection_is_invalid() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!(
+                "skipping PostgreSQL invalid-projection passivation test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let (state, user, bot, chat) = standing_fixture();
+        install_projection(&store, state).await;
+        let work = Id::new();
+        let due = Timestamp::from_microseconds(Timestamp::now().as_microseconds() + 86_400_000_000)
+            .unwrap();
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "passivation:add",
+                vec![standing_added(work, bot, chat, user, due)],
+            ))
+            .await
+            .unwrap();
+        store.projection.lock().await.valid = false;
+
+        store.prepare_passivation().await.unwrap();
+        assert_eq!(cluster::next_wakeup(&pool, space).await.unwrap(), Some(due));
+        assert_eq!(snapshot_seq(&pool, space).await, None);
+        assert!(!projection_snapshot(&store).await.3);
+        store.close().await.unwrap();
     }
 
     #[tokio::test]

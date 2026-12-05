@@ -1426,19 +1426,35 @@ pub(crate) fn latest_due(
 
 /// The next unhandled due instant, used to re-arm after a throttled occurrence.
 pub(crate) fn next_unhandled(state: &State, work: &StandingWorkView) -> Option<Timestamp> {
-    let mut cursor = work.next_due?;
+    next_unhandled_with(work.next_due, &work.trigger, &work.time_zone, |at| {
+        state.standing_fired(work.work, at) || state.standing_check_exists(work.work, at)
+    })
+}
+
+/// Shares the handled-occurrence scan between the full and wakeup projections.
+pub(crate) fn next_unhandled_with(
+    due: Option<Timestamp>,
+    trigger: &StandingTrigger,
+    time_zone: &str,
+    mut handled: impl FnMut(Timestamp) -> bool,
+) -> Option<Timestamp> {
+    let mut cursor = due?;
     for _ in 0..200_000 {
-        if !state.standing_fired(work.work, cursor)
-            && !state.standing_check_exists(work.work, cursor)
-        {
+        if !handled(cursor) {
             return Some(cursor);
         }
-        cursor = next_due(&work.trigger, cursor, &work.time_zone)?;
+        cursor = next_due(trigger, cursor, time_zone)?;
     }
     None
 }
 
 const STALE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+
+/// Returns the instant at which a queued Standing Run becomes stale.
+pub(crate) fn standing_stale_at(scheduled_at: Timestamp) -> Timestamp {
+    Timestamp::from_microseconds(scheduled_at.as_microseconds().saturating_add(STALE_MICROS))
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+}
 
 fn is_stale(now: Timestamp, scheduled_at: Timestamp) -> bool {
     now.as_microseconds()
@@ -1643,9 +1659,7 @@ fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
             && run.started.is_none()
             && let Some(at) = run.standing_scheduled_at
         {
-            let stale =
-                Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
-                    .unwrap_or(Timestamp::UNIX_EPOCH);
+            let stale = standing_stale_at(at);
             if stale > now {
                 next = Some(next.map_or(stale, |current| current.min(stale)));
             }
@@ -1655,32 +1669,10 @@ fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
 }
 
 /// Returns the earliest durable wakeup represented by one projection.
+#[cfg(test)]
 #[cfg(feature = "postgres")]
 pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
-    let mut next = state
-        .standing_work
-        .values()
-        .filter(|work| !work.paused && !work.done)
-        .filter_map(|work| next_unhandled(state, work))
-        .min();
-    for run in state.runs.values() {
-        if run.origin == RunOrigin::StandingWork
-            && run.status == RunStatus::Queued
-            && run.started.is_none()
-            && let Some(at) = run.standing_scheduled_at
-        {
-            let stale =
-                Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
-                    .unwrap_or(Timestamp::UNIX_EPOCH);
-            if stale > now {
-                next = Some(next.map_or(stale, |current| current.min(stale)));
-            }
-        }
-    }
-    for (at, _) in crate::expiry::pending_expiries(state) {
-        next = Some(next.map_or(at, |current| current.min(at)));
-    }
-    next
+    crate::state::wakeup::WakeupState::capture(state).next_at(now)
 }
 
 /// Returns the cold-migration wakeup, including stale queued Standing Runs.
@@ -1690,26 +1682,7 @@ pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp>
 /// become due immediately instead of disappearing from the wakeup table.
 #[cfg(feature = "postgres")]
 pub(crate) fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
-    let mut next = next_wakeup_at(state, now);
-    let mut overdue = false;
-    for run in state.runs.values() {
-        if run.origin == RunOrigin::StandingWork
-            && run.status == RunStatus::Queued
-            && run.started.is_none()
-            && let Some(at) = run.standing_scheduled_at
-        {
-            let stale =
-                Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
-                    .unwrap_or(Timestamp::UNIX_EPOCH);
-            overdue |= stale <= now;
-            next = Some(next.map_or(stale, |current| current.min(stale)));
-        }
-    }
-    if overdue {
-        Some(next.map_or(now, |current| current.min(now)))
-    } else {
-        next
-    }
+    crate::state::wakeup::WakeupState::capture(state).next_at_including_overdue(now)
 }
 
 impl SpaceServer {
