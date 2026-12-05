@@ -624,9 +624,31 @@ fn start(mut process: Command, what: &str) -> Result<Child, ScreenError> {
         .into_owned();
     #[cfg(unix)]
     process.process_group(0);
-    process.spawn().map_err(|error| {
-        ScreenError::Unavailable(format!("{what} did not start ({program}): {error}"))
-    })
+    // A program can be unreadable for execution for a moment: a thread that
+    // forked while a script was open for writing leaves that descriptor in its
+    // child until the child execs, and the kernel answers `ETXTBSY` until then.
+    // A few retries outlast that window, and a program that starts first pays
+    // nothing for them.
+    let mut wait = Duration::from_millis(1);
+    for attempt in 0..6 {
+        match process.spawn() {
+            Ok(child) => return Ok(child),
+            Err(error) => {
+                #[cfg(unix)]
+                let busy = error.raw_os_error() == Some(libc::ETXTBSY);
+                #[cfg(not(unix))]
+                let busy = false;
+                if !busy || attempt + 1 == 6 {
+                    return Err(ScreenError::Unavailable(format!(
+                        "{what} did not start ({program}): {error}"
+                    )));
+                }
+                std::thread::sleep(wait);
+                wait *= 2;
+            }
+        }
+    }
+    unreachable!("the loop returns on every path")
 }
 
 /// Waits until a desktop's VNC server answers, then drops the probe.
