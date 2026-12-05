@@ -294,7 +294,10 @@ pub(super) fn page_library(
             .files
             .iter()
             .filter(|file| file.author == Author::Bot(bot))
-            .filter(|file| state.reads_conversation(file.chat, account.id))
+            .filter(|file| {
+                state.owned_chat(file.chat, account.id).is_some()
+                    || state.reads_group(file.chat, account.id).is_some()
+            })
             .cloned()
             .collect::<Vec<_>>();
         serde_json::to_value(PageLibraryView { bot, pages, files }).map_err(json_error)

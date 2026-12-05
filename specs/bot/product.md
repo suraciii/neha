@@ -204,9 +204,9 @@ Only the owner changes the Grant, on the Bot's details panel or with `neha bot s
 
 An allowed User sees the Bot in the roster and opens a Chat with it. That Chat is the User's own: the owner cannot read it, answer its Approvals, or stop its Runs. [Chat](../messaging/chat/product.md#opening-a-chat) owns the Chat.
 
-A User who is not allowed sees no Chat with the Bot. In a Group, Group Grants decide whether that User sees the Bot's Messages and live work.
+A User who is not allowed opens no Chat with the Bot, and a Chat that User already had stays readable and takes no Message; [Chat](../messaging/chat/product.md#opening-a-chat) owns it. In a Group, Group Grants decide whether that User sees the Bot's Messages and live work.
 
-The owner takes the Grant away by setting the mode back to `owner_only` or by naming fewer Users. The Bot leaves that User's Bot roster and Chats at once; Group visibility follows Group Grants.
+The owner takes the Grant away by setting the mode back to `owner_only` or by naming fewer Users. That User can no longer send to the Bot or start its work, and their Chat says that it is no longer available; Group visibility follows Group Grants.
 
 The record keeps the Chat and the Group history. A Grant that comes back returns the same Chat.
 
@@ -412,7 +412,7 @@ For a Watcher, `Run now` performs one check. No change records `checked`; a chan
 | Outcome | What the Record holds |
 | --- | --- |
 | `started` | One Unattended Run and its Run id; a Watcher change says that the check found the change |
-| `skipped` | No Run, and one reason: the previous Run is active, the Standing Work is paused, the miss exceeds 24 hours, the creator's Account is disabled, or the Space concurrency or hourly Firing limit is reached |
+| `skipped` | No Run, and one reason: the previous Run is active, the Standing Work is paused, the miss exceeds 24 hours, the creator's Account is disabled, the creator can no longer use the Bot, or the Space concurrency or hourly Firing limit is reached |
 | `checked` | A Watcher baseline or matching fingerprint, with no Bot work, Message, Working or unread state, Notification, Model use, or failure |
 
 A `started` Firing keeps its Run's later result, including `failed`, in the history.

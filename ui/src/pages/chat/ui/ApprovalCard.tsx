@@ -37,6 +37,8 @@ interface ApprovalCardProps {
   onAllowAll?: () => void;
   // A Group answers one Action at a time and offers no bulk-answer control.
   allowAllOffered?: boolean;
+  // A retained Chat whose Bot is no longer available shows details only.
+  readOnly?: boolean;
 }
 
 // The built-in tools whose action runs a command on the Computer.
@@ -202,6 +204,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // owner makes one; a User the Bot is shared with allows the action once.
   const lastingOffered = () =>
     !props.group &&
+    !props.readOnly &&
     props.approval.path_style !== undefined &&
     props.approval.path_style !== null &&
     scope() !== null &&
@@ -304,68 +307,77 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           </p>
         }
       >
-        <div class="approval__actions">
-          <button
-            class="btn btn--primary"
-            type="button"
-            disabled={props.pending || !isAnswerable(props.approval)}
-            onClick={() => props.onDecide(props.approval, true, false)}
-          >
-            {t("chat.approval.allowOnce")}
-          </button>
-          <Show when={lastingOffered()}>
+        <Show
+          when={!props.readOnly}
+          fallback={
+            <p class="approval__reason" role="status">
+              {t("roster.noLongerAvailable")}
+            </p>
+          }
+        >
+          <div class="approval__actions">
             <button
-              class="btn btn--quiet"
+              class="btn btn--primary"
               type="button"
               disabled={props.pending || !isAnswerable(props.approval)}
-              onClick={() => props.onDecide(props.approval, true, true)}
+              onClick={() => props.onDecide(props.approval, true, false)}
             >
-              {t("chat.approval.alwaysAllow")}
+              {t("chat.approval.allowOnce")}
             </button>
-          </Show>
-          <button
-            class="btn btn--danger"
-            type="button"
-            disabled={props.pending || !isAnswerable(props.approval)}
-            onClick={() => props.onDecide(props.approval, false, false)}
-          >
-            {t("chat.approval.deny")}
-          </button>
-        </div>
-        <Show when={stacked()}>
-          <div class="approval__stack">
-            <span class="approval__stack-place" role="status">
-              {t("approval.stack.position", { position: place(), total: total() })}
-            </span>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={place() <= 1}
-              onClick={() => props.onNavigate?.(place() - 2)}
-            >
-              {t("approval.stack.previous")}
-            </button>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={place() >= total()}
-              onClick={() => props.onNavigate?.(place())}
-            >
-              {t("approval.stack.next")}
-            </button>
-            <Show when={props.allowAllOffered !== false}>
+            <Show when={lastingOffered()}>
               <button
                 class="btn btn--quiet"
                 type="button"
-                // The page answers one card at a time; allowing all while an
-                // answer is on its way would start the run with no card to answer.
-                disabled={props.pending}
-                onClick={() => props.onAllowAll?.()}
+                disabled={props.pending || !isAnswerable(props.approval)}
+                onClick={() => props.onDecide(props.approval, true, true)}
               >
-                {t("approval.stack.allowAll")}
+                {t("chat.approval.alwaysAllow")}
               </button>
             </Show>
+            <button
+              class="btn btn--danger"
+              type="button"
+              disabled={props.pending || !isAnswerable(props.approval)}
+              onClick={() => props.onDecide(props.approval, false, false)}
+            >
+              {t("chat.approval.deny")}
+            </button>
           </div>
+          <Show when={stacked()}>
+            <div class="approval__stack">
+              <span class="approval__stack-place" role="status">
+                {t("approval.stack.position", { position: place(), total: total() })}
+              </span>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={place() <= 1}
+                onClick={() => props.onNavigate?.(place() - 2)}
+              >
+                {t("approval.stack.previous")}
+              </button>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={place() >= total()}
+                onClick={() => props.onNavigate?.(place())}
+              >
+                {t("approval.stack.next")}
+              </button>
+              <Show when={props.allowAllOffered !== false}>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  // The page answers one card at a time; allowing all while an
+                  // answer is on its way would start the run with no card to answer.
+                  disabled={props.pending}
+                  onClick={() => props.onAllowAll?.()}
+                >
+                  {t("approval.stack.allowAll")}
+                </button>
+              </Show>
+            </div>
+          </Show>
         </Show>
       </Show>
     </article>

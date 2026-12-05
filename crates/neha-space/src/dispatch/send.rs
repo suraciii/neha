@@ -247,6 +247,14 @@ fn check_send_rules(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        if !is_group
+            && let Some(chat) = state.owned_chat(arguments.chat, account)
+            && state.can_use_bot(chat.bot, account).is_none()
+        {
+            return Err(ApiError::forbidden(
+                "this Bot is no longer available to you",
+            ));
+        }
         require_readable_conversation(&state, arguments.chat, account)?;
         if is_group
             && !state

@@ -638,6 +638,12 @@ impl<'a> StandingOps<'a> {
         {
             return Ok(Admission::Skip(StandingSkipReason::Paused));
         }
+        if let Some(chat) = state.owned_chat(work.conversation, work.creator)
+            && chat.bot == work.bot
+            && state.can_use_bot(work.bot, work.creator).is_none()
+        {
+            return Ok(Admission::Skip(StandingSkipReason::BotUnavailable));
+        }
         if !state.can_act_in_conversation(work.conversation, work.bot, work.creator) {
             return Ok(Admission::PauseAndSkip);
         }

@@ -19,6 +19,8 @@ interface TakeoverCardProps {
   // This client can reach a Screen it may claim. A same-machine or read-only
   // Local client keeps Not now but cannot accept a request it cannot finish.
   canControl: boolean;
+  // A retained Chat whose Bot is no longer available shows details only.
+  readOnly?: boolean;
   onDecide: (takeControl: boolean) => void;
 }
 
@@ -43,32 +45,41 @@ export default function TakeoverCard(props: TakeoverCardProps) {
           <span>{t("chat.takeover.heading")}</span>
         </div>
         <p class="takeover__text">{props.text || t("chat.takeover.text")}</p>
-        <Show when={props.accepted}>
+        <Show when={props.accepted && !props.readOnly}>
           <p class="takeover__note">{t("chat.takeover.accepted")}</p>
         </Show>
-        <Show when={!props.canControl}>
+        <Show when={!props.canControl && !props.readOnly}>
           <p class="takeover__note" role="status">
             {t("chat.takeover.unavailable")}
           </p>
         </Show>
-        <div class="approval__actions">
-          <button
-            class="btn btn--primary"
-            type="button"
-            disabled={props.pending || !props.canControl}
-            onClick={() => props.onDecide(true)}
-          >
-            {t("chat.takeover.take")}
-          </button>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={props.pending}
-            onClick={() => props.onDecide(false)}
-          >
-            {t("chat.takeover.notNow")}
-          </button>
-        </div>
+        <Show
+          when={!props.readOnly}
+          fallback={
+            <p class="approval__reason" role="status">
+              {t("roster.noLongerAvailable")}
+            </p>
+          }
+        >
+          <div class="approval__actions">
+            <button
+              class="btn btn--primary"
+              type="button"
+              disabled={props.pending || !props.canControl}
+              onClick={() => props.onDecide(true)}
+            >
+              {t("chat.takeover.take")}
+            </button>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.pending}
+              onClick={() => props.onDecide(false)}
+            >
+              {t("chat.takeover.notNow")}
+            </button>
+          </div>
+        </Show>
       </div>
     </article>
   );

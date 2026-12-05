@@ -81,8 +81,8 @@ pub use server::{start_with_clock, start_with_worker_config};
 pub use skills::{SkillDocument, SkillError};
 pub use space::Running;
 pub use state::{
-    BotUsage, BotView, ChatStatus, ChatView, ComputerView, FileView, MessageView, ModelView,
-    ProviderView, RunStatus, RunView, State, UserView,
+    BotUsage, BotView, ChatListEntry, ChatStatus, ChatView, ComputerView, FileView, MessageView,
+    ModelView, ProviderView, RunStatus, RunView, State, UserView,
 };
 pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, StoreError};
 

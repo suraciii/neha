@@ -96,7 +96,9 @@ Leaving a private Group revokes only the caller's User Grant and ends that User'
 
 ## Visibility
 
-Conversation content uses `reads_conversation`: a Chat reader MUST own the Chat and retain Bot Access; a Group reader MUST have effective `Read` or higher. A public Group therefore reads for every Space User.
+Conversation content, File reads for a Chat, and Search over the caller's own Chats use `owned_chat`. A Chat reader MUST own the Chat. Only a reader with Bot Access MAY send to it or start its work through `reads_chat`.
+
+A Group reader MUST have effective `Read` or higher. A public Group therefore reads for every Space User.
 
 Run diagnostics keep the acting-User boundary. A Group Grant grants no `run_show`, Action output, screenshot, or Action image access.
 
@@ -108,7 +110,7 @@ For a reader who is not the Acting User, a Run lifecycle Event becomes `neha.gro
 
 A newly authorized reader reads full history through `conversation_read`. A reader who loses the last `Read` Grant receives only the Event that removes it, then no Group content.
 
-`neha.group.deleted` reaches every signed-in User when `was_public` is true; otherwise it reaches exactly the former members named by the Event. File reads and Search use `reads_conversation`, so deletion removes Group content without deleting record rows or File bytes.
+`neha.group.deleted` reaches every signed-in User when `was_public` is true; otherwise it reaches exactly the former members named by the Event. File reads and Search use `owned_chat` for Chats and `reads_group` for Groups, so deletion removes Group content without deleting record rows or File bytes.
 
 ## Approval projection
 

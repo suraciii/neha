@@ -15,6 +15,8 @@ interface CredentialCardProps {
   onSave: (request: VaultRequest, value: string) => void;
   // Answers that the User does not want to save the entry now.
   onDecline: (request: VaultRequest) => void;
+  // A retained Chat whose Bot is no longer available shows details only.
+  readOnly?: boolean;
 }
 
 // One Vault entry a Bot waits for the User to save. The card names the entry,
@@ -87,33 +89,42 @@ export default function CredentialCard(props: CredentialCardProps) {
           </p>
         }
       >
-        <form class="credential__form" onSubmit={save}>
-          <label class="field">
-            <span class="field__label">{t("chat.credential.value")}</span>
-            <input
-              class="input"
-              name="vault_value"
-              type="password"
-              autocomplete="off"
-              spellcheck={false}
-              value={value()}
-              onInput={(event) => setValue(event.currentTarget.value)}
-            />
-          </label>
-          <div class="approval__actions">
-            <button class="btn btn--primary" type="submit" disabled={props.pending || blank()}>
-              {t("common.save")}
-            </button>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.pending || !waiting()}
-              onClick={() => props.onDecline(props.request)}
-            >
-              {t("chat.credential.notNow")}
-            </button>
-          </div>
-        </form>
+        <Show
+          when={!props.readOnly}
+          fallback={
+            <p class="approval__reason" role="status">
+              {t("roster.noLongerAvailable")}
+            </p>
+          }
+        >
+          <form class="credential__form" onSubmit={save}>
+            <label class="field">
+              <span class="field__label">{t("chat.credential.value")}</span>
+              <input
+                class="input"
+                name="vault_value"
+                type="password"
+                autocomplete="off"
+                spellcheck={false}
+                value={value()}
+                onInput={(event) => setValue(event.currentTarget.value)}
+              />
+            </label>
+            <div class="approval__actions">
+              <button class="btn btn--primary" type="submit" disabled={props.pending || blank()}>
+                {t("common.save")}
+              </button>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.pending || !waiting()}
+                onClick={() => props.onDecline(props.request)}
+              >
+                {t("chat.credential.notNow")}
+              </button>
+            </div>
+          </form>
+        </Show>
       </Show>
     </article>
   );

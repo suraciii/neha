@@ -927,6 +927,16 @@
   margin: 0 auto 18px;
 }
 
+.chat__unavailable {
+  flex: none;
+  width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+  margin: 0 auto 18px;
+  padding: 10px 6px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
 .thread-view .composer {
   margin-bottom: max(12px, env(safe-area-inset-bottom));
 }

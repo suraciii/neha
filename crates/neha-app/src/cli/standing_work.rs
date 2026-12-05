@@ -455,6 +455,7 @@ pub(super) fn standing_skip_reason_text(reason: &str) -> Result<&'static str> {
         "paused" => Ok("the Standing Work is paused"),
         "stale" => Ok("the missed Firing is more than 24 hours old"),
         "throttled" => Ok("the Space's concurrency or hourly limit is reached"),
+        "bot_unavailable" => Ok("the creator can no longer use the Bot"),
         _ => bail!("the Standing Work skip reason {reason:?} is unknown"),
     }
 }

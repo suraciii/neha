@@ -4,6 +4,7 @@
 import type {
   Approval,
   Bot,
+  Chat,
   ChatStatus,
   Computer,
   FileSummary,
@@ -23,6 +24,7 @@ import type {
 // rather than remounted while they answer the host's teardown request.
 export interface FrozenChat {
   bot: Bot | null;
+  chat: Chat | null;
   group: Group | null;
   groupApprovals: GroupApproval[];
   activities: (RunActivity | null)[];

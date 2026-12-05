@@ -23,7 +23,7 @@ use crate::conversation::access::require_group_bot_access;
 use crate::conversation::drafts::file_added;
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::state::{ChatStatus, ChatView, ConversationView, State};
+use crate::state::{ChatListEntry, ChatStatus, ChatView, ConversationView, State};
 use crate::store::Store;
 
 use super::{
@@ -733,8 +733,8 @@ async fn open_chat_outcome(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        // A Chat answers only while its Bot still lets the User use it:
-        // revoking the sharing hides the Chat at once.
+        // `chat_open` is an act: it answers only while the Bot still lets the
+        // User use it. Retained history reads use `owned_chat` instead.
         state
             .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
@@ -876,17 +876,34 @@ pub(super) async fn record_file(
         events: appended.events,
     })
 }
-/// Lists the caller's Chats whose Bot they may use.
+/// Lists every Chat the caller owns, with its Bot's current identity.
 pub(super) fn chat_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
-        let chats: Vec<&ChatView> = state
+        let chats: Vec<ChatListEntry> = state
             .chats
             .values()
             .filter(|chat| chat.owner == account.id)
-            .filter(|chat| state.can_use_bot(chat.bot, account.id).is_some())
+            .map(|chat| {
+                let bot = state
+                    .bots
+                    .get(&chat.bot)
+                    .expect("a Chat names an existing Bot");
+                ChatListEntry {
+                    id: chat.id,
+                    owner: chat.owner,
+                    bot: chat.bot,
+                    status: chat.status,
+                    active_run: chat.active_run,
+                    plan: chat.plan,
+                    waiting: chat.waiting.clone(),
+                    bot_name: bot.name.clone(),
+                    bot_picture: bot.picture,
+                    bot_usable: state.can_use_bot(chat.bot, account.id).is_some(),
+                }
+            })
             .collect();
         serde_json::to_value(chats).map_err(json_error)
     })
@@ -1340,7 +1357,9 @@ pub(super) fn file_list(
     chat: Id,
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
-        if !state.reads_conversation(chat, account.id) {
+        if state.owned_chat(chat, account.id).is_none()
+            && state.reads_group(chat, account.id).is_none()
+        {
             return Err(ApiError::not_found("no such Conversation"));
         }
         serde_json::to_value(state.files_of(chat, None)).map_err(json_error)
@@ -1356,7 +1375,7 @@ pub(super) fn chat_read(
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
         state
-            .reads_chat(chat, account.id)
+            .owned_chat(chat, account.id)
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
         serde_json::to_value(state.messages_of(chat, from)).map_err(json_error)
     })
@@ -1371,7 +1390,9 @@ pub(super) fn conversation_read(
     thread: Option<Id>,
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
-        if !state.reads_conversation(conversation, account.id) {
+        if state.owned_chat(conversation, account.id).is_none()
+            && state.reads_group(conversation, account.id).is_none()
+        {
             return Err(ApiError::not_found("no such Conversation"));
         }
         let messages = state.messages_of(conversation, from);

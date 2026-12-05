@@ -45,7 +45,8 @@ pub(super) fn list(
                         .bots
                         .get(&work.bot)
                         .is_some_and(|bot| bot.owner == account)
-                    || state.reads_conversation(work.conversation, account)
+                    || state.owned_chat(work.conversation, account).is_some()
+                    || state.reads_group(work.conversation, account).is_some()
             })
             .cloned()
             .collect();
@@ -192,7 +193,8 @@ pub(crate) fn readable(state: &State, account: Id, work: Id) -> Result<(), ApiEr
             .bots
             .get(&view.bot)
             .is_some_and(|bot| bot.owner == account)
-        || state.reads_conversation(view.conversation, account)
+        || state.owned_chat(view.conversation, account).is_some()
+        || state.reads_group(view.conversation, account).is_some()
     {
         Ok(())
     } else {
@@ -276,7 +278,8 @@ pub(crate) async fn tool(
                             .bots
                             .get(&work.bot)
                             .is_some_and(|bot| bot.owner == log.acting)
-                        || state.reads_conversation(work.conversation, log.acting)
+                        || state.owned_chat(work.conversation, log.acting).is_some()
+                        || state.reads_group(work.conversation, log.acting).is_some()
                 })
                 .cloned()
                 .collect();

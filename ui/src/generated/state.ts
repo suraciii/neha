@@ -415,6 +415,51 @@ response_mode: BotResponseMode,
 usage: BotUsage, };
 
 /**
+ * A Chat in the caller's roster, with the Bot identity needed to read it.
+ */
+export type ChatListEntry = { 
+/**
+ * The Chat identifier.
+ */
+id: string, 
+/**
+ * The User who owns the Chat.
+ */
+owner: string, 
+/**
+ * The Bot the Chat is with.
+ */
+bot: string, 
+/**
+ * The Chat's live state, projected from its runs.
+ */
+status: ChatStatus, 
+/**
+ * The run the state follows.
+ */
+active_run: string | null, 
+/**
+ * How far the followed run's plan has come.
+ */
+plan: PlanProgress | null, 
+/**
+ * Why the followed run stands aside.
+ */
+waiting?: RunWaitView | null, 
+/**
+ * The Bot's current name.
+ */
+bot_name: string, 
+/**
+ * The Bot's current picture; null uses the client's name-derived default.
+ */
+bot_picture: BotPicture | null, 
+/**
+ * Whether the caller may use the Bot now.
+ */
+bot_usable: boolean, };
+
+/**
  * The live state of a Chat, projected from its runs.
  *
  * The state is not recorded. A replay of the same events projects the same

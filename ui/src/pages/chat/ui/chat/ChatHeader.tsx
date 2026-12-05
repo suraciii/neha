@@ -17,6 +17,7 @@ type ChatHeaderProps = Pick<
   | "users"
   | "bots"
   | "bot"
+  | "chat"
   | "group"
   | "computer"
   | "localComputerId"
@@ -42,6 +43,7 @@ type ChatHeaderProps = Pick<
 // the Run's working, stop, screen, and failed marks.
 export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
+  const available = () => props.chat?.bot_usable !== false;
   const hosted = () => computerOffersScreen(props.computer);
   const localWatch = () =>
     localComputerCanWatch(props.computer, props.bot, props.account.id, props.localComputerId);
@@ -75,10 +77,16 @@ export default function ChatHeader(props: ChatHeaderProps) {
           when={props.group}
           fallback={
             <Show
-              when={props.bot}
+              when={available() && props.bot}
               fallback={
                 <>
-                  <BotAvatar name={status.title()} size="sm" />
+                  <BotAvatar
+                    name={status.title()}
+                    size="sm"
+                    shape={props.chat?.bot_picture?.shape}
+                    colour={props.chat?.bot_picture?.colour}
+                    value={props.chat?.bot_picture?.value ?? undefined}
+                  />
                   <div class="chat__titles">
                     <h1>{status.title()}</h1>
                   </div>
@@ -225,7 +233,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </Show>
         )}
       </Show>
-      <Show when={status.waitingForAnswer()}>
+      <Show when={available() && status.waitingForAnswer()}>
         <button
           class="chat__attention"
           type="button"
@@ -238,7 +246,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           <span class="chat__attention-short">{status.attention().short}</span>
         </button>
       </Show>
-      <Show when={props.bot && (hosted() || localWatch())}>
+      <Show when={available() && props.bot && (hosted() || localWatch())}>
         <button
           class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
           type="button"
@@ -250,7 +258,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           <span class="chat__screen-long">{screenLabel()}</span>
         </button>
       </Show>
-      <Show when={props.busy && !status.waitingForAnswer() && !status.failed()}>
+      <Show when={available() && props.busy && !status.waitingForAnswer() && !status.failed()}>
         <span
           class="chat__state"
           role="status"
@@ -261,7 +269,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           <span class="chat__state-long">{t("chat.working")}</span>
         </span>
       </Show>
-      <Show when={props.canStop}>
+      <Show when={available() && props.canStop}>
         <button
           class="chat__stop"
           type="button"
@@ -278,7 +286,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </span>
         </button>
       </Show>
-      <Show when={status.failed()}>
+      <Show when={available() && status.failed()}>
         <span
           class="chat__state chat__state--failed"
           role="status"

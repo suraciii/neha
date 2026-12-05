@@ -950,7 +950,9 @@ pub async fn execute(
             .await
         }
         CommandCall::QuestionList { conversation } => read(context.state, |state| {
-            if !state.reads_conversation(conversation, account.id) {
+            if state.owned_chat(conversation, account.id).is_none()
+                && state.reads_group(conversation, account.id).is_none()
+            {
                 return Err(ApiError::not_found("no such Conversation"));
             }
             let views = state

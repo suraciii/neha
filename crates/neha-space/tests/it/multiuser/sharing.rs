@@ -154,8 +154,10 @@ async fn a_bot_owner_shares_it_with_a_member() {
     let (_dir, running, invite) = running().await;
     let (mut owner, owner_id, _owner_token) = owner_socket(&running, &invite).await;
     let secret = make_invite(&mut owner).await;
-    let (mut member, member_id, _member_token) = member_socket(&running, &secret, "Eve").await;
+    let (mut member, member_id, member_token) = member_socket(&running, &secret, "Eve").await;
     let (bot, owner_chat) = bot_of(&mut owner, "Scout").await;
+    let bot_picture =
+        command(&mut owner, CommandCall::BotShow { bot }).await["bot"]["picture"].clone();
 
     // A Bot only its owner may use is not in another User's list, and the
     // member cannot open it, show it, or read its memory.
@@ -253,6 +255,33 @@ async fn a_bot_owner_shares_it_with_a_member() {
         .is_empty()
     );
 
+    let uploaded = reqwest::Client::new()
+        .post(format!("{}/api/chats/{member_chat}/files", running.url()))
+        .query(&[("name", "notes.txt"), ("media_type", "text/plain")])
+        .bearer_auth(&member_token)
+        .body(b"read me".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(uploaded.status(), reqwest::StatusCode::OK);
+    let uploaded: Value = uploaded.json().await.unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+    command(
+        &mut member,
+        CommandCall::MessageSend(MessageSend {
+            chat: member_chat,
+            text: "retained notes".to_owned(),
+            file: Some(file),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
+
     // A member cannot change the Bot's sharing or rename it.
     assert_eq!(
         try_command(
@@ -296,7 +325,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
     let memory = command(&mut member, CommandCall::MemoryList { bot }).await;
     assert!(memory["entries"].as_array().unwrap().is_empty());
 
-    // Revoking hides the Bot and its Chat from the member at once.
+    // Revoking removes the Bot row but keeps the member's Chat readable.
     command(
         &mut owner,
         CommandCall::BotSharing(BotSharing {
@@ -317,19 +346,110 @@ async fn a_bot_owner_shares_it_with_a_member() {
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .any(|chat| {
+                chat["id"] == member_chat.to_string()
+                    && chat["bot_name"] == "Scout"
+                    && chat["bot_picture"] == bot_picture
+                    && chat["bot_usable"] == false
+            })
+    );
+    let history = command(
+        &mut member,
+        CommandCall::ChatRead {
+            chat: member_chat,
+            from: None,
+        },
+    )
+    .await;
+    assert!(
+        history
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["text"] == "retained notes")
+    );
+    let message_id = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == "retained notes")
+        .unwrap()["id"]
+        .clone();
+    let files = command(&mut member, CommandCall::FileList { chat: member_chat }).await;
+    assert_eq!(files.as_array().unwrap().len(), 1);
+    assert_eq!(files[0]["id"], file.to_string());
+    let found = group_search(&mut member, "notes", true).await;
+    let matches = search_kind(&found, "file").expect("the retained Chat File is searchable");
+    assert_eq!(matches["results"][0]["id"], file.to_string());
+    let search = |bot| {
+        CommandCall::Search(neha::surface::Search {
+            query: "notes".to_owned(),
+            chat: None,
+            bot,
+            file: false,
+            since: None,
+            until: None,
+            older: false,
+        })
+    };
+    let found = command(&mut member, search(None)).await;
+    assert_eq!(
+        search_kind(&found, "message").expect("the retained Message is searchable")["results"][0]["id"],
+        message_id
     );
     assert_eq!(
-        try_command(
-            &mut member,
-            CommandCall::ChatRead {
-                chat: member_chat,
-                from: None,
-            },
-        )
+        search_kind(&found, "file").expect("the retained File is searchable")["results"][0]["id"],
+        file.to_string()
+    );
+    let scoped = command(&mut member, search(Some(bot))).await;
+    assert!(search_kind(&scoped, "message").is_some());
+    assert!(search_kind(&scoped, "file").is_some());
+    let bot_only = command(
+        &mut member,
+        CommandCall::Search(neha::surface::Search {
+            query: "Scout".to_owned(),
+            chat: None,
+            bot: Some(bot),
+            file: false,
+            since: None,
+            until: None,
+            older: false,
+        }),
+    )
+    .await;
+    assert!(search_kind(&bot_only, "bot").is_none());
+    let download = reqwest::Client::new()
+        .get(format!("{}/api/files/{file}", running.url()))
+        .bearer_auth(&member_token)
+        .send()
         .await
-        .unwrap_err()
-        .0,
+        .unwrap();
+    assert_eq!(download.status(), reqwest::StatusCode::OK);
+    assert_eq!(download.bytes().await.unwrap().as_ref(), b"read me");
+    let refused = try_command(
+        &mut member,
+        CommandCall::MessageSend(MessageSend {
+            chat: member_chat,
+            text: "still here".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, ErrorCode::Forbidden);
+    assert_eq!(refused.1, "this Bot is no longer available to you");
+    assert_eq!(
+        try_command(&mut member, CommandCall::BotShow { bot })
+            .await
+            .unwrap_err()
+            .0,
         ErrorCode::NotFound
     );
     assert_eq!(
@@ -339,6 +459,17 @@ async fn a_bot_owner_shares_it_with_a_member() {
             .0,
         ErrorCode::NotFound
     );
+
+    let newcomer_secret = make_invite(&mut owner).await;
+    let (mut newcomer, _, _) = member_socket(&running, &newcomer_secret, "New").await;
+    assert!(
+        command(&mut newcomer, CommandCall::ChatList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    newcomer.close(None).await.unwrap();
 
     // Sharing it back with the member returns the same Chat.
     command(
@@ -356,6 +487,115 @@ async fn a_bot_owner_shares_it_with_a_member() {
         listed.as_array().unwrap()[0]["viewer_chat"],
         member_chat.to_string()
     );
+    let restored = command(&mut member, CommandCall::ChatList).await;
+    assert_eq!(restored[0]["id"], member_chat.to_string());
+    assert_eq!(restored[0]["bot_usable"], true);
+    command(
+        &mut member,
+        CommandCall::MessageSend(MessageSend {
+            chat: member_chat,
+            text: "back again".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Call(
+                "standing_work_create".to_owned(),
+                json!({
+                    "name": "Private Chat Work",
+                    "when": {"kind": "schedule", "every_seconds": 300},
+                    "prompt": "check the Chat"
+                }),
+            ),
+            GroupReply::Text("Chat work created".to_owned()),
+        ],
+    )
+    .await;
+    let bot = fixture.bots[0];
+    let mut member = super::open_socket_with_capabilities(
+        &fixture.running,
+        &fixture.member_token,
+        vec![neha::surface::STANDING_WORK_CAPABILITY.to_owned()],
+    )
+    .await;
+    let opened = command(&mut member, CommandCall::ChatOpen { bot }).await;
+    let private_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+    command(
+        &mut member,
+        CommandCall::MessageSend(MessageSend {
+            chat: private_chat,
+            text: "create private Standing Work".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
+    let work = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let ready = {
+                let state = fixture.running.test_fields().state.lock().unwrap();
+                state.standing_work.values().find_map(|work| {
+                    (work.conversation == private_chat
+                        && !state.runs.values().any(|run| {
+                            run.bot == bot
+                                && matches!(
+                                    run.status,
+                                    neha_space::state::RunStatus::Queued
+                                        | neha_space::state::RunStatus::Running
+                                        | neha_space::state::RunStatus::Waiting
+                                )
+                        }))
+                    .then_some(work.work)
+                })
+            };
+            if let Some(work) = ready {
+                break work;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the private Chat Standing Work is created");
+
+    command(
+        &mut fixture.owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    let fired = command(&mut member, CommandCall::StandingWorkRun { work }).await;
+    assert_eq!(fired["outcome"]["kind"], "skipped");
+    assert_eq!(fired["outcome"]["reason"], "bot_unavailable");
+    let history = command(
+        &mut member,
+        CommandCall::StandingWorkHistory { work, limit: None },
+    )
+    .await;
+    assert_eq!(history[0]["outcome"]["kind"], "skipped");
+    assert_eq!(history[0]["outcome"]["reason"], "bot_unavailable");
+
+    member.close(None).await.unwrap();
+    fixture.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

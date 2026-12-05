@@ -61,15 +61,15 @@ pub(super) fn search(
         arguments.since.is_none_or(|since| at >= since)
             && arguments.until.is_none_or(|until| at <= until)
     };
-    // A scope the caller names but cannot read narrows the search to nothing
-    // rather than widening it.
+    // Bot results keep the usable-Bot scope. Chat content uses the caller's
+    // owned Chat instead, so a retained Chat stays searchable after revocation.
     let scoped_bot = arguments.bot.map(|bot| state.can_use_bot(bot, viewer));
     // The Chats and Groups the caller can read: the caller's own Chats, and
     // the Groups the caller belongs to once the record holds Groups. Another
     // User's Chat answers no content, and a Bot scope limits content to that
     // Bot's Chat.
     let readable = |chat: Id| {
-        if !state.reads_conversation(chat, viewer) {
+        if state.owned_chat(chat, viewer).is_none() && state.reads_group(chat, viewer).is_none() {
             return false;
         }
         if let Some(named) = arguments.chat
@@ -77,13 +77,12 @@ pub(super) fn search(
         {
             return false;
         }
-        match scoped_bot {
-            Some(Some(bot)) => state
-                .chat_with(bot.id, viewer)
-                .is_some_and(|mine| mine.id == chat),
-            Some(None) => false,
-            None => true,
+        if let Some(bot) = arguments.bot {
+            return state
+                .chat_with(bot, viewer)
+                .is_some_and(|mine| mine.id == chat);
         }
+        true
     };
     let mut groups = Vec::new();
 

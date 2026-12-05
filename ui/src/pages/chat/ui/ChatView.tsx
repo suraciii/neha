@@ -216,6 +216,7 @@ export default function ChatView(props: ChatViewProps) {
 
   const identity = createChatIdentity(props);
   const status = createChatStatus(props, identity);
+  const unavailable = () => props.chat?.bot_usable === false;
 
   async function loadThreads(group: string) {
     const current = ++summaryGeneration;
@@ -471,7 +472,9 @@ export default function ChatView(props: ChatViewProps) {
 
   const streamContent = () => (
     <>
-      <ChatScreen {...props} />
+      <Show when={!unavailable()}>
+        <ChatScreen {...props} />
+      </Show>
       <MessageTimeline
         {...props}
         identity={identity}
@@ -681,7 +684,16 @@ export default function ChatView(props: ChatViewProps) {
         </Show>
 
         <Show when={groupView() !== "board"}>
-          <Composer {...props} identity={identity} status={status} composer={composer} />
+          <Show
+            when={unavailable()}
+            fallback={
+              <Composer {...props} identity={identity} status={status} composer={composer} />
+            }
+          >
+            <p class="chat__unavailable" role="status">
+              {t("chat.unavailable")}
+            </p>
+          </Show>
         </Show>
       </div>
 

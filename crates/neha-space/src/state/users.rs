@@ -322,17 +322,18 @@ pub(super) fn apply_transferred(
 }
 
 impl State {
-    /// Returns a Chat the User owns.
+    /// Returns a Chat the User owns, whether or not its Bot still lets them
+    /// use it. This is the read boundary for retained Chat history.
     #[must_use]
     pub fn owned_chat(&self, chat: Id, owner: Id) -> Option<&ChatView> {
         self.chats.get(&chat).filter(|chat| chat.owner == owner)
     }
 
-    /// Returns a Chat the User reads: its owner, while its Bot still lets them
-    /// use it.
+    /// Returns a Chat the User may act in: its owner, while its Bot still lets
+    /// them use it.
     ///
-    /// Removing a Bot's sharing hides the Chats with it, though the record
-    /// keeps them and restoring the sharing returns the same Chat.
+    /// Retained history reads through [`State::owned_chat`] instead. Removing a
+    /// Bot's sharing closes this act boundary without deleting the Chat.
     #[must_use]
     pub fn reads_chat(&self, chat: Id, account: Id) -> Option<&ChatView> {
         self.chats

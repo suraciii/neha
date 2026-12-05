@@ -14,7 +14,9 @@ Owned by [messaging](../product.md). A Chat depends on [Message](../message/prod
 
 The owner's Chat is created with the Bot. A User the owner allows opens a Chat with the Bot: the first open creates that Chat, and every later open returns the same one.
 
-A User who is not allowed to use a Bot sees no Chat with it. Losing the Bot's access hides its Chat from that User at once, and the record keeps the Chat. Access that comes back returns the same Chat.
+A User who is not allowed to use a Bot opens no Chat with it.
+
+When the owner takes the Bot's access away, the Chat the User already had stays in the roster and reads as before. The row says `No longer available`, and the Chat takes no Message. Access that comes back returns the same Chat and lifts the mark.
 
 ## The stream
 
@@ -22,7 +24,7 @@ A Chat shows its Messages oldest first, and a new Message appears at the end.
 
 [Group](../group/product.md) shares this stream and the Message routing rules. A Chat keeps its one User and one Bot; Group membership never widens a Chat's readers.
 
-A User sends a Message from the composer at the bottom of the Chat. Every Message in a Chat is for its Bot.
+A User sends a Message from the composer at the bottom of the Chat. Every Message in a Chat is for its Bot. A Chat that is no longer available takes no Message.
 
 A User MAY send a Message while the Bot works or waits for the User. A new Message never stops the Bot's Runs.
 

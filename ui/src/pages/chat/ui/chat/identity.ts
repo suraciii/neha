@@ -2,7 +2,10 @@ import type { Message } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { ChatViewProps } from "./props";
 
-type ChatIdentityProps = Pick<ChatViewProps, "account" | "bot" | "group" | "bots" | "users">;
+type ChatIdentityProps = Pick<
+  ChatViewProps,
+  "account" | "bot" | "chat" | "group" | "bots" | "users"
+>;
 
 // The names a Chat renders for its members. A Group Message resolves its author
 // from that Message, including the deleted-name marker, rather than from the
@@ -12,6 +15,8 @@ export function createChatIdentity(props: ChatIdentityProps) {
   const botNameOf = (id: string) => {
     const known = botOf(id);
     if (known) return known.name;
+    const chat = props.chat;
+    if (chat && id === chat.bot && chat.bot_name) return chat.bot_name;
     const deleted = props.group?.deleted_bots?.find((bot) => bot.bot === id);
     return deleted ? t("group.botDeleted", { name: deleted.name }) : t("group.member");
   };

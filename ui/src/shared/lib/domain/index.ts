@@ -1,4 +1,4 @@
-export { orderBots } from "./botOrder";
+export { compareBotIds, orderBots } from "./botOrder";
 export { canManageGroup, canManageTask, canPostGroup } from "./groupAuthority";
 export {
   badgeSource,

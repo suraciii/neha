@@ -299,7 +299,7 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
         ChatCommand::List => {
             let result = client::command(&credential, CommandCall::ChatList).await?;
             for chat in result.as_array().context("no Chats in the answer")? {
-                println!("{}  Bot {}", id_of(chat, "id")?, id_of(chat, "bot")?);
+                println!("{}", chat_list_row(chat)?);
             }
         }
         ChatCommand::Send {
@@ -441,7 +441,11 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
         ChatCommand::Files { chat, group, bot } => {
             let conversation = match group {
                 Some(group) => group,
-                None => resolve_chat(&credential, chat, bot).await?,
+                None => match (chat, bot) {
+                    (Some(chat), _) => chat,
+                    (None, Some(bot)) => retained_chat_for_bot(&credential, bot).await?,
+                    (None, None) => resolve_chat(&credential, None, None).await?,
+                },
             };
             let result =
                 client::command(&credential, CommandCall::FileList { chat: conversation }).await?;
@@ -484,6 +488,15 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Formats one Chat list row, including the retained read-only marker.
+pub(super) fn chat_list_row(chat: &Value) -> Result<String> {
+    let mut row = format!("{}  Bot {}", id_of(chat, "id")?, id_of(chat, "bot")?);
+    if chat["bot_usable"].as_bool() == Some(false) {
+        row.push_str("  no longer available");
+    }
+    Ok(row)
 }
 
 /// Checks a CLI working directory without replacing the User's spelling.
@@ -1174,6 +1187,17 @@ async fn resolve_chat(credential: &Credential, chat: Option<Id>, bot: Option<Id>
             }
         }
     }
+}
+
+/// Returns the caller's existing Chat with a Bot without creating one.
+async fn retained_chat_for_bot(credential: &Credential, bot: Id) -> Result<Id> {
+    let chats = client::command(credential, CommandCall::ChatList).await?;
+    let chats = chats.as_array().context("no Chats in the answer")?;
+    let chat = chats
+        .iter()
+        .find(|chat| chat["bot"].as_str() == Some(bot.to_string().as_str()))
+        .ok_or_else(|| anyhow!("this Space has no Chat with Bot {bot}"))?;
+    id_of(chat, "id")
 }
 
 /// Writes one downloaded File to the destination a `file get` named.

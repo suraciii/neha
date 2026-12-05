@@ -33,6 +33,7 @@ mod mcp;
 mod pages;
 mod plugins;
 mod settings;
+mod standing;
 
 fn event(kind: EventKind, author: Author, data: serde_json::Value, seq: i64) -> Event {
     let acting = match author {

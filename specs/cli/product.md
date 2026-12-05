@@ -347,6 +347,8 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.
 
+`neha chat list` prints `no longer available` for a Chat whose Bot the caller can no longer use.
+
 Without a Chat or `--group`, `neha chat read` reads the Primary Bot's Chat, or the caller's only Chat.
 
 `neha chat read --group <group>` prints the Group's Messages oldest first.
