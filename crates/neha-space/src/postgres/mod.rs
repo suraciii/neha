@@ -31,7 +31,7 @@ pub(crate) use query::{
     PgQuery, pg_query, pg_query_as, pg_query_scalar, space_query, space_query_as,
     space_query_control, space_query_scalar,
 };
-pub(crate) use schema::initialize;
+pub(crate) use schema::{SPACE_TABLES, initialize};
 pub(crate) use snapshot::STATE_FORMAT_VERSION;
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =

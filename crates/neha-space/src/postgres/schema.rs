@@ -11,7 +11,7 @@ use sqlx::{Connection, PgConnection};
 use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
 use crate::schema::{SCHEMA_VERSION, SchemaError};
 
-const SPACE_TABLES: [&str; 24] = [
+pub(crate) const SPACE_TABLES: &[&str] = &[
     "meta",
     "events",
     "commands",
@@ -241,7 +241,9 @@ async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), Sche
 /// policy lets it enumerate ids without weakening the runtime role's forced
 /// row-level security. Standalone deployments that do not run `migrate-db` can
 /// omit the role; initialization only emits an actionable warning.
-async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), SchemaError> {
+pub(super) async fn ensure_migrate_reader(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
     let role: Option<(bool, bool, bool, bool, bool)> = sqlx::query_as(
         "SELECT rolcanlogin, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole \
          FROM pg_roles WHERE rolname = $1",
@@ -298,7 +300,7 @@ fn quote_pg_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
-async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
     grant_gateway_role(connection).await?;
     let Some(role) = std::env::var("NEHA_PG_RUNTIME_ROLE").ok() else {
         return Ok(());
@@ -408,7 +410,8 @@ async fn baseline_versions(
 
 async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     for table in SPACE_TABLES
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|table| !matches!(*table, "space_master_keys" | "space_next_wakeups"))
     {
         let exists: bool = sqlx::query_scalar(
@@ -453,7 +456,9 @@ async fn check_version(
     Ok(())
 }
 
-async fn enable_space_security(connection: &mut PgConnection) -> Result<(), SchemaError> {
+pub(super) async fn enable_space_security(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
     for table in SPACE_TABLES {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"
@@ -493,6 +498,7 @@ mod tests {
 
     #[test]
     fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
+        assert!(SPACE_TABLES.contains(&"space_leases"));
         assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
         assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
         assert!(

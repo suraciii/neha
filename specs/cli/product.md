@@ -583,9 +583,17 @@ Every Local Computer MUST pair again. External File-store bytes and Worker conta
 
 `neha migrate-schema --expand|--contract` runs the PostgreSQL expand-and-contract rollout for a Cluster release. Exactly one phase is required. The command reads `NEHA_PG_INIT_DATABASE_URL` or `NEHA_DATABASE_URL` as the schema owner and holds the migration advisory lock.
 
-`--expand` adds only backward-compatible columns and indexes. It leaves the physical Space and Host schema versions at N-1 and sets their minimum reader versions to N-1.
+`--expand` MUST add only backward-compatible objects. It MUST leave each physical schema version unchanged. The [Space design](../space/design.md#postgresql-expand-and-contract) owns the independent Space and Host version gates.
 
-A real N-1 binary MUST remain able to start after expand. `--contract` refuses while an active N-1 Space Pod still heartbeats; after the Operator has completed every Deployment rollout, it advances the physical versions and minimum reader versions to N.
+Expand MUST lower only an older dimension's minimum reader version to one below its target. For a dimension already at its target, expand MUST preserve an existing minimum reader version or set the target when none exists. After a Space expand, a real N-1 Space binary MUST remain able to start.
+
+`--contract` MUST accept each dimension only at its target version and minimum reader version, or one version below both. It MUST refuse an older physical version or any other minimum reader version.
+
+For a gate refusal, the error MUST name the found Space and Host versions when either physical version is too old. For any other gate refusal, it MUST name `migrate-schema --expand` as the required phase.
+
+A contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. The refusal MUST name the active N-1 Cluster Pods. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete their rollout before contract.
+
+After the checks pass, `--contract` MUST advance each expanded dimension to its target. It MUST set both minimum reader versions to their targets. If both dimensions are already at their targets, it MUST succeed without changing their physical versions.
 
 `neha migrate-db --data <root> [--dry-run] [--resume]` migrates a stopped SQLite Home or multi-Space deployment to PostgreSQL. The server build MUST include the `postgres` feature. The command MUST refuse a Space whose `space.lock` is held and MUST name the required stop action.
 

@@ -24,8 +24,8 @@ use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
 use crate::postgres::snapshot;
 use crate::postgres::{
-    STATE_FORMAT_VERSION, space_query, space_query_scalar, space_semaphore, verify_runtime_role,
-    verify_schema_versions,
+    SPACE_TABLES, STATE_FORMAT_VERSION, space_query, space_query_scalar, space_semaphore,
+    verify_runtime_role, verify_schema_versions,
 };
 use crate::state::State;
 
@@ -1271,37 +1271,21 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
     )
     .execute(&mut *transaction)
     .await?;
-    for table in [
-        "meta",
-        "events",
-        "commands",
-        "accounts",
-        "tokens",
-        "computer_codes",
-        "computer_tokens",
-        "computer_tickets",
-        "run_continuations",
-        "device_logins",
-        "invitations",
-        "invitation_notices",
-        "sessions",
-        "authenticators",
-        "vault_values",
-        "passkeys",
-        "account_identities",
-        "push_subscriptions",
-        "space_secrets",
-        "space_master_keys",
-        "space_cursors",
-        "space_snapshots",
-        "space_next_wakeups",
-    ] {
+    for table in purge_tables() {
         space_query(space_id, &format!("DELETE FROM {table}"))
             .execute(&mut *transaction)
             .await?;
     }
     transaction.commit().await?;
     Ok(())
+}
+
+fn purge_tables() -> impl Iterator<Item = &'static str> {
+    // The fencing tombstone is written before the purge and must survive it.
+    SPACE_TABLES
+        .iter()
+        .copied()
+        .filter(|table| *table != "space_leases")
 }
 
 /// Whether an append can change the durable wakeup deadline.
@@ -1755,6 +1739,15 @@ mod tests {
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
     use crate::postgres::{space_query, test_pool};
+
+    #[test]
+    fn purge_deletes_the_shared_catalog_except_the_fencing_tombstone() {
+        assert!(SPACE_TABLES.contains(&"space_leases"));
+        let tables: Vec<_> = purge_tables().collect();
+        assert_eq!(tables.len(), SPACE_TABLES.len() - 1);
+        assert!(!tables.contains(&"space_leases"));
+        assert!(tables.contains(&"space_next_wakeups"));
+    }
 
     fn event() -> EventDraft {
         EventDraft::new(
@@ -2544,20 +2537,13 @@ mod tests {
             .await
             .unwrap();
 
+        let token_before = crate::postgres::cluster::fencing_token_for_test(&pool, space)
+            .await
+            .unwrap();
         purge(&pool, space).await.unwrap();
         host.delete_space_row(space).await.unwrap();
         assert!(host.space(space).await.unwrap().is_none());
-        for table in [
-            "meta",
-            "events",
-            "commands",
-            "accounts",
-            "space_secrets",
-            "space_master_keys",
-            "space_cursors",
-            "space_snapshots",
-            "space_next_wakeups",
-        ] {
+        for table in purge_tables() {
             let count: i64 = space_query_scalar(space, &format!("SELECT COUNT(*) FROM {table}"))
                 .fetch_one(&*pool)
                 .await
@@ -2569,6 +2555,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(tombstone.0, None);
+        assert_eq!(
+            tombstone.1,
+            i64::try_from(token_before).unwrap() + 1,
+            "purge advances the fencing token"
+        );
         assert!(tombstone.2, "purge keeps the fencing tombstone");
     }
 
