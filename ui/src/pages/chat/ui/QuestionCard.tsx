@@ -119,7 +119,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               <For each={props.question.input.options ?? []}>
                 {(choice, index) => (
                   <button
-                    class={`btn question__option${option() === index() ? " btn--primary" : ""}`}
+                    class={`btn question__option${option() === index() ? " btn--primary" : " btn--quiet"}`}
                     type="button"
                     aria-pressed={option() === index() ? "true" : "false"}
                     onClick={() => setOption(option() === index() ? null : index())}

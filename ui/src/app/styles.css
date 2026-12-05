@@ -135,6 +135,14 @@
   --r-bubble: 18px;
   --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
 
+  /* The two content measures a management surface shares: one reading column
+     for prose, forms, and details, and the wider measure for a list or a
+     master-detail view. The page gutter is the horizontal safety slot every
+     such surface keeps. */
+  --measure-read: 720px;
+  --measure-wide: 960px;
+  --gutter-page: 24px;
+
   /* The screen's desktop frame is the same dark surface in both palettes: a
      monitor's picture does not follow the client's theme. */
   --screen-ground: #000000;
@@ -293,6 +301,14 @@ body {
 ::selection {
   background: var(--accent-soft);
   color: var(--ink);
+}
+
+/* A link is a link by its underline, never by the browser's blue: the chrome
+   carries one ink, and a visited link keeps the same colour. */
+a {
+  color: inherit;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
 }
 
 * {
@@ -590,7 +606,7 @@ code,
 .btn--icon-only {
   width: 36px;
   height: 36px;
-  min-height: 40px;
+  min-height: 36px;
   padding: 0;
 }
 .btn--quiet {
@@ -634,8 +650,8 @@ code,
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 9px;
+  height: 24px;
+  padding: 0 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--ink-3);
@@ -654,7 +670,8 @@ code,
 }
 
 .chip--button {
-  height: 32px;
+  height: auto;
+  min-height: 32px;
   padding: 0 var(--sp-3);
   border-radius: 999px;
   background: var(--raised);
@@ -674,10 +691,76 @@ code,
   background: var(--sunken);
 }
 
+/* A chosen filter keeps one look everywhere: the soft selected fill, a strong
+   edge, and the ink itself. It follows the hover rule so choosing a chip wins
+   over the pointer that chose it. */
+.chip--button.is-active,
+.chip--button[aria-pressed="true"] {
+  border-color: var(--line-strong);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* A Bot's rule effect: an automatic allow carries the selected fill, while a
+   rule that asks keeps the quiet outline. */
+.chip--allow {
+  border-color: var(--line-strong);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.chip--ask {
+  border-color: var(--line-strong);
+  background: transparent;
+  color: var(--ink-2);
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-2);
+}
+
+/* A page's own navigation: quiet pills, one chosen. It carries a view switch
+   inside a management head, never a filter's selected fill. */
+.tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: 34px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  font-size: var(--text-md);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
+}
+
+.tab-pill:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.tab-pill.is-active,
+.tab-pill[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.tab-pill .chip__count {
+  background: var(--sunken);
+  color: var(--ink-2);
+}
+
+.tab-pill.is-active .chip__count,
+.tab-pill[aria-selected="true"] .chip__count {
+  background: var(--raised);
+  color: var(--ink-2);
 }
 
 .form__error,
@@ -713,7 +796,7 @@ code,
 
 .banner--inchat {
   margin: var(--sp-3) auto 0;
-  width: min(100% - 40px, 880px);
+  width: min(100% - 2 * var(--gutter-page), var(--measure-read));
 }
 
 /* -------------------------------------------------------------- shell --- */
@@ -786,9 +869,6 @@ code,
   margin-inline-start: auto;
   border-radius: 50%;
   color: var(--ink-2);
-  transition:
-    background-color 140ms var(--ease-soft),
-    color 140ms var(--ease-soft);
 }
 
 .roster__new:hover {
@@ -983,9 +1063,6 @@ code,
   cursor: pointer;
   user-select: none;
   -webkit-touch-callout: none;
-  transition:
-    background-color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
 }
 
 /* The quiet row action is a sibling of the row button, never a nested
@@ -1177,9 +1254,6 @@ code,
   font-size: var(--text-sm);
   font-weight: 500;
   text-align: left;
-  transition:
-    background-color 140ms var(--ease-soft),
-    color 140ms var(--ease-soft);
 }
 
 /* The Plugins row keeps its own stable rule for the roster's foot contract. */
@@ -1228,9 +1302,6 @@ code,
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  transition:
-    background-color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
 }
 
 .roster__account:hover {
@@ -1291,9 +1362,6 @@ code,
   color: var(--ink);
   font-size: var(--text-sm);
   text-align: left;
-  transition:
-    background-color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
 }
 
 .roster__menu-item:hover {
@@ -1525,65 +1593,6 @@ code,
   height: 28px;
   place-items: center;
   color: var(--ink-3);
-}
-
-.group-threads__body {
-  gap: var(--sp-2);
-}
-
-.group-threads__list {
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.group-threads__row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  width: 100%;
-  min-height: 44px;
-  padding: 12px 8px;
-  border-radius: var(--r-sm);
-  text-align: start;
-}
-
-.group-threads__row:hover {
-  background: var(--ink-hover-soft);
-}
-
-.group-threads__preview {
-  overflow: hidden;
-  color: var(--ink);
-  font-size: var(--text-md);
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.group-threads__meta {
-  display: flex;
-  flex-wrap: wrap;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
-
-.group-threads__meta > span + span::before {
-  content: "·";
-  margin-inline: var(--sp-2);
-}
-
-.group-threads__empty {
-  display: grid;
-  gap: var(--sp-2);
-  justify-items: start;
-  margin: 0;
-  padding: var(--sp-3) var(--sp-2);
-  color: var(--ink-3);
-  font-size: var(--text-md);
 }
 
 .create-bot__title {
@@ -2953,10 +2962,16 @@ button.page-card:active {
   color: var(--accent);
   font-size: var(--text-sm);
 }
+.state--done {
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
+  color: var(--ink-2);
+}
 .state--done .dot {
-  background: var(--accent-2);
+  background: var(--success);
 }
 .state--attention {
+  border: 1px solid var(--attention-line);
   background: var(--attention-soft);
   color: var(--attention);
 }
@@ -3142,13 +3157,6 @@ button.page-card:active {
 .plugin-filters {
   margin-top: var(--sp-2);
   gap: 6px;
-}
-
-.plugin-filters .chip--button.is-active,
-.plugin-manual__choices .chip--button.is-active {
-  border-color: var(--accent-line);
-  background: var(--accent-wash);
-  color: var(--accent);
 }
 
 /* A row action is a text control with a 40px touch line. The line is the hit
@@ -4023,28 +4031,6 @@ textarea.library__script__content {
   border: 0;
 }
 
-.bot-library__filter {
-  min-height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.bot-library__filter:hover {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.bot-library__filter.is-active {
-  border-color: transparent;
-  background: var(--accent-soft);
-  color: var(--ink);
-}
-
 .bot-library__group {
   display: grid;
   gap: var(--sp-2);
@@ -4686,6 +4672,9 @@ textarea.library__script__content {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+}
+
+.bot-plan__entry--pending .bot-plan__mark::before {
   background: var(--line-strong);
 }
 
@@ -5976,6 +5965,10 @@ textarea.library__script__content {
 }
 
 @media (max-width: 900px) {
+  /* The phone keeps the same page measure with a tighter safety slot. */
+  :root {
+    --gutter-page: 14px;
+  }
   /* One surface at a time: the roster is the home screen, and a Chat or a
      surface opened from it fills the viewport alone with a Back action. */
   .app {
@@ -6088,8 +6081,7 @@ textarea.library__script__content {
     min-width: 40px;
     min-height: 40px;
   }
-  .btn--icon-only,
-  .approval__actions .btn {
+  .btn--icon-only {
     min-width: 40px;
     min-height: 40px;
   }
@@ -6097,10 +6089,13 @@ textarea.library__script__content {
     height: 36px;
   }
   .chip--button {
-    height: 40px;
+    height: auto;
+    min-height: 40px;
     padding: 0 14px;
   }
-  .roster__row,
+  .tab-pill {
+    min-height: 40px;
+  }
   .roster__plugins,
   .roster__work,
   .roster__new,
@@ -6320,11 +6315,8 @@ textarea.library__script__content {
     min-height: 40px;
     padding-inline: 10px;
   }
-  /* The Library's filters and its pin keep a finger's target; the row's own
-     control spans the remaining width. */
-  .bot-library__filter {
-    min-height: 40px;
-  }
+  /* The Library's pin keeps a finger's target; the row's own control spans the
+     remaining width. */
   .bot-library__item {
     min-height: 44px;
   }
@@ -7550,12 +7542,8 @@ html.spaces-page body {
 .host__section h1,
 .host__card h2 {
   margin: 0;
-  font-size: var(--text-display);
-  letter-spacing: -0.02em;
-}
-
-.host__card h2 {
   font-size: var(--text-title);
+  letter-spacing: -0.02em;
 }
 
 .host__card form,
@@ -7775,11 +7763,14 @@ html.spaces-page body {
 }
 
 .host__badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--sp-2);
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--ink-3);
   font-size: var(--text-sm);
-  padding: 2px 7px;
   white-space: nowrap;
 }
 
@@ -8138,11 +8129,6 @@ html.spaces-page body {
   font-size: var(--text-title);
   font-weight: 600;
   letter-spacing: -0.01em;
-}
-
-.host__admin-head h1 {
-  font-size: var(--text-display);
-  letter-spacing: -0.02em;
 }
 
 .host__admin-head p {

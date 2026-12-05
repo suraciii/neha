@@ -117,6 +117,10 @@ The panel keeps the shell's surface, border, and type, and it scrolls on its own
 
 The conversation keeps one reading column of at most 720 CSS pixels, centred with growing side gutters. The stream's bubbles and the composer share that column.
 
+Management surfaces share two measures: a reading column of at most 720 CSS pixels for a form, a details page, or a settings section, and a wider 960-pixel measure for a list or a master-detail view. Each measure sits centred inside a 24-pixel page gutter that narrows to 14 pixels on a phone.
+
+A page head, its body, and its empty state use the same measure, so switching views never moves the column.
+
 The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/app/styles.css), [ComputerPanel.css](../../ui/src/pages/chat/ui/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
 On a viewport 900 CSS pixels or narrower, the composition is the reference's iOS app: floating controls over the white ground instead of a bar. The Chat header floats a Back circle and the Bot's name pill, the composer floats the `+` circle beside the pill field, and the roster is the white raised home surface.
@@ -139,6 +143,9 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot details panel | Compact head with Back, Bot picture and name; six quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing Work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
+| Badge | One pill label at the 24px step: a state, an owner, a count, or a tag | Default, success (the success dot), attention (the attention-soft fill with its own edge), failed (danger), idle | [styles.css](../../ui/src/app/styles.css) |
+| Filter chip | A pill toggle at the 32px step (40px on a phone): resting surface, hairline edge, label | Resting, hover, chosen (`--accent-soft` fill, `--line-strong` edge, ink, medium), pressed | [styles.css](../../ui/src/app/styles.css) |
+| Tab pill | A page's own view switch: an 8px-corner transparent pill at the 34px step (40px on a phone), `--ink-3` at rest | Resting, hover, chosen (`--accent-soft` fill, ink); a count inside flips to `--raised` when chosen | [styles.css](../../ui/src/app/styles.css) |
 | Settings dialog | Small semibold title, quiet flat section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Inline confirmation | Consequence text with Cancel and Confirm on the action's row | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
 | CommandSnippet | Selectable command, Copy control, copy result | Ready, copied, copy failed; 40px minimum target | [CommandSnippet.tsx](../../ui/src/pages/settings/ui/CommandSnippet.tsx) |
@@ -179,6 +186,25 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Package page | The page head's single Back, icon, title, facts, preview image, connection and Bot controls, read-only contents rows, collapsed technical details | Compatible, incompatible, loading, failed, sign-in required, connection failed | [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
 | Browse list | Discover search, index warning, localized category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx) |
 The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This page owns their visual presentation.
+
+#### Chips, badges, and tabs
+
+The client draws four control shapes and no fifth variant:
+
+| Primitive | Anatomy | Where it belongs |
+| --- | --- | --- |
+| Badge | A pill at 24px with an optional dot; a success mark spends `--success`, an attention mark spends `--attention` over `--attention-soft` with a `--attention-line` edge, and a failed mark spends `--danger` over `--danger-soft` | A state, an owner, a count, or a tag that is not a control |
+| Filter chip | A pill at the 32px step, raised at rest, `--line-strong` on hover, and `--accent-soft` with ink and medium weight when chosen; a phone keeps 40px and a 14px inline padding | A narrowing that can be on or off |
+| Tab pill | An 8px-corner pill at the 34px step, transparent with `--ink-3` at rest, `--accent-soft` with ink when chosen, and 40px on a phone | A page's own navigation: a Bot details tab, Discover and Added, hosting administration |
+| Segmented control | A sunken track with a raised chosen item, one line of 13px medium labels | A compact switch between the views of one stream |
+
+The chosen state is written once, on the primitive, and a surface never re-declares its own chosen fill. A chip that makes a choice carries `aria-pressed`; a tab that switches a view carries `aria-selected` where its role asks for it.
+
+#### Management page head
+
+A management surface (Bot details, Plugins, Boards, the Page viewer) opens with one head spanning the main area: at least 56px tall, a hairline bottom rule, and a 16px semibold title. The Back control is a 32px square with no frame at rest on a wide viewport; a phone turns it into a floating 44px circle.
+
+The head's content aligns to the surface's measure, not to the viewport.
 
 #### Default Model picker
 
@@ -354,10 +380,12 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Type | 13px functional floor; 14px body; role-named scale; Inter substitutes the product's Chirp under the OFL. | `--font-*`, `--text-*` in [styles.css](../../ui/src/app/styles.css) |
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/app/styles.css) |
 | Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/app/styles.css) |
+| Measure | One 720px reading column for prose, forms, and details; one 960px measure for a list or a master-detail view; a 24px page gutter, 14px on a phone. | `--measure-read`, `--measure-wide`, `--gutter-page` in [styles.css](../../ui/src/app/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
 | Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colours. The create page rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
 | Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
+| Link | A link inherits the ink and carries its underline in `--line-strong`; the browser's blue and a visited hue never appear. | the `a` rule in [styles.css](../../ui/src/app/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
 
 These rules are the contract. The exact values live in [styles.css](../../ui/src/app/styles.css). A change to a value that keeps these rules does not change this page.

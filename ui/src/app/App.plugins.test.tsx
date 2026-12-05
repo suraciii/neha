@@ -216,6 +216,7 @@ describe("Plugins Added and Manual add", () => {
       expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
     );
     click(button(view, "Edit scripts"));
+    expect(button(view, "Edit scripts").classList.contains("is-active")).toBe(true);
     type(element<HTMLInputElement>(view, 'input[name="skill_edit_script_name_0"]'), "daily.py");
     const content = element<HTMLTextAreaElement>(
       view,

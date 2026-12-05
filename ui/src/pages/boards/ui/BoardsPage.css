@@ -22,10 +22,29 @@
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  font-size: var(--text-md);
+  font-size: var(--text-lg);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The head's Back is the client's standard management Back at rest: a quiet
+   32px square with no frame. The phone turns it into a floating 44px circle. */
+.boards-page__back {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.boards-page__back:hover:not(:disabled) {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
 }
 
 .boards-page__body {
@@ -239,7 +258,7 @@
     background: transparent;
   }
 
-  .boards-page__head .btn--quiet {
+  .boards-page__back {
     width: 44px;
     min-width: 44px;
     height: 44px;
@@ -249,10 +268,6 @@
     border-radius: 50%;
     background: var(--raised);
     color: var(--ink);
-  }
-
-  .boards-page__head h1 {
-    font-size: var(--text-lg);
   }
 
   .boards-page__body {

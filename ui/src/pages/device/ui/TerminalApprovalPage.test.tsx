@@ -95,6 +95,8 @@ describe("TerminalApprovalPage", () => {
         "That code isn't valid or has expired",
       ),
     );
+    // A refused code keeps one clear action: the ink button, never bare text.
+    expect(button(view, "Try another code").classList.contains("btn--primary")).toBe(true);
     flush(() => fireEvent.click(button(view, "Try another code")));
     const input = element<HTMLInputElement>(view, 'input[name="device_code"]');
     flush(() => fireEvent.input(input, { target: { value: "efgh-jklm" } }));

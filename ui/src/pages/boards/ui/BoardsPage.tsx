@@ -375,7 +375,7 @@ export default function BoardsPage(props: BoardsPageProps) {
       >
         <header class="boards-page__head">
           <button
-            class="btn btn--quiet"
+            class="btn boards-page__back"
             type="button"
             aria-label={t("chat.back")}
             onClick={() => props.onNavigate("chats")}

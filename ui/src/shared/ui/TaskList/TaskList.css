@@ -1,7 +1,7 @@
 .task-list {
   display: grid;
   gap: var(--sp-4);
-  width: min(100%, 760px);
+  width: min(100%, var(--measure-read));
   margin-inline: auto;
 }
 

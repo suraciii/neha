@@ -17,7 +17,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  width: min(100%, 760px);
+  width: min(100%, var(--measure-read));
   margin: 0 auto var(--sp-4);
 }
 
@@ -36,7 +36,7 @@
 .group-board__empty {
   display: grid;
   gap: var(--sp-2);
-  width: min(100%, 760px);
+  width: min(100%, var(--measure-read));
   margin: 0 auto;
   padding: var(--sp-4) var(--sp-2);
   justify-items: start;
@@ -49,7 +49,7 @@
 }
 
 .group-board__error {
-  width: min(100%, 760px);
+  width: min(100%, var(--measure-read));
   margin: 0 auto var(--sp-3);
   color: var(--danger);
   font-size: var(--text-sm);
