@@ -558,7 +558,14 @@ impl Hosting {
         let Some(config) = &self.config.worker_config else {
             return Ok(());
         };
-        crate::workers::stop_space_workers(config, &id.to_string(), keep_data, epoch).await
+        crate::workers::stop_space_workers(
+            config,
+            self.shared_transport.worker_http(),
+            &id.to_string(),
+            keep_data,
+            epoch,
+        )
+        .await
     }
 
     async fn open_space(
