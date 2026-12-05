@@ -5,6 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::time::Timestamp;
 use rand::Rng as _;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::Row;
 
@@ -14,7 +15,7 @@ use super::{
 };
 
 /// What signed a session in: a browser, the CLI, or a client that did not say.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionClient {
     /// The kind of client, such as `browser` or `cli`.
     pub kind: String,

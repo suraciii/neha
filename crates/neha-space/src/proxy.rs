@@ -194,6 +194,29 @@ impl ProxyConfig {
         }
     }
 
+    /// Builds a signed Cluster policy without process-wide environment state.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn cluster_for_test(secret: &str, trusted: &str) -> Result<Self, String> {
+        if secret.is_empty() {
+            return Err("the test Gateway secret must not be empty".to_owned());
+        }
+        let trusted = TrustedProxies::parse_with_mode(trusted, DeploymentMode::Cluster, |host| {
+            (host, 0).to_socket_addrs().map(|addresses| {
+                addresses
+                    .map(|address| address.ip())
+                    .collect::<Vec<IpAddr>>()
+            })
+        })?;
+        Ok(Self {
+            deployment: DeploymentMode::Cluster,
+            trusted: Some(trusted),
+            gateway: Some(GatewayAuth {
+                secret: secret.as_bytes().to_vec(),
+                now: Arc::new(unix_now),
+            }),
+        })
+    }
+
     /// Signs one internal Gateway request when Gateway authentication is configured.
     pub(crate) fn sign_internal(&self, method: &Method, uri: &Uri, host: &str) -> Option<String> {
         self.gateway

@@ -5,6 +5,7 @@
 //! reader resumes from.
 
 mod approvals;
+pub mod auth_state;
 pub mod authenticator;
 pub mod blobs;
 pub mod builtin_plugins;

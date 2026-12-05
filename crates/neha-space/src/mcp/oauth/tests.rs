@@ -1245,3 +1245,40 @@ fn the_registration_cache_keeps_a_bounded_number_of_clients() {
         Some(format!("client-{MAX_REGISTRATIONS}"))
     );
 }
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn remembering_a_nonce_sweeps_expired_bindings() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    sqlx::query("INSERT INTO auth_state (kind, key, value, expires_at) VALUES ($1, $2, $3, $4)")
+        .bind("oauth-nonce:test")
+        .bind("expired")
+        .bind(b"old".to_vec())
+        .bind(crate::auth_state::unix_micros_now() - 1)
+        .execute(&*pool)
+        .await
+        .unwrap();
+    let mut client = OAuthClient::new();
+    client.nonces = crate::auth_state::postgres((*pool).clone());
+    client
+        .remember_nonce(
+            "test",
+            neha::id::Id::new(),
+            "fresh",
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_state WHERE kind = $1")
+        .bind("oauth-nonce:test")
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        remaining, 1,
+        "the expired binding was swept before the new nonce"
+    );
+}

@@ -151,6 +151,8 @@ pub struct SpaceServer {
     /// The passkey ceremonies, when the Space answers on a public HTTPS
     /// origin a browser will perform one on.
     passkeys: Option<crate::passkey::Passkeys>,
+    /// Transient authentication state owned by this Space process.
+    pub(crate) auth_state: Arc<dyn crate::auth_state::AuthStateBackend>,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
     /// closes instead of acting on a dead session.
@@ -279,6 +281,26 @@ impl SpaceServer {
 
     /// Stops Runs for one delegated Account after the deployment froze it.
     pub(crate) async fn freeze_delegated_account(&self, subject: &str) -> Result<bool, String> {
+        let stopped = self.stop_delegated_account_work(subject).await?;
+        if stopped {
+            let account = self
+                .plane
+                .identity
+                .delegated_account(DELEGATED_ISSUER, subject)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "the delegated Account is gone".to_owned())?;
+            let _ = self
+                .end_delegated_sessions(account.id)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(stopped)
+    }
+
+    /// Stops one delegated Account's Runs and owned Workers without ending its
+    /// other Sessions.
+    pub(crate) async fn stop_delegated_account_work(&self, subject: &str) -> Result<bool, String> {
         let Some(account) = self
             .plane
             .identity
@@ -292,6 +314,23 @@ impl SpaceServer {
             .stop_account_runs(account.id)
             .await
             .map_err(|error| error.to_string())?;
+        if let Some(workers) = &self.worker_runtime {
+            let computers = self
+                .state
+                .lock()
+                .map_err(|_| "the Space state is locked".to_owned())?
+                .computers
+                .values()
+                .filter(|computer| computer.owner == account.id && computer.kind == "hosted")
+                .map(|computer| computer.id)
+                .collect::<Vec<_>>();
+            for computer in computers {
+                workers
+                    .stop(computer)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+        }
         Ok(true)
     }
 
@@ -602,6 +641,30 @@ pub mod test_support {
     /// Returns the runtime's projection.
     pub fn state(server: &SpaceServer) -> &std::sync::Mutex<State> {
         &server.state
+    }
+
+    /// Executes one typed command for an integration-test Account.
+    pub async fn execute_command(
+        server: &SpaceServer,
+        account: &crate::identity::Account,
+        command: neha::surface::CommandCall,
+    ) -> Result<serde_json::Value, ApiError> {
+        let session = crate::identity::Session {
+            id: neha::id::Id::new(),
+            kind: "test".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+        };
+        crate::commands::execute(
+            &server.command_context(),
+            account,
+            &session,
+            neha::id::Id::new(),
+            command,
+        )
+        .await
+        .map(|outcome| outcome.result)
     }
 
     /// Returns the runtime's live Computer channels.

@@ -27,7 +27,6 @@ fn pending_sign_in(account: Id, server: Option<Id>, url: &str) -> PendingSignIn 
         url: url.to_owned(),
         scope: neha::record::McpScope::Space,
         plan: sign_in_plan(),
-        nonce: "a-nonce".to_owned(),
         cli: false,
         created_at: std::time::Instant::now(),
         status: SignInStatus::Pending,

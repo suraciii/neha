@@ -108,6 +108,11 @@ const HOST_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
     "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space ON space_invitations(space_id, used_at, expires_at)",
+    "CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key))",
+    "CREATE INDEX IF NOT EXISTS auth_state_expires ON auth_state(expires_at)",
+    "CREATE TABLE IF NOT EXISTS rate_limit_attempts (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS rate_limit_attempts_key ON rate_limit_attempts(kind, key, at)",
+    "CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at)",
 ];
 
 /// Creates or verifies both baseline schemas in one transaction.
@@ -167,12 +172,17 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
 
 /// Adds the Cluster placement tables without rewriting an existing baseline.
 async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let statements: [&str; 5] = [
+    let statements: [&str; 10] = [
         "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false)",
         "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at)",
         "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS owner_pod_id UUID",
         "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false",
+        "CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key))",
+        "CREATE INDEX IF NOT EXISTS auth_state_expires ON auth_state(expires_at)",
+        "CREATE TABLE IF NOT EXISTS rate_limit_attempts (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, at BIGINT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS rate_limit_attempts_key ON rate_limit_attempts(kind, key, at)",
+        "CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at)",
     ];
     for statement in statements {
         sqlx::query(sqlx::AssertSqlSafe(statement))

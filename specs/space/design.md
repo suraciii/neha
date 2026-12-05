@@ -37,6 +37,8 @@ The signed header is `X-Neha-Gateway-Signature: t=<unix-seconds>,v=<hex-hmac-sha
 
 When `NEHA_GATEWAY_SECRET` is set, forwarded addresses and `/internal/*` routes require both a valid signature and a source in `NEHA_TRUSTED_PROXIES`. Cluster loopback peers have no exception. When the secret is absent, Local and Standalone keep the loopback and configured-proxy behavior.
 
+Cluster Pods use the same secret for direct Owner-Pod control requests when no Gateway sits between them.
+
 A Cluster TLS edge and Gateway MUST configure a WebSocket idle timeout of at least 300 seconds.
 
 It counts sign-in limits for that address; a request from any other peer is counted by its own address.
@@ -448,4 +450,4 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
 - The optional PostgreSQL backend, its single-writer leases, and `neha migrate-db` are implemented. `host_config` is not yet implemented.
 - Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- Binary role flags, `neha-gateway`, cross-Pod administrative control requests, and PostgreSQL expand-and-contract migration rollout are not yet implemented. Transitional versioned `space_snapshots` exist.
+- Binary role flags, `neha-gateway`, and PostgreSQL expand-and-contract migration rollout are not yet implemented. Transitional versioned `space_snapshots` exist.

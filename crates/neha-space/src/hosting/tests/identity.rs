@@ -1,6 +1,41 @@
 use super::*;
 
 #[tokio::test]
+async fn a_successful_login_clears_the_accounts_failure_bucket() {
+    let fixture = Fixture::start().await;
+    let _root = fixture.set_up().await;
+    for _ in 0..4 {
+        let refused = fixture
+            .post(
+                "/api/host/login",
+                DOMAIN,
+                None,
+                json!({"email": "owner@example.com", "password": "wrong password"}),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    }
+    let signed_in = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com", "password": "correct horse battery"}),
+        )
+        .await;
+    assert_eq!(signed_in.status(), StatusCode::OK);
+    let next_failure = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com", "password": "wrong password"}),
+        )
+        .await;
+    assert_eq!(next_failure.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn self_test_mode_skips_email_codes_and_reports_reset_unavailable() {
     let fixture = Fixture::start().await;
     let config = fixture

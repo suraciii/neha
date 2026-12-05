@@ -19,14 +19,14 @@ use super::{OfflineDirectory, SpaceBackend, SpaceBackendError};
 pub(crate) struct PgSpaceBackend {
     pool: PgPool,
     control_pool: PgPool,
-    cluster_node: Arc<crate::postgres::cluster::ClusterNode>,
+    cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
 }
 
 impl PgSpaceBackend {
     pub(crate) fn new(
         pool: PgPool,
         control_pool: PgPool,
-        cluster_node: Arc<crate::postgres::cluster::ClusterNode>,
+        cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
     ) -> Self {
         Self {
             pool,
@@ -77,6 +77,9 @@ impl SpaceBackend for PgSpaceBackend {
         let control_pool = self.control_pool.clone();
         let cluster_node = self.cluster_node.clone();
         Box::pin(async move {
+            let Some(cluster_node) = cluster_node else {
+                return Err(SpaceBackendError::DirectoryUnavailable);
+            };
             let store =
                 Store::open_postgres_with_node(pool, control_pool, space_id, Some(cluster_node))
                     .await?;

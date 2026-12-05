@@ -9,18 +9,19 @@
 //! The seed never enters the record, a log line, or an answer after the one
 //! that shows it.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
 use neha::id::Id;
 use rand::Rng as _;
+use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use tracing::warn;
 
+use crate::auth_state::{self, AuthStateBackend, unix_micros_now};
 use crate::identity::{Account, SessionClient};
 
 /// How long a code stays current, in seconds.
@@ -51,6 +52,7 @@ const CHALLENGE_BYTES: usize = 32;
 const BASE32: &data_encoding::Encoding = &data_encoding::BASE32_NOPAD;
 
 /// A pending second step: the password checked out, the code has not.
+#[derive(Serialize, Deserialize)]
 pub struct Challenge {
     /// The account whose password checked out.
     pub account: Account,
@@ -67,7 +69,7 @@ pub struct Challenge {
     /// Whether a code matched and the sign-in is finishing, so a second
     /// request with the same code waits rather than earns a session.
     settling: bool,
-    expires: Instant,
+    expires_at: i64,
 }
 
 /// What a live challenge names: its account, the client the session will
@@ -76,20 +78,22 @@ pub type Waiting = (Account, SessionClient, String, Vec<u8>);
 
 /// The challenges waiting for a code, and the confirmation attempts each
 /// account made.
-#[derive(Default)]
 pub struct Challenges {
-    waiting: Mutex<ChallengesInner>,
-}
-
-#[derive(Default)]
-struct ChallengesInner {
-    challenges: HashMap<String, Arc<Mutex<Challenge>>>,
-    confirmations: HashMap<Id, Vec<Instant>>,
+    state: Arc<dyn AuthStateBackend>,
+    scope: String,
 }
 
 impl Challenges {
+    /// Builds the process-local challenge store.
+    pub fn with_backend(state: Arc<dyn AuthStateBackend>, scope: impl Into<String>) -> Self {
+        Self {
+            state,
+            scope: scope.into(),
+        }
+    }
+
     /// Holds a second step for the account and returns its identifier.
-    pub fn issue(
+    pub async fn issue(
         &self,
         account: Account,
         client: SessionClient,
@@ -99,47 +103,47 @@ impl Challenges {
         let mut id = [0_u8; CHALLENGE_BYTES];
         rand::rng().fill_bytes(&mut id);
         let id = URL_SAFE_NO_PAD.encode(id);
-        let challenge = Arc::new(Mutex::new(Challenge {
+        let kind = self.kind();
+        let account_id = account.id;
+        let challenge = Challenge {
             account,
             client,
             password_hash,
             sealed,
             tries: 0,
             settling: false,
-            expires: Instant::now() + CHALLENGE_TTL,
-        }));
-        let account_id = challenge.lock().map(|challenge| challenge.account.id).ok();
-        if let Ok(mut inner) = self.waiting.lock() {
-            inner.challenges.retain(|_, challenge| is_live(challenge));
+            expires_at: unix_micros_now()
+                + i64::try_from(CHALLENGE_TTL.as_micros()).unwrap_or(i64::MAX),
+        };
+        if let Ok(mut held) = self.state.entries(&kind).await {
             // A password that checks out earns a challenge every time, so one
             // account's live challenges are bounded; the oldest gives way.
-            if let Some(account_id) = account_id {
-                let mut held: Vec<(String, Instant)> = inner
-                    .challenges
-                    .iter()
-                    .filter_map(|(held, challenge)| {
-                        let challenge = challenge.lock().ok()?;
-                        (challenge.account.id == account_id)
-                            .then(|| (held.clone(), challenge.expires))
-                    })
-                    .collect();
-                held.sort_by_key(|(_, expires)| *expires);
-                let excess = held.len().saturating_sub(MAX_CHALLENGES_PER_ACCOUNT - 1);
-                for (stale, _) in held.into_iter().take(excess) {
-                    inner.challenges.remove(&stale);
-                }
+            held.retain(|(_, stored)| {
+                serde_json::from_slice::<Challenge>(&stored.value)
+                    .is_ok_and(|held| held.account.id == account_id)
+            });
+            held.sort_by_key(|(_, stored)| stored.expires_at);
+            let excess = held.len().saturating_sub(MAX_CHALLENGES_PER_ACCOUNT - 1);
+            for (stale, _) in held.into_iter().take(excess) {
+                let _ = self.state.remove(&kind, &stale).await;
             }
-            inner.challenges.insert(id.clone(), challenge);
+        }
+        if let Err(error) = self.store(&kind, &id, &challenge).await {
+            tracing::warn!(
+                target: "neha::identity",
+                event = "identity.authenticator.challenge_failed",
+                error = %error,
+                "an Authenticator challenge could not be held"
+            );
         }
         id
     }
 
     /// Returns what a live, unsettled challenge names, without settling it.
-    pub fn peek(&self, id: &str) -> Option<Waiting> {
-        let inner = self.waiting.lock().ok()?;
-        let challenge = inner.challenges.get(id)?.clone();
-        let challenge = challenge.lock().ok()?;
-        (challenge.expires > Instant::now() && !challenge.settling).then(|| waiting(&challenge))
+    pub async fn peek(&self, id: &str) -> Option<Waiting> {
+        let challenge = self.load(id).await?;
+        (challenge.expires_at > unix_micros_now() && !challenge.settling)
+            .then(|| waiting(&challenge))
     }
 
     /// Settles a challenge in one step, so two requests presenting the same
@@ -150,52 +154,67 @@ impl Challenges {
     /// the session exists, or [`spend`](Self::spend)s it when the code's step
     /// was already taken. A fail counts against the challenge and forgets it
     /// when it is spent.
-    pub fn complete(&self, id: &str, verify: impl FnOnce() -> bool) -> Option<Waiting> {
-        let mut inner = self.waiting.lock().ok()?;
-        let challenge = inner.challenges.get(id)?.clone();
-        let mut challenge = challenge.lock().ok()?;
-        if challenge.expires <= Instant::now() || challenge.settling {
+    pub async fn complete(
+        &self,
+        id: &str,
+        verify: impl FnOnce() -> bool + Send,
+    ) -> Option<Waiting> {
+        let mut challenge = self.load(id).await?;
+        if challenge.expires_at <= unix_micros_now() || challenge.settling {
             return None;
         }
+        let kind = self.kind();
+        let previous = serde_json::to_vec(&challenge).ok()?;
         if verify() {
             challenge.settling = true;
-            return Some(waiting(&challenge));
+            if self.update(&kind, id, &previous, &challenge).await {
+                return Some(waiting(&challenge));
+            }
+            return None;
         }
         challenge.tries = challenge.tries.saturating_add(1);
         if challenge.tries >= MAX_CODE_TRIES {
-            drop(challenge);
-            inner.challenges.remove(id);
+            challenge.settling = true;
+            if self.update(&kind, id, &previous, &challenge).await {
+                let _ = self.state.remove(&kind, id).await;
+            }
+            return None;
         }
+        self.update(&kind, id, &previous, &challenge).await;
         None
     }
 
     /// Lets a settled challenge take codes again: the code it matched was
     /// one the Space already took, so it counts like a wrong one.
-    pub fn spend(&self, id: &str) {
-        let Ok(mut inner) = self.waiting.lock() else {
+    pub async fn spend(&self, id: &str) {
+        let Some(mut challenge) = self.load(id).await else {
             return;
         };
-        let Some(challenge) = inner.challenges.get(id).cloned() else {
+        if !challenge.settling {
+            return;
+        }
+        let kind = self.kind();
+        let Ok(previous) = serde_json::to_vec(&challenge) else {
             return;
         };
-        let spent = challenge
-            .lock()
-            .map(|mut challenge| {
-                challenge.settling = false;
-                challenge.tries = challenge.tries.saturating_add(1);
-                challenge.tries >= MAX_CODE_TRIES
-            })
-            .unwrap_or(true);
-        if spent {
-            inner.challenges.remove(id);
+        challenge.settling = false;
+        challenge.tries = challenge.tries.saturating_add(1);
+        if challenge.tries >= MAX_CODE_TRIES {
+            challenge.settling = true;
+            if self.update(&kind, id, &previous, &challenge).await {
+                let _ = self.state.remove(&kind, id).await;
+            }
+        } else {
+            let _ = self.update(&kind, id, &previous, &challenge).await;
         }
     }
 
     /// Forgets a challenge, as a sign-in that changed under it does.
-    pub fn remove(&self, id: &str) {
-        if let Ok(mut inner) = self.waiting.lock() {
-            inner.challenges.remove(id);
+    pub async fn remove(&self, id: &str) {
+        if self.load(id).await.is_none() {
+            return;
         }
+        let _ = self.state.remove(&self.kind(), id).await;
     }
 
     /// Reserves one confirmation attempt for an account, counting it before
@@ -203,35 +222,63 @@ impl Challenges {
     ///
     /// Attempts older than fifteen minutes are dropped first, so a full
     /// allowance opens again on its own; a success clears them.
-    pub fn reserve_confirmation(&self, account: Id) -> bool {
-        self.waiting
-            .lock()
-            .map(|mut inner| {
-                let window = Instant::now() - Duration::from_secs(15 * 60);
-                let attempts = inner.confirmations.entry(account).or_default();
-                attempts.retain(|at| *at > window);
-                if attempts.len() >= usize::from(MAX_CODE_TRIES) {
-                    return false;
-                }
-                attempts.push(Instant::now());
-                true
-            })
-            .unwrap_or(true)
+    pub async fn reserve_confirmation(&self, account: Id) -> bool {
+        self.state
+            .reserve_rate(
+                &format!("authenticator-confirmation:{}", self.scope),
+                &account.to_string(),
+                15 * 60,
+                u32::from(MAX_CODE_TRIES),
+                usize::MAX,
+                unix_micros_now(),
+            )
+            .await
+            .is_ok_and(|permit| permit.allowed)
     }
 
     /// Forgets an account's confirmation attempts, as a success does.
-    pub fn clear_confirmation(&self, account: Id) {
-        if let Ok(mut inner) = self.waiting.lock() {
-            inner.confirmations.remove(&account);
-        }
+    pub async fn clear_confirmation(&self, account: Id) {
+        let _ = self
+            .state
+            .clear_rate(
+                &format!("authenticator-confirmation:{}", self.scope),
+                &account.to_string(),
+            )
+            .await;
+    }
+
+    async fn load(&self, id: &str) -> Option<Challenge> {
+        let bytes = self.state.get(&self.kind(), id).await.ok()?;
+        serde_json::from_slice(&bytes?).ok()
+    }
+
+    async fn store(&self, kind: &str, id: &str, challenge: &Challenge) -> Result<(), String> {
+        let bytes = serde_json::to_vec(challenge).map_err(|error| error.to_string())?;
+        self.state
+            .put(kind, id, bytes, challenge.expires_at)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn update(&self, kind: &str, id: &str, previous: &[u8], challenge: &Challenge) -> bool {
+        let Ok(bytes) = serde_json::to_vec(challenge) else {
+            return false;
+        };
+        self.state
+            .update(kind, id, previous, bytes, challenge.expires_at)
+            .await
+            .unwrap_or(false)
+    }
+
+    fn kind(&self) -> String {
+        format!("authenticator:{}", self.scope)
     }
 }
 
-fn is_live(challenge: &Arc<Mutex<Challenge>>) -> bool {
-    challenge
-        .lock()
-        .map(|challenge| challenge.expires > Instant::now())
-        .unwrap_or(false)
+impl Default for Challenges {
+    fn default() -> Self {
+        Self::with_backend(auth_state::local(), "space")
+    }
 }
 
 fn waiting(challenge: &Challenge) -> Waiting {
@@ -353,7 +400,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -410,8 +457,8 @@ mod tests {
         assert!(otpauth_uri("Ada", &secret).starts_with("otpauth://totp/Ada?"));
     }
 
-    #[test]
-    fn a_challenge_settles_once_and_spends_after_five_wrong_codes() {
+    #[tokio::test]
+    async fn a_challenge_settles_once_and_spends_after_five_wrong_codes() {
         let challenges = Challenges::default();
         let account = Account {
             id: Id::new(),
@@ -419,58 +466,65 @@ mod tests {
             is_admin: false,
             role: neha::role::Role::Member,
         };
-        let issue = |challenges: &Challenges, account: &Account| {
-            challenges.issue(
-                account.clone(),
-                SessionClient::new("cli", "ada"),
-                "hash".to_owned(),
-                vec![1],
-            )
-        };
-        let id = issue(&challenges, &account);
-        assert!(challenges.peek(&id).is_some());
+        async fn issue(challenges: &Challenges, account: &Account) -> String {
+            challenges
+                .issue(
+                    account.clone(),
+                    SessionClient::new("cli", "ada"),
+                    "hash".to_owned(),
+                    vec![1],
+                )
+                .await
+        }
+        let id = issue(&challenges, &account).await;
+        assert!(challenges.peek(&id).await.is_some());
         // A pass settles the challenge once: while it settles, a second
         // caller finds nothing, and a spent step lets it take codes again.
-        let seen = Cell::new(0);
-        let settled = challenges.complete(&id, || {
-            seen.set(seen.get() + 1);
-            true
-        });
+        let seen = AtomicUsize::new(0);
+        let settled = challenges
+            .complete(&id, || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                true
+            })
+            .await;
         assert_eq!(
             settled.map(|(settled, _, _, _)| settled.id),
             Some(account.id)
         );
-        assert_eq!(challenges.peek(&id), None);
-        assert_eq!(challenges.complete(&id, || true), None);
-        challenges.spend(&id);
+        assert_eq!(challenges.peek(&id).await, None);
+        assert_eq!(challenges.complete(&id, || true).await, None);
+        challenges.spend(&id).await;
         assert!(
-            challenges.peek(&id).is_some(),
+            challenges.peek(&id).await.is_some(),
             "a spent step is one wrong code"
         );
-        assert_eq!(seen.get(), 1);
-        let id = issue(&challenges, &account);
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        let id = issue(&challenges, &account).await;
         for _ in 0..MAX_CODE_TRIES {
-            assert_eq!(challenges.complete(&id, || false), None);
+            assert_eq!(challenges.complete(&id, || false).await, None);
         }
-        assert!(challenges.peek(&id).is_none(), "a spent challenge is gone");
-        assert!(challenges.peek("unknown").is_none());
+        assert!(
+            challenges.peek(&id).await.is_none(),
+            "a spent challenge is gone"
+        );
+        assert!(challenges.peek("unknown").await.is_none());
     }
 
-    #[test]
-    fn confirmations_are_bounded_per_account() {
+    #[tokio::test]
+    async fn confirmations_are_bounded_per_account() {
         let challenges = Challenges::default();
         let account = Id::new();
         for _ in 0..MAX_CODE_TRIES {
-            assert!(challenges.reserve_confirmation(account));
+            assert!(challenges.reserve_confirmation(account).await);
         }
-        assert!(!challenges.reserve_confirmation(account));
-        assert!(challenges.reserve_confirmation(Id::new()));
-        challenges.clear_confirmation(account);
-        assert!(challenges.reserve_confirmation(account));
+        assert!(!challenges.reserve_confirmation(account).await);
+        assert!(challenges.reserve_confirmation(Id::new()).await);
+        challenges.clear_confirmation(account).await;
+        assert!(challenges.reserve_confirmation(account).await);
     }
 
-    #[test]
-    fn an_account_holds_at_most_eight_live_challenges() {
+    #[tokio::test]
+    async fn an_account_holds_at_most_eight_live_challenges() {
         let challenges = Challenges::default();
         let account = Account {
             id: Id::new(),
@@ -480,15 +534,24 @@ mod tests {
         };
         let mut ids = Vec::new();
         for _ in 0..(MAX_CHALLENGES_PER_ACCOUNT + 2) {
-            ids.push(challenges.issue(
-                account.clone(),
-                SessionClient::new("cli", "ada"),
-                "hash".to_owned(),
-                vec![1],
-            ));
+            ids.push(
+                challenges
+                    .issue(
+                        account.clone(),
+                        SessionClient::new("cli", "ada"),
+                        "hash".to_owned(),
+                        vec![1],
+                    )
+                    .await,
+            );
         }
-        assert!(challenges.peek(&ids[0]).is_none(), "the oldest gave way");
-        assert!(challenges.peek(&ids[1]).is_none());
-        assert!(ids[2..].iter().all(|id| challenges.peek(id).is_some()));
+        assert!(
+            challenges.peek(&ids[0]).await.is_none(),
+            "the oldest gave way"
+        );
+        assert!(challenges.peek(&ids[1]).await.is_none());
+        for id in &ids[2..] {
+            assert!(challenges.peek(id).await.is_some());
+        }
     }
 }

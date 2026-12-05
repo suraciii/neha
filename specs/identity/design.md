@@ -211,11 +211,7 @@ The ticket's User owns the Computer it pairs. A process that can read the startu
 
 In a Cluster deployment, root-domain requests load-balance across multiple stateless host replicas. Transient authentication state MUST live in PostgreSQL rather than Pod-local memory:
 
-- Passkey registration and sign-in challenges.
-- Authenticator second-step challenges.
-- OAuth sign-in bind nonces and Space handoff codes.
 - Per-account and per-source sign-in and email-code rate-limit counters.
+- Space handoff codes and email verification or password-reset codes.
 
-## Gaps
-
-- Passkey challenges, Authenticator challenges, OAuth bind nonces, and sign-in/email-code rate-limit buckets are currently held in process-local memory rather than PostgreSQL tables.
+Passkey challenges, Authenticator second-step challenges, and OAuth sign-in bind nonces belong to one Space Owner. They MAY remain process-local because PostgreSQL fencing gives that Owner sole write authority. An Owner migration MAY end an in-progress ceremony, and the client then starts it again.

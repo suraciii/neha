@@ -176,6 +176,14 @@ pub(super) async fn mcp_sign_in_bind(
             .get(&query.sign_in)
             .is_some_and(|pending| pending.cli)
     };
+    let nonce = if cli {
+        None
+    } else {
+        server
+            .oauth
+            .nonce(&server.browser_origin(), query.sign_in)
+            .await
+    };
     // Authenticate the initiating browser before the flow's record is read: the
     // identity lookup may wait, and a flow a second start replaces while it does
     // must be refused by the check under the lock, not answered from a snapshot
@@ -226,9 +234,10 @@ pub(super) async fn mcp_sign_in_bind(
     // flow's sign-in, so no other flow writes it. A command line flow sets
     // none: it owns no browser binding.
     if !pending.cli
+        && let Some(nonce) = nonce.as_deref()
         && let Ok(cookie) = HeaderValue::from_str(&sign_in_cookie(
             query.sign_in,
-            &pending.nonce,
+            nonce,
             server.public_url.is_some(),
         ))
     {
@@ -282,6 +291,7 @@ pub(super) async fn mcp_sign_in_callback(
         // the flow's own (see [`sign_in_cookie_name`]), so one flow's cookie
         // cannot satisfy another, and this answer clears only this flow's.
         let cookie = cookie_token(&headers, &sign_in_cookie_name(sign_in));
+        let nonce = server.oauth.nonce(&server.browser_origin(), sign_in).await;
         let pending = signins
             .get_mut(&sign_in)
             .expect("the sign-in was just found");
@@ -296,7 +306,7 @@ pub(super) async fn mcp_sign_in_callback(
         // Only the browser the bind route gave the nonce to completes the
         // flow; the state token alone confirms nothing about who is here. A
         // foreign browser's request sets and clears nothing.
-        if cookie != Some(pending.nonce.as_str()) {
+        if cookie != nonce.as_deref() {
             return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
         }
         // An expired flow is spent without being exchanged. It may have been
@@ -357,6 +367,10 @@ pub(super) async fn mcp_sign_in_callback(
         // token request runs outside the lock.
         pending.begin_exchange(sign_in)
     };
+    server
+        .oauth
+        .forget_nonce(&server.browser_origin(), pending.sign_in)
+        .await;
     let code = query.code.as_deref().unwrap_or_default();
     let writes = commands::SignInWrites {
         store: &server.store,

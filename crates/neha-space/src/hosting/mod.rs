@@ -8,6 +8,7 @@
 //! directory through `SpaceBackend` and never reads its Vault or File bytes.
 
 pub mod address;
+mod control;
 mod key;
 mod membership;
 mod routes;
@@ -18,7 +19,6 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
 use axum::Router;
 use axum::body::Body;
@@ -37,6 +37,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Duration;
 use tower::ServiceExt as _;
 
+use crate::auth_state::{self, AuthStateBackend};
 use crate::home::Home;
 use crate::identity::MAX_DISPLAY_NAME_CHARS;
 use crate::proxy::ProxyConfig;
@@ -71,6 +72,13 @@ static MULTI_SPACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 #[must_use]
 pub fn is_multi_space() -> bool {
     MULTI_SPACE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Sets the process-wide hosting observation inside an isolated test process.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn set_multi_space_for_test(value: bool) {
+    MULTI_SPACE.store(value, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The fixed refusal a deployment that cannot host local processes gives.
@@ -109,6 +117,18 @@ const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 const EMAIL_UNCONFIGURED: &str = "email delivery is not configured";
 /// The file the first Operator's token waits in.
 const OPERATOR_TOKEN_FILE: &str = "operator-token";
+
+/// The request planes one Hosting listener serves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    /// Serves the root domain, Space subdomains, and internal routes.
+    #[default]
+    All,
+    /// Serves only the stateless root-domain control plane.
+    Host,
+    /// Serves only Space subdomains and internal Owner routes.
+    Space,
+}
 
 /// The deployment's hosting configuration.
 #[derive(Clone, Debug)]
@@ -195,6 +215,7 @@ type RestoreLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::
 
 pub struct Hosting {
     config: Config,
+    role: Role,
     store: HostStore,
     space_backend: Arc<dyn SpaceBackend>,
     key: [u8; 32],
@@ -204,8 +225,8 @@ pub struct Hosting {
     member_cleanups: MemberCleanupLocks,
     member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
     restores: RestoreLocks,
-    login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
-    code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
+    auth_state: Arc<dyn AuthStateBackend>,
+    control_retries: tokio::sync::Mutex<std::collections::VecDeque<control::PendingControl>>,
     proxy: ProxyConfig,
     password_work: Arc<tokio::sync::Semaphore>,
     account_changes: tokio::sync::Mutex<()>,
@@ -216,6 +237,8 @@ pub struct Hosting {
     cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
     #[cfg(feature = "postgres")]
     cluster_pool: Option<sqlx::PgPool>,
+    #[cfg(feature = "test-support")]
+    cluster_test_pool: Option<(sqlx::PgPool, sqlx::PgPool)>,
 }
 
 type OpeningCell = Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
@@ -278,6 +301,16 @@ impl RunningHosting {
     #[must_use]
     pub fn domain(&self) -> &str {
         self.hosting.domain()
+    }
+
+    /// Returns one open Space runtime for integration assertions.
+    #[cfg(feature = "test-support")]
+    pub fn space_server_for_test(&self, space_id: Id) -> Option<Arc<SpaceServer>> {
+        self.hosting.spaces.try_lock().ok().and_then(|spaces| {
+            spaces
+                .get(&space_id)
+                .map(|runtime| Arc::clone(&runtime.server))
+        })
     }
 
     /// Stops the listener and every Space this deployment opened.
@@ -344,6 +377,7 @@ impl Hosting {
             .expect("a mail client");
         Arc::new(Self {
             config,
+            role: Role::All,
             store,
             space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
             key: [7; 32],
@@ -353,8 +387,8 @@ impl Hosting {
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
-            login_failures: tokio::sync::Mutex::new(HashMap::new()),
-            code_requests: tokio::sync::Mutex::new(HashMap::new()),
+            auth_state: auth_state::local(),
+            control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
             proxy,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
@@ -365,13 +399,24 @@ impl Hosting {
             cluster_node: None,
             #[cfg(feature = "postgres")]
             cluster_pool: None,
+            #[cfg(feature = "test-support")]
+            cluster_test_pool: None,
         })
     }
 
     /// Opens the hosting state and serves it on `listener`.
     pub async fn start(
+        config: Config,
+        listener: TcpListener,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role(config, listener, Role::All).await
+    }
+
+    /// Opens hosting state for one request plane.
+    pub async fn start_with_role(
         mut config: Config,
         listener: TcpListener,
+        role: Role,
     ) -> Result<RunningHosting, HostingError> {
         if config.multi_space {
             MULTI_SPACE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -477,14 +522,16 @@ impl Hosting {
         #[cfg(feature = "postgres")]
         let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = match database {
             crate::postgres::Database::Postgres(pools) => {
-                cluster_node = Some(
-                    crate::postgres::cluster::ClusterNode::start(
-                        (*pools.control).clone(),
-                        addr.to_string(),
-                    )
-                    .await
-                    .map_err(|error| HostingError::Message(error.to_string()))?,
-                );
+                if role != Role::Host {
+                    cluster_node = Some(
+                        crate::postgres::cluster::ClusterNode::start(
+                            (*pools.control).clone(),
+                            addr.to_string(),
+                        )
+                        .await
+                        .map_err(|error| HostingError::Message(error.to_string()))?,
+                    );
+                }
                 cluster_pool = Some((*pools.business).clone());
                 let store = HostStore::open_postgres_with_control(
                     (*pools.business).clone(),
@@ -495,9 +542,7 @@ impl Hosting {
                     Arc::new(crate::space_backend::postgres::PgSpaceBackend::new(
                         (*pools.business).clone(),
                         (*pools.control).clone(),
-                        cluster_node
-                            .clone()
-                            .expect("the Pod membership was just registered"),
+                        cluster_node.clone(),
                     ));
                 (store, space_backend)
             }
@@ -515,6 +560,13 @@ impl Hosting {
                 Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
             (store, space_backend)
         };
+        #[cfg(feature = "postgres")]
+        let auth_state = match &cluster_pool {
+            Some(pool) if deployment.is_cluster() => auth_state::postgres(pool.clone()),
+            _ => auth_state::local(),
+        };
+        #[cfg(not(feature = "postgres"))]
+        let auth_state = auth_state::local();
         let mail_http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
@@ -533,6 +585,7 @@ impl Hosting {
         };
         let hosting = Arc::new(Self {
             config,
+            role,
             store,
             space_backend,
             key,
@@ -542,8 +595,8 @@ impl Hosting {
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
-            login_failures: tokio::sync::Mutex::new(HashMap::new()),
-            code_requests: tokio::sync::Mutex::new(HashMap::new()),
+            auth_state,
+            control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
             proxy,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
@@ -554,10 +607,25 @@ impl Hosting {
             cluster_node,
             #[cfg(feature = "postgres")]
             cluster_pool,
+            #[cfg(feature = "test-support")]
+            cluster_test_pool: None,
         });
-        hosting.prepare_operator_token().await?;
-        hosting.reconcile_spaces().await?;
-        if let Err(error) = hosting.maintenance_round().await {
+        hosting.serve(listener, addr).await
+    }
+
+    /// Starts the listener and maintenance tasks for prepared hosting state.
+    async fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+        addr: SocketAddr,
+    ) -> Result<RunningHosting, HostingError> {
+        if self.role != Role::Space {
+            self.prepare_operator_token().await?;
+        }
+        if self.role != Role::Host {
+            self.reconcile_spaces().await?;
+        }
+        if let Err(error) = self.maintenance_round().await {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.maintenance_failed",
@@ -565,7 +633,7 @@ impl Hosting {
                 "Hosting maintenance will be retried"
             );
         }
-        let router = hosting.deployment_router();
+        let router = self.deployment_router();
         let task = tokio::spawn(async move {
             let _ = axum::serve(
                 listener,
@@ -573,7 +641,7 @@ impl Hosting {
             )
             .await;
         });
-        let maintenance_hosting = Arc::downgrade(&hosting);
+        let maintenance_hosting = Arc::downgrade(&self);
         let maintenance = tokio::spawn(async move {
             loop {
                 let Some(hosting) = maintenance_hosting.upgrade() else {
@@ -593,7 +661,7 @@ impl Hosting {
         });
         #[cfg(feature = "postgres")]
         let cluster_task = {
-            let cluster_hosting = Arc::downgrade(&hosting);
+            let cluster_hosting = Arc::downgrade(&self);
             Some(tokio::spawn(async move {
                 let mut ticks = 0_u8;
                 loop {
@@ -617,12 +685,76 @@ impl Hosting {
 
         Ok(RunningHosting {
             addr,
-            hosting,
+            hosting: Arc::clone(&self),
             task,
             maintenance,
             #[cfg(feature = "postgres")]
             cluster_task,
         })
+    }
+
+    /// Starts a real PostgreSQL Cluster Hosting listener for integration tests.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_postgres_for_test(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        host_key: [u8; 32],
+        gateway_secret: &str,
+        trusted_proxies: &str,
+    ) -> Result<RunningHosting, HostingError> {
+        let addr = listener.local_addr()?;
+        let proxy = ProxyConfig::cluster_for_test(gateway_secret, trusted_proxies)
+            .map_err(HostingError::Message)?;
+        let node = if role == Role::Host {
+            None
+        } else {
+            Some(
+                crate::postgres::cluster::ClusterNode::start(control.clone(), addr.to_string())
+                    .await?,
+            )
+        };
+        let store = HostStore::open_postgres_with_control(pool.clone(), control.clone()).await?;
+        let space_backend: Arc<dyn SpaceBackend> =
+            Arc::new(crate::space_backend::postgres::PgSpaceBackend::new(
+                pool.clone(),
+                control.clone(),
+                node.clone(),
+            ));
+        let mail_http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        let hosting = Arc::new(Self {
+            config,
+            role,
+            store,
+            space_backend,
+            key: host_key,
+            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            opening: tokio::sync::Mutex::new(HashMap::new()),
+            shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            restores: tokio::sync::Mutex::new(HashMap::new()),
+            auth_state: auth_state::postgres(pool.clone()),
+            control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+            proxy,
+            password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+            account_changes: tokio::sync::Mutex::new(()),
+            directory_sync: tokio::sync::Mutex::new(()),
+            mail_http,
+            max_spaces: None,
+            cluster_node: node,
+            cluster_pool: Some(pool.clone()),
+            #[cfg(feature = "test-support")]
+            cluster_test_pool: Some((pool, control)),
+        });
+        hosting.serve(listener, addr).await
     }
 
     /// Reconciles the host's cached Space directory from every open Space's
@@ -1023,14 +1155,16 @@ impl Hosting {
             .accept_space_invitation(token, account.id)
             .await?;
         let result = async {
-            let runtime = self.space(&space.address).await.map_err(|status| {
-                if status == StatusCode::NOT_FOUND {
-                    HostingError::NotFound("no such Space")
-                } else {
-                    HostingError::Unavailable("the Space could not be opened".to_owned())
-                }
-            })?;
-            let _ = runtime;
+            if !self.proxy.deployment().is_cluster() {
+                let runtime = self.space(&space.address).await.map_err(|status| {
+                    if status == StatusCode::NOT_FOUND {
+                        HostingError::NotFound("no such Space")
+                    } else {
+                        HostingError::Unavailable("the Space could not be opened".to_owned())
+                    }
+                })?;
+                let _ = runtime;
+            }
             self.enter_space_named(account, session, invitation.space_id, local_name)
                 .await
         }
@@ -1204,6 +1338,9 @@ impl Hosting {
         request: Request<Body>,
     ) -> Response {
         if request.uri().path().starts_with("/internal/") {
+            if hosting.role == Role::Host {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             let allowed = hosting.proxy.internal_allowed(
                 peer.ip(),
                 request.method(),
@@ -1228,6 +1365,7 @@ impl Hosting {
                     Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
             }
+            return hosting.handle_control_request(request).await;
         }
         let Some(host) = request
             .headers()
@@ -1244,6 +1382,9 @@ impl Hosting {
             return StatusCode::BAD_REQUEST.into_response();
         };
         if host == hosting.config.domain {
+            if hosting.role == Role::Space {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             return match hosting.router().oneshot(request).await {
                 Ok(response) => response,
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -1253,8 +1394,67 @@ impl Hosting {
         let Some(address) = host.strip_suffix(&suffix) else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        let Ok(runtime) = hosting.space(address).await else {
+        if hosting.role == Role::Host {
+            #[cfg(feature = "postgres")]
+            {
+                let space = match hosting.store.space_by_address(address).await {
+                    Ok(space) => space,
+                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+                let owner = if let Some(space) = space.as_ref() {
+                    hosting.owner_address(space.id).await
+                } else {
+                    None
+                };
+                if let Some(owner) = owner {
+                    return (
+                        StatusCode::MISDIRECTED_REQUEST,
+                        [(
+                            "x-neha-owner-addr",
+                            axum::http::HeaderValue::from_str(&owner)
+                                .unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
+                        )],
+                    )
+                        .into_response();
+                }
+                return if space.is_some() {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                };
+            }
+            #[cfg(not(feature = "postgres"))]
             return StatusCode::NOT_FOUND.into_response();
+        }
+        let runtime = match hosting.space(address).await {
+            Ok(runtime) => runtime,
+            Err(status) => {
+                #[cfg(feature = "postgres")]
+                if status == StatusCode::MISDIRECTED_REQUEST {
+                    let space = match hosting.store.space_by_address(address).await {
+                        Ok(space) => space,
+                        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    };
+                    let owner = if let Some(space) = space.as_ref() {
+                        hosting.owner_address(space.id).await
+                    } else {
+                        None
+                    };
+                    if let Some(owner) = owner {
+                        return (
+                            status,
+                            [(
+                                "x-neha-owner-addr",
+                                axum::http::HeaderValue::from_str(&owner)
+                                    .unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
+                            )],
+                        )
+                            .into_response();
+                    }
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                return status.into_response();
+            }
         };
         match runtime.router().oneshot(request).await {
             Ok(response) => response,
@@ -1524,6 +1724,7 @@ impl Hosting {
         // Freeze and Resume for an Account must not interleave: an older
         // freeze traversal must not cancel Runs created after Resume won.
         let _serial = self.account_changes.lock().await;
+        let _account = self.account_change_lock(target_id).await?;
         Self::require_operator(operator, "only an Operator can administer Accounts")?;
         let mut account = self
             .store
@@ -1541,38 +1742,14 @@ impl Hosting {
             ));
         }
         if disabled {
-            let sessions = self.store.disable_account(account.id).await?;
-            self.notify_revoked(&sessions).await;
+            self.store.disable_account(account.id).await?;
             account.status = "disabled".to_owned();
             // A frozen Account must stop consuming Providers now, not only
             // lose its sessions. Each open Space cancels its Runs and its
             // scheduler gates future Firing on the Account status.
-            let open = self
-                .spaces
-                .lock()
-                .await
-                .iter()
-                .map(|(space, runtime)| (*space, Arc::clone(runtime)))
-                .collect::<Vec<_>>();
-            let mut failed = Vec::new();
-            for (space, runtime) in open {
-                let subject = self.subject(space, account.id);
-                if let Err(error) = runtime.server.freeze_delegated_account(&subject).await {
-                    tracing::warn!(
-                        target: "neha::hosting",
-                        event = "hosting.account.freeze_runs_failed",
-                        space = %space,
-                        account = %account.id,
-                        error = %error,
-                        "the Account is disabled; its open Space will gate new work"
-                    );
-                    failed.push(space);
-                }
-            }
-            if !failed.is_empty() {
+            if let Err(error) = self.notify_account_frozen(account.id).await {
                 return Err(HostingError::FreezeIncomplete(format!(
-                    "the Account is disabled, but {} Space(s) could not cancel their Runs; retry the disable request",
-                    failed.len()
+                    "the Account is disabled, but its Spaces could not cancel their Runs; retry the disable request: {error}"
                 )));
             }
         } else if self.store.set_account_status(account.id, "active").await? {
@@ -1666,22 +1843,42 @@ impl Hosting {
 
     /// Bounds code sends per email and source.
     async fn reserve_code_request(&self, source: IpAddr, email: &str) -> Result<(), HostingError> {
-        let now = Instant::now();
-        let mut requests = self.code_requests.lock().await;
-        prune_failures(&mut requests);
         let email_key = format!("email:{email}");
         let source_key = format!("ip:{source}");
-        if requests
-            .get(&email_key)
-            .is_some_and(|tries| tries.len() >= 3)
-            || requests
-                .get(&source_key)
-                .is_some_and(|tries| tries.len() >= 10)
-        {
+        let email = self
+            .auth_state
+            .reserve_rate(
+                "hosting-code",
+                &email_key,
+                15 * 60,
+                3,
+                usize::MAX,
+                auth_state::unix_micros_now(),
+            )
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !email.allowed {
             return Err(HostingError::RateLimited);
         }
-        requests.entry(email_key).or_default().push(now);
-        requests.entry(source_key).or_default().push(now);
+        let source = self
+            .auth_state
+            .reserve_rate(
+                "hosting-code",
+                &source_key,
+                15 * 60,
+                10,
+                usize::MAX,
+                auth_state::unix_micros_now(),
+            )
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !source.allowed {
+            self.auth_state
+                .refund_rate("hosting-code", &email_key, email.window_start)
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            return Err(HostingError::RateLimited);
+        }
         Ok(())
     }
 
@@ -1772,7 +1969,9 @@ impl Hosting {
             .reset_password(account.id, &email, code, &hash)
             .await?
             .ok_or_else(Self::invalid_email_code)?;
-        self.notify_revoked(&revoked).await;
+        let _ = self
+            .notify_revoked_account(account.id, &revoked, true)
+            .await;
         Ok(())
     }
 
@@ -1817,27 +2016,44 @@ impl Hosting {
     ) -> Result<Option<(HostAccount, String)>, HostingError> {
         let email = store::normalize_email(email)?;
         let source_key = format!("ip:{source}");
-        let now = Instant::now();
         // Reserve this attempt before the password work: two requests that
         // both read the same empty budget cannot both verify. A successful
         // attempt gives its own slot back, so only failures accumulate.
-        {
-            let mut failures = self.login_failures.lock().await;
-            prune_failures(&mut failures);
-            if failures.get(&email).is_some_and(|tries| tries.len() >= 5)
-                || failures
-                    .get(&source_key)
-                    .is_some_and(|tries| tries.len() >= 20)
-            {
-                return Err(HostingError::RateLimited);
-            }
-            if (!failures.contains_key(&email) || !failures.contains_key(&source_key))
-                && failures.len() >= 10_000
-            {
-                return Err(HostingError::RateLimited);
-            }
-            failures.entry(email.clone()).or_default().push(now);
-            failures.entry(source_key.clone()).or_default().push(now);
+        let account_permit = self
+            .auth_state
+            .reserve_rate(
+                "hosting-login",
+                &email,
+                15 * 60,
+                5,
+                10_000,
+                auth_state::unix_micros_now(),
+            )
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !account_permit.allowed {
+            return Err(HostingError::RateLimited);
+        }
+        // Login email and source keys share one kind and one 10,000-key
+        // failure table. Email-code requests use a separate, uncapped kind.
+        let source_permit = self
+            .auth_state
+            .reserve_rate(
+                "hosting-login",
+                &source_key,
+                15 * 60,
+                20,
+                10_000,
+                auth_state::unix_micros_now(),
+            )
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !source_permit.allowed {
+            self.auth_state
+                .refund_rate("hosting-login", &email, account_permit.window_start)
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            return Err(HostingError::RateLimited);
         }
         let _permit = self
             .password_work
@@ -1859,15 +2075,14 @@ impl Hosting {
                 return Ok(None);
             }
         };
-        {
-            let mut failures = self.login_failures.lock().await;
-            failures.remove(&email);
-            if let Some(tries) = failures.get_mut(&source_key)
-                && let Some(index) = tries.iter().position(|at| *at == now)
-            {
-                tries.remove(index);
-            }
-        }
+        self.auth_state
+            .clear_rate("hosting-login", &email)
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        self.auth_state
+            .refund_rate("hosting-login", &source_key, source_permit.window_start)
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
         let token = match self
             .issue_host_session_checked(account.id, &password_hash, "browser", "")
             .await
@@ -1922,13 +2137,19 @@ impl Hosting {
 
     /// Ends one host session by its identifier.
     pub async fn revoke_session(&self, session: Id) -> Result<(), HostingError> {
+        let account = self.session_account(session).await?;
         self.store.revoke_session(session).await?;
-        self.notify_revoked(&[session]).await;
+        if let Some(account) = account {
+            self.notify_revoked_account(account, &[session], false)
+                .await?;
+        } else {
+            self.notify_local_revoked(&[session]).await;
+        }
         Ok(())
     }
 
     /// Tells every open Space that these host sessions are gone.
-    async fn notify_revoked(&self, sessions: &[Id]) {
+    async fn notify_local_revoked(&self, sessions: &[Id]) {
         let spaces: Vec<Arc<SpaceRuntime>> = self.spaces.lock().await.values().cloned().collect();
         for space in spaces {
             for session in sessions {
@@ -2237,7 +2458,9 @@ impl DelegatedAuth for Hosting {
                             .await
                             .map_err(|error| error.to_string())?;
                         if let Some(ids) = &revoked {
-                            self.notify_revoked(ids).await;
+                            self.notify_revoked_account(account, ids, true)
+                                .await
+                                .map_err(|error| error.to_string())?;
                         }
                         return Ok(revoked);
                     }
@@ -2275,6 +2498,9 @@ pub enum HostingError {
     /// A Space could not be opened.
     #[error("{0}")]
     Unavailable(String),
+    /// The captured Owner no longer owns the Space.
+    #[error("the Space Owner moved")]
+    OwnerMoved,
     /// A cold Space directory could not be verified before a privileged act.
     #[error("the Space directory is unavailable")]
     DirectoryUnavailable,
@@ -2309,14 +2535,6 @@ pub enum HostingError {
     /// Too many sign-in attempts.
     #[error("too many sign-in attempts")]
     RateLimited,
-}
-
-fn prune_failures(failures: &mut HashMap<String, Vec<Instant>>) {
-    let now = Instant::now();
-    failures.retain(|_, tries| {
-        tries.retain(|at| now.duration_since(*at) < Duration::from_secs(15 * 60));
-        !tries.is_empty()
-    });
 }
 
 /// A hash an unknown email is checked against, so the answer takes the same

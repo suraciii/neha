@@ -11,7 +11,7 @@ use neha::time::Timestamp;
 
 use super::{
     HANDOFF_TTL, HostAccount, HostError, HostSession, HostSpaceMember, Hosting, HostingError,
-    MemberCleanupLock, SpaceRuntime, store,
+    MemberCleanupLock, SpaceRuntime, control, store,
 };
 
 impl Hosting {
@@ -260,6 +260,7 @@ impl Hosting {
         // taking the Membership lock first here would deadlock that pair.
         let lifecycle = self.restore_lifecycle_lock(space_id).await;
         let _lifecycle = lifecycle.lock().await;
+        let _space = self.space_change_lock(space_id).await?;
         let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
         let _cleanup = cleanup_lock.lock().await;
         let space = self
@@ -274,7 +275,7 @@ impl Hosting {
         // lock across the host commit so a Member cannot become Owner between
         // the host check and `UserTransferred`, or be removed after becoming
         // the only Owner.
-        let leave = if space.status == "active" {
+        let leave = if space.status == "active" && !self.proxy.deployment().is_cluster() {
             let runtime = self
                 .open_runtime(&space.address)
                 .await
@@ -369,6 +370,33 @@ impl Hosting {
         if leave.cleaned {
             return Ok(());
         }
+        if self.proxy.deployment().is_cluster() {
+            if leave.space.status == "disabled" {
+                return Err(departure_cleanup_pending(self_leave));
+            }
+            return match self
+                .deliver_control(control::ControlRequest::MemberCleanup {
+                    space_id,
+                    account_id: target_id,
+                    generation: leave.generation,
+                })
+                .await
+            {
+                Ok(control::ControlDelivery::Completed) => Ok(()),
+                Ok(control::ControlDelivery::Cold) => Err(departure_cleanup_pending(self_leave)),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.member_cleanup_control_failed",
+                        space = %space_id,
+                        account = %target_id,
+                        error = %error,
+                        "the Member departed; Owner cleanup will be retried"
+                    );
+                    Err(departure_cleanup_pending(self_leave))
+                }
+            };
+        }
         // A frozen Space must not start Workers, Standing Work, or Run
         // recovery just to dispose of a Member. Its host credentials are
         // already gone; the Space-side cleanup stays pending until restore.
@@ -417,8 +445,8 @@ impl Hosting {
     }
 
     /// Disposes of one left Membership in an already-open Space.
-    async fn cleanup_space_member(
-        self: &Arc<Self>,
+    pub(super) async fn cleanup_space_member(
+        &self,
         space_id: Id,
         account_id: Id,
         generation: i64,
@@ -499,6 +527,30 @@ impl Hosting {
             if space.status != "active" || space.deleted_at.is_some() {
                 continue;
             }
+            if self.proxy.deployment().is_cluster() {
+                for (account_id, generation) in
+                    self.store.pending_space_member_cleanups(space_id).await?
+                {
+                    if let Err(error) = self
+                        .deliver_control(control::ControlRequest::MemberCleanup {
+                            space_id,
+                            account_id,
+                            generation,
+                        })
+                        .await
+                    {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.space.member_cleanup_retry_failed",
+                            space = %space_id,
+                            account = %account_id,
+                            error = %error,
+                            "the Member cleanup is still pending"
+                        );
+                    }
+                }
+                continue;
+            }
             let runtime = match self.open_runtime(&space.address).await {
                 Ok(runtime) => runtime,
                 Err(error) => {
@@ -560,28 +612,30 @@ impl Hosting {
         {
             return Err(HostingError::NotFound("no such Space"));
         }
-        let runtime = self.space(&space.address).await.map_err(|status| {
-            if status == StatusCode::NOT_FOUND {
-                HostingError::NotFound("no such Space")
-            } else {
-                HostingError::Unavailable("the Space could not be opened".to_owned())
-            }
-        })?;
         // Leave uses the same lifecycle lock. Recheck after the potentially
         // slow open so provisioning can never cross a committed leave.
         let Some(role) = self.store.space_membership(space.id, account.id).await? else {
             return Err(HostingError::NotFound("no such Space"));
         };
         let display_name = local_name.unwrap_or(account.display_name.as_str());
-        if role == "owner" {
-            runtime
-                .server
-                .provision_delegated_owner(&self.subject(space.id, account.id), display_name)
-                .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-        } else {
-            self.provision_space_member(&runtime, space.id, account.id, display_name)
-                .await?;
+        if !self.proxy.deployment().is_cluster() {
+            let runtime = self.space(&space.address).await.map_err(|status| {
+                if status == StatusCode::NOT_FOUND {
+                    HostingError::NotFound("no such Space")
+                } else {
+                    HostingError::Unavailable("the Space could not be opened".to_owned())
+                }
+            })?;
+            if role == "owner" {
+                runtime
+                    .server
+                    .provision_delegated_owner(&self.subject(space.id, account.id), display_name)
+                    .await
+                    .map_err(|error| HostingError::Message(error.to_string()))?;
+            } else {
+                self.provision_space_member(&runtime, space.id, account.id, display_name)
+                    .await?;
+            }
         }
         let code = store::random_token();
         let hash = store::hash_token(&code);
