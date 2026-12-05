@@ -11,7 +11,7 @@ export interface PluginBotControlsProps {
   onSet: (bot: string, enabled: boolean) => Promise<boolean>;
 }
 
-// One switch per Bot the reader owns. It always controls the package as a
+// One check row per Bot the reader owns. It always controls the package as a
 // whole: every MCP server and Skill the package brings.
 export default function PluginBotControls(props: PluginBotControlsProps) {
   const [overrides, setOverrides] = createSignal<Record<string, boolean>>({});
@@ -38,7 +38,16 @@ export default function PluginBotControls(props: PluginBotControlsProps) {
       <For each={props.bots}>
         {(bot) => {
           return (
-            <label class="plugin-bot" data-plugin-bot={bot.id}>
+            <label class="check plugin-bot" data-plugin-bot={bot.id}>
+              <input
+                type="checkbox"
+                checked={enabled(bot)}
+                disabled={props.busy}
+                aria-label={t("plugins.bots.switch", { name: bot.name })}
+                onChange={(event) =>
+                  void setBot(bot, event.currentTarget.checked).catch(() => undefined)
+                }
+              />
               <BotAvatar
                 name={bot.name}
                 shape={bot.picture?.shape}
@@ -51,19 +60,6 @@ export default function PluginBotControls(props: PluginBotControlsProps) {
                 <span class="plugin-bot__state">
                   {enabled(bot) ? t("package.enabled") : t("package.disabled")}
                 </span>
-              </span>
-              <input
-                class="plugin-switch__input"
-                type="checkbox"
-                checked={enabled(bot)}
-                disabled={props.busy}
-                aria-label={t("plugins.bots.switch", { name: bot.name })}
-                onChange={(event) =>
-                  void setBot(bot, event.currentTarget.checked).catch(() => undefined)
-                }
-              />
-              <span class="plugin-switch__track" aria-hidden="true">
-                <span class="plugin-switch__thumb" />
               </span>
             </label>
           );

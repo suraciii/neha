@@ -48,6 +48,15 @@ function botSwitch(view: View, bot: string): HTMLInputElement {
   return element<HTMLInputElement>(view, `[data-plugin-bot="${bot}"] input[type="checkbox"]`);
 }
 
+// Tools are collapsed per server until the reader opens them.
+function showTools(view: View) {
+  for (const control of view.container.querySelectorAll<HTMLButtonElement>(
+    ".package-detail__server-toggle",
+  )) {
+    if (control.getAttribute("aria-expanded") === "false") click(control);
+  }
+}
+
 describe("installed package details", () => {
   it("lets a Member read the package and connect a personal credential", async () => {
     space.account.is_admin = false;
@@ -55,7 +64,7 @@ describe("installed package details", () => {
     const view = renderApp();
     await openDetails(view);
 
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("reports");
+    expect(element(view, ".library__head h1").textContent).toBe("reports");
     expect(maybeButton(view, "Update")).toBeNull();
     expect(maybeButton(view, "Disable")).toBeNull();
     expect(view.container.textContent).toContain("Sign-in required");
@@ -259,6 +268,8 @@ describe("installed package details", () => {
     await openDetails(view);
     await waitFor(() => expect(botSwitch(view, "b1").disabled).toBe(false));
 
+    // The package-level control is the client's shared check row.
+    expect(element(view, '[data-plugin-bot="b1"]').classList.contains("check")).toBe(true);
     expect(botSwitch(view, "b1").checked).toBe(false);
     click(botSwitch(view, "b1"));
     await waitFor(() => expect(space.asked).toContain("bot_mcp_enable"));
@@ -294,6 +305,7 @@ describe("installed package details", () => {
     space.mcpTools.s2 = [{ name: "build_report", description: "Build a report." }];
     const view = renderApp();
     await openDetails(view);
+    showTools(view);
 
     await waitFor(() =>
       expect(view.container.querySelector('[data-group="tools"]')?.textContent).toContain(
@@ -366,6 +378,12 @@ describe("installed package details", () => {
     );
     if (!manage) throw new Error("no package Manage button");
     click(manage);
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-tool-server="s2"] .package-detail__server-toggle'),
+      ).toBeTruthy(),
+    );
+    showTools(view);
 
     await waitFor(() =>
       expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
@@ -440,6 +458,12 @@ describe("installed package details", () => {
     if (!toolRetry) throw new Error("no tool retry button");
     click(toolRetry);
     await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-tool-server="s3"] .package-detail__server-toggle'),
+      ).toBeTruthy(),
+    );
+    showTools(view);
+    await waitFor(() =>
       expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
         "write_report",
       ),
@@ -462,6 +486,7 @@ describe("installed package details", () => {
   it("rereads open tools and Skill contents after record events", async () => {
     const view = renderApp();
     await openDetails(view);
+    showTools(view);
     await waitFor(() =>
       expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
         "write_report",

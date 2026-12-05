@@ -365,9 +365,6 @@ export default function ManualAdd(props: ManualAddProps) {
   const kind = () => props.kind;
   return (
     <section class="plugin-manual" data-manual-add>
-      <div class="library__head">
-        <h2>{t("plugins.manual.title")}</h2>
-      </div>
       {/* biome-ignore lint/a11y/useSemanticElements: these are choice chips, not a form fieldset. */}
       <div class="chips plugin-manual__choices" role="group" aria-label={t("plugins.manual.title")}>
         <button

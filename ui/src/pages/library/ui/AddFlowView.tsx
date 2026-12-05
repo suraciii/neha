@@ -37,7 +37,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
       </Show>
 
       <Show when={props.flow.step() === "installing"}>
-        <div class="library__head">
+        <div class="library-section__head">
           <h2>{t("plugins.add.installingTitle", { name: props.flow.name() })}</h2>
         </div>
         <p class="muted library__loading" role="status">
@@ -46,7 +46,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
       </Show>
 
       <Show when={props.flow.step() === "failed"}>
-        <div class="library__head">
+        <div class="library-section__head">
           <h2>{t("plugins.add.failedTitle", { name: props.flow.name() })}</h2>
         </div>
         <p class="library__description">{t("plugins.add.failedHint")}</p>
@@ -58,7 +58,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
       </Show>
 
       <Show when={props.flow.step() === "connect"}>
-        <div class="library__head">
+        <div class="library-section__head">
           <h2>{t("plugins.add.connectTitle", { name: props.flow.name() })}</h2>
         </div>
         <p class="library__description plugin-flow__lede">{t("plugins.add.connectHint")}</p>
@@ -77,7 +77,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
       </Show>
 
       <Show when={props.flow.step() === "enable"}>
-        <div class="library__head">
+        <div class="library-section__head">
           <h2>{t("plugins.add.enableTitle", { name: props.flow.name() })}</h2>
         </div>
         <Show

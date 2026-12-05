@@ -99,7 +99,14 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   const bots = () => ownedBots(props.bots, props.accountId);
   const [confirming, setConfirming] = createSignal(false);
   const [removeArmed, setRemoveArmed] = createSignal(false);
+  // Tools stay collapsed per server: the first screen names each server and
+  // what it brought, and a reader opens the list when they need it.
+  const [openTools, setOpenTools] = createSignal<Record<string, boolean>>({});
   const removeHint = () => t("plugins.remove.hint", { name: view().name });
+
+  function toggleTools(server: string) {
+    setOpenTools((current) => ({ ...current, [server]: current[server] !== true }));
+  }
 
   // Summaries arrive with the package. Tools and Skill bodies are slower reads,
   // so only this open page asks for them, and asks again after a record change.
@@ -162,25 +169,26 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           {(icon) => <img class="package-detail__icon" src={icon()} alt={t("package.iconAlt")} />}
         </Show>
         <div class="package-detail__title">
-          <h1>
-            {view().name}{" "}
-            <Show when={view().version}>
-              {(version) => <span class="muted package-detail__version">{version()}</span>}
-            </Show>
-          </h1>
+          {/* The page head already names the package; the body states its
+              version, description, and marks without repeating the title. */}
+          <Show when={view().version}>
+            {(version) => <p class="muted package-detail__version">{version()}</p>}
+          </Show>
           <Show when={view().description}>
             {(description) => (
               <p class="library__description">{packageDescription(view().name, description())}</p>
             )}
           </Show>
-          <Show when={!preview() && enabled() !== null}>
-            <span class={`badge${enabled() ? " browse__installed" : ""}`}>
-              {enabled() ? t("package.enabled") : t("package.disabled")}
-            </span>
-          </Show>
-          <Show when={!preview() && props.updateAvailable}>
-            <span class="badge">{t("plugins.updateAvailable")}</span>
-          </Show>
+          <div class="package-detail__badges">
+            <Show when={!preview() && enabled() !== null}>
+              <span class={`badge${enabled() ? " browse__installed" : ""}`}>
+                {enabled() ? t("package.enabled") : t("package.disabled")}
+              </span>
+            </Show>
+            <Show when={!preview() && props.updateAvailable}>
+              <span class="badge">{t("plugins.updateAvailable")}</span>
+            </Show>
+          </div>
         </div>
         <Show when={preview() ? props.onInstall !== undefined : props.isAdmin}>
           <div class="library__actions">
@@ -287,7 +295,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           data-group="connections"
           aria-label={t("plugins.connection.title")}
         >
-          <div class="library__head">
+          <div class="library-section__head">
             <h2>{t("plugins.connection.title")}</h2>
           </div>
           <PluginConnection
@@ -307,7 +315,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
 
       <Show when={!preview() && hasContents() && bots().length > 0}>
         <section class="library__group" data-group="bots" aria-label={t("plugins.bots.title")}>
-          <div class="library__head">
+          <div class="library-section__head">
             <h2>{t("plugins.bots.title")}</h2>
           </div>
           <PluginBotControls
@@ -321,7 +329,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
 
       <Show when={!preview() && props.servers.length > 0}>
         <section class="library__group" data-group="tools" aria-label={t("plugins.tools.title")}>
-          <div class="library__head">
+          <div class="library-section__head">
             <h2>{t("plugins.tools.title")}</h2>
           </div>
           <For each={props.servers}>
@@ -337,10 +345,34 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
               function reload() {
                 void props.onLoadTools(server.server, true);
               }
+              const open = () => openTools()[server.server] === true;
+              const tools = () => result()?.tools ?? [];
               return (
                 <div class="library__row" data-tool-server={server.server}>
                   <div class="library__server">
-                    <h3>{server.name}</h3>
+                    <div class="package-detail__server-head">
+                      <h3>{server.name}</h3>
+                      <Show when={result() !== null}>
+                        <span class="muted">
+                          {t(
+                            tools().length === 1
+                              ? "plugins.tools.count.one"
+                              : "plugins.tools.count.many",
+                            { count: tools().length },
+                          )}
+                        </span>
+                      </Show>
+                      <Show when={tools().length > 0}>
+                        <button
+                          class="btn btn--quiet btn--compact package-detail__server-toggle"
+                          type="button"
+                          aria-expanded={open() ? "true" : "false"}
+                          onClick={() => toggleTools(server.server)}
+                        >
+                          {open() ? t("plugins.tools.collapse") : t("plugins.tools.expand")}
+                        </button>
+                      </Show>
+                    </div>
                     <Switch>
                       <Match when={read() === undefined || read()?.status === "loading"}>
                         <p class="muted" role="status">
@@ -417,19 +449,19 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                       <Match when={result() !== null && result()?.tools.length === 0}>
                         <p class="muted">{t("plugins.tools.empty")}</p>
                       </Match>
-                      <Match when={result() !== null}>
-                        <For each={result()?.tools ?? []}>
-                          {(tool) => (
-                            <div class="package-detail__tool">
-                              <h4 class="mono">{tool.name}</h4>
-                              <Show when={tool.description}>
-                                {(description) => <ToolDescription text={description()} />}
-                              </Show>
-                            </div>
-                          )}
-                        </For>
-                      </Match>
                     </Switch>
+                    <Show when={open() && result() !== null && tools().length > 0}>
+                      <For each={tools()}>
+                        {(tool) => (
+                          <div class="package-detail__tool">
+                            <h4 class="mono">{tool.name}</h4>
+                            <Show when={tool.description}>
+                              {(description) => <ToolDescription text={description()} />}
+                            </Show>
+                          </div>
+                        )}
+                      </For>
+                    </Show>
                     <Show when={result()?.truncated}>
                       <p class="muted">{t("plugins.tools.truncated")}</p>
                     </Show>
@@ -443,7 +475,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
 
       <Show when={!preview() && view().skills.length > 0}>
         <section class="library__group" data-group="skills" aria-label={t("plugins.skills.title")}>
-          <div class="library__head">
+          <div class="library-section__head">
             <h2>{t("plugins.skills.title")}</h2>
           </div>
           <For each={view().skills}>
@@ -481,7 +513,8 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         {(held) => {
                           const current = held();
                           return (
-                            <>
+                            <details class="package-detail__skill">
+                              <summary>{t("plugins.skills.details")}</summary>
                               <p class="package-detail__body">{current.body}</p>
                               <Show when={current.references.length > 0}>
                                 <div class="fact">
@@ -520,7 +553,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                                   </For>
                                 </div>
                               </Show>
-                            </>
+                            </details>
                           );
                         }}
                       </Match>
@@ -533,59 +566,66 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         </section>
       </Show>
 
-      <section class="library__group" data-group="contents" aria-label={t("package.contents")}>
-        <div class="library__head">
-          <h2>{t("package.contents")}</h2>
-        </div>
-        <Show when={hasContents()} fallback={<p class="muted">{t("package.empty")}</p>}>
-          <For each={view().servers}>
-            {(server) => (
-              <div class="library__row" data-package-server={server.server ?? server.name}>
-                <div class="library__server">
-                  <div class="facts">
-                    <div class="fact">
-                      <span class="fact__label">{t("package.servers")}</span>
-                      <span class="fact__value">{server.name}</span>
-                    </div>
-                    <Show
-                      when={server.transport === "stdio"}
-                      fallback={
-                        <div class="fact">
-                          <span class="fact__label">{t("integrations.address")}</span>
-                          <span class="fact__value mono">{server.url}</span>
-                        </div>
-                      }
-                    >
+      {/* An installed package already lists its connection, Bots, tools, and
+          skills above; the Contents recap belongs to the preview only. */}
+      <Show when={preview()}>
+        <section class="library__group" data-group="contents" aria-label={t("package.contents")}>
+          <div class="library-section__head">
+            <h2>{t("package.contents")}</h2>
+          </div>
+          <Show when={hasContents()} fallback={<p class="muted">{t("package.empty")}</p>}>
+            <For each={view().servers}>
+              {(server) => (
+                <div class="library__row" data-package-server={server.server ?? server.name}>
+                  <div class="library__server">
+                    <div class="facts">
                       <div class="fact">
-                        <span class="fact__label">{t("integrations.command")}</span>
-                        <span class="fact__value mono">{server.command}</span>
+                        <span class="fact__label">{t("package.servers")}</span>
+                        <span class="fact__value">{server.name}</span>
                       </div>
+                      <Show
+                        when={server.transport === "stdio"}
+                        fallback={
+                          <div class="fact">
+                            <span class="fact__label">{t("integrations.address")}</span>
+                            <span class="fact__value mono">{server.url}</span>
+                          </div>
+                        }
+                      >
+                        <div class="fact">
+                          <span class="fact__label">{t("integrations.command")}</span>
+                          <span class="fact__value mono">{server.command}</span>
+                        </div>
+                      </Show>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </For>
+            <For each={view().skills}>
+              {(skill) => (
+                <div class="library__row" data-package-skill={skill.skill ?? skill.name}>
+                  <div class="library__server">
+                    <div class="fact">
+                      <span class="fact__label">{t("package.skills")}</span>
+                      <span class="fact__value">{skill.name}</span>
+                    </div>
+                    <Show when={skill.description}>
+                      {(description) => <p class="library__description">{description()}</p>}
                     </Show>
                   </div>
                 </div>
-              </div>
-            )}
-          </For>
-          <For each={view().skills}>
-            {(skill) => (
-              <div class="library__row" data-package-skill={skill.skill ?? skill.name}>
-                <div class="library__server">
-                  <div class="fact">
-                    <span class="fact__label">{t("package.skills")}</span>
-                    <span class="fact__value">{skill.name}</span>
-                  </div>
-                  <Show when={skill.description}>
-                    {(description) => <p class="library__description">{description()}</p>}
-                  </Show>
-                </div>
-              </div>
-            )}
-          </For>
-        </Show>
-      </section>
+              )}
+            </For>
+          </Show>
+        </section>
+      </Show>
 
       <details class="package-detail__technical" data-technical-details>
-        <summary>{t("plugins.technical")}</summary>
+        <summary>
+          {t("plugins.technical")}
+          <Icon name="chevron-down" size="sm" />
+        </summary>
         <div class="facts">
           <div class="fact">
             <span class="fact__label">{t("package.source")}</span>
