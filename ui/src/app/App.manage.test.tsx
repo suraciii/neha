@@ -71,7 +71,9 @@ describe("App management", () => {
     await waitFor(() => expect(select.value).toBe("all"));
   });
 
-  it("confirms before the owner deletes a Bot and closes its details and Chat", async () => {
+  it("confirms before the owner deletes a Bot and promotes the next owned Bot", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.primaryBot = space.bot.id;
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "info");
@@ -96,6 +98,9 @@ describe("App management", () => {
         (row) => row.querySelector(".roster__name")?.textContent === "Scout",
       ),
     ).toBe(false);
+    await waitFor(() =>
+      expect(element(view, '[data-bot-row="b2"] [data-primary-bot]').textContent).toBe("Primary"),
+    );
   });
 
   useView();

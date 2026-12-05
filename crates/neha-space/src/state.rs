@@ -34,6 +34,11 @@ pub use neha::surface::FileSummary as FileView;
 pub use neha::surface::{PageSummary as PageSummaryView, PageView};
 pub use standing::{StandingWorkFireView, StandingWorkView};
 
+/// The deterministic command that records a User's one initial Bot offer.
+pub(crate) fn primary_bot_offer_command(user: Id) -> Id {
+    Id::from_deterministic(0, &[b"primary-bot-init", user.as_uuid().as_bytes()])
+}
+
 use crate::model::Usage;
 use crate::store::Projection;
 
@@ -2079,7 +2084,9 @@ impl Projection for State {
                 if author != data.user || !self.users.contains_key(&author) {
                     return Err("a User chooses only their own Primary Bot".to_owned());
                 }
-                self.primary_bot_initialized.insert(data.user);
+                if event.command == Some(primary_bot_offer_command(data.user)) {
+                    self.primary_bot_initialized.insert(data.user);
+                }
                 match data.bot {
                     Some(bot) => {
                         if self

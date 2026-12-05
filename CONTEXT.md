@@ -187,7 +187,7 @@ An owner-controlled Bot capability to inspect metadata and manage the owner's Bo
 _Avoid_: admin Bot, chief Bot, autonomous Bot
 
 **Primary Bot**:
-The Bot a User opens first: a choice among the Bots the User owns, which no one else reads. It pins that Bot first in the roster, opens its Chat, and stands in for `--bot` when a CLI command names none.
+The Bot a User opens first: the Bot the User chose among the Bots they own, or their first Bot when they chose none, which no one else reads. A User who owns a Bot always has one. It pins that Bot first in the roster, opens its Chat, and stands in for `--bot` when a CLI command names none.
 _Avoid_: first bot (the Space setting is First Bot), main bot, default bot
 
 **Hosted Bot**:

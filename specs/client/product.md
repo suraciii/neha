@@ -357,7 +357,7 @@ The Chat list is the roster of Bots: one row for each Bot the User owns or can u
 
 On a wide viewport, the client opens the Primary Bot's Chat when no Chat is selected and no link names one. Without a Primary Bot Chat, it opens the first Chat. A phone restores its history instead.
 
-The owner sets or clears the Primary Bot from the Bot row's menu as well as from Info.
+The owner sets the Primary Bot from the Bot row's menu as well as from Info; [Primary Bot](../bot/product.md#primary-bot) owns the slot.
 
 A row shows the Bot's picture and name, the time of the latest Message, and one line under the name. That line is the Chat's state when one applies, and otherwise the latest Message's preview.
 
@@ -595,9 +595,9 @@ The owner also changes its picture there, which offers the eleven die colors and
 
 The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 
-For the owner, Info offers a **Primary Bot** switch. Turning it on keeps this Bot first in the roster and makes its Chat the wide-screen default.
+For the owner of a Bot that is not the Primary Bot, Info offers **Set as Primary Bot**. It keeps this Bot first in the roster and makes its Chat the wide-screen default.
 
-Turning it off clears the slot and selects no replacement. [Primary Bot](../bot/product.md#primary-bot) owns the slot.
+[Primary Bot](../bot/product.md#primary-bot) owns the slot, which stays filled while the owner has a Bot.
 
 Info also offers the owner a **Manage your Bots & Groups** switch. It allows this Bot to manage the owner's other Bots and the Groups the owner manages.
 
@@ -605,7 +605,7 @@ When it is off, the Bot has no management tools. The Bot cannot delete itself or
 
 [Managing Bots and Groups](../bot/product.md#managing-bots-and-groups) owns the capability and its limits.
 
-A reader who does not own the Bot sees neither switch.
+A reader who does not own the Bot sees neither control.
 
 The owner chooses the Bot's Model and thinking level in Info, and clears each back to the Space's default. The panel offers the levels the Model accepts, cheapest first, including Off where the Model states it.
 

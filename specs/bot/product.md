@@ -18,7 +18,7 @@ A User creates a Bot with a name and, when they choose, a picture; without a cho
 
 A Space with a default Model offers a joining User a Bot named Neha on their Space Computer, with its own Chat, unless the Space turned First Bot off; [Space settings](../space/product.md#settings) covers the switch.
 
-The Space offers the same Bot when it first gains a default Model, and to a User who has no Primary Bot on their next connection. It offers one Bot per User: a User who deletes it or clears the slot receives no other.
+The Space offers the same Bot when it first gains a default Model, and to a User who has no Primary Bot on their next connection. It offers one Bot per User: a User who deletes it receives no other.
 
 A Space without a default Model has no New Bot in its roster: a Bot made there would follow that default. Its setup asks for a Provider first. A Bot with a Model of its own still runs.
 
@@ -30,9 +30,9 @@ A Bot works once its Model is connected and can call tools.
 
 A User's Primary Bot is the Bot they open first, chosen from the Bots they own. The choice is the User's own: no other User reads it, and a shared Bot is never it.
 
-The Bot the Space offers is the User's first Primary Bot. The owner MAY choose another Bot they own, or clear the slot, on the details panel or with [the CLI](../cli/product.md#primary-bot).
+The Bot the Space offers is the User's first Primary Bot. The owner MAY choose another Bot they own on the details panel, from the Bot's row, or with [the CLI](../cli/product.md#primary-bot), and the choice replaces the earlier one. No control empties the slot while the User owns a Bot.
 
-Deleting the Primary Bot clears the slot, and the Space chooses no other. The Space offers the initial Bot once per User, so a User who deletes it or clears the slot keeps the slot empty.
+Deleting the Primary Bot drops the pointer, and the first Bot the User owns becomes the Primary Bot with no new Event. The Space offers the initial Bot once per User, so a User who deletes it receives no other.
 
 The roster pins the Primary Bot first, the client opens its Chat when it has no other target, and a CLI command that names no Bot uses it. [Client](../client/product.md#the-chat-list) and [CLI](../cli/product.md#chat) cover each surface.
 
@@ -84,7 +84,7 @@ A Bot has a details panel that the Chat header opens. The panel has six tabs: Ac
 
 The owner edits the Bot's name, picture, Computer, Grant, and Model, and other Users read them. The owner views the Memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
 
-The owner also sets or clears the Bot as their Primary Bot there; [Primary Bot](#primary-bot) owns the slot and what it changes.
+The owner also sets the Bot as their Primary Bot there; [Primary Bot](#primary-bot) owns the slot and what it changes.
 
 | Field | What it holds | Who changes it |
 | --- | --- | --- |

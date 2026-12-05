@@ -76,7 +76,7 @@ describe("i18n", () => {
     expect(t("group.new.create")).toBe("创建群组");
     expect(t("bot.primary.label")).toBe("常用 Bot");
     expect(t("roster.primary.set")).toBe("设为常用 Bot");
-    expect(t("roster.primary.clear")).toBe("取消常用 Bot");
+    expect(t("bot.primary.set")).toBe("设为常用 Bot");
     expect(t("roster.primary.error")).toBe("无法更改常用 Bot。");
     expect(t("bot.manage.label")).toBe("管理你的 Bot 与群组");
     expect(t("settings.people.firstBot")).toBe("First Bot");

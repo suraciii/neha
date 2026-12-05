@@ -90,8 +90,8 @@ interface RosterProps {
   // Whether the viewport shows one surface at a time, so the New Bot form
   // rises from the bottom as a sheet.
   mobile: boolean;
-  // Makes a Bot the caller's Primary Bot, or clears the slot when null.
-  onPrimaryBot?: (bot: string | null) => Promise<boolean>;
+  // Makes a Bot the caller's Primary Bot.
+  onPrimaryBot?: (bot: string) => Promise<boolean>;
   // Creates a Bot, and answers what the Space said when it made none.
   onCreateBot: (
     name: string,
@@ -584,9 +584,9 @@ export default function Roster(props: RosterProps) {
     if (id !== null) list?.querySelector<HTMLElement>(`[data-bot-row="${id}"]`)?.focus();
   }
 
-  async function togglePrimary(bot: Bot) {
+  async function setPrimary(bot: Bot) {
     setBotPrimaryError(false);
-    const saved = await props.onPrimaryBot?.(bot.primary === true ? null : bot.id);
+    const saved = await props.onPrimaryBot?.(bot.id);
     if (saved === false) setBotPrimaryError(true);
   }
 
@@ -1085,18 +1085,22 @@ export default function Roster(props: RosterProps) {
                               {t("notify.error")}
                             </p>
                           </Show>
-                          <Show when={bot.owner === props.account.id && props.onPrimaryBot}>
+                          <Show
+                            when={
+                              bot.owner === props.account.id &&
+                              bot.primary !== true &&
+                              props.onPrimaryBot
+                            }
+                          >
                             <button
                               class="roster__menu-item"
                               type="button"
                               role="menuitem"
                               data-primary-action={bot.id}
-                              onClick={() => void togglePrimary(bot)}
+                              onClick={() => void setPrimary(bot)}
                             >
                               <Icon name="arrow-up" size="sm" />
-                              {bot.primary === true
-                                ? t("roster.primary.clear", { name: bot.name })
-                                : t("roster.primary.set", { name: bot.name })}
+                              {t("roster.primary.set", { name: bot.name })}
                             </button>
                             <Show when={botPrimaryError()}>
                               <p class="field__error" role="alert">

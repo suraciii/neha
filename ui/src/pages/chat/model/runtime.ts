@@ -3858,7 +3858,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   async function refreshBots() {
     try {
       const bots = await commands.command<Bot[]>("bot_list");
-      updateChat({ bots: orderBots(bots) });
+      const listed = orderBots(bots);
+      const page = chatState.pageBot;
+      const refreshedPage =
+        page === null ? null : (listed.find((bot) => bot.id === page.id) ?? page);
+      updateChat({
+        bots: listed,
+        ...(refreshedPage === page ? {} : { pageBot: refreshedPage }),
+      });
       const reading = chatState.activeChat;
       if (reading !== null && !bots.some((bot) => bot.id === reading.bot)) {
         // The Bot left this User's view, so its Chat goes with it: a User whose
@@ -3916,7 +3923,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // Pages authored by the Bot are gone. Every open Card and viewer re-reads
     // through its access-checked route and settles on the private/closed state.
     setPageEvents((count) => count + 1);
-    await Promise.all([refreshBots(), refreshGroups()]);
+    // A surviving page may still be reading its Bot. Start its guarded reload
+    // now so an older answer cannot publish a stale Primary flag after the list.
+    const opened = pageBotId() ?? chatState.pageBot?.id ?? null;
+    const reloadedPage =
+      opened === null || opened === bot ? Promise.resolve() : botPage.reloadPageBot(opened);
+    await Promise.all([refreshBots(), refreshGroups(), reloadedPage]);
   }
 
   // Edit is a Chat request, never a form in the panel. The draft names the

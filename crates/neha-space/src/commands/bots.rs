@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::computer_link::AccessCapabilities;
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::state::{BotUsage, BotView, State};
+use crate::state::{BotUsage, BotView, State, primary_bot_offer_command};
 use crate::store::Store;
 
 use super::computers::{
@@ -78,12 +78,13 @@ fn viewed_bot(
     state: &State,
     bot: &BotView,
     viewer: Id,
+    primary: Option<Id>,
     usage: BotUsage,
 ) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(bot).map_err(json_error)?;
     value["usage"] = serde_json::to_value(usage).map_err(json_error)?;
     value["viewer_chat"] = json!(state.chat_with(bot.id, viewer).map(|chat| chat.id));
-    value["primary"] = json!(viewer == bot.owner && state.primary_bot(viewer) == Some(bot.id));
+    value["primary"] = json!(viewer == bot.owner && primary == Some(bot.id));
     if viewer != bot.owner {
         value["full_access"] = json!(false);
         value["grants"] = json!([]);
@@ -370,17 +371,17 @@ pub(super) async fn bot_create(
 /// The offer is the Space's, not a Bot's: a Space with no default Model has
 /// nothing to give, and a Space that turned the first Bot off offers nothing.
 /// The deterministic command is what makes the offer happen once per User:
-/// deleting the Bot or clearing the slot leaves the recorded command behind,
-/// so the same User is never offered another.
+/// deleting the Bot leaves the recorded command behind, so the same User is
+/// never offered another.
 pub async fn ensure_primary_bot(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
-    // An explicit set or clear and a Bot delete hold the decisions lock, so
-    // the offer's read of the empty slot and its append cannot land on either
-    // side of a User's own choice. The assignment lock is the one every Bot
-    // create and Computer assignment takes, so a join or a connection that
-    // races another cannot make a second Space Computer or Bot.
+    // An explicit set (including an old client's clear) and a Bot delete hold
+    // the decisions lock, so the offer's read of no Primary Bot and its append
+    // cannot land on either side of a User's own choice. The assignment lock
+    // is the one every Bot create and Computer assignment takes, so a join or
+    // a connection that races another cannot make a second Space Computer or Bot.
     let _decisions = context.approvals.lock().await;
     let _assignment = context.computer_assignments.lock().await;
     {
@@ -402,7 +403,7 @@ pub async fn ensure_primary_bot(
         if state.default_model().is_none() {
             return Ok(None);
         }
-        // A User who already points at a Bot, or who was offered one before
+        // A User who already has a Primary Bot, or who was offered one before
         // and deleted it, is not offered another.
         if state.primary_bot(account.id).is_some() || state.primary_bot_initialized(account.id) {
             return Ok(None);
@@ -462,7 +463,7 @@ pub async fn ensure_primary_bot(
         context.state,
         // The offer is a stable command: every trigger names the same one, so
         // the Store answers a second offer with the recorded outcome.
-        Id::from_deterministic(0, &[b"primary-bot-init", account.id.as_uuid().as_bytes()]),
+        primary_bot_offer_command(account.id),
         format!("primary_bot_init:{}", account.id),
         drafts,
         Some(result.clone()),
@@ -506,11 +507,12 @@ fn local_workspace_rollback(
     (computer_created && context.worker.is_none()).then(|| std::path::PathBuf::from(workspace))
 }
 
-/// Sets or clears the Bot the caller opens first.
+/// Sets the Bot the caller opens first.
 ///
 /// The slot names only a Bot the caller owns: a shared Bot stays usable, not
 /// the caller's entry point. A tap on a Bot the caller cannot own answers as
-/// if it did not exist, like every other off-limits Bot.
+/// if it did not exist, like every other off-limits Bot. An old client's
+/// `None` writes no pointer, and the resolver chooses the first owned Bot.
 pub(super) async fn user_primary_bot_set(
     context: &CommandContext<'_>,
     account: &Account,
@@ -963,6 +965,7 @@ pub(super) async fn bot_sharing(
             &state,
             &bot,
             account.id,
+            state.primary_bot(account.id),
             state.bot_usage(bot.id, context.expiry.clock().now()),
         )?;
         result["access"] = serde_json::to_value(&access).map_err(json_error)?;
@@ -1521,6 +1524,7 @@ pub(super) fn bot_list(
     let now = context.expiry.clock().now();
     read(context.state, |state| {
         let usages = state.bot_usages(now);
+        let primary = state.primary_bot(account.id);
         let bots: Vec<Value> = state
             .bots
             .values()
@@ -1530,6 +1534,7 @@ pub(super) fn bot_list(
                     state,
                     bot,
                     account.id,
+                    primary,
                     usages.get(&bot.id).copied().unwrap_or_default(),
                 )
             })
@@ -1558,8 +1563,15 @@ pub(super) fn bot_show(
             .map(serde_json::to_value)
             .transpose()
             .map_err(json_error)?;
+        let primary = state.primary_bot(account.id);
         Ok(json!({
-            "bot": viewed_bot(state, bot, account.id, state.bot_usage(bot.id, now))?,
+            "bot": viewed_bot(
+                state,
+                bot,
+                account.id,
+                primary,
+                state.bot_usage(bot.id, now),
+            )?,
             "computer": viewed_computer_for(
                 computer,
                 context.links,

@@ -60,12 +60,14 @@ describe("a shared Bot", () => {
     memberSpace();
     const view = await openChat();
 
-    // The row names the owner, and the Bot the caller owns names none.
+    // The row names the owner, and the Bot the caller owns names no owner.
     const row = rosterRow(view, "Aria");
     expect(row.querySelector(".roster__badge")?.textContent).toBe("Grace");
     // A screen reader hears whose Bot it is, not a bare name.
     expect(row.querySelector(".roster__badge")?.getAttribute("aria-label")).toBe("Shared by Grace");
-    expect(rosterRow(view, "Scout").querySelector(".roster__badge")).toBeNull();
+    expect(
+      rosterRow(view, "Scout").querySelector(".roster__badge:not([data-primary-bot])"),
+    ).toBeNull();
     // The row offers to start the caller's own Chat, not to open the owner's.
     expect(row.querySelector(".roster__preview")?.textContent).toBe("Start a Chat");
 
@@ -185,7 +187,7 @@ describe("who may use a Bot", () => {
     // The name is text, not a form, and the access is the owner's answer.
     expect(view.container.querySelector('input[name="bot_name"]')).toBeNull();
     expect(panelText(view, "Identity")).toContain("Aria");
-    expect(view.container.querySelector('input[name="bot_primary"]')).toBeNull();
+    expect(view.container.querySelector("[data-primary-action]")).toBeNull();
     expect(view.container.querySelector('input[name="bot_manage_bots"]')).toBeNull();
     expect(panelText(view, "Identity")).not.toContain("Primary Bot");
     expect(panelText(view, "Identity")).not.toContain("Manage Bots & Groups");

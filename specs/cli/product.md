@@ -312,9 +312,9 @@ These commands are not `neha bot access`, which shows and changes the folders a 
 
 ## Primary Bot
 
-`neha bot primary` prints the caller's Primary Bot, or `No Primary Bot.` when the slot is empty. The slot is the User's own, and only a Bot the caller owns MAY fill it. `neha bot list` ends the Primary Bot's line with `primary`.
+`neha bot primary` prints the caller's Primary Bot, or `No Primary Bot.` when the caller owns no Bot. The slot is the User's own, and only a Bot the caller owns MAY fill it. `neha bot list` marks the Primary Bot's line with `primary`.
 
-`neha bot primary set <bot>` makes one of the caller's Bots primary. `neha bot primary clear` empties the slot. Deleting the Primary Bot also empties it, and the Space does not choose another.
+`neha bot primary set <bot>` makes one of the caller's Bots primary and replaces the earlier choice. No command empties the slot: a User who owns a Bot always has a Primary Bot, and [Primary Bot](../bot/product.md#primary-bot) owns the rule.
 
 ## Runs
 
