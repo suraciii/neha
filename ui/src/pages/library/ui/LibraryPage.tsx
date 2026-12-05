@@ -3,12 +3,13 @@ import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { Account, Bot, Commands, IndexEntryView, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
 import { createInstallFlow } from "../model/installFlow";
 import { createLibrary, type LibrarySection, type PluginsTab } from "../model/library";
 import { packageServerIds, updateEntry } from "../model/selectors";
 import AddedView from "./AddedView";
 import AddFlowView from "./AddFlowView";
-import ManualAdd from "./ManualAdd";
+import ManualAdd, { type ManualKind } from "./ManualAdd";
 import PackageDetailView from "./PackageDetailView";
 import PluginBrowseView from "./PluginBrowseView";
 
@@ -60,12 +61,36 @@ export default function LibraryPage(props: LibraryPageProps) {
     setBots: (...args) => untrack(() => actions.setPackageForBots(...args)),
   });
   const [manualOpen, setManualOpen] = createSignal(false);
+  const [manualKind, setManualKind] = createSignal<ManualKind>("mcp");
+  const [manualSource, setManualSource] = createSignal("");
+  const [browseFilter, setBrowseFilter] = createSignal<BrowseFilter>(browseFilterStart);
   const [scope, setScope] = createSignal<"space" | "user">("user");
   const noop = async () => {};
   const noopScript = async () => "";
   const noopWrite = async () => true;
   let disposed = false;
   let navigationGeneration = 0;
+  // A detail or preview replaces the list, so the control that opened it is
+  // gone from the DOM until Back. Remember its stable selector and put focus
+  // back there instead of dropping the reader on the document body.
+  let returnFocus: string | null = null;
+  const attribute = (value: string) =>
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(value)
+      : value.replace(/["\\]/g, "\\$&");
+  const remember = (selector: string) => {
+    returnFocus = selector;
+  };
+  const restoreFocus = () => {
+    const selector = returnFocus;
+    returnFocus = null;
+    queueMicrotask(() => {
+      const target =
+        (selector === null ? null : document.querySelector<HTMLElement>(selector)) ??
+        document.querySelector<HTMLElement>("[data-plugins-back]");
+      target?.focus();
+    });
+  };
 
   createEffect(
     () => [section(), props.tab(), manualOpen(), flow.active()] as const,
@@ -111,21 +136,28 @@ export default function LibraryPage(props: LibraryPageProps) {
     if (source !== null) {
       actions.closeSourcePreview();
       setManualOpen(true);
+      restoreFocus();
       return;
     }
     if (library.browsePreview() !== null) {
       actions.closeBrowsePreview();
+      restoreFocus();
       return;
     }
     if (library.packageDetail() !== null) {
       actions.closePackageDetail();
+      restoreFocus();
       return;
     }
     if (flow.active()) {
       flow.actions.finish();
+      restoreFocus();
       return;
     }
-    if (manualOpen()) setManualOpen(false);
+    if (manualOpen()) {
+      setManualOpen(false);
+      restoreFocus();
+    }
   };
   const detailServers = (page: PackageView) => {
     const ids = new Set(packageServerIds(page));
@@ -149,6 +181,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       setManualOpen(false);
       return;
     }
+    remember("[data-plugins-manual-add]");
     flow.actions.finish();
     actions.closePackageDetail();
     actions.closeBrowsePreview();
@@ -361,6 +394,10 @@ export default function LibraryPage(props: LibraryPageProps) {
               return added;
             }}
             onPreviewSource={previewSource}
+            kind={manualKind()}
+            onKind={setManualKind}
+            source={manualSource()}
+            onSource={setManualSource}
           />
         </>
       );
@@ -380,7 +417,10 @@ export default function LibraryPage(props: LibraryPageProps) {
           error={library.libraryError()}
           scope={scope()}
           onScopeChange={setScope}
-          onPackageOpen={actions.openPackageDetail}
+          onPackageOpen={async (plugin) => {
+            remember(`[data-package="${attribute(plugin)}"] .plugin-row__action`);
+            await actions.openPackageDetail(plugin);
+          }}
           onServerConnect={async (server, token, scope) => {
             await actions.connectServer(server, token, scope);
           }}
@@ -414,11 +454,16 @@ export default function LibraryPage(props: LibraryPageProps) {
         isAdmin={isAdmin()}
         packagesLoaded={library.packagesLoaded()}
         onRefresh={() => actions.loadBrowse(true)}
-        onDetails={actions.openBrowsePreview}
+        onDetails={async (entry) => {
+          remember(`[data-browse-open="${attribute(entry.name)}"]`);
+          await actions.openBrowsePreview(entry);
+        }}
         onInstall={installDirectoryEntry}
         onUpdate={async (entry) => {
           await actions.updateEntry(entry);
         }}
+        filter={browseFilter()}
+        onFilter={setBrowseFilter}
       />
     );
   }
@@ -463,6 +508,7 @@ export default function LibraryPage(props: LibraryPageProps) {
           <button
             class="btn plugin-manual-add"
             type="button"
+            data-plugins-manual-add
             aria-expanded={manualOpen() ? "true" : "false"}
             onClick={openManual}
           >

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
+import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { Bot, McpServer, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
@@ -52,10 +52,28 @@ function run(action: () => Promise<unknown>) {
 
 function ToolDescription(props: { text: string }) {
   const [open, setOpen] = createSignal(false);
-  const long = () => props.text.length > 100 || props.text.includes("\n");
+  const [clipped, setClipped] = createSignal(false);
+  let text: HTMLParagraphElement | undefined;
+  let observer: ResizeObserver | undefined;
+  const measure = () => {
+    if (text === undefined || open()) return;
+    setClipped(text.scrollHeight > text.clientHeight + 1);
+  };
+  const bind = (element: HTMLParagraphElement) => {
+    text = element;
+    observer?.disconnect();
+    queueMicrotask(measure);
+    if (typeof ResizeObserver === "undefined") return;
+    observer = new ResizeObserver(measure);
+    observer.observe(element);
+  };
+  onCleanup(() => observer?.disconnect());
+  const long = () => clipped() || props.text.length > 200 || props.text.includes("\n");
   return (
     <>
-      <p class={`muted package-detail__tool-text${open() ? " is-open" : ""}`}>{props.text}</p>
+      <p ref={bind} class={`muted package-detail__tool-text${open() ? " is-open" : ""}`}>
+        {props.text}
+      </p>
       <Show when={long()}>
         <button
           class="link-btn package-detail__tool-toggle"

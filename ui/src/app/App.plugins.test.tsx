@@ -459,6 +459,36 @@ describe("Plugins Added and Manual add", () => {
     await waitFor(() => expect(view.container.querySelector("[data-add-flow]")).toBeTruthy());
   });
 
+  it("keeps the source choice and address after returning from its preview", async () => {
+    const source = "https://github.com/example/kept@0123456789abcdef";
+    space.sourcePreviews[source] = indexPreview(
+      {
+        index: 0,
+        name: "kept",
+        version: "1.0.0",
+        description: null,
+        category: null,
+        keywords: [],
+        installed: false,
+        icon: null,
+        installed_version: null,
+        update_available: false,
+      },
+      { source },
+    );
+    const view = renderApp();
+    await openManual(view);
+    click(button(view, "From a repository or URL"));
+    type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
+    flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+
+    click(element(view, "[data-plugins-back]"));
+    await waitFor(() => expect(view.container.querySelector("[data-manual-add]")).toBeTruthy());
+    expect(button(view, "From a repository or URL").getAttribute("aria-pressed")).toBe("true");
+    expect(element<HTMLInputElement>(view, 'input[name="plugin_source"]').value).toBe(source);
+  });
+
   it("does not offer Install when a source preview names an added package", async () => {
     const source = "https://github.com/example/reports@0123456789abcdef";
     space.sourcePreviews[source] = indexPreview(

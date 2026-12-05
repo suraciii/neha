@@ -113,12 +113,13 @@ export default function PluginConnection(props: PluginConnectionProps) {
               </Show>
               <Show when={connecting() === server.server}>
                 <form
-                  class="field-row plugin-connections__token"
+                  class="plugin-connections__token"
                   onSubmit={(event) => void connect(event, server)}
                 >
                   <label class="field">
                     <span class="field__label">{t("integrations.token")}</span>
                     <input
+                      ref={(input) => queueMicrotask(() => input.focus())}
                       class="input"
                       name={`connection_token_${server.server}`}
                       type="password"
@@ -127,7 +128,11 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       onInput={(event) => setToken(event.currentTarget.value)}
                     />
                   </label>
-                  <button class="btn btn--quiet btn--compact" type="submit" disabled={props.busy}>
+                  <button
+                    class="btn btn--quiet"
+                    type="submit"
+                    disabled={props.busy || token() === ""}
+                  >
                     {personal(server)
                       ? t("integrations.replaceCredential")
                       : t("integrations.connect")}
@@ -177,6 +182,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 <button
                   class="btn btn--quiet btn--compact"
                   type="button"
+                  aria-expanded={connecting() === server.server ? "true" : "false"}
                   disabled={props.busy}
                   onClick={() => toggle(server.server)}
                 >

@@ -1,7 +1,8 @@
-import { createSignal, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import type { IndexEntryView, PackageBrowseView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import type { BrowseFilter } from "../model/browseFilter";
 import { categoryLabel, packageDescription } from "../model/text";
 
 export interface PluginBrowseViewProps {
@@ -15,6 +16,8 @@ export interface PluginBrowseViewProps {
   onDetails: (entry: IndexEntryView) => Promise<void>;
   onInstall: (entry: IndexEntryView) => Promise<void>;
   onUpdate: (entry: IndexEntryView) => Promise<void>;
+  filter: BrowseFilter;
+  onFilter: (filter: BrowseFilter) => void;
 }
 
 interface CategoryGroup {
@@ -28,13 +31,15 @@ interface CategoryChoice {
   label: string;
 }
 
-type Source = "all" | "builtin" | "remote";
-
 function matches(entry: IndexEntryView, needle: string): boolean {
   if (needle === "") return true;
-  return [entry.name, entry.description ?? "", ...entry.keywords].some((field) =>
-    field.toLowerCase().includes(needle),
-  );
+  return [
+    entry.name,
+    entry.description ?? "",
+    packageDescription(entry.name, entry.description) ?? "",
+    categoryLabel(entry.category),
+    ...entry.keywords,
+  ].some((field) => field.toLowerCase().includes(needle));
 }
 
 function builtin(data: PackageBrowseView | null, entry: IndexEntryView): boolean {
@@ -45,9 +50,10 @@ function builtin(data: PackageBrowseView | null, entry: IndexEntryView): boolean
 // Source and category chips narrow the same hairline list; the built-in index
 // always arrives first, as the Space answers it.
 export default function PluginBrowseView(props: PluginBrowseViewProps) {
-  const [query, setQuery] = createSignal("");
-  const [source, setSource] = createSignal<Source>("all");
-  const [category, setCategory] = createSignal("all");
+  const query = () => props.filter.query;
+  const source = () => props.filter.source;
+  const category = () => props.filter.category;
+  const change = (next: Partial<BrowseFilter>) => props.onFilter({ ...props.filter, ...next });
   const needle = () => query().trim().toLowerCase();
 
   function shown(): IndexEntryView[] {
@@ -114,6 +120,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             <button
               class="plugin-row__name"
               type="button"
+              data-browse-open={entry.name}
               onClick={() => run(() => props.onDetails(entry))}
             >
               <span class="plugin-row__name-text">{entry.name}</span>
@@ -148,7 +155,17 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         <div class="library__actions">
           <Show
             when={props.isAdmin}
-            fallback={<span class="plugin-row__member-note">{t("plugins.memberAdd")}</span>}
+            fallback={
+              <Show
+                when={entry.installed}
+                fallback={<span class="plugin-row__member-note">{t("plugins.memberAdd")}</span>}
+              >
+                <span class="plugin-row__action plugin-row__action--muted">
+                  <Icon name="check" size="sm" />
+                  {entry.update_available ? t("plugins.updateAvailable") : t("browse.installed")}
+                </span>
+              </Show>
+            }
           >
             <Show when={entry.update_available && entry.installed}>
               <button
@@ -214,7 +231,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           aria-label={t("browse.search")}
           placeholder={t("browse.search.placeholder")}
           value={query()}
-          onInput={(event) => setQuery(event.currentTarget.value)}
+          onInput={(event) => change({ query: event.currentTarget.value })}
         />
         <button
           class="btn btn--quiet browse__refresh"
@@ -242,7 +259,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                   class={`chip chip--button${source() === "all" ? " is-active" : ""}`}
                   type="button"
                   aria-pressed={source() === "all" ? "true" : "false"}
-                  onClick={() => setSource("all")}
+                  onClick={() => change({ source: "all" })}
                 >
                   {t("plugins.source.all")}
                 </button>
@@ -250,7 +267,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                   class={`chip chip--button${source() === "builtin" ? " is-active" : ""}`}
                   type="button"
                   aria-pressed={source() === "builtin" ? "true" : "false"}
-                  onClick={() => setSource("builtin")}
+                  onClick={() => change({ source: "builtin" })}
                 >
                   {t("plugins.source.builtin")}
                 </button>
@@ -258,7 +275,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                   class={`chip chip--button${source() === "remote" ? " is-active" : ""}`}
                   type="button"
                   aria-pressed={source() === "remote" ? "true" : "false"}
-                  onClick={() => setSource("remote")}
+                  onClick={() => change({ source: "remote" })}
                 >
                   {t("plugins.source.remote")}
                 </button>
@@ -275,7 +292,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                   class={`chip chip--button${category() === "all" ? " is-active" : ""}`}
                   type="button"
                   aria-pressed={category() === "all" ? "true" : "false"}
-                  onClick={() => setCategory("all")}
+                  onClick={() => change({ category: "all" })}
                 >
                   {t("plugins.category.all")}
                 </button>
@@ -285,7 +302,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                       class={`chip chip--button${category() === choice.value ? " is-active" : ""}`}
                       type="button"
                       aria-pressed={category() === choice.value ? "true" : "false"}
-                      onClick={() => setCategory(choice.value)}
+                      onClick={() => change({ category: choice.value })}
                     >
                       {choice.label}
                     </button>
