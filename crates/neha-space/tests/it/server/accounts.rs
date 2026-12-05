@@ -1353,6 +1353,30 @@ async fn a_cli_device_login_is_approved_once_and_answers_its_polls() {
         "a used or unknown code is invalid: {refused:?}"
     );
 
+    // Describing a code costs an attempt exactly as approving one does, so a
+    // wrong guess cannot be repeated for free through the preview.
+    let mut limited = false;
+    for _ in 0..12 {
+        match try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::DevicePreview {
+                code: "ZZZZ-ZZZZ".to_owned(),
+            },
+        )
+        .await
+        {
+            Ok(_) => panic!("a wrong code never describes a terminal"),
+            Err((ErrorCode::RateLimited, _)) => {
+                limited = true;
+                break;
+            }
+            Err((ErrorCode::InvalidArgument, _)) => {}
+            Err(other) => panic!("unexpected answer: {other:?}"),
+        }
+    }
+    assert!(limited, "previewing wrong codes is rate limited");
+
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
