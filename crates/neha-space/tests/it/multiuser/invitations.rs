@@ -755,6 +755,7 @@ async fn an_open_client_sees_a_user_join_live() {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: None,
+                tail: false,
                 limit: Some(100),
             })
             .unwrap()
@@ -1388,6 +1389,7 @@ async fn an_invitation_change_notifies_only_administrators() {
                 serde_json::to_string(&ClientFrame::Subscribe {
                     id: Id::new(),
                     cursor: None,
+                    tail: false,
                     limit: None,
                 })
                 .unwrap()
@@ -1460,6 +1462,7 @@ async fn a_demoted_admin_receives_no_invitation_history() {
         serde_json::to_string(&ClientFrame::Subscribe {
             id: Id::new(),
             cursor: None,
+            tail: false,
             limit: None,
         })
         .unwrap()

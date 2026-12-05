@@ -203,6 +203,10 @@ id: string,
  */
 cursor?: string | null, 
 /**
+ * Start at the current end of the record without reading history.
+ */
+tail: boolean, 
+/**
  * The page size the client asks for.
  */
 limit?: number | null, };

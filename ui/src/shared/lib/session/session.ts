@@ -36,3 +36,11 @@ export function saveCursor(cursor: string) {
     // A browser that blocks storage still follows events for this page.
   }
 }
+
+export function clearCursor() {
+  try {
+    localStorage.removeItem(CURSOR_KEY);
+  } catch {
+    // A browser that blocks storage still follows events for this page.
+  }
+}

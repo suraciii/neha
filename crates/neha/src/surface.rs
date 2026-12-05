@@ -115,6 +115,14 @@ pub const PRESENCE_CAPABILITY: &str = "presence";
 /// The capability a caller names to read Standing Work events.
 pub const STANDING_WORK_CAPABILITY: &str = "standing_work";
 
+/// The capability the Space advertises for subscriptions that start at the
+/// current end of the record.
+pub const SUBSCRIBE_TAIL_CAPABILITY: &str = "subscribe_tail";
+
+/// The capability a caller names to receive an expired-cursor error and
+/// resubscribe from the current end of the record.
+pub const CURSOR_EXPIRY_CAPABILITY: &str = "cursor_expiry";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
@@ -198,6 +206,9 @@ pub enum ClientFrame {
         /// The cursor to resume from; the beginning when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<Seq>,
+        /// Start at the current end of the record without reading history.
+        #[serde(default)]
+        tail: bool,
         /// The page size the client asks for.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,

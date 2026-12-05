@@ -43,6 +43,41 @@ fn a_command_frame_round_trips() {
 }
 
 #[test]
+fn a_subscription_defaults_to_history_and_can_request_the_tail() {
+    let id = Id::new();
+    let legacy: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "subscribe",
+        "id": id,
+    }))
+    .unwrap();
+    assert_eq!(
+        legacy,
+        ClientFrame::Subscribe {
+            id,
+            cursor: None,
+            tail: false,
+            limit: None,
+        }
+    );
+
+    let tail: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "subscribe",
+        "id": id,
+        "tail": true,
+    }))
+    .unwrap();
+    assert_eq!(
+        tail,
+        ClientFrame::Subscribe {
+            id,
+            cursor: None,
+            tail: true,
+            limit: None,
+        }
+    );
+}
+
+#[test]
 fn computer_commands_round_trip() {
     let add = CommandCall::ComputerAdd {
         code: "ABCD2345".to_owned(),

@@ -256,6 +256,7 @@ async fn a_deleted_session_reads_no_snapshot() {
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
                 cursor: None,
+                tail: false,
                 limit: None,
             })
             .unwrap()
