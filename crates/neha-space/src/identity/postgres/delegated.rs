@@ -147,26 +147,27 @@ impl PostgresIdentity {
     ) -> Result<(), IdentityError> {
         let token_hash = digest(token);
         let now = now();
-        space_query(
-            self.space_id,
-            "INSERT INTO sessions \
-             (id, token_hash, account_id, kind, name, created_at, last_seen) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(space_id, id) DO UPDATE SET \
-                 token_hash = excluded.token_hash, \
-                 account_id = excluded.account_id, \
-                 kind = excluded.kind, \
-                 name = excluded.name, \
-                 last_seen = excluded.last_seen",
+        self.execute_write(
+            space_query(
+                self.space_id,
+                "INSERT INTO sessions \
+                 (id, token_hash, account_id, kind, name, created_at, last_seen) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(space_id, id) DO UPDATE SET \
+                     token_hash = excluded.token_hash, \
+                     account_id = excluded.account_id, \
+                     kind = excluded.kind, \
+                     name = excluded.name, \
+                     last_seen = excluded.last_seen",
+            )
+            .bind(session.to_string())
+            .bind(token_hash.as_slice())
+            .bind(account.to_string())
+            .bind(&client.kind)
+            .bind(&client.name)
+            .bind(now)
+            .bind(now),
         )
-        .bind(session.to_string())
-        .bind(token_hash.as_slice())
-        .bind(account.to_string())
-        .bind(&client.kind)
-        .bind(&client.name)
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
         .await?;
 
         Ok(())
@@ -177,10 +178,11 @@ impl PostgresIdentity {
     /// A delegated Space calls this after the hosting layer says the host
     /// session is gone; the row is only a projection of that authority.
     pub async fn forget_session(&self, session: Id) -> Result<(), IdentityError> {
-        space_query(self.space_id, "DELETE FROM sessions WHERE id = ?")
-            .bind(session.to_string())
-            .execute(&self.pool)
-            .await?;
+        self.execute_write(
+            space_query(self.space_id, "DELETE FROM sessions WHERE id = ?")
+                .bind(session.to_string()),
+        )
+        .await?;
 
         Ok(())
     }

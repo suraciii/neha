@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(feature = "postgres")]
+use std::time::Instant;
 
 use axum::Json;
 use axum::extract::DefaultBodyLimit;
@@ -37,6 +39,7 @@ pub(crate) use crate::error::identity_error;
 use crate::home::{Home, HomeLock};
 use crate::identity::{Account, Identity, IdentityError};
 use crate::model::{ModelClient, ModelError};
+use crate::ownership::OwnershipGuard;
 use crate::proxy::ProxyConfig;
 
 use crate::secrets::SecretsError;
@@ -137,6 +140,8 @@ pub struct SpaceServer {
     /// The exclusive lock on this home. Run pumps share it so a dropped server
     /// cannot release the home while a pump still writes to the record.
     _home_lock: Arc<HomeLock>,
+    /// The backend proof that this process may still mutate the Space.
+    pub(crate) ownership: Arc<dyn OwnershipGuard>,
     /// The command authority shared with the Run pumps.
     pub(crate) plane: Arc<CommandPlane>,
     storage: Storage,
@@ -166,6 +171,9 @@ pub struct SpaceServer {
     closed: Arc<AtomicBool>,
     /// Connected browser WebSockets, for the metrics gauge.
     pub(crate) ws_clients: AtomicU64,
+    #[cfg(feature = "postgres")]
+    /// When this Cluster Space first had no clients, Runs, or Computers.
+    idle_since: Mutex<Option<Instant>>,
     /// Accepted sockets whose upgrade task has not finished, for the stop wait.
     ///
     /// It counts from the upgrade response until the handler task ends, not the
@@ -474,7 +482,7 @@ pub mod test_support {
     use crate::runs::RunQueue;
     use crate::secrets::Secrets;
     use crate::state::State;
-    use crate::store::{Store, StoreReader};
+    use crate::store::{Store, StoreError, StoreReader};
 
     pub use super::{start_with_clock, start_with_presence_clock};
 
@@ -529,6 +537,261 @@ pub mod test_support {
     /// Returns whether the real startup path selected the Worker runtime.
     pub fn worker_runtime_for_test(server: &SpaceServer) -> bool {
         server.worker_runtime.is_some()
+    }
+
+    /// Opens an independent PostgreSQL runtime for multi-owner tests.
+    #[cfg(feature = "postgres")]
+    pub async fn open_postgres(
+        home: Home,
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+        space_id: neha::id::Id,
+    ) -> Result<SpaceServer, ServerError> {
+        super::SpaceServer::open_postgres_for_test(home, pool, control_pool, space_id).await
+    }
+
+    /// Fails the next PostgreSQL activation after its lease is acquired.
+    #[cfg(feature = "postgres")]
+    pub fn fail_next_open_for_test(space_id: neha::id::Id) {
+        super::SpaceServer::fail_next_open_for_test(space_id);
+    }
+
+    /// Opens a PostgreSQL test runtime with an injected expiry clock.
+    #[cfg(feature = "postgres")]
+    pub async fn open_postgres_with_clock(
+        home: Home,
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+        space_id: neha::id::Id,
+        clock: Arc<dyn crate::expiry::Clock>,
+    ) -> Result<SpaceServer, ServerError> {
+        super::SpaceServer::open_postgres_for_test_with_clock(
+            home,
+            pool,
+            control_pool,
+            space_id,
+            clock,
+        )
+        .await
+    }
+
+    /// Simulates SIGKILL by stopping heartbeats without releasing the lease.
+    #[cfg(feature = "postgres")]
+    pub fn simulate_crash_for_test(server: &SpaceServer) {
+        server.store.simulate_crash_for_test();
+    }
+
+    /// Starts the real Standing Work scheduler for a cold runtime.
+    #[cfg(feature = "postgres")]
+    pub async fn spawn_standing_for_test(
+        server: Arc<SpaceServer>,
+    ) -> Result<tokio::task::JoinHandle<()>, String> {
+        crate::standing::spawn(server).await
+    }
+
+    /// Returns the runtime's Record.
+    pub fn store(server: &SpaceServer) -> &Store {
+        &server.store
+    }
+
+    /// Returns the runtime's Identity tables.
+    pub fn identity(server: &SpaceServer) -> &Identity {
+        &server.identity
+    }
+
+    /// Returns the runtime's projection.
+    pub fn state(server: &SpaceServer) -> &std::sync::Mutex<State> {
+        &server.state
+    }
+
+    /// Returns the runtime's live Computer channels.
+    pub fn links(server: &SpaceServer) -> &ComputerLinks {
+        &server.links
+    }
+
+    /// Returns the runtime's Worker client.
+    pub fn worker_runtime(server: &SpaceServer) -> Option<Arc<crate::workers::WorkerRuntime>> {
+        server.worker_runtime.clone()
+    }
+
+    /// Sets the connected-browser gauge for a passivation boundary test.
+    pub fn set_ws_clients_for_test(server: &SpaceServer, count: u64) {
+        server
+            .ws_clients
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Sets the running-Worker gauge for a passivation boundary test.
+    pub fn set_workers_running_for_test(server: &SpaceServer, count: u64) {
+        server
+            .workers_running
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Inserts an active Run into the projection for a passivation boundary test.
+    pub fn set_active_run_for_test(server: &SpaceServer) {
+        let id = neha::id::Id::new();
+        let run = crate::state::RunView {
+            id,
+            chat: neha::id::Id::new(),
+            bot: neha::id::Id::new(),
+            acting: neha::id::Id::new(),
+            command: neha::id::Id::new(),
+            settles_command: false,
+            allow_silent: false,
+            origin: neha::record::RunOrigin::StandingWork,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: None,
+            message: neha::id::Id::new(),
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+            started: None,
+            started_at: None,
+            status: crate::state::RunStatus::Running,
+            reply: None,
+            usage: None,
+            usage_seq: neha::seq::Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+        };
+        server
+            .state
+            .lock()
+            .expect("passivation test state")
+            .runs
+            .insert(id, run);
+    }
+
+    /// Evaluates the four passivity conditions with an injected idle window.
+    #[cfg(feature = "postgres")]
+    pub fn passivation_due_for_test(
+        server: &SpaceServer,
+        idle_window: std::time::Duration,
+    ) -> bool {
+        server.passivation_due(idle_window)
+    }
+
+    /// Returns the acquired fencing token.
+    #[cfg(feature = "postgres")]
+    pub fn fencing_token_for_test(server: &SpaceServer) -> u64 {
+        server.ownership.fencing_token()
+    }
+
+    /// Returns the Pod identifier for database-clock failure injection.
+    #[cfg(feature = "postgres")]
+    pub fn pod_id_for_test(server: &SpaceServer) -> Option<uuid::Uuid> {
+        server.cluster_node().map(|node| node.pod_id())
+    }
+
+    /// Stops the Pod heartbeat without waiting for real time.
+    #[cfg(feature = "postgres")]
+    pub fn stop_heartbeat_for_test(server: &SpaceServer) {
+        if let Some(node) = server.cluster_node() {
+            node.stop_heartbeat_for_test();
+        }
+    }
+
+    /// Advances the monotonic watchdog past its eight-second deadline.
+    #[cfg(feature = "postgres")]
+    pub fn expire_watchdog_for_test(server: &SpaceServer) {
+        if let Some(node) = server.cluster_node() {
+            node.expire_watchdog_for_test();
+        }
+    }
+
+    /// Persists the draining marker through the control pool.
+    #[cfg(feature = "postgres")]
+    pub async fn drain_for_test(server: &SpaceServer) -> Result<(), StoreError> {
+        server
+            .cluster_node()
+            .expect("a PostgreSQL runtime has a Pod")
+            .drain()
+            .await
+    }
+
+    /// Renews the Pod row without touching any Space lease.
+    #[cfg(feature = "postgres")]
+    pub async fn renew_heartbeat_for_test(server: &SpaceServer) -> Result<(), StoreError> {
+        server
+            .cluster_node()
+            .expect("a PostgreSQL runtime has a Pod")
+            .renew()
+            .await
+    }
+
+    /// Writes one durable wakeup deadline under the lease.
+    #[cfg(feature = "postgres")]
+    pub async fn set_next_wakeup_for_test(
+        server: &SpaceServer,
+        at: Option<neha::time::Timestamp>,
+    ) -> Result<(), StoreError> {
+        server.store.set_next_wakeup_for_test(at).await
+    }
+
+    /// Starts due work as the internal wake HTTP handler does.
+    #[cfg(feature = "postgres")]
+    pub fn wake_runtime_for_test(server: &SpaceServer) {
+        server.wake();
+    }
+
+    /// Runs the same local unload used by the fencing monitor.
+    #[cfg(feature = "postgres")]
+    pub async fn fence_local_for_test(server: &SpaceServer) -> bool {
+        server.fence_local().await
+    }
+
+    /// Returns whether the runtime stopped accepting work.
+    pub fn is_closed_for_test(server: &SpaceServer) -> bool {
+        server.is_closed()
+    }
+
+    /// Writes the passivation snapshot and verifies the wakeup index.
+    #[cfg(feature = "postgres")]
+    pub async fn prepare_passivation_for_test(server: &SpaceServer) -> Result<(), StoreError> {
+        server.store.prepare_passivation().await
+    }
+
+    /// Releases the lease under its fencing token.
+    #[cfg(feature = "postgres")]
+    pub async fn release_for_test(server: &SpaceServer) -> Result<(), StoreError> {
+        server.store.release().await
+    }
+
+    /// Writes one sealed auxiliary secret under the lease.
+    #[cfg(feature = "postgres")]
+    pub async fn put_secret_for_test(
+        server: &SpaceServer,
+        name: String,
+        ciphertext: Vec<u8>,
+    ) -> Result<(), StoreError> {
+        server.store.put_secret(name, ciphertext).await
+    }
+
+    /// Replaces Web Push subscriptions under the lease.
+    #[cfg(feature = "postgres")]
+    pub async fn save_push_for_test(
+        server: &SpaceServer,
+        subscriptions: Vec<crate::store::StoredPushSubscription>,
+    ) -> Result<(), StoreError> {
+        server.store.save_push_subscriptions(subscriptions).await
     }
 
     /// Why sending a reader's recorded pages stopped, as the socket reports it.

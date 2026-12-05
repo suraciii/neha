@@ -1,6 +1,7 @@
 //! PostgreSQL offline Space access for Hosting.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
@@ -18,11 +19,20 @@ use super::{OfflineDirectory, SpaceBackend, SpaceBackendError};
 pub(crate) struct PgSpaceBackend {
     pool: PgPool,
     control_pool: PgPool,
+    cluster_node: Arc<crate::postgres::cluster::ClusterNode>,
 }
 
 impl PgSpaceBackend {
-    pub(crate) fn new(pool: PgPool, control_pool: PgPool) -> Self {
-        Self { pool, control_pool }
+    pub(crate) fn new(
+        pool: PgPool,
+        control_pool: PgPool,
+        cluster_node: Arc<crate::postgres::cluster::ClusterNode>,
+    ) -> Self {
+        Self {
+            pool,
+            control_pool,
+            cluster_node,
+        }
     }
 }
 
@@ -65,10 +75,15 @@ impl SpaceBackend for PgSpaceBackend {
     fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
         let pool = self.pool.clone();
         let control_pool = self.control_pool.clone();
+        let cluster_node = self.cluster_node.clone();
         Box::pin(async move {
-            let store = Store::open_postgres_with_control(pool, control_pool, space_id).await?;
-            store.invalidate_restored_credentials().await?;
-            store.close().await?;
+            let store =
+                Store::open_postgres_with_node(pool, control_pool, space_id, Some(cluster_node))
+                    .await?;
+            let invalidated = store.invalidate_restored_credentials().await;
+            let closed = store.close().await;
+            invalidated?;
+            closed?;
             Ok(())
         })
     }

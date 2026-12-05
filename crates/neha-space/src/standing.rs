@@ -1654,6 +1654,35 @@ fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
     next
 }
 
+/// Returns the earliest durable wakeup represented by one projection.
+#[cfg(feature = "postgres")]
+pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
+    let mut next = state
+        .standing_work
+        .values()
+        .filter(|work| !work.paused && !work.done)
+        .filter_map(|work| next_unhandled(state, work))
+        .min();
+    for run in state.runs.values() {
+        if run.origin == RunOrigin::StandingWork
+            && run.status == RunStatus::Queued
+            && run.started.is_none()
+            && let Some(at) = run.standing_scheduled_at
+        {
+            let stale =
+                Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
+                    .unwrap_or(Timestamp::UNIX_EPOCH);
+            if stale > now {
+                next = Some(next.map_or(stale, |current| current.min(stale)));
+            }
+        }
+    }
+    for (at, _) in crate::expiry::pending_expiries(state) {
+        next = Some(next.map_or(at, |current| current.min(at)));
+    }
+    next
+}
+
 impl SpaceServer {
     /// Builds the shared Standing Work operation seam.
     pub(crate) fn standing_ops(&self) -> StandingOps<'_> {

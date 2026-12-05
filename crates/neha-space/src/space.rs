@@ -30,6 +30,7 @@ pub struct Running {
     expiry_task: Option<JoinHandle<()>>,
     standing_task: Option<JoinHandle<()>>,
     worker_task: Option<JoinHandle<()>>,
+    fencing_task: Option<JoinHandle<()>>,
 }
 
 impl Running {
@@ -59,6 +60,15 @@ impl Running {
             .worker_runtime
             .clone()
             .map(|runtime| crate::workers::spawn(Arc::clone(&server), runtime));
+        let fencing_server = Arc::clone(&server);
+        let fencing_task = Some(tokio::spawn(async move {
+            loop {
+                if fencing_server.fence_local().await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }));
         server.runs.wake_all_deps(&server.run_deps());
         let invite_base = server
             .public_url
@@ -88,6 +98,7 @@ impl Running {
             expiry_task: Some(expiry_task),
             standing_task: Some(standing_task),
             worker_task,
+            fencing_task,
         })
     }
 
@@ -150,6 +161,7 @@ impl Running {
     /// running after the deadline is logged and the stop returns anyway: the OS
     /// releases the lock when the process exits.
     pub async fn shutdown(mut self) {
+        self.server.begin_drain().await;
         self.server.close();
         self.server.runs.shutdown().await;
         if let Some(push) = self.push_task.take() {
@@ -167,6 +179,10 @@ impl Running {
         if let Some(worker) = self.worker_task.take() {
             worker.abort();
             let _ = worker.await;
+        }
+        if let Some(fencing) = self.fencing_task.take() {
+            fencing.abort();
+            let _ = fencing.await;
         }
         if let Some(task) = self.task.take() {
             task.abort();
@@ -211,6 +227,9 @@ impl Drop for Running {
         }
         if let Some(worker) = &self.worker_task {
             worker.abort();
+        }
+        if let Some(fencing) = &self.fencing_task {
+            fencing.abort();
         }
     }
 }

@@ -3531,6 +3531,14 @@ impl HostBackend for PostgresHostStore {
 }
 
 impl HostBackendInternal for PostgresHostStore {
+    fn bump_space_fencing(&self, space_id: Id) -> BoxFuture<'_, Result<u64, HostError>> {
+        Box::pin(async move {
+            crate::postgres::cluster::bump_fencing_token(&self.control_pool, space_id)
+                .await
+                .map_err(|error| HostError::Invalid(error.to_string()))
+        })
+    }
+
     fn try_maintenance_lock(
         &self,
     ) -> BoxFuture<'_, Result<Option<HostMaintenanceLock>, HostError>> {

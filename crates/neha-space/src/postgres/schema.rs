@@ -11,7 +11,7 @@ use sqlx::{Connection, PgConnection};
 use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
 use crate::schema::{SCHEMA_VERSION, SchemaError};
 
-const SPACE_TABLES: [&str; 23] = [
+const SPACE_TABLES: [&str; 24] = [
     "meta",
     "events",
     "commands",
@@ -35,6 +35,7 @@ const SPACE_TABLES: [&str; 23] = [
     "space_cursors",
     "space_snapshots",
     "space_leases",
+    "space_next_wakeups",
 ];
 
 const CREATE_SPACE_MASTER_KEYS: &str = "CREATE TABLE IF NOT EXISTS space_master_keys (space_id UUID PRIMARY KEY, ciphertext BYTEA NOT NULL, created_at BIGINT NOT NULL, kek_version BIGINT NOT NULL DEFAULT 1 CHECK(kek_version = 1))";
@@ -74,7 +75,10 @@ const SPACE_SCHEMA: &[&str] = &[
     CREATE_SPACE_MASTER_KEYS,
     "CREATE TABLE IF NOT EXISTS space_cursors (space_id UUID PRIMARY KEY, last_seq BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_snapshots (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS space_leases (space_id UUID PRIMARY KEY, owner_id UUID, fencing_token BIGINT NOT NULL DEFAULT 0, heartbeat_at TIMESTAMPTZ)",
+    "CREATE TABLE IF NOT EXISTS space_leases (space_id UUID PRIMARY KEY, owner_id UUID, owner_pod_id UUID, fencing_token BIGINT NOT NULL DEFAULT 0, heartbeat_at TIMESTAMPTZ, draining BOOLEAN NOT NULL DEFAULT false)",
+    "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false)",
+    "CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at)",
     "CREATE OR REPLACE FUNCTION neha_current_space_id() RETURNS UUID LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('neha.space_id', true), '')::UUID $$",
 ];
 
@@ -107,6 +111,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     let (space_version, host_version) =
         baseline_versions(&mut transaction, "neha_schema", "host_schema").await?;
     if space_version == Some(SCHEMA_VERSION) && host_version == Some(HOST_SCHEMA_VERSION) {
+        ensure_cluster_schema(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
         transaction.commit().await?;
@@ -127,6 +132,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         sqlx::query("UPDATE neha_schema SET version = 34")
             .execute(&mut *transaction)
             .await?;
+        ensure_cluster_schema(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
         transaction.commit().await?;
@@ -135,6 +141,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     for statement in SPACE_SCHEMA {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
+    ensure_cluster_schema(&mut transaction).await?;
     check_version(&mut transaction, "neha_schema", SCHEMA_VERSION).await?;
     for statement in HOST_SCHEMA {
         sqlx::query(*statement).execute(&mut *transaction).await?;
@@ -143,6 +150,23 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     enable_space_security(&mut transaction).await?;
     grant_runtime_role(&mut transaction).await?;
     transaction.commit().await?;
+    Ok(())
+}
+
+/// Adds the Cluster placement tables without rewriting an existing baseline.
+async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let statements: [&str; 5] = [
+        "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false)",
+        "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at)",
+        "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS owner_pod_id UUID",
+        "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false",
+    ];
+    for statement in statements {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
     Ok(())
 }
 
@@ -211,7 +235,7 @@ async fn baseline_versions(
 async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     for table in SPACE_TABLES
         .into_iter()
-        .filter(|table| *table != "space_master_keys")
+        .filter(|table| !matches!(*table, "space_master_keys" | "space_next_wakeups"))
     {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
@@ -294,6 +318,8 @@ mod tests {
 
     #[test]
     fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
+        assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
+        assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
         assert!(
             SPACE_SCHEMA
                 .iter()

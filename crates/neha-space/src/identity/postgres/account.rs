@@ -234,25 +234,30 @@ impl PostgresIdentity {
         let created_at = Timestamp::now().as_microseconds();
         // The unique index on the name compares without case, so a repeat in
         // any case is a unique violation.
-        let inserted = space_query(
-            self.space_id,
-            "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id.to_string())
-        .bind(display_name)
-        .bind(password_hash)
-        .bind(i64::from(role.administers()))
-        .bind(created_at)
-        .bind(role.as_str())
-        .execute(&self.pool)
-        .await;
+        let inserted = self
+            .execute_write(
+                space_query(
+                    self.space_id,
+                    "INSERT INTO accounts \
+                     (id, display_name, password_hash, is_admin, created_at, role) \
+                     VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .bind(id.to_string())
+                .bind(display_name)
+                .bind(password_hash)
+                .bind(i64::from(role.administers()))
+                .bind(created_at)
+                .bind(role.as_str()),
+            )
+            .await;
         match inserted {
             Ok(_) => {}
-            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            Err(IdentityError::Database(sqlx::Error::Database(error)))
+                if error.is_unique_violation() =>
+            {
                 return Err(IdentityError::NameTaken);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         }
 
         Ok(Account {
@@ -442,18 +447,20 @@ impl PostgresIdentity {
 
     /// Sets an account's role and keeps its legacy Admin flag in step.
     pub async fn set_role(&self, account: Id, role: Role) -> Result<bool, IdentityError> {
-        let updated = space_query(
-            self.space_id,
-            "UPDATE accounts SET role = ?, is_admin = ? \
-             WHERE id = ? AND (role <> ? OR is_admin <> ?)",
-        )
-        .bind(role.as_str())
-        .bind(i64::from(role.administers()))
-        .bind(account.to_string())
-        .bind(role.as_str())
-        .bind(i64::from(role.administers()))
-        .execute(&self.pool)
-        .await?;
+        let updated = self
+            .execute_write(
+                space_query(
+                    self.space_id,
+                    "UPDATE accounts SET role = ?, is_admin = ? \
+                     WHERE id = ? AND (role <> ? OR is_admin <> ?)",
+                )
+                .bind(role.as_str())
+                .bind(i64::from(role.administers()))
+                .bind(account.to_string())
+                .bind(role.as_str())
+                .bind(i64::from(role.administers())),
+            )
+            .await?;
 
         Ok(updated.rows_affected() > 0)
     }
@@ -1300,6 +1307,9 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
+        let _store = crate::store::postgres::PostgresStore::open((*pool).clone(), space)
+            .await
+            .unwrap();
         let identity = Arc::new(
             PostgresIdentity::open_postgres((*pool).clone(), space)
                 .await

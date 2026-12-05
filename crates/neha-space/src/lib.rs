@@ -30,6 +30,7 @@ mod memory;
 pub mod metrics;
 pub mod model;
 pub(crate) mod net;
+mod ownership;
 pub use model::catalog;
 pub mod oauth;
 pub mod package_index;
@@ -115,6 +116,16 @@ pub mod test_support {
         pub fn reset_legacy_import_done_for_test(path: &std::path::Path) {
             super::super::store::Store::reset_legacy_import_done_for_test(path);
         }
+    }
+
+    /// PostgreSQL fixtures and failure-injection clocks.
+    #[cfg(feature = "postgres")]
+    pub mod postgres {
+        pub use super::super::postgres::cluster::{
+            bump_fencing_token, due_wakeups_in, expire_pod_for_test, fencing_token_for_test,
+            lease_for_test, next_wakeup, try_wake_scanner_lock,
+        };
+        pub use super::super::postgres::{control_pool_from, test_admin_pool, test_pool};
     }
 
     /// The monotonic clock seam used by desktop presence tests.

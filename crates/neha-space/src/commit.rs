@@ -104,6 +104,9 @@ pub(crate) fn store_error(error: crate::store::StoreError) -> ApiError {
         crate::store::StoreError::UpgradeRequired { kind } => {
             ApiError::unsupported_version(format!("this Space must be upgraded to read {kind}"))
         }
+        crate::store::StoreError::AlreadyOwned => {
+            ApiError::unavailable("this Space is moving to another owner")
+        }
         other => ApiError::internal(other.to_string()),
     }
 }

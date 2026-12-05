@@ -18,28 +18,31 @@ impl PostgresIdentity {
         account: Id,
     ) -> Result<bool, IdentityError> {
         let secret_hash = digest(secret);
-        let claimed = space_query(
-            self.space_id,
-            "UPDATE invitations SET claimed_by = ? \
-             WHERE secret_hash = ? AND claimed_by IS NULL AND expires_at > ?",
-        )
-        .bind(account.to_string())
-        .bind(secret_hash.as_slice())
-        .bind(now())
-        .execute(&self.pool)
-        .await?;
+        let claimed = self
+            .execute_write(
+                space_query(
+                    self.space_id,
+                    "UPDATE invitations SET claimed_by = ? \
+                     WHERE secret_hash = ? AND claimed_by IS NULL AND expires_at > ?",
+                )
+                .bind(account.to_string())
+                .bind(secret_hash.as_slice())
+                .bind(now()),
+            )
+            .await?;
 
         Ok(claimed.rows_affected() > 0)
     }
 
     /// Finishes the invitation a join claimed: it admits no one else.
     pub async fn finalize_invitation(&self, account: Id) -> Result<(), IdentityError> {
-        space_query(
-            self.space_id,
-            "DELETE FROM invitations WHERE claimed_by = ?",
+        self.execute_write(
+            space_query(
+                self.space_id,
+                "DELETE FROM invitations WHERE claimed_by = ?",
+            )
+            .bind(account.to_string()),
         )
-        .bind(account.to_string())
-        .execute(&self.pool)
         .await?;
 
         Ok(())
@@ -47,12 +50,13 @@ impl PostgresIdentity {
 
     /// Releases the invitation a join claimed, so it admits one User again.
     pub async fn release_invitation(&self, account: Id) -> Result<(), IdentityError> {
-        space_query(
-            self.space_id,
-            "UPDATE invitations SET claimed_by = NULL WHERE claimed_by = ?",
+        self.execute_write(
+            space_query(
+                self.space_id,
+                "UPDATE invitations SET claimed_by = NULL WHERE claimed_by = ?",
+            )
+            .bind(account.to_string()),
         )
-        .bind(account.to_string())
-        .execute(&self.pool)
         .await?;
 
         Ok(())
