@@ -248,6 +248,42 @@ describe("the Bot row menu", () => {
     expect(space.chatOpens.filter((bot) => bot === "b2")).toHaveLength(1);
   });
 
+  // The browser flushed the dialog's own effects after the confirm cleared the
+  // pending Bot, and a dialog that read that signal re-rendered with null and
+  // halted its reactivity on "Deleting…". The dialog reads the Bot it was
+  // opened with, so clearing the signal only swaps it out.
+  it("closes the dialog without an error once the confirm lands", async () => {
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => errors.push(event.error ?? event.message);
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation((...args: unknown[]) => errors.push(args.join(" ")));
+    window.addEventListener("error", onError);
+    try {
+      space.extraBots = [space.otherBot];
+      mobile();
+      const view = renderApp();
+      await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+      flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
+      flush(() => fireEvent.click(element(view, "[data-delete-action='b1']")));
+      // The roster refresh that follows the command answers late, as it does
+      // over a network, so the dialog's effects flush around the landing.
+      const release = space.holdCommand("bot_list");
+      try {
+        flush(() => fireEvent.click(element(view, ".confirm-dialog .btn--danger")));
+        await waitFor(() => expect(space.botDeletes).toEqual(["b1"]));
+        release();
+        await waitFor(() => expect(view.container.querySelector(".confirm-dialog")).toBeNull());
+        expect(errors).toEqual([]);
+      } finally {
+        release();
+      }
+    } finally {
+      window.removeEventListener("error", onError);
+      consoleError.mockRestore();
+    }
+  });
+
   it("does not land over a newer Chat choice while a remote delete refreshes", async () => {
     space.chats = [space.chat, space.otherChat];
     space.primaryBot = space.bot.id;

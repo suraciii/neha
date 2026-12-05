@@ -914,14 +914,18 @@ export default function App() {
                         writeInFlightMode={writeInFlightMode}
                       />
                     </div>
-                    <Show when={pendingDeleteBot()}>
+                    {/* The dialog reads the Bot it was opened with, never the
+                        signal that closes it: a keyed Show hands it the value,
+                        so clearing the signal swaps the dialog out instead of
+                        re-running its effects with a null Bot. */}
+                    <Show keyed when={pendingDeleteBot()}>
                       {(bot) => (
                         <DeleteBotDialog
-                          bot={bot()}
-                          status={chatStates()[bot().chat] ?? "idle"}
-                          computerName={deleteComputerName(bot())}
-                          nextPrimary={nextPrimaryAfter(bot())}
-                          onConfirm={() => deleteBot(bot().id)}
+                          bot={bot}
+                          status={chatStates()[bot.chat] ?? "idle"}
+                          computerName={deleteComputerName(bot)}
+                          nextPrimary={nextPrimaryAfter(bot)}
+                          onConfirm={() => deleteBot(bot.id)}
                           onClose={() => setPendingDeleteBot(null)}
                         />
                       )}
