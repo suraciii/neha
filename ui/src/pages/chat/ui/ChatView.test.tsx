@@ -16,6 +16,7 @@ import type {
   RunActivity,
   VaultRequest,
 } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { timeOfDay } from "@/shared/lib/format";
 import { botUsageOf } from "@/test/fakeSpace";
 import ChatView from "./ChatView";
@@ -535,6 +536,24 @@ describe("ChatView", () => {
     const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");
     expect(stop.textContent).toContain("Stop");
     expect(stop.disabled).toBe(false);
+  });
+
+  it("speaks the sending choice and the acting mark in the User's language", () => {
+    // The Chinese copy names what the Message and the Bot do; the old wording
+    // read as the wrong actor ("为你工作") or as jargon ("引导").
+    setLocale("zh-CN");
+    try {
+      const screen = view({
+        busy: true,
+        status: "working",
+        canStop: true,
+        messages: [message("one", "bot", "2026-01-01T09:00:00.000Z", "m1", "u1")],
+      });
+      expect(element(screen.container, ".composer__mode").textContent).toBe("加入当前工作");
+      expect(element(screen.container, ".chat__acting").textContent).toBe("Bot 代你发送");
+    } finally {
+      setLocale("en-US");
+    }
   });
 
   it("shows Stop only while the followed Run can be stopped", () => {

@@ -591,7 +591,7 @@ describe("i18n", () => {
     expect(t("bots.new")).toBe("新建 Bot");
   });
 
-  it("says a Message queues another request, and names Stop", () => {
+  it("says a Message queues, and names Stop", () => {
     expect(t("chat.composer.queued", { name: "Scout" })).toContain("Scout");
     expect(t("chat.composer.queued", { name: "Scout" })).toContain("queues another request");
     expect(t("chat.stop")).toBe("Stop");
@@ -599,7 +599,7 @@ describe("i18n", () => {
     expect(t("chat.stop.aria", { name: "Scout" })).toContain("Scout");
     flush(() => setLocale("zh-CN"));
     expect(t("chat.composer.queued", { name: "Scout" })).toContain("Scout");
-    expect(t("chat.composer.queued", { name: "Scout" })).toContain("添加请求");
+    expect(t("chat.composer.queued", { name: "Scout" })).toContain("排队");
     expect(t("chat.stop")).toBe("停止");
     expect(t("chat.stopped")).toBe("已停止");
   });
