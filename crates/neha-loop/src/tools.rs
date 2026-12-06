@@ -17,7 +17,8 @@ use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{MAX_PLAN_ENTRIES, PlanEntry, PlanState, QuestionInput};
 use neha::vault::VaultKind;
 use neha_computer::Action;
-use neha_computer::local::{MAX_COMMAND_BYTES, MAX_WRITE_BYTES};
+use neha_computer::local::{DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, MAX_WRITE_BYTES};
+use neha_computer::screen_backend::MAX_WAIT;
 use neha_computer::screen_driver::{Pointer, ScreenCommand};
 use serde::Deserialize;
 use serde_json::json;
@@ -39,7 +40,7 @@ pub use space_management::{
 const MAX_PATH_BYTES: usize = 4 * 1024;
 
 /// The longest a `wait` tool call may wait.
-const MAX_WAIT_MS: u64 = 60_000;
+const MAX_WAIT_MS: u64 = MAX_WAIT.as_millis() as u64;
 
 /// The most characters one `type` tool call types.
 const MAX_TYPE_CHARS: usize = 2000;
@@ -314,9 +315,13 @@ pub fn specs() -> Vec<ToolSpec> {
     let mut tools = vec![
         ToolSpec {
             name: SHELL.to_owned(),
-            description: "Run a POSIX shell command in the Bot's Computer workspace. \
-                          The output is the command's exit code, stdout, and stderr."
-                .to_owned(),
+            description: format!(
+                "Run a POSIX shell command in the Bot's Computer workspace. \
+                 The output is the command's exit code, stdout, and stderr. \
+                 A command has a {} second limit; split long tasks or start them \
+                 in the background and poll.",
+                DEFAULT_TIMEOUT.as_secs()
+            ),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -328,7 +333,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: READ_FILE.to_owned(),
-            description: "Read a file in the Bot's Computer workspace.".to_owned(),
+            description: "Read a text or image file in the Bot's Computer workspace.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -872,8 +877,10 @@ pub fn screen_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: KEY.to_owned(),
-            description: "Press one key or a chord, such as `Enter`, `Tab`, or `ctrl+l`. Names \
-                          are joined by `+` and the last one is tapped while the others are held."
+            description: "Press one key or a chord, such as `Enter`, `Tab`, `ctrl+l`, \
+                          `ArrowDown`, `F5`, or `ctrl++` for plus. Names include arrows, \
+                          f1-f12, plus/minus/equal, insert, capslock, print, pause, and \
+                          single characters; the last name is tapped while the others are held."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -917,7 +924,11 @@ pub fn screen_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: WAIT.to_owned(),
-            description: "Wait before the next action. `ms` is at most 60000.".to_owned(),
+            description: format!(
+                "Wait before the next action. `ms` is at most {} ({} seconds).",
+                MAX_WAIT_MS,
+                MAX_WAIT.as_secs()
+            ),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -2048,6 +2059,32 @@ mod tests {
             );
             assert!(spec.description.len() < 300, "{}", spec.name);
         }
+    }
+
+    #[test]
+    fn the_wait_schema_uses_the_execution_limit_below_the_shell_timeout() {
+        let wait = screen_specs()
+            .into_iter()
+            .find(|spec| spec.name == super::WAIT)
+            .expect("the wait schema");
+        assert!(
+            neha_computer::screen_backend::MAX_WAIT < neha_computer::local::DEFAULT_TIMEOUT,
+            "a wait must finish before the Space's remote timeout grace starts"
+        );
+        assert_eq!(
+            wait.parameters["properties"]["ms"]["maximum"],
+            serde_json::json!(MAX_WAIT_MS)
+        );
+        assert_eq!(
+            MAX_WAIT_MS,
+            neha_computer::screen_backend::MAX_WAIT.as_millis() as u64
+        );
+        // Pin the advertised contract too: both sides drifting together must
+        // still fail, because the documented limit and the description say 25.
+        assert_eq!(
+            MAX_WAIT_MS, 25_000,
+            "the documented wait limit is 25 seconds"
+        );
     }
 
     #[test]

@@ -8,6 +8,10 @@ use super::{
     ProviderProtocol, Thinking,
 };
 
+/// The actionable text a non-vision Model reads instead of a tool picture.
+const NON_VISION_PICTURE_NOTE: &str =
+    "[this Model does not read images; use shell tools to inspect it]";
+
 /// The loop's Model seam, backed by this adapter.
 pub struct SpaceModel<'a> {
     client: &'a ModelClient,
@@ -17,6 +21,10 @@ pub struct SpaceModel<'a> {
     provider: &'a str,
     protocol: ProviderProtocol,
     thinking: Option<Thinking>,
+    /// Whether this Model accepts image input. The adapter is the last boundary
+    /// before a Provider request, so it owns the capability check for live and
+    /// replayed tool pictures alike.
+    reads_images: bool,
     budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
 }
 
@@ -40,8 +48,19 @@ impl<'a> SpaceModel<'a> {
             provider,
             protocol,
             thinking,
+            // Preserve the adapter's original pass-through behavior for callers
+            // that do not state a capability. Run construction opts in to the
+            // resolved Model capability explicitly.
+            reads_images: true,
             budget: None,
         }
+    }
+
+    /// States whether this Model accepts image input.
+    #[must_use]
+    pub fn with_reads_images(mut self, reads_images: bool) -> Self {
+        self.reads_images = reads_images;
+        self
     }
 
     /// Checks the Run budget before every Provider attempt, including retries.
@@ -83,15 +102,31 @@ impl neha_loop::Model for SpaceModel<'_> {
                         neha_loop::Role::Assistant => ChatRole::Assistant,
                         neha_loop::Role::Tool => ChatRole::Tool,
                     };
+                    let (content, image) = match (message.content, message.picture) {
+                        (content, Some(picture)) if self.reads_images => (
+                            content,
+                            Some(ChatImage {
+                                media_type: picture.media_type.to_owned(),
+                                bytes: picture.bytes,
+                            }),
+                        ),
+                        (content, Some(_)) => {
+                            let content = match content {
+                                Some(text) if !text.is_empty() => {
+                                    format!("{text}\n{NON_VISION_PICTURE_NOTE}")
+                                }
+                                _ => NON_VISION_PICTURE_NOTE.to_owned(),
+                            };
+                            (Some(content), None)
+                        }
+                        (content, None) => (content, None),
+                    };
                     ChatMessage {
                         role,
-                        content: message.content,
+                        content,
                         tool_calls: calls,
                         tool_call_id: message.tool_call_id,
-                        image: message.picture.map(|picture| ChatImage {
-                            media_type: picture.media_type.to_owned(),
-                            bytes: picture.bytes,
-                        }),
+                        image,
                     }
                 })
                 .collect();
@@ -150,5 +185,111 @@ impl neha_loop::Model for SpaceModel<'_> {
                 continuation: reply.continuation,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::routing::post;
+    use neha_computer::Picture;
+    use neha_loop::model::{Message, ModelRequest, ToolCall};
+
+    use super::SpaceModel;
+    use crate::model::tests::{bodies, event_stream, provider, record, recorder};
+    use crate::model::{ModelClient, ProviderProtocol};
+
+    fn request() -> ModelRequest {
+        ModelRequest {
+            messages: vec![
+                Message::assistant_with_calls(
+                    None,
+                    vec![ToolCall {
+                        id: "call-1".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: r#"{"path":"photo.png"}"#.to_owned(),
+                    }],
+                ),
+                Message::tool_result_with_picture(
+                    "call-1",
+                    "image: photo.png (PNG, 2x2, 80 bytes)",
+                    Some(Picture {
+                        media_type: "image/jpeg",
+                        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+                        width: 2,
+                        height: 2,
+                        display_width: 2,
+                        display_height: 2,
+                    }),
+                ),
+            ],
+            tools: Vec::new(),
+            max_output: 128,
+            thinking: None,
+            continuation: None,
+            allow_empty: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_non_vision_model_gets_text_and_a_vision_model_gets_the_picture() {
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    record(&seen, &body);
+                    event_stream(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+                    )
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+
+        // The third request is the same tool result replayed from a record.
+        // Live and replay both cross this adapter, so both get the same
+        // capability decision and the same actionable text.
+        for reads_images in [true, false, false] {
+            let model = SpaceModel::new(
+                &client,
+                &base,
+                "sk-test",
+                "test-model",
+                "test-provider",
+                ProviderProtocol::ChatCompletions,
+                None,
+            )
+            .with_reads_images(reads_images);
+            neha_loop::Model::complete(&model, request()).await.unwrap();
+        }
+
+        let requests = bodies(&recorded);
+        assert_eq!(requests.len(), 3);
+        let vision = requests[0].to_string();
+        assert!(vision.contains("image_url"), "{vision}");
+        assert_eq!(
+            requests[0]["messages"][1]["content"],
+            "image: photo.png (PNG, 2x2, 80 bytes)"
+        );
+        for replayed in [false, true] {
+            let request = &requests[if replayed { 2 } else { 1 }];
+            let text_only = request.to_string();
+            assert!(!text_only.contains("image_url"), "{text_only}");
+            assert_eq!(request["messages"].as_array().unwrap().len(), 2);
+            assert_eq!(
+                request["messages"][1]["content"],
+                "image: photo.png (PNG, 2x2, 80 bytes)\n[this Model does not read images; use shell tools to inspect it]",
+                "live={}",
+                !replayed
+            );
+        }
+        task.abort();
     }
 }

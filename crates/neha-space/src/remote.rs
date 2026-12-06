@@ -110,27 +110,24 @@ impl RemoteRuntime {
         self.ids.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Takes the picture the last action returned, when it made one.
-    pub fn take_picture(&self) -> Option<Picture> {
-        self.picture
-            .lock()
-            .ok()
-            .and_then(|mut picture| picture.take())
-    }
-
-    /// Records the picture one result carried, when the action was a
-    /// screenshot and it is a JPEG the loop can read.
+    /// Records the picture one result carried, when the action may make one
+    /// and it is a JPEG the loop can read.
     ///
-    /// Only the built-in screenshot makes a picture: a paired Computer that
-    /// answers another action with a JPEG must not make a text-only Model read
-    /// pixels it never asked for. The slot holds at most the last action's
+    /// Only a screenshot or an image file read makes a picture: a paired
+    /// Computer that answers another action with a JPEG must not make a Model
+    /// read pixels it never asked for. The slot holds at most the last action's
     /// picture: an action that made none, failed, or timed out leaves none
     /// behind. A picture this build cannot use is ignored, because the action
     /// itself still succeeded and its result must not be lost over a broken
     /// image.
-    fn keep_picture(&self, screenshot: bool, status: ActionStatus, picture: Option<PictureBytes>) {
+    fn keep_picture(
+        &self,
+        may_carry_picture: bool,
+        status: ActionStatus,
+        picture: Option<PictureBytes>,
+    ) {
         let picture = picture
-            .filter(|_| screenshot && status == ActionStatus::Succeeded)
+            .filter(|_| may_carry_picture && status == ActionStatus::Succeeded)
             .and_then(PictureBytes::into_picture);
         if let Ok(mut slot) = self.picture.lock() {
             *slot = picture;
@@ -153,13 +150,14 @@ impl RemoteRuntime {
     ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
             // The picture a result may carry belongs to this action alone, and
-            // only the built-in screenshot makes one. The kind is read before
-            // the action leaves, so nothing the answer says can change it.
-            let screenshot = matches!(
+            // only a screenshot or an image file read makes one. The kind is
+            // read before the action leaves, so nothing the answer says can
+            // change it.
+            let may_carry_picture = matches!(
                 &action,
                 Action::Screen {
-                    command: ScreenCommand::Screenshot,
-                }
+                    command: ScreenCommand::Screenshot
+                } | Action::ReadFile { .. }
             );
             let id = self.next_id();
             let mut access = self.access.clone();
@@ -213,7 +211,7 @@ impl RemoteRuntime {
                     )
                 }
             };
-            self.keep_picture(screenshot, result.status, picture);
+            self.keep_picture(may_carry_picture, result.status, picture);
             result
         }
     }
@@ -224,6 +222,13 @@ impl ComputerRuntime for RemoteRuntime {
     #[allow(clippy::manual_async_fn)]
     fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
         self.execute_at(action, None)
+    }
+
+    fn take_picture(&self) -> Option<Picture> {
+        self.picture
+            .lock()
+            .ok()
+            .and_then(|mut picture| picture.take())
     }
 
     #[allow(clippy::manual_async_fn)]

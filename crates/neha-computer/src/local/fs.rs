@@ -52,20 +52,20 @@ impl LocalRuntime {
                 Component::CurDir => {}
                 Component::ParentDir => {
                     if !normalized.pop() {
-                        return Err("the path escapes the workspace".to_owned());
+                        return Err(Self::workspace_escape(input));
                     }
                 }
             }
         }
         if !path_within(&normalized, &self.root) {
-            return Err("the path escapes the workspace".to_owned());
+            return Err(Self::workspace_escape(input));
         }
 
         // A symlink anywhere in the requested path is refused. Checking
         // `exists` would follow a dangling link, and a later write would
         // follow it too.
-        let relative = relative_to(&normalized, &self.root)
-            .ok_or_else(|| "the path escapes the workspace".to_owned())?;
+        let relative =
+            relative_to(&normalized, &self.root).ok_or_else(|| Self::workspace_escape(input))?;
         let mut current = self.root.clone();
         for component in relative.components() {
             let Component::Normal(part) = component else {
@@ -127,7 +127,7 @@ impl LocalRuntime {
                 #[cfg(unix)]
                 let relative = path
                     .strip_prefix(&self.root)
-                    .map_err(|_| ByteError::Failed("the path escapes the workspace".to_owned()))?;
+                    .map_err(|_| ByteError::Failed(Self::workspace_escape(input)))?;
                 #[cfg(unix)]
                 {
                     // Walk from the Workspace root descriptor and refuse every
@@ -282,7 +282,7 @@ impl LocalRuntime {
 
         let relative = path
             .strip_prefix(&self.root)
-            .map_err(|_| "the path escapes the workspace".to_owned())?;
+            .map_err(|_| Self::workspace_escape(&path.to_string_lossy()))?;
         let mut directory = std::fs::File::open(&self.root)
             .map_err(|error| format!("cannot open {}: {error}", self.root.display()))?;
         let mut components: Vec<_> = relative
@@ -427,6 +427,26 @@ impl LocalRuntime {
         Ok(())
     }
 
+    /// The stable workspace-fence prefix plus the path the Bot asked for.
+    fn workspace_escape(input: &str) -> String {
+        format!("the path escapes the workspace: {input}")
+    }
+
+    /// Recognizes the raster formats a file read may turn into a picture.
+    fn image_format(bytes: &[u8]) -> Option<(&'static str, image::ImageFormat)> {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(("PNG", image::ImageFormat::Png))
+        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            Some(("JPEG", image::ImageFormat::Jpeg))
+        } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            Some(("WebP", image::ImageFormat::WebP))
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            Some(("GIF", image::ImageFormat::Gif))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn read_file(&self, path: &str) -> ActionResult {
         let path = match self.resolve_read(path) {
             Ok(path) => path,
@@ -450,17 +470,35 @@ impl LocalRuntime {
             read_head_and_tail(&mut file, length, &mut bytes)
         };
         let tail = match read {
-            Ok(Some(tail)) => tail,
-            Ok(None) => {
-                return ActionResult::succeeded(truncate(
-                    String::from_utf8_lossy(&bytes).into_owned(),
-                ));
-            }
+            Ok(Some(tail)) => Some(tail),
+            Ok(None) => None,
             Err(error) => {
                 return ActionResult::failed(format!("cannot read {}: {error}", path.display()));
             }
         };
-        let output = join_head_and_tail(&bytes, &tail, length);
+        let shown = self.relative(&path);
+        if let Some((name, format)) = Self::image_format(&bytes) {
+            if length > MAX_READ_BYTES as u64 {
+                return ActionResult::failed(format!(
+                    "the image is larger than the {MAX_READ_BYTES}-byte read limit: {shown}"
+                ));
+            }
+            return match crate::picture::encode_image(&bytes, format) {
+                Ok(picture) => {
+                    let summary = format!(
+                        "image: {shown} ({name}, {}x{}, {length} bytes)",
+                        picture.display_width, picture.display_height
+                    );
+                    self.keep_picture(picture);
+                    ActionResult::succeeded(ToolOutput::full(summary))
+                }
+                Err(error) => ActionResult::failed(format!("cannot read image {shown}: {error}")),
+            };
+        }
+        let output = match tail {
+            Some(tail) => join_head_and_tail(&bytes, &tail, length),
+            None => truncate(String::from_utf8_lossy(&bytes).into_owned()),
+        };
 
         ActionResult::succeeded(output)
     }
@@ -505,7 +543,7 @@ impl LocalRuntime {
     fn list_managed_directory(&self, path: &Path) -> Result<Vec<String>, String> {
         let relative = path
             .strip_prefix(&self.root)
-            .map_err(|_| "the path escapes the workspace".to_owned())?;
+            .map_err(|_| Self::workspace_escape(&path.to_string_lossy()))?;
         let mut directory = std::fs::File::open(&self.root)
             .map_err(|error| format!("cannot open {}: {error}", self.root.display()))?;
         for component in relative.components() {

@@ -316,6 +316,10 @@ impl ComputerRuntime for FakeRuntime {
         }
     }
 
+    fn take_picture(&self) -> Option<Picture> {
+        self.picture.clone()
+    }
+
     #[allow(clippy::manual_async_fn)]
     fn read_bytes(&self, path: &str) -> impl Future<Output = Result<Vec<u8>, ByteError>> + Send {
         let found = self
@@ -365,10 +369,6 @@ impl Runtime for FakeRuntime {
     ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send {
         self.served.lock().unwrap().push(call);
         async move { Ok(ActionResult::succeeded(ToolOutput::full("the skill body"))) }
-    }
-
-    fn take_picture(&self) -> Option<Picture> {
-        self.picture.clone()
     }
 
     fn begin_decision(&self) {}

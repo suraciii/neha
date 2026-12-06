@@ -27,6 +27,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
+use crate::picture::Picture;
 
 #[cfg(target_os = "macos")]
 mod darwin_process;
@@ -151,6 +152,8 @@ pub struct LocalRuntime {
     /// the CLI by name, so the skill's commands run where a `neha` install
     /// is not on the fixed system PATH.
     cli_dir: Option<PathBuf>,
+    /// The picture the last action returned, until the loop takes it.
+    picture: std::sync::Mutex<Option<Picture>>,
 }
 
 /// Which kind of machine a runtime drives.
@@ -287,6 +290,7 @@ impl LocalRuntime {
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
+            picture: std::sync::Mutex::new(None),
         })
     }
 
@@ -390,6 +394,7 @@ impl LocalRuntime {
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
+            picture: std::sync::Mutex::new(None),
         })
     }
 
@@ -427,6 +432,7 @@ impl LocalRuntime {
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
+            picture: std::sync::Mutex::new(None),
         })
     }
 
@@ -642,6 +648,7 @@ impl LocalRuntime {
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
+            picture: std::sync::Mutex::new(None),
         })
     }
 
@@ -714,6 +721,7 @@ impl LocalRuntime {
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
+            picture: std::sync::Mutex::new(None),
         })
     }
 
@@ -849,6 +857,7 @@ impl LocalRuntime {
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(env)),
             cli_dir: self.cli_dir.clone(),
+            picture: std::sync::Mutex::new(None),
         })
     }
 
@@ -1038,6 +1047,7 @@ impl ComputerRuntime for LocalRuntime {
     #[allow(clippy::manual_async_fn)]
     fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
+            self.clear_picture();
             match action {
                 Action::Shell { command } => self.shell(&command).await,
                 Action::ReadFile { path } => self.read_file(&path),
@@ -1055,6 +1065,13 @@ impl ComputerRuntime for LocalRuntime {
                 } => self.run_script(&name, &content, &arguments).await,
             }
         }
+    }
+
+    fn take_picture(&self) -> Option<Picture> {
+        self.picture
+            .lock()
+            .ok()
+            .and_then(|mut picture| picture.take())
     }
 
     // A File take reads what the runtime can reach: the managed workspace, or
@@ -1078,6 +1095,22 @@ impl ComputerRuntime for LocalRuntime {
         bytes: Vec<u8>,
     ) -> impl std::future::Future<Output = Result<(), ByteError>> + Send {
         self.write_bytes_future(path, bytes)
+    }
+}
+
+impl LocalRuntime {
+    /// Clears the one-action picture slot before another action starts.
+    fn clear_picture(&self) {
+        if let Ok(mut slot) = self.picture.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Keeps the picture a successful image read produced for the loop.
+    fn keep_picture(&self, picture: Picture) {
+        if let Ok(mut slot) = self.picture.lock() {
+            *slot = Some(picture);
+        }
     }
 }
 
@@ -1191,6 +1224,7 @@ pub mod test_support {
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: None,
+            picture: std::sync::Mutex::new(None),
         }
     }
 

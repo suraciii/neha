@@ -3620,6 +3620,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             provider: "test-provider".to_owned(),
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             thinking: None,
+            reads_images: true,
             model_max_output: 100,
             budget: None,
         },

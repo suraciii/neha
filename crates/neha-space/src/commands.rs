@@ -2856,6 +2856,10 @@ pub mod test_support {
             self.0.execute(action)
         }
 
+        fn take_picture(&self) -> Option<neha_computer::Picture> {
+            self.0.take_picture()
+        }
+
         fn read_bytes(
             &self,
             path: &str,
@@ -2918,6 +2922,10 @@ pub mod test_support {
                     },
                 )
             }
+        }
+
+        fn take_picture(&self) -> Option<neha_computer::Picture> {
+            self.inner.take_picture()
         }
 
         fn read_bytes(

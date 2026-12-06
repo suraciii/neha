@@ -140,10 +140,9 @@ pub(crate) async fn resume_run(
             Some(run.chat),
         )
         .await;
-        // The run's Model is resolved once, before its tools are chosen: the
-        // same Model the adapter names decides whether a replayed picture may
-        // reach it.
-        let pictures = replay_pictures(blobs, run, pending.model.reads_images).await;
+        // The Model adapter decides whether a replayed picture may reach the
+        // Provider, for live and recovered results alike.
+        let pictures = replay_pictures(blobs, run).await;
         let (history, resume, base_usage) =
             match prepare_resume(state, run, &offered.mcp, &pictures) {
                 Ok(plan) => plan,
@@ -208,10 +207,7 @@ pub(crate) async fn resume_run(
         Some(run.chat),
     )
     .await;
-    let reads_images = pending
-        .as_ref()
-        .is_ok_and(|pending| pending.model.reads_images);
-    let pictures = replay_pictures(blobs, run, reads_images).await;
+    let pictures = replay_pictures(blobs, run).await;
     let mut recovery = match prepare_recovery(state, run, &recovered_offered.mcp, &pictures) {
         Ok(plan) => plan,
         Err(error) => {
@@ -271,7 +267,7 @@ pub(crate) async fn resume_run(
                             .get(&run.id)
                             .cloned()
                             .ok_or_else(|| ApiError::internal("the run is gone"))?;
-                        let pictures = replay_pictures(blobs, &current, reads_images).await;
+                        let pictures = replay_pictures(blobs, &current).await;
                         recovery = match prepare_recovery(
                             state,
                             &current,

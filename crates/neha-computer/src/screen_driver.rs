@@ -177,6 +177,9 @@ pub enum DriverError {
     /// This machine has no X server to drive.
     #[error("this Computer has no screen: {0}")]
     Unavailable(String),
+    /// The X server is available, but no usable window appeared in time.
+    #[error("{0}")]
+    WindowNotReady(String),
     /// The X server refused a request.
     #[error("the screen refused the action: {0}")]
     Refused(String),
@@ -319,10 +322,33 @@ pub fn keysym(name: &str) -> Option<u32> {
         "end" => Some(0xff57),
         "pageup" | "page_up" => Some(0xff55),
         "pagedown" | "page_down" => Some(0xff56),
+        "arrowup" | "arrow_up" => Some(0xff52),
+        "arrowdown" | "arrow_down" => Some(0xff54),
+        "arrowleft" | "arrow_left" => Some(0xff51),
+        "arrowright" | "arrow_right" => Some(0xff53),
         "up" => Some(0xff52),
         "down" => Some(0xff54),
         "left" => Some(0xff51),
         "right" => Some(0xff53),
+        "f1" => Some(0xffbe),
+        "f2" => Some(0xffbf),
+        "f3" => Some(0xffc0),
+        "f4" => Some(0xffc1),
+        "f5" => Some(0xffc2),
+        "f6" => Some(0xffc3),
+        "f7" => Some(0xffc4),
+        "f8" => Some(0xffc5),
+        "f9" => Some(0xffc6),
+        "f10" => Some(0xffc7),
+        "f11" => Some(0xffc8),
+        "f12" => Some(0xffc9),
+        "plus" => Some(0x2b),
+        "minus" => Some(0x2d),
+        "equal" => Some(0x3d),
+        "insert" => Some(0xff63),
+        "capslock" | "caps_lock" => Some(0xffe5),
+        "print" => Some(0xff61),
+        "pause" => Some(0xff13),
         _ => {
             let mut characters = name.chars();
             let only = characters.next()?;
@@ -332,6 +358,43 @@ pub fn keysym(name: &str) -> Option<u32> {
             Some(keysym_of(only))
         }
     }
+}
+
+/// The names a refused chord points the Model at.
+const KEY_NAMES: &str = "use single characters or names like enter, tab, esc, backspace, \
+    delete, arrows, home/end/pageup/pagedown, f1-f12, plus/minus/equal, insert, \
+    capslock, print, pause, ctrl, shift, alt";
+
+/// Splits a key chord while keeping a literal plus key unambiguous.
+fn key_chord_names(chord: &str) -> Result<Vec<&str>, DriverError> {
+    let chord = chord.trim();
+    let names: Vec<&str> = if chord == "+" {
+        vec!["+"]
+    } else if let Some(modifiers) = chord.strip_suffix("++") {
+        modifiers.split('+').map(str::trim).chain(["+"]).collect()
+    } else {
+        chord.split('+').map(str::trim).collect()
+    };
+    if names.iter().any(|name| name.is_empty()) {
+        return Err(DriverError::Refused(format!(
+            "a key chord has an empty name ({KEY_NAMES})"
+        )));
+    }
+    Ok(names)
+}
+
+/// Resolves every name before a chord touches the keyboard.
+fn key_chord_keysyms(chord: &str) -> Result<Vec<u32>, DriverError> {
+    key_chord_names(chord)?
+        .into_iter()
+        .map(|name| {
+            keysym(name).ok_or_else(|| {
+                DriverError::Refused(format!(
+                    "{name:?} is not a key this screen knows ({KEY_NAMES})"
+                ))
+            })
+        })
+        .collect()
 }
 
 /// One keycode a keysym resolves to, and the temporary remap it needs.
@@ -719,18 +782,7 @@ impl ScreenDriver {
     /// are down, every key already pressed is released before the error
     /// returns, and the borrowed keycodes are always restored.
     pub fn key_chord(&self, chord: &str) -> Result<(), DriverError> {
-        let names: Vec<&str> = chord.split('+').map(str::trim).collect();
-        if names.iter().any(|name| name.is_empty()) {
-            return Err(DriverError::Refused(
-                "a key chord has an empty name".to_owned(),
-            ));
-        }
-        let mut keysyms = Vec::with_capacity(names.len());
-        for name in &names {
-            keysyms.push(keysym(name).ok_or_else(|| {
-                DriverError::Refused(format!("{name:?} is not a key this screen knows"))
-            })?);
-        }
+        let keysyms = key_chord_keysyms(chord)?;
         let keyboard = self.keyboard_for(&keysyms)?;
         let codes = &keyboard.keycodes;
         let held = codes.len().saturating_sub(1);
@@ -980,9 +1032,10 @@ pub async fn wait_for_window(display: &str, limit: Duration) -> Result<(), Drive
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(DriverError::Unavailable(
-                "the browser window did not appear".to_owned(),
-            ));
+            return Err(DriverError::WindowNotReady(format!(
+                "no browser window appeared within {}s",
+                limit.as_secs()
+            )));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1029,9 +1082,10 @@ pub async fn wait_for_window_manager(display: &str, limit: Duration) -> Result<(
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(DriverError::Unavailable(
-                "the window manager did not appear".to_owned(),
-            ));
+            return Err(DriverError::WindowNotReady(format!(
+                "no window manager appeared within {}s",
+                limit.as_secs()
+            )));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1062,9 +1116,10 @@ pub async fn picture_when_ready(display: &str, limit: Duration) -> Result<Pictur
             return Ok(picture);
         }
         if Instant::now() >= deadline {
-            return Err(DriverError::Unavailable(
-                "the screen stayed blank".to_owned(),
-            ));
+            return Err(DriverError::WindowNotReady(format!(
+                "the screen stayed blank for {}s",
+                limit.as_secs()
+            )));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1318,9 +1373,48 @@ mod tests {
     fn a_chord_names_keys_and_a_key_without_a_name() {
         assert_eq!(super::keysym("Enter"), Some(0xff0d));
         assert_eq!(super::keysym("ctrl"), Some(0xffe3));
-        assert_eq!(super::keysym("F5"), None, "a name this build does not know");
+        assert_eq!(super::keysym("ArrowDown"), Some(0xff54));
+        assert_eq!(super::keysym("arrow_up"), Some(0xff52));
+        assert_eq!(super::keysym("F5"), Some(0xffc2));
+        assert_eq!(super::keysym("f12"), Some(0xffc9));
+        assert_eq!(super::keysym("plus"), Some(0x2b));
+        assert_eq!(super::keysym("+"), Some(0x2b));
+        assert_eq!(super::keysym("minus"), Some(0x2d));
+        assert_eq!(super::keysym("equal"), Some(0x3d));
+        assert_eq!(super::keysym("insert"), Some(0xff63));
+        assert_eq!(super::keysym("caps_lock"), Some(0xffe5));
+        assert_eq!(super::keysym("print"), Some(0xff61));
+        assert_eq!(super::keysym("pause"), Some(0xff13));
         assert_eq!(super::keysym("ab"), None, "two characters are not a key");
         assert_eq!(super::keysym("k"), Some(0x6b));
+    }
+
+    #[test]
+    fn a_chord_keeps_a_literal_plus_and_rejects_empty_names() {
+        for (chord, expected) in [
+            ("+", vec!["+"]),
+            ("ctrl++", vec!["ctrl", "+"]),
+            ("ctrl+shift++", vec!["ctrl", "shift", "+"]),
+            ("ArrowDown", vec!["ArrowDown"]),
+            ("F5", vec!["F5"]),
+            ("ctrl+plus", vec!["ctrl", "plus"]),
+        ] {
+            assert_eq!(super::key_chord_names(chord).unwrap(), expected, "{chord}");
+        }
+        for chord in ["+a", "ctrl+", "++", "ctrl++a"] {
+            let error = super::key_chord_names(chord).unwrap_err();
+            assert!(error.to_string().contains("f1-f12"), "{chord}: {error}");
+            assert!(error.to_string().contains("plus"), "{chord}: {error}");
+        }
+        let error = super::key_chord_keysyms("not-a-key").unwrap_err();
+        assert!(error.to_string().contains("f1-f12"), "{error}");
+    }
+
+    #[test]
+    fn a_window_readiness_failure_does_not_claim_the_screen_is_missing() {
+        let error = DriverError::WindowNotReady("no browser window appeared within 20s".into());
+        assert_eq!(error.to_string(), "no browser window appeared within 20s");
+        assert!(!error.to_string().contains("no screen"));
     }
 
     #[test]

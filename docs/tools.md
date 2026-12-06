@@ -8,8 +8,8 @@ A Bot has four tools for files and processes, all starting in its own directory:
 
 | Tool | What it does |
 | --- | --- |
-| `shell` | Runs a POSIX shell command in the Bot's directory and returns the exit code, stdout, and stderr. On a Hosted Computer the shell can reach the rest of the Computer's Workspace. |
-| `read_file` | Reads a file the Computer's rules allow. On a Hosted Computer that is any file in the Computer's Workspace; on a Local Computer it is the Bot's directory, a granted folder, or the run's directory. |
+| `shell` | Runs a POSIX shell command in the Bot's directory and returns the exit code, stdout, and stderr. A command has a 30-second limit: split long tasks or start them in the background and poll. On a Hosted Computer the shell can reach the rest of the Computer's Workspace. |
+| `read_file` | Reads a text or image file the Computer's rules allow. An image read returns metadata such as `image: photo.png (PNG, 1920x1080, 342100 bytes)` and, for a Model that reads images, a bounded JPEG. On a Hosted Computer that is any file in the Computer's Workspace; on a Local Computer it is the Bot's directory, a granted folder, or the run's directory. |
 | `write_file` | Writes a file the Computer's rules allow, under the same range. |
 | `list_files` | Lists a directory the Computer's rules allow, under the same range. |
 
@@ -74,11 +74,14 @@ The final reply still prints on standard output; progress prints on standard err
 The runtime enforces these limits, and an action that breaks one returns an error to the Model instead of failing the whole run:
 
 - On a Hosted Computer a path must stay inside the Computer's Workspace; on a Local Computer it must stay inside the Bot's directory, a granted folder, or the run's directory. Absolute paths outside that range, `..` climbs, and any symlink in the path are refused, including a dangling symlink a write could follow.
-- A shell command has 30 seconds. When it runs past the limit, the Space kills the whole process group.
+- A shell command has 30 seconds. When it runs past the limit, the Space kills the whole process group. The result names the actual limit; a Unix signal termination names the signal, such as `exit code: none (killed by signal 9 / SIGKILL)`.
+- If Linux cannot start a shell because its cgroup PID limit is full, the error includes the current and maximum PID counts when they are readable. Stop background processes and retry.
 - The shell starts with an empty environment plus `PATH`, `HOME`, `TMPDIR`, and the Bot's `NEHA_BOT_TOKEN`, `NEHA_SPACE_URL`, and `NEHA_CHAT`. On a Hosted Computer `HOME` is the Bot's own directory, which appears as `/workspace/<bot-id>` inside the sandbox whose root is the Computer's Workspace; on a Local Computer it is the Bot's directory on the machine. `TMPDIR` is the sandbox's own `/tmp`; Provider keys and other Space secrets are not in that environment.
 - On a process-local Hosted Computer, the shell runs in a `bubblewrap` sandbox: the machine's system directories are read-only, the Computer's Workspace root is the only place where files persist, and the process list, `/dev`, `/proc`, and `/tmp` are the sandbox's own. On a worker-backed Hosted Computer, the container is the fence instead: the shell runs in the container with a read-only root filesystem, its own `/tmp` tmpfs, and no nested sandbox. Either way Bots on the same Hosted Computer can reach each other's directories in the Workspace, and the shell cannot see the Space's record, secrets, File store, or another Computer's Workspace.
 - On a Local Computer in granted mode, the shell runs in a sandbox that allows persistent writes only in the Bot's own directory, the folders its owner granted, and the run's `--cwd` directory; with full access the shell runs directly as the machine's user, with no sandbox. The file tools check their own write paths. Reading follows the machine user's rights, except the Computer's configuration directory in granted mode, so run only prompts you trust.
-- A tool result keeps its first 8 KiB and last 24 KiB and names the omitted byte count, including output beyond the capture limit. A write is limited to 64 KiB. A file read reads at most 8 MiB, then shows its first 8 KiB and last 24 KiB with the omitted count.
+- A tool result keeps its first 8 KiB and last 24 KiB and names the omitted byte count, including output beyond the capture limit. A write is limited to 64 KiB. A text file read reads at most 8 MiB, then shows its first 8 KiB and last 24 KiB with the omitted count. PNG, JPEG, WebP, and GIF reads use the screenshot picture limits; a damaged image or one over the read limit returns a readable error instead of binary text.
+- A Model that does not read images receives the image metadata followed by `[this Model does not read images; use shell tools to inspect it]`, never the picture bytes.
+- A path outside the allowed range is refused with `the path escapes the workspace` and the rejected path.
 - A run has no fixed step cap. It continues until the Model answers, the User stops it, or a failure ends it.
 
 ## What the milestone does not do
@@ -87,3 +90,11 @@ The runtime enforces these limits, and an action that breaks one returns an erro
 - A worker container has a minimal operating system. It has the shell and the tools the worker image installs, not the Space host's system directories; a package the Bot needs must be in the worker image or installed in its Workspace.
 - A Hosted Computer asks only before the first use of its screen. [Approvals](approvals.md) covers the gate.
 - A Local Computer runs the same tools in the Bot's own directory inside its Workspace on that machine. The file tools check write paths. In granted mode the shell runs in a sandbox that allows persistent writes only in the Bot's own directory, the folders its owner granted, and the run's `--cwd` directory; with full access the shell runs directly as the machine's user, with no sandbox. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the range and [offline behavior](computer.md#while-the-machine-is-offline).
+
+## Screen tools
+
+A Bot whose Model reads images can use `screenshot`, pointer and keyboard tools, and `wait` on a screen-capable Computer. `wait` accepts at most 25,000 milliseconds; the execution side enforces the same limit as the tool schema.
+
+`key` accepts one key or a chord. Common names include `Enter`, `Tab`, `Esc`, `Backspace`, `Delete`, `ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `F1` through `F12`, `plus`, `minus`, `equal`, `insert`, `capslock`, `print`, and `pause`. Use `+` for the plus key, `ctrl++` for Ctrl+plus, or `ctrl+shift++` for Ctrl+Shift+plus. An empty chord segment such as `+a` or `ctrl+` is refused, and the error lists the available key names.
+
+Screenshot errors distinguish a screen that cannot be reached from one that is reachable but not ready: `this Computer has no screen: ...` means the display is unavailable, while `no browser window appeared within 20s` or `the screen stayed blank for 20s` means the desktop needs more time or recovery.

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::Picture;
 use crate::screen_driver::ScreenCommand;
 
 /// One action a Bot asks its Computer to run.
@@ -156,6 +157,14 @@ pub enum ByteError {
 pub trait ComputerRuntime {
     /// Runs one action.
     fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send;
+
+    /// Takes the picture the last action returned, when it made one.
+    ///
+    /// The caller takes it once, right after the action returns. A runtime that
+    /// carries no picture returns `None`.
+    fn take_picture(&self) -> Option<Picture> {
+        None
+    }
 
     /// Reads a file's bytes from the workspace.
     ///

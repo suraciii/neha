@@ -28,6 +28,26 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const MAX_SHELL_STDOUT_BYTES: usize = 1024 * 1024;
 
+/// Formats a shell spawn failure, adding the Linux cgroup PID watermark when
+/// the kernel refused the fork because that limit was reached.
+pub(super) fn spawn_error(error: &std::io::Error) -> String {
+    let mut message = format!("cannot start a shell: {error}");
+    #[cfg(target_os = "linux")]
+    if error.raw_os_error() == Some(libc::EAGAIN)
+        && let (Ok(current), Ok(max)) = (
+            std::fs::read_to_string("/sys/fs/cgroup/pids.current"),
+            std::fs::read_to_string("/sys/fs/cgroup/pids.max"),
+        )
+    {
+        message.push_str(&format!(
+            " (pids: {}/{}; stop background processes and retry)",
+            current.trim(),
+            max.trim()
+        ));
+    }
+    message
+}
+
 /// One registered Windows shell and the cancellation flag its result consumes.
 #[cfg(windows)]
 #[derive(Clone)]
@@ -149,14 +169,11 @@ pub(super) async fn run_running(
     };
     let (stdout, stdout_lost) = drain(stdout_task, grace).await;
     let (stderr, stderr_lost) = drain(stderr_task, grace).await;
-    let code = status
-        .as_ref()
-        .and_then(std::process::ExitStatus::code)
-        .map_or_else(|| "none".to_owned(), |code| code.to_string());
     let output = render_shell_output(
         &stdout,
         &stderr,
-        &code,
+        status.as_ref(),
+        timeout,
         timed_out,
         stdout_lost,
         stdout_lost || stderr_lost,
@@ -181,10 +198,17 @@ pub(super) async fn run_running(
     {
         ActionResult::succeeded(output)
     } else {
+        let reason = status
+            .as_ref()
+            .and_then(std::process::ExitStatus::code)
+            .map_or_else(
+                || "the command was terminated by a signal".to_owned(),
+                |code| format!("the command exited with code {code}"),
+            );
         ActionResult {
             status: ActionStatus::Failed,
             output,
-            error: Some(format!("the command exited with code {code}")),
+            error: Some(reason),
         }
     }
 }
@@ -360,12 +384,13 @@ impl Bounded {
 fn render_shell_output(
     stdout: &Bounded,
     stderr: &Bounded,
-    code: &str,
+    status: Option<&std::process::ExitStatus>,
+    timeout: Duration,
     timed_out: bool,
     stdout_lost: bool,
     drain_lost: bool,
 ) -> ToolOutput {
-    let exit_code = code.parse::<i32>().ok();
+    let exit_code = status.and_then(std::process::ExitStatus::code);
     let shell =
         (!timed_out && !stdout_lost && stdout.raw_complete && exit_code.is_some()).then(|| {
             Box::new(crate::action::ShellOutput {
@@ -381,9 +406,13 @@ fn render_shell_output(
     let total = stdout.total.saturating_add(stderr.total);
     let mut text = String::new();
     if timed_out {
-        text.push_str("the command ran past its time limit and was killed\n");
+        text.push_str(&format!(
+            "the command ran past its {}s time limit and was killed\n",
+            seconds(timeout)
+        ));
     }
-    text.push_str(&format!("exit code: {code}\n"));
+    let exit = status.map_or_else(|| "none".to_owned(), exit_status_text);
+    text.push_str(&format!("exit code: {exit}\n"));
     if drain_lost {
         text.push_str("[the shell's output could not be drained]\n");
     }
@@ -444,6 +473,61 @@ fn render_shell_output(
         truncated: true,
         omitted_bytes: omitted,
         shell,
+    }
+}
+
+/// Formats a duration as seconds without inventing precision it does not have.
+fn seconds(duration: Duration) -> String {
+    if duration.subsec_nanos() == 0 {
+        return duration.as_secs().to_string();
+    }
+    format!("{:.3}", duration.as_secs_f64())
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
+
+/// Renders an exit status, including the Unix signal and its common name.
+fn exit_status_text(status: &std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return code.to_string();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        if let Some(signal) = status.signal() {
+            return format!("none (killed by signal {signal} / {})", signal_name(signal));
+        }
+    }
+    "none".to_owned()
+}
+
+/// Returns the common name for a Unix signal number.
+#[cfg(unix)]
+fn signal_name(signal: i32) -> &'static str {
+    match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGUSR1 => "SIGUSR1",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        libc::SIGCHLD => "SIGCHLD",
+        libc::SIGCONT => "SIGCONT",
+        libc::SIGSTOP => "SIGSTOP",
+        libc::SIGTSTP => "SIGTSTP",
+        libc::SIGTTIN => "SIGTTIN",
+        libc::SIGTTOU => "SIGTTOU",
+        _ => "unknown",
     }
 }
 
@@ -649,7 +733,15 @@ mod shell_result_tests {
     fn a_signal_exit_is_not_a_valid_check_baseline() {
         let stdout = Bounded::default();
         let stderr = Bounded::default();
-        let output = render_shell_output(&stdout, &stderr, "none", false, false, false);
+        let output = render_shell_output(
+            &stdout,
+            &stderr,
+            None,
+            Duration::from_secs(30),
+            false,
+            false,
+            false,
+        );
         assert!(output.shell.is_none());
     }
 

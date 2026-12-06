@@ -317,16 +317,21 @@ async fn screen_action(
     }
 }
 
-/// Builds the result and wire picture for one ready screenshot.
-fn screenshot_result(picture: neha_computer::Picture) -> (ActionResult, Option<WirePicture>) {
-    let wire = WirePicture {
+/// Encodes one picture for the action result that carries it.
+pub(super) fn wire_picture(picture: &neha_computer::Picture) -> WirePicture {
+    WirePicture {
         media_type: picture.media_type.to_owned(),
         bytes: URL_SAFE_NO_PAD.encode(&picture.bytes),
         width: picture.width,
         height: picture.height,
         display_width: picture.display_width,
         display_height: picture.display_height,
-    };
+    }
+}
+
+/// Builds the result and wire picture for one ready screenshot.
+fn screenshot_result(picture: neha_computer::Picture) -> (ActionResult, Option<WirePicture>) {
+    let wire = wire_picture(&picture);
     let output = ToolOutput::full(format!(
         "screenshot {}x{} ({} bytes)",
         picture.width,

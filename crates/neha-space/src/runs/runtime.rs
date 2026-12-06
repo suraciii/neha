@@ -942,7 +942,7 @@ async fn steered_continuation(
     if current.status != RunStatus::Running {
         return Ok(None);
     }
-    let pictures = replay_pictures(blobs, &current, pending.model.reads_images).await;
+    let pictures = replay_pictures(blobs, &current).await;
     let plan = planner
         .prepare_recovery(state, &current, mcp, &pictures)
         .map_err(ApiError::internal)?;
@@ -1019,19 +1019,14 @@ fn recorded_picture(digest: &str, bytes: Vec<u8>) -> Option<Picture> {
 
 /// Loads the pictures a replay may forward to a run's Model.
 ///
-/// A Model that cannot read images is sent no pixels: the Blob stays in the
-/// record and the action's text is what the Model reads. The run's Model is
-/// the same one its adapter names, so the history cannot carry an image the
-/// Model would refuse.
+/// The Model adapter owns the capability check: it receives the same live and
+/// replayed pictures, drops pixels for a non-vision Model, and appends the
+/// actionable text note to that result. Filtering here would lose the fact
+/// that a picture was omitted before the adapter could explain it.
 pub(crate) async fn replay_pictures(
     blobs: &Blobs,
     run: &crate::state::RunView,
-    reads_images: bool,
 ) -> HashMap<String, Picture> {
-    if !reads_images {
-        return HashMap::new();
-    }
-
     recorded_pictures(blobs, run).await
 }
 
@@ -1358,17 +1353,6 @@ impl RunRuntime {
 }
 
 impl RunRuntime {
-    /// Takes the picture the action just run made, when it made one.
-    ///
-    /// Only a real Computer's channel carries a picture; a Computer the Space
-    /// runs in its own process has no screen.
-    pub(crate) fn take_picture(&self) -> Option<neha_computer::Picture> {
-        match self {
-            Self::Managed(_) => None,
-            Self::Remote(runtime) => runtime.take_picture(),
-        }
-    }
-
     /// Runs one action, naming the screen generation a screen-input action was
     /// decided from.
     ///
@@ -1400,6 +1384,13 @@ impl ComputerRuntime for RunRuntime {
     #[allow(clippy::manual_async_fn)]
     fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
         self.execute_screen(action, None)
+    }
+
+    fn take_picture(&self) -> Option<neha_computer::Picture> {
+        match self {
+            Self::Managed(runtime) => runtime.take_picture(),
+            Self::Remote(runtime) => runtime.take_picture(),
+        }
     }
 
     #[allow(clippy::manual_async_fn)]
@@ -1626,8 +1617,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                             .get(&pending.run)
                             .cloned()
                             .ok_or_else(|| ApiError::internal("the run is gone"))?;
-                        let pictures =
-                            replay_pictures(blobs, &current, pending.model.reads_images).await;
+                        let pictures = replay_pictures(blobs, &current).await;
                         match planner.prepare_recovery(state, &current, &offered.mcp, &pictures) {
                             Ok(RecoveryPlan::Continue(plan)) if plan.unknown.is_none() => {
                                 let ContinuePlan {
@@ -1752,6 +1742,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         protocol,
         pending.model.thinking.clone(),
     )
+    .with_reads_images(pending.model.reads_images)
     .with_budget_guard(&budget);
     let mut recorder = RunRecorder {
         log: log.clone(),

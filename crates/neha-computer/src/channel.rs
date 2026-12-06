@@ -373,10 +373,11 @@ pub enum DeviceFrame {
         status: ActionStatus,
         /// What the action produced.
         output: ToolOutput,
-        /// The picture a screenshot produced, carried by the same result.
+        /// The picture a screenshot or image file read produced, carried by
+        /// the same result.
         ///
-        /// Only a screenshot result may carry one. The picture travels inside
-        /// its result so the Space can never receive a succeeded screenshot
+        /// Only those two action kinds may carry one. The picture travels
+        /// inside its result so the Space can never receive a succeeded action
         /// whose picture was dropped: a Computer that could not send the
         /// picture says the action failed instead.
         #[serde(default, skip_serializing_if = "Option::is_none")]

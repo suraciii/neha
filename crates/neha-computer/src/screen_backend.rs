@@ -8,6 +8,13 @@ use crate::channel::{ControlEvent, PlatformPermission};
 use crate::screen_driver::{ScreenCommand, picture_when_ready};
 use crate::{Desktops, Picture, ScreenDriver};
 
+/// The longest a Bot's `wait` action may sleep.
+///
+/// The tool schema derives its maximum from this execution-side limit, and the
+/// limit stays below the shell's default timeout so a remote answer can arrive
+/// before the Space stops waiting for it.
+pub const MAX_WAIT: Duration = Duration::from_secs(25);
+
 /// The result of one desktop action, before channel encoding.
 pub enum ScreenOutput {
     /// A screenshot in the Model's image format.
@@ -61,7 +68,7 @@ impl ScreenBackend for Desktops {
                 return picture_when_ready(&display, Duration::from_secs(20))
                     .await
                     .map(ScreenOutput::Picture)
-                    .map_err(|e| format!("the screen did not show a browser window: {e}"));
+                    .map_err(|e| e.to_string());
             }
             ScreenCommand::Type { text } => driver()?.type_text(text).map(|n| format!("typed {n}")),
             ScreenCommand::Key { keys } => driver()?.key_chord(keys).map(|()| "done".into()),
@@ -73,7 +80,10 @@ impl ScreenBackend for Desktops {
                 .map(|(x, y)| format!("{x},{y}")),
             ScreenCommand::Wait { ms } => {
                 let _driver = driver()?;
-                tokio::time::sleep(Duration::from_millis((*ms).min(60_000))).await;
+                tokio::time::sleep(Duration::from_millis(
+                    (*ms).min(MAX_WAIT.as_millis() as u64),
+                ))
+                .await;
                 Ok("done".into())
             }
             _ => return Err("unsupported Hosted screen action".into()),
