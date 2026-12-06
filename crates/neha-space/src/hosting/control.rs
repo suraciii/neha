@@ -216,13 +216,42 @@ impl Hosting {
     ) -> Result<ControlDelivery, HostingError> {
         match owner {
             Owner::Cold { .. } => {
-                if request.fenced_epoch().is_some() {
-                    return Ok(ControlDelivery::Cold);
+                if let Some(epoch) = request.fenced_epoch() {
+                    if let Err(error) = self
+                        .stop_space_workers_for_control(request.space_id(), true, epoch)
+                        .await
+                    {
+                        if enqueue {
+                            self.enqueue_control(request, None).await;
+                        }
+                        return Err(error);
+                    }
+                    return Ok(ControlDelivery::Completed);
                 }
                 if enqueue {
                     self.enqueue_control(request, None).await;
                 }
                 Ok(ControlDelivery::Cold)
+            }
+            Owner::Unavailable => {
+                if let Some(epoch) = request.fenced_epoch() {
+                    if let Err(error) = self
+                        .stop_space_workers_for_control(request.space_id(), true, epoch)
+                        .await
+                    {
+                        if enqueue {
+                            self.enqueue_control(request, None).await;
+                        }
+                        return Err(error);
+                    }
+                    return Ok(ControlDelivery::Completed);
+                }
+                if enqueue {
+                    self.enqueue_control(request, None).await;
+                }
+                Err(HostingError::Unavailable(
+                    "the Space Owner is unavailable; the control action will be retried".to_owned(),
+                ))
             }
             Owner::Local { epoch } => match self.apply_control(&request, epoch).await {
                 Ok(_) => Ok(ControlDelivery::Completed),
@@ -249,14 +278,6 @@ impl Hosting {
                     Err(error)
                 }
             },
-            Owner::Unavailable => {
-                if enqueue {
-                    self.enqueue_control(request, None).await;
-                }
-                Err(HostingError::Unavailable(
-                    "the Space Owner is unavailable; the control action will be retried".to_owned(),
-                ))
-            }
         }
     }
 
@@ -624,21 +645,10 @@ impl Hosting {
                     | Some(Owner::Cold { .. })
                     | Some(Owner::Unavailable)
                     | None => match self.owner(pending.request.space_id()).await {
-                        Ok(Owner::Local { epoch }) | Ok(Owner::Cold { epoch }) => self
-                            .apply_control(&pending.request, epoch)
-                            .await
-                            .map(|_| ControlDelivery::Completed),
-                        Ok(Owner::Remote { address }) => {
-                            self.deliver_control_to(
-                                pending.request.clone(),
-                                Owner::Remote { address },
-                                false,
-                            )
-                            .await
+                        Ok(owner) => {
+                            self.deliver_control_to(pending.request.clone(), owner, false)
+                                .await
                         }
-                        Ok(Owner::Unavailable) => Err(HostingError::Unavailable(
-                            "the Space Owner is unavailable".to_owned(),
-                        )),
                         Err(error) => Err(error),
                     },
                 }
@@ -652,7 +662,7 @@ impl Hosting {
                 Ok(ControlDelivery::Completed) => {}
                 Ok(ControlDelivery::Cold) => {
                     pending.attempts = pending.attempts.saturating_add(1);
-                    if self.retry_remains_pending(&pending) {
+                    if self.retry_remains_pending(&pending).await {
                         failed.push_back(pending);
                     }
                 }
@@ -670,7 +680,7 @@ impl Hosting {
                     {
                         pending.target = None;
                     }
-                    if self.retry_remains_pending(&pending) {
+                    if self.retry_remains_pending(&pending).await {
                         failed.push_back(pending);
                     }
                 }
@@ -694,9 +704,33 @@ impl Hosting {
     }
 
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-    fn retry_remains_pending(&self, pending: &PendingControl) -> bool {
-        pending.attempts < CONTROL_RETRY_MAX_ATTEMPTS
+    async fn retry_remains_pending(&self, pending: &PendingControl) -> bool {
+        if pending.attempts < CONTROL_RETRY_MAX_ATTEMPTS
             && pending.expires_at > crate::auth_state::unix_micros_now()
+        {
+            return true;
+        }
+        let (space_id, epoch) = match &pending.request {
+            ControlRequest::Freeze { space_id, epoch }
+            | ControlRequest::Delete { space_id, epoch } => (*space_id, *epoch),
+            _ => return false,
+        };
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = (space_id, epoch);
+            false
+        }
+        #[cfg(feature = "postgres")]
+        {
+            let Some(pool) = &self.cluster_pool else {
+                return false;
+            };
+            match crate::postgres::cluster::pending_worker_cleanup(pool, space_id).await {
+                Ok(Some((current, _))) => current == epoch,
+                Ok(None) => false,
+                Err(_) => true,
+            }
+        }
     }
 
     /// Handles one signed Owner-Pod control route.
@@ -719,6 +753,27 @@ impl Hosting {
             Err(_) => return StatusCode::BAD_REQUEST.into_response(),
         };
         let control = match action {
+            "stop-workers" => {
+                let Ok(body) = serde_json::from_slice::<StopWorkersBody>(&bytes) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                if !body.keep_data {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+                return match self.stop_space_workers_at(space_id, true, body.epoch).await {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.control.failed",
+                            space = %space_id,
+                            error = %error,
+                            "Worker cleanup failed without activating the Space"
+                        );
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
+                };
+            }
             "freeze" | "delete" => {
                 let Ok(body) = serde_json::from_slice::<FencedBody>(&bytes) else {
                     return StatusCode::BAD_REQUEST.into_response();
@@ -835,6 +890,12 @@ struct SessionRevokeBody {
 #[derive(Deserialize)]
 struct FencedBody {
     epoch: u64,
+}
+
+#[derive(Deserialize)]
+struct StopWorkersBody {
+    epoch: u64,
+    keep_data: bool,
 }
 
 #[cfg(all(test, feature = "postgres", feature = "test-support"))]

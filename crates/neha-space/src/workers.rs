@@ -35,6 +35,12 @@ fn supervisor_url_from_env() -> Option<String> {
     Some(value.to_owned())
 }
 
+/// Returns whether the Operator explicitly disabled the Worker subsystem.
+pub(crate) fn workers_disabled_from_env() -> bool {
+    std::env::var("NEHA_WORKERS_DISABLED")
+        .is_ok_and(|value| value.trim().eq_ignore_ascii_case("true"))
+}
+
 /// The environment settings of a worker-backed Hosted Space.
 #[derive(Clone, Debug)]
 pub struct WorkerConfig {

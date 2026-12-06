@@ -68,6 +68,7 @@ pub mod plugin_index {
 pub use blobs::{Blobs, BlobsError};
 pub use config::{
     Config, ConfigError, DeploymentMode, S3Storage, SpaceConfig, Storage, validate_startup_config,
+    validate_startup_config_with_resources,
 };
 pub use deployment::invalidate_restored_credentials;
 #[cfg(feature = "postgres")]

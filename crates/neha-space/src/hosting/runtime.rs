@@ -54,6 +54,9 @@ impl DrainPolicy {
 impl Hosting {
     /// Runs one cross-process singleton maintenance round.
     pub(super) async fn maintenance_round(self: &Arc<Self>) -> Result<(), HostingError> {
+        if self.role == Role::Host {
+            return Ok(());
+        }
         let Some(_lease) = self.store.try_maintenance_lock().await? else {
             return Ok(());
         };
@@ -61,6 +64,7 @@ impl Hosting {
             .sweep()
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
+        self.retry_pending_worker_cleanups().await?;
         self.retry_pending_member_cleanups().await?;
         self.purge_expired_spaces().await?;
         Ok(())
@@ -238,7 +242,7 @@ impl Hosting {
         } else {
             control::Owner::Local { epoch: 0 }
         };
-        let epoch = self.fence_space(id).await?;
+        let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
         if self.proxy.deployment().is_cluster() {
             if let Err(error) = self
                 .deliver_control_to(
@@ -323,13 +327,22 @@ impl Hosting {
             ));
         }
 
-        let epoch = self.fence_space(id).await?;
         self.stop_space_runtime(id).await;
-        let cleanup = async {
-            if self.stop_space_workers_at(id, true, epoch).await.is_err() {
+        let epoch = match self.space_backend.prepare_restore(id).await {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.restore_credentials_failed",
+                    space = %id,
+                    error = %error,
+                    "the Space remains deleted; restoring can be retried"
+                );
                 return Err(HostingError::RestoreIncomplete);
             }
-            self.space_backend.prepare_restore(id).await?;
+        };
+        let cleanup = async {
+            self.stop_space_workers_for_control(id, true, epoch).await?;
             Ok::<(), HostingError>(())
         }
         .await;
@@ -376,6 +389,11 @@ impl Hosting {
     /// cold-retention period ended. Address reservations deliberately survive
     /// the purge.
     pub async fn purge_expired_spaces(&self) -> Result<Vec<(Id, String)>, HostingError> {
+        if self.role == Role::Host {
+            return Err(HostingError::Unavailable(
+                "a stateless Host cannot purge Space state".to_owned(),
+            ));
+        }
         let now = Timestamp::now().as_microseconds();
         let before =
             now.saturating_sub(i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX));
@@ -566,6 +584,68 @@ impl Hosting {
         Ok(self.store.bump_space_fencing(id).await?)
     }
 
+    /// Fences a Space and durably records the Worker cleanup it now requires.
+    async fn fence_space_with_worker_cleanup(
+        &self,
+        id: Id,
+        keep_data: bool,
+    ) -> Result<u64, HostingError> {
+        Ok(self
+            .store
+            .bump_space_fencing_with_worker_cleanup(id, keep_data)
+            .await?)
+    }
+
+    /// Retries durable Worker cleanup intents left by any Host generation.
+    async fn retry_pending_worker_cleanups(&self) -> Result<(), HostingError> {
+        if self.role == Role::Host {
+            return Ok(());
+        }
+        #[cfg(not(feature = "postgres"))]
+        return Ok(());
+        #[cfg(feature = "postgres")]
+        {
+            let Some(pool) = &self.cluster_pool else {
+                return Ok(());
+            };
+            let mut spaces = self.store.all_spaces().await?;
+            spaces.extend(self.store.deleted_spaces().await?);
+            for space in spaces {
+                let Some((epoch, keep_data)) =
+                    crate::postgres::cluster::pending_worker_cleanup(pool, space.id)
+                        .await
+                        .map_err(|error| HostingError::Message(error.to_string()))?
+                else {
+                    continue;
+                };
+                if let Err(error) = self.stop_space_workers_at(space.id, keep_data, epoch).await {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.worker_cleanup_retry_failed",
+                        space = %space.id,
+                        epoch,
+                        error = %error,
+                        "a durable Worker cleanup remains pending"
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Clears a durable cleanup only after its exact epoch succeeded.
+    async fn confirm_worker_cleanup(&self, id: Id, epoch: u64) -> Result<(), String> {
+        #[cfg(not(feature = "postgres"))]
+        let _ = (id, epoch);
+        #[cfg(feature = "postgres")]
+        if let Some(pool) = &self.cluster_pool {
+            crate::postgres::cluster::clear_worker_cleanup(pool, id, epoch)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Stops every Worker with the epoch produced by the durable fence.
     pub(super) async fn stop_space_workers_at(
         &self,
@@ -573,23 +653,144 @@ impl Hosting {
         keep_data: bool,
         epoch: u64,
     ) -> Result<(), String> {
+        if self.role == Role::Host {
+            return Err("a stateless Host delegates Worker cleanup to a Space Pod".to_owned());
+        }
+        if self.workers_disabled {
+            return if self.config.worker_config.is_some() {
+                Err("the Worker subsystem cannot be both enabled and disabled".to_owned())
+            } else {
+                self.confirm_worker_cleanup(id, epoch).await
+            };
+        }
         let Some(config) = &self.config.worker_config else {
-            return Ok(());
+            if self.proxy.deployment().is_cluster() {
+                return Err("the Worker subsystem is not configured".to_owned());
+            }
+            return self.confirm_worker_cleanup(id, epoch).await;
         };
-        crate::workers::stop_space_workers(
+        let result = crate::workers::stop_space_workers(
             config,
             self.shared_transport.worker_http(),
             &id.to_string(),
             keep_data,
             epoch,
         )
+        .await;
+        if result.is_ok() {
+            self.confirm_worker_cleanup(id, epoch).await?;
+        }
+        result
+    }
+
+    /// Stops Workers for a durable control action without activating a Space.
+    pub(super) async fn stop_space_workers_for_control(
+        &self,
+        id: Id,
+        keep_data: bool,
+        epoch: u64,
+    ) -> Result<(), HostingError> {
+        if self.role == Role::Host {
+            let address = self.healthy_space_node().await?;
+            self.post_stop_workers(&address, id, keep_data, epoch)
+                .await?;
+        } else {
+            self.stop_space_runtime(id).await;
+            self.stop_space_workers_at(id, keep_data, epoch)
+                .await
+                .map_err(HostingError::Unavailable)?;
+        }
+        Ok(())
+    }
+
+    /// Selects a live Space Pod, preferring one that is not draining.
+    #[cfg(feature = "postgres")]
+    async fn healthy_space_node(&self) -> Result<String, HostingError> {
+        let Some(pool) = &self.cluster_pool else {
+            return Err(HostingError::Unavailable(
+                "the Cluster has no Space membership".to_owned(),
+            ));
+        };
+        let address: Option<String> = sqlx::query_scalar(
+            "SELECT pod_addr FROM cluster_nodes \
+             WHERE pod_addr <> '' AND last_heartbeat >= now() - interval '15 seconds' \
+             ORDER BY draining ASC, pod_addr ASC LIMIT 1",
+        )
+        .fetch_optional(pool)
         .await
+        .map_err(|error| {
+            HostingError::Message(format!("the Space membership lookup failed: {error}"))
+        })?;
+        address.ok_or_else(|| {
+            HostingError::Unavailable("no healthy Space Pod can stop Workers".to_owned())
+        })
+    }
+
+    #[cfg(not(feature = "postgres"))]
+    async fn healthy_space_node(&self) -> Result<String, HostingError> {
+        Err(HostingError::Unavailable(
+            "the Cluster has no Space membership".to_owned(),
+        ))
+    }
+
+    /// Sends the signed, non-activating Worker cleanup request to a Space Pod.
+    async fn post_stop_workers(
+        &self,
+        address: &str,
+        space_id: Id,
+        keep_data: bool,
+        epoch: u64,
+    ) -> Result<(), HostingError> {
+        let path = format!("/internal/spaces/{space_id}/stop-workers");
+        let url = reqwest::Url::parse(&format!("http://{address}{path}"))
+            .map_err(|error| HostingError::Message(format!("the Space Pod address: {error}")))?;
+        let host = url
+            .host_str()
+            .map(|host| match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            })
+            .ok_or_else(|| HostingError::Message("the Space Pod URL has no host".to_owned()))?;
+        let uri = path.parse::<axum::http::Uri>().map_err(|error| {
+            HostingError::Message(format!("the Space Pod control path: {error}"))
+        })?;
+        let signature = self
+            .proxy
+            .sign_internal(&axum::http::Method::POST, &uri, &host)
+            .ok_or_else(|| {
+                HostingError::Message("the Gateway secret is not configured".to_owned())
+            })?;
+        let response = self
+            .mail_http
+            .post(url)
+            .header("host", host)
+            .header("x-neha-gateway-signature", signature)
+            .json(&json!({"epoch": epoch, "keep_data": keep_data}))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .map_err(|error| {
+                HostingError::Unavailable(format!("the Space Pod Worker cleanup failed: {error}"))
+            })?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(HostingError::Unavailable(format!(
+                "the Space Pod Worker cleanup returned {}",
+                response.status()
+            )))
+        }
     }
 
     async fn open_space(
         self: &Arc<Self>,
         space: &HostSpace,
     ) -> Result<Arc<SpaceRuntime>, HostingError> {
+        if self.role == Role::Host {
+            return Err(HostingError::Unavailable(
+                "a stateless Host cannot open a Space runtime".to_owned(),
+            ));
+        }
         let space_path = self.space_path(space.id);
         if self.proxy.deployment().is_cluster() {
             tokio::fs::create_dir_all(&space_path).await?;
@@ -736,6 +937,9 @@ impl Hosting {
         self: &Arc<Self>,
         address: &str,
     ) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        if self.role == Role::Host {
+            return Err(StatusCode::MISDIRECTED_REQUEST);
+        }
         #[cfg(feature = "postgres")]
         if self
             .cluster_node
@@ -1084,10 +1288,61 @@ impl Hosting {
         if space.deleted_at.is_some() || space.status != "active" {
             return Ok(());
         }
-        let runtime = self.space(&space.address).await.map_err(|status| {
-            HostingError::Unavailable(format!("the Space could not be woken locally ({status})"))
+        let runtime = self.open_runtime(&space.address).await.map_err(|status| {
+            if status == StatusCode::MISDIRECTED_REQUEST {
+                HostingError::OwnerMoved
+            } else {
+                HostingError::Unavailable(format!(
+                    "the Space could not be woken locally ({status})"
+                ))
+            }
         })?;
         runtime.server.wake();
+        Ok(())
+    }
+
+    /// Activates one restored Space and synchronously finishes Member cleanup.
+    pub(super) async fn unfreeze_space_local(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
+        if self.role == Role::Host {
+            return Err(HostingError::OwnerMoved);
+        }
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .filter(|space| space.deleted_at.is_none() && space.status == "active")
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        #[cfg(feature = "test-support")]
+        let _done = UnfreezeDoneGuard(take_unfreeze_done(id));
+        let runtime = self.open_runtime(&space.address).await.map_err(|status| {
+            if status == StatusCode::MISDIRECTED_REQUEST {
+                HostingError::OwnerMoved
+            } else {
+                HostingError::Unavailable(format!("the Space could not be opened ({status})"))
+            }
+        })?;
+        runtime.server.wake();
+        #[cfg(feature = "test-support")]
+        pause_unfreeze_cleanup(id).await;
+        if let Err(error) = self.cleanup_pending_members(id, &runtime).await {
+            self.stop_space_runtime(id).await;
+            if let Some(current) = self.store.space(id).await?
+                && (current.status != "active" || current.deleted_at.is_some())
+            {
+                return Err(HostingError::Unavailable(
+                    "the Space was disabled while unfreezing".to_owned(),
+                ));
+            }
+            return Err(error);
+        }
+        if let Some(current) = self.store.space(id).await?
+            && (current.status != "active" || current.deleted_at.is_some())
+        {
+            self.stop_space_runtime(id).await;
+            return Err(HostingError::Unavailable(
+                "the Space was disabled while unfreezing".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -1135,6 +1390,64 @@ impl Hosting {
             )));
         }
         Ok(())
+    }
+
+    /// Activates a restored Space through the Gateway or a healthy Space Pod.
+    async fn unfreeze_space_through_gateway(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
+        let path = format!("/internal/spaces/{id}/unfreeze");
+        if let Some(gateway) = std::env::var("NEHA_GATEWAY_URL")
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_owned())
+            .filter(|value| !value.is_empty())
+        {
+            let url = reqwest::Url::parse(&format!("{gateway}{path}"))
+                .map_err(|error| HostingError::Message(format!("the Gateway URL: {error}")))?;
+            return self.post_unfreeze(url, &path).await;
+        }
+        let address = self.healthy_space_node().await?;
+        let url = reqwest::Url::parse(&format!("http://{address}{path}"))
+            .map_err(|error| HostingError::Message(format!("the Space Pod address: {error}")))?;
+        self.post_unfreeze(url, &path).await
+    }
+
+    async fn post_unfreeze(&self, url: reqwest::Url, path: &str) -> Result<(), HostingError> {
+        let host = match (url.host_str(), url.port()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (Some(host), None) => host.to_owned(),
+            (None, _) => {
+                return Err(HostingError::Message(
+                    "the unfreeze URL has no host".to_owned(),
+                ));
+            }
+        };
+        let uri = path
+            .parse::<axum::http::Uri>()
+            .map_err(|_| HostingError::Message("the unfreeze path is invalid".to_owned()))?;
+        let signature = self
+            .proxy
+            .sign_internal(&axum::http::Method::POST, &uri, &host)
+            .ok_or_else(|| {
+                HostingError::Message("the Gateway secret is not configured".to_owned())
+            })?;
+        let response = self
+            .mail_http
+            .post(url)
+            .header("host", host)
+            .header("x-neha-gateway-signature", signature)
+            .timeout(self.unfreeze_timeout)
+            .send()
+            .await
+            .map_err(|error| {
+                HostingError::Message(format!("the Space unfreeze failed: {error}"))
+            })?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(HostingError::Unavailable(format!(
+                "the Space unfreeze returned {}",
+                response.status()
+            )))
+        }
     }
 
     /// Stops every Hosted Computer worker before a Space stops serving.
@@ -1216,7 +1529,7 @@ impl Hosting {
             } else {
                 control::Owner::Local { epoch: 0 }
             };
-            let epoch = self.fence_space(id).await?;
+            let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
             let was_active = space.status == "active";
             if was_active {
                 {
@@ -1277,21 +1590,30 @@ impl Hosting {
                 if !self.store.set_space_status(id, "active").await? {
                     return Err(HostingError::NotFound("no such Space"));
                 }
+                if self.role == Role::Host {
+                    if let Err(error) = self.unfreeze_space_through_gateway(id).await {
+                        self.compensate_failed_unfreeze(id).await;
+                        return Err(HostingError::UnfreezeIncomplete(format!(
+                            "the Space could not be unfrozen: {error}"
+                        )));
+                    }
+                    space.status = "active".to_owned();
+                    return Ok(space);
+                }
                 let runtime = match self.open_runtime(&space.address).await {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        let _ = self.store.set_space_status(id, "disabled").await;
-                        return Err(match error {
-                            StatusCode::NOT_FOUND => HostingError::NotFound("no such Space"),
-                            _ => HostingError::Unavailable(
-                                "the Space could not be opened".to_owned(),
-                            ),
-                        });
+                        if error == StatusCode::NOT_FOUND {
+                            return Err(HostingError::NotFound("no such Space"));
+                        }
+                        self.compensate_failed_unfreeze(id).await;
+                        return Err(HostingError::Unavailable(
+                            "the Space could not be opened".to_owned(),
+                        ));
                     }
                 };
                 if let Err(error) = self.cleanup_pending_members(id, &runtime).await {
-                    let _ = self.store.set_space_status(id, "disabled").await;
-                    self.stop_space_runtime(id).await;
+                    self.compensate_failed_unfreeze(id).await;
                     return Err(HostingError::Unavailable(format!(
                         "the Space's pending Member cleanup could not finish: {error}"
                     )));
@@ -1300,6 +1622,76 @@ impl Hosting {
             }
         }
         Ok(space)
+    }
+
+    /// Completes a failed unfreeze as a durable, retryable Freeze.
+    async fn compensate_failed_unfreeze(&self, id: Id) {
+        if let Err(error) = self.store.set_space_status(id, "disabled").await {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.unfreeze_rollback_failed",
+                space = %id,
+                error = %error,
+                "the Space could not be marked disabled after a failed unfreeze"
+            );
+        }
+        #[cfg(not(feature = "postgres"))]
+        let target = control::Owner::Local { epoch: 0 };
+        #[cfg(feature = "postgres")]
+        let target = if self.proxy.deployment().is_cluster() {
+            self.owner(id).await.unwrap_or(control::Owner::Unavailable)
+        } else {
+            control::Owner::Local { epoch: 0 }
+        };
+        let epoch = match self.fence_space_with_worker_cleanup(id, true).await {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.unfreeze_compensation_failed",
+                    space = %id,
+                    error = %error,
+                    "the failed unfreeze could not persist its compensating Freeze"
+                );
+                return;
+            }
+        };
+        if self.proxy.deployment().is_cluster() {
+            let target = match target {
+                control::Owner::Local { .. } => control::Owner::Local { epoch },
+                target => target,
+            };
+            if let Err(error) = self
+                .deliver_control_to(
+                    control::ControlRequest::Freeze {
+                        space_id: id,
+                        epoch,
+                    },
+                    target,
+                    true,
+                )
+                .await
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.unfreeze_compensation_failed",
+                    space = %id,
+                    error = %error,
+                    "the compensating Freeze remains pending"
+                );
+            }
+        } else {
+            self.stop_space_runtime(id).await;
+            if let Err(error) = self.stop_space_workers_at(id, true, epoch).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.unfreeze_compensation_failed",
+                    space = %id,
+                    error = %error,
+                    "the compensating Worker cleanup remains pending"
+                );
+            }
+        }
     }
 
     /// Retries a Space a previous start reserved but never opened.
@@ -1335,6 +1727,43 @@ mod tests {
     use super::*;
     use crate::config::Storage;
     use std::time::Duration;
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn cluster_worker_cleanup_requires_an_explicit_disabled_mode() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        let mut hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        {
+            let state = Arc::get_mut(&mut hosting).unwrap();
+            state.role = Role::Space;
+            state.proxy =
+                crate::proxy::ProxyConfig::cluster_for_test("secret", "127.0.0.1/32").unwrap();
+        }
+        let space = Id::new();
+        assert!(hosting.stop_space_workers_at(space, true, 7).await.is_err());
+        Arc::get_mut(&mut hosting).unwrap().workers_disabled = true;
+        assert!(hosting.stop_space_workers_at(space, true, 7).await.is_ok());
+        Arc::get_mut(&mut hosting).unwrap().role = Role::Host;
+        assert!(hosting.stop_space_workers_at(space, true, 7).await.is_err());
+        assert_eq!(
+            hosting.open_runtime("missing").await.err(),
+            Some(StatusCode::MISDIRECTED_REQUEST)
+        );
+        assert!(hosting.purge_expired_spaces().await.is_err());
+    }
 
     #[test]
     fn drain_defaults_to_eight_spaces_per_second() {

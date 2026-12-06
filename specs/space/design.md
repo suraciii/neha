@@ -224,6 +224,16 @@ Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, 
 - Account freeze and root Session revocation fan out to every owned Space the Account belongs to so open sockets close immediately. Each open Space cancels the Account's queued and running Runs; a Space that fails to finish the fan-out answers the Operator with `503` so disabling can be retried.
 - If a control request fails, bumped `fencing_token` values fence frozen or deleted Spaces immediately, while per-command session checks and background retries converge membership and session revocations.
 
+The stateless `host` role never opens a Space runtime, accesses the File store, or calls a Worker Supervisor. It reads cold Space projections through the offline backend and delegates cold Worker cleanup to a live Space Pod with signed `POST /internal/spaces/{id}/stop-workers`.
+
+The Host requests synchronous activation and pending Member cleanup with signed `POST /internal/spaces/{id}/unfreeze`. A failed unfreeze restores `status = 'disabled'`.
+
+Freeze, Delete, and Restore persist their Worker cleanup intent with the fencing epoch in PostgreSQL. Space maintenance retries that intent until the Supervisor confirms it, so a Host restart or an expired in-memory retry cannot lose Worker cleanup. A failed unfreeze is compensated by the same durable Freeze path.
+
+In a Cluster deployment every Space-owning process MUST configure the Worker subsystem explicitly: `NEHA_WORKER_SUPERVISOR_URL` enables it, while `NEHA_WORKERS_DISABLED=true` declares that no Worker lifecycle is available.
+
+Setting both is a configuration error, and setting neither refuses startup. A stateless Host is exempt and still delegates cleanup to Space Pods. Standalone deployments keep the Supervisor optional.
+
 ## Schema version
 
 The Space keeps `schema_version` (highest applied migration) and `min_reader_version` (oldest compatible build) inside the record's database, and each build writes the versions it knows.

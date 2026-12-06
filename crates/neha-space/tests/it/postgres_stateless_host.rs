@@ -1,11 +1,12 @@
 //! Two stateless Hosting replicas share authentication and control state.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, post};
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -23,6 +24,7 @@ use reqwest::StatusCode as HttpStatus;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use tempfile::TempDir;
+use tokio::sync::Notify;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -47,12 +49,33 @@ impl Node {
         worker_config: Option<WorkerConfig>,
         mailer: Option<Mailer>,
     ) -> Self {
+        Self::start_with_storage(
+            directory,
+            pool,
+            control,
+            role,
+            worker_config,
+            mailer,
+            Storage::Local,
+        )
+        .await
+    }
+
+    async fn start_with_storage(
+        directory: TempDir,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        role: Role,
+        worker_config: Option<WorkerConfig>,
+        mailer: Option<Mailer>,
+        storage: Storage,
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let running = Hosting::start_postgres_for_test(
             Config {
                 root: directory.path().to_path_buf(),
-                storage: Storage::Local,
+                storage,
                 domain: DOMAIN.to_owned(),
                 origin: ORIGIN.to_owned(),
                 ui: None,
@@ -194,6 +217,9 @@ impl Drop for MailServer {
 #[derive(Clone)]
 struct SupervisorState {
     epochs: Arc<Mutex<Vec<String>>>,
+    keep_data: Arc<Mutex<Vec<bool>>>,
+    fail_next: Arc<AtomicBool>,
+    changed: Arc<Notify>,
 }
 
 struct Supervisor {
@@ -206,6 +232,9 @@ impl Supervisor {
     async fn start() -> Self {
         let state = SupervisorState {
             epochs: Arc::new(Mutex::new(Vec::new())),
+            keep_data: Arc::new(Mutex::new(Vec::new())),
+            fail_next: Arc::new(AtomicBool::new(false)),
+            changed: Arc::new(Notify::new()),
         };
         let app = Router::new()
             .route(
@@ -213,6 +242,7 @@ impl Supervisor {
                 delete(
                     |State(state): State<SupervisorState>,
                      Path(_space): Path<String>,
+                     Query(query): Query<std::collections::HashMap<String, String>>,
                      headers: HeaderMap| async move {
                         let epoch = headers
                             .get("x-neha-epoch")
@@ -220,7 +250,18 @@ impl Supervisor {
                             .unwrap_or_default()
                             .to_owned();
                         state.epochs.lock().unwrap().push(epoch);
-                        StatusCode::NO_CONTENT
+                        state
+                            .keep_data
+                            .lock()
+                            .unwrap()
+                            .push(query.get("keep_data").is_some_and(|value| value == "true"));
+                        let failed = state.fail_next.load(Ordering::SeqCst);
+                        state.changed.notify_one();
+                        if failed {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        } else {
+                            StatusCode::NO_CONTENT
+                        }
                     },
                 ),
             )
@@ -236,7 +277,14 @@ impl Supervisor {
                             .unwrap_or_default()
                             .to_owned();
                         state.epochs.lock().unwrap().push(epoch);
-                        StatusCode::NO_CONTENT
+                        state.keep_data.lock().unwrap().push(false);
+                        let failed = state.fail_next.load(Ordering::SeqCst);
+                        state.changed.notify_one();
+                        if failed {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        } else {
+                            StatusCode::NO_CONTENT
+                        }
                     },
                 ),
             )
@@ -255,6 +303,19 @@ impl Supervisor {
 
     fn config(&self) -> WorkerConfig {
         WorkerConfig::for_test(&self.url, "secret", false, Duration::from_secs(1))
+    }
+
+    async fn wait_for_calls(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if self.state.epochs.lock().unwrap().len() >= count {
+                    break;
+                }
+                self.state.changed.notified().await;
+            }
+        })
+        .await
+        .expect("the Supervisor receives the cleanup request");
     }
 }
 
@@ -883,4 +944,1108 @@ async fn host_and_space_roles_keep_their_request_planes() {
     all.running.shutdown().await;
     host.running.shutdown().await;
     space.running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_role_completes_lifecycle_through_space_pods() {
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "postgres_stateless_host::host_role_completes_lifecycle_through_space_pods_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("NEHA_H2_CHILD", "1")
+        .env("NEHA_TEST_S3_CREDENTIALS", "1")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .env("AWS_EC2_METADATA_DISABLED", "true")
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(120), child.output())
+        .await
+        .expect("the Host lifecycle acceptance child finishes")
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "Host lifecycle acceptance child failed:\n{stdout}\n{stderr}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by the isolated Host lifecycle acceptance parent"]
+async fn host_role_completes_lifecycle_through_space_pods_child() {
+    if std::env::var_os("NEHA_H2_CHILD").is_none() {
+        return;
+    }
+    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let database_url = database_url.to_string_lossy();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
+        .await
+        .unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+    let mail = MailServer::start().await;
+    let supervisor = Supervisor::start().await;
+    let s3 = S3Server::start().await;
+    let host = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+        None,
+        Some(mail.mailer()),
+    )
+    .await;
+    let space = Node::start_with_storage(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control,
+        Role::Space,
+        Some(supervisor.config()),
+        None,
+        s3.storage(),
+    )
+    .await;
+
+    let operator_token =
+        std::fs::read_to_string(host._directory.path().join("host/operator-token"))
+            .unwrap()
+            .trim()
+            .to_owned();
+    let setup = host
+        .root_post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": operator_token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), HttpStatus::OK, "{setup:?}");
+    let root_cookie = cookie(&setup, "__Host-neha_host");
+
+    let created = host
+        .root_post(
+            "/api/host/spaces",
+            Some(&root_cookie),
+            json!({"name": "Lifecycle", "address": "lifecycle"}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_id = created["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap();
+    let address = created["space"]["address"].as_str().unwrap().to_owned();
+    assert!(host.running.space_server_for_test(space_id).is_none());
+
+    let invitation = host
+        .root_post(
+            "/api/host/invitations",
+            Some(&root_cookie),
+            json!({"quota": 1}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let invitation_token = token(invitation["url"].as_str().unwrap());
+    assert_eq!(
+        host.root_post(
+            "/api/host/invitations/verify",
+            None,
+            json!({"token": invitation_token, "email": "member@example.com"}),
+        )
+        .await
+        .status(),
+        HttpStatus::OK
+    );
+    let member = host
+        .root_post(
+            "/api/host/invitations/redeem",
+            None,
+            json!({
+                "token": invitation_token,
+                "email": "member@example.com",
+                "display_name": "Member",
+                "password": "correct horse battery",
+                "code": mail.last_code(),
+            }),
+        )
+        .await;
+    assert_eq!(member.status(), HttpStatus::OK, "{member:?}");
+    let member_cookie = cookie(&member, "__Host-neha_host");
+    let space_invitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let accepted = host
+        .root_post(
+            "/api/host/space-invitations/accept",
+            Some(&member_cookie),
+            json!({"token": token(space_invitation["url"].as_str().unwrap())}),
+        )
+        .await;
+    assert_eq!(accepted.status(), HttpStatus::OK, "{accepted:?}");
+    let handoff = accepted.json::<Value>().await.unwrap();
+
+    let impact_path = format!("/api/host/spaces/{space_id}/leave-impact");
+    let cold_impact = host
+        .client
+        .get(format!("{}{impact_path}", host.base))
+        .header("host", DOMAIN)
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cold_impact.status(), HttpStatus::OK, "{cold_impact:?}");
+    assert!(host.running.space_server_for_test(space_id).is_none());
+
+    let _member_space_cookie =
+        exchange_handoff(&space, &address, handoff["url"].as_str().unwrap()).await;
+    assert!(space.running.space_server_for_test(space_id).is_some());
+    let hot_impact = host
+        .client
+        .get(format!("{}{impact_path}", host.base))
+        .header("host", DOMAIN)
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hot_impact.status(), HttpStatus::OK, "{hot_impact:?}");
+    assert!(host.running.space_server_for_test(space_id).is_none());
+
+    let cold_created = host
+        .root_post(
+            "/api/host/spaces",
+            Some(&root_cookie),
+            json!({"name": "Cold", "address": "cold"}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let cold_id = cold_created["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap();
+    let mut calls = supervisor.state.epochs.lock().unwrap().len();
+    let frozen_cold = host
+        .root_patch(
+            &format!("/api/host/admin/spaces/{cold_id}"),
+            &root_cookie,
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(frozen_cold.status(), HttpStatus::OK, "{frozen_cold:?}");
+    assert!(space.running.space_server_for_test(cold_id).is_none());
+    calls += 1;
+    supervisor.wait_for_calls(calls).await;
+    assert_eq!(
+        supervisor.state.keep_data.lock().unwrap().last(),
+        Some(&true)
+    );
+    let stopped_epoch = supervisor
+        .state
+        .epochs
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        stopped_epoch,
+        pg_test::fencing_token_for_test(&pool, cold_id)
+            .await
+            .unwrap()
+            .to_string()
+    );
+
+    let frozen_hot = host
+        .root_patch(
+            &format!("/api/host/admin/spaces/{space_id}"),
+            &root_cookie,
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(frozen_hot.status(), HttpStatus::OK, "{frozen_hot:?}");
+    calls += 1;
+    supervisor.wait_for_calls(calls).await;
+    assert!(space.running.space_server_for_test(space_id).is_none());
+
+    supervisor.state.fail_next.store(true, Ordering::SeqCst);
+    let failed_retry = host
+        .root_patch(
+            &format!("/api/host/admin/spaces/{cold_id}"),
+            &root_cookie,
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(failed_retry.status(), HttpStatus::INTERNAL_SERVER_ERROR);
+    calls += 4;
+    supervisor.wait_for_calls(calls).await;
+    supervisor.state.fail_next.store(false, Ordering::SeqCst);
+    calls += 1;
+    supervisor.wait_for_calls(calls).await;
+    assert_eq!(
+        supervisor.state.keep_data.lock().unwrap().last(),
+        Some(&true)
+    );
+    let retried_epoch = supervisor
+        .state
+        .epochs
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        retried_epoch,
+        pg_test::fencing_token_for_test(&pool, cold_id)
+            .await
+            .unwrap()
+            .to_string()
+    );
+
+    let leave = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/leave"),
+            Some(&member_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(leave.status(), HttpStatus::SERVICE_UNAVAILABLE);
+    let unfrozen = host
+        .root_patch(
+            &format!("/api/host/admin/spaces/{space_id}"),
+            &root_cookie,
+            json!({"disabled": false}),
+        )
+        .await;
+    assert_eq!(unfrozen.status(), HttpStatus::OK, "{unfrozen:?}");
+    assert!(host.running.space_server_for_test(space_id).is_none());
+    assert!(space.running.space_server_for_test(space_id).is_some());
+    let cleaned: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_members \
+         WHERE space_id = $1 AND cleanup_completed_at IS NOT NULL",
+    )
+    .bind(space_id.to_string())
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(cleaned, 1);
+
+    let mut calls = supervisor.state.epochs.lock().unwrap().len();
+    let deleted = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/delete"),
+            Some(&root_cookie),
+            json!({"name": "Lifecycle"}),
+        )
+        .await;
+    assert_eq!(deleted.status(), HttpStatus::NO_CONTENT, "{deleted:?}");
+    calls += 1;
+    supervisor.wait_for_calls(calls).await;
+
+    sqlx::query(
+        "INSERT INTO sessions (space_id, id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES ($1, 'old-session', $2, 'old-account', 'browser', 'old', 0, 0)",
+    )
+    .bind(space_id.as_uuid())
+    .bind([1_u8; 32].as_slice())
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO computer_tokens (space_id, token_hash, computer_id, created_at) \
+         VALUES ($1, $2, 'old-computer', 0)",
+    )
+    .bind(space_id.as_uuid())
+    .bind([2_u8; 32].as_slice())
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO computer_codes (space_id, device_id, code_hash, poll_hash, token_hash, \
+         machine, workspace, created_at, expires_at, tries) \
+         VALUES ($1, 'old-device', $2, $3, $4, 'machine', 'workspace', 0, 1, 0)",
+    )
+    .bind(space_id.as_uuid())
+    .bind([4_u8; 32].as_slice())
+    .bind([5_u8; 32].as_slice())
+    .bind([6_u8; 32].as_slice())
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO computer_tickets (space_id, ticket_hash, owner, created_at, expires_at) \
+         VALUES ($1, $2, $3, 0, 1)",
+    )
+    .bind(space_id.as_uuid())
+    .bind([7_u8; 32].as_slice())
+    .bind([8_u8; 32].as_slice())
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO device_logins (space_id, device_id, code_hash, poll_hash, token_hash, \
+         client, created_at, expires_at, tries) \
+         VALUES ($1, 'old-login', $2, $3, $4, 'client', 0, 1, 0)",
+    )
+    .bind(space_id.as_uuid())
+    .bind([9_u8; 32].as_slice())
+    .bind([10_u8; 32].as_slice())
+    .bind([11_u8; 32].as_slice())
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO invitations (space_id, id, secret_hash, created_by, created_at, expires_at) \
+         VALUES ($1, 'old-invitation', $2, 'old-account', 0, 1)",
+    )
+    .bind(space_id.as_uuid())
+    .bind([12_u8; 32].as_slice())
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO invitation_notices (space_id, command_id, event_command, author, created_at) \
+         VALUES ($1, 'old-notice', 'old-event', 'old-account', 0)",
+    )
+    .bind(space_id.as_uuid())
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tokens (space_id, token_hash, account_id, created_at) \
+         VALUES ($1, $2, 'old-account', 0)",
+    )
+    .bind(space_id.as_uuid())
+    .bind([13_u8; 32].as_slice())
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO space_secrets (space_id, name, ciphertext, updated_at) \
+         VALUES ($1, 'worker:old', $2, 0)",
+    )
+    .bind(space_id.as_uuid())
+    .bind([3_u8; 32].as_slice())
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let owner_pod: uuid::Uuid =
+        sqlx::query_scalar("SELECT pod_id FROM cluster_nodes WHERE pod_addr = $1")
+            .bind(space.authority())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    sqlx::query(
+        "UPDATE space_leases SET owner_pod_id = $1, heartbeat_at = now(), draining = false \
+         WHERE space_id = $2",
+    )
+    .bind(owner_pod)
+    .bind(space_id.as_uuid())
+    .execute(&admin)
+    .await
+    .unwrap();
+    let refused = host
+        .root_post(
+            &format!("/api/host/admin/spaces/{space_id}/restore"),
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(refused.status(), HttpStatus::CONFLICT, "{refused:?}");
+    for table in [
+        "sessions",
+        "computer_tokens",
+        "computer_codes",
+        "computer_tickets",
+        "device_logins",
+        "invitations",
+        "invitation_notices",
+        "tokens",
+    ] {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
+        )))
+        .bind(space_id.as_uuid())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "a live Owner must preserve {table}");
+    }
+    sqlx::query(
+        "UPDATE space_leases SET owner_pod_id = NULL, heartbeat_at = NULL WHERE space_id = $1",
+    )
+    .bind(space_id.as_uuid())
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let restored = host
+        .root_post(
+            &format!("/api/host/admin/spaces/{space_id}/restore"),
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(restored.status(), HttpStatus::NO_CONTENT, "{restored:?}");
+    calls += 1;
+    supervisor.wait_for_calls(calls).await;
+    for table in [
+        "sessions",
+        "computer_tokens",
+        "computer_codes",
+        "computer_tickets",
+        "device_logins",
+        "invitations",
+        "invitation_notices",
+        "tokens",
+    ] {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
+        )))
+        .bind(space_id.as_uuid())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "{table} credentials survive restore");
+    }
+    let worker_secrets: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_secrets WHERE space_id = $1 AND name LIKE 'worker:%'",
+    )
+    .bind(space_id.as_uuid())
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(worker_secrets, 0);
+    assert!(host.running.space_server_for_test(space_id).is_none());
+    assert!(space.running.space_server_for_test(space_id).is_none());
+
+    let deleted_again = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/delete"),
+            Some(&root_cookie),
+            json!({"name": "Lifecycle"}),
+        )
+        .await;
+    assert_eq!(
+        deleted_again.status(),
+        HttpStatus::NO_CONTENT,
+        "{deleted_again:?}"
+    );
+    calls += 1;
+    supervisor.wait_for_calls(calls).await;
+    sqlx::query("UPDATE host_spaces SET deleted_at = $2 WHERE id = $1")
+        .bind(space_id.to_string())
+        .bind(neha::time::Timestamp::now().as_microseconds() - 8 * 24 * 60 * 60 * 1_000_000)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let object = format!("spaces/spaces/{space_id}/proof");
+    s3.state
+        .objects
+        .lock()
+        .await
+        .insert(object.clone(), b"proof".to_vec());
+    let purged = space.running.purge_expired_spaces_for_test().await.unwrap();
+    assert!(purged.iter().any(|(id, _)| *id == space_id));
+    calls += 1;
+    supervisor.wait_for_calls(calls).await;
+    assert_eq!(
+        supervisor.state.keep_data.lock().unwrap().last(),
+        Some(&false)
+    );
+    let host_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_spaces WHERE id = $1")
+        .bind(space_id.to_string())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(host_rows, 0);
+    let cursors: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_cursors WHERE space_id = $1")
+        .bind(space_id.as_uuid())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(cursors, 0);
+    assert!(s3.state.deleted.lock().await.contains(&object));
+
+    space.running.shutdown().await;
+    let failed_unfreeze = host
+        .root_patch(
+            &format!("/api/host/admin/spaces/{cold_id}"),
+            &root_cookie,
+            json!({"disabled": false}),
+        )
+        .await;
+    assert_eq!(failed_unfreeze.status(), HttpStatus::SERVICE_UNAVAILABLE);
+    let status: String = sqlx::query_scalar("SELECT status FROM host_spaces WHERE id = $1")
+        .bind(cold_id.to_string())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(status, "disabled");
+    host.running.shutdown().await;
+    admin.close().await;
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_startup_refuses_missing_required_configuration() {
+    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let database_url = database_url.to_string_lossy();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let mut runtime_url = reqwest::Url::parse(&database_url).unwrap();
+    runtime_url.set_username("neha_runtime").unwrap();
+    runtime_url.set_password(Some("neha_runtime")).unwrap();
+    runtime_url
+        .query_pairs_mut()
+        .append_pair("options", &format!("-c search_path={schema},public"));
+    for case in ["host-key", "worker-missing", "worker-conflict"] {
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "postgres_stateless_host::cluster_startup_refuses_missing_required_configuration_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("NEHA_H2_STARTUP_CHILD", "1")
+            .env("NEHA_H2_CASE", case)
+            .env("NEHA_DATABASE_URL", runtime_url.as_str())
+            .env("NEHA_DEPLOYMENT_MODE", "cluster")
+            .env("NEHA_GATEWAY_SECRET", SECRET)
+            .env("NEHA_TRUSTED_PROXIES", "127.0.0.1/32")
+            .env("NEHA_HOST_KEY", "11".repeat(32))
+            .env("NEHA_KEK", "22".repeat(32))
+            .env_remove("NEHA_WORKER_SUPERVISOR_URL")
+            .env_remove("NEHA_WORKERS_DISABLED")
+            .env_remove("NEHA_MASTER_KEY")
+            .kill_on_drop(true);
+        if case == "host-key" {
+            child.env_remove("NEHA_HOST_KEY");
+            child.env_remove("NEHA_KEK");
+        } else if case == "worker-conflict" {
+            child
+                .env("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787")
+                .env("NEHA_WORKERS_DISABLED", "true");
+        }
+        let output = tokio::time::timeout(Duration::from_secs(30), child.output())
+            .await
+            .expect("the startup refusal child finishes")
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{case} startup child failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by the isolated startup refusal parent"]
+async fn cluster_startup_refuses_missing_required_configuration_child() {
+    if std::env::var_os("NEHA_H2_STARTUP_CHILD").is_none() {
+        return;
+    }
+    let case = std::env::var("NEHA_H2_CASE").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let storage = Storage::S3(neha_space::config::S3Storage {
+        bucket: "startup".to_owned(),
+        region: "us-east-1".to_owned(),
+        prefix: "spaces".to_owned(),
+        endpoint: "http://127.0.0.1:1".to_owned(),
+        profile: None,
+        virtual_host: false,
+        sse_kms_key_id: None,
+    });
+    let error = Hosting::start_with_role(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage,
+            domain: DOMAIN.to_owned(),
+            origin: ORIGIN.to_owned(),
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        },
+        listener,
+        if case == "host-key" {
+            Role::Host
+        } else {
+            Role::Space
+        },
+    )
+    .await
+    .expect_err("the invalid Cluster configuration refuses startup");
+    let message = error.to_string();
+    match case.as_str() {
+        "host-key" => assert!(message.contains("NEHA_HOST_KEY"), "{message}"),
+        "worker-missing" => {
+            assert!(message.contains("NEHA_WORKER_SUPERVISOR_URL"), "{message}");
+        }
+        "worker-conflict" => {
+            assert!(message.contains("mutually exclusive"), "{message}");
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries() {
+    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let database_url = database_url.to_string_lossy();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
+        .await
+        .unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+    let supervisor = Supervisor::start().await;
+    supervisor.state.fail_next.store(true, Ordering::SeqCst);
+    let host = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+        None,
+        None,
+    )
+    .await;
+    let space = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control,
+        Role::Space,
+        Some(supervisor.config()),
+        None,
+    )
+    .await;
+    let operator_token =
+        std::fs::read_to_string(host._directory.path().join("host/operator-token"))
+            .unwrap()
+            .trim()
+            .to_owned();
+    let setup = host
+        .root_post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": operator_token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), HttpStatus::OK, "{setup:?}");
+    let root_cookie = cookie(&setup, "__Host-neha_host");
+    let created = host
+        .root_post(
+            "/api/host/spaces",
+            Some(&root_cookie),
+            json!({"name": "Durable", "address": "durable"}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_id = created["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap();
+    let failed = host
+        .root_patch(
+            &format!("/api/host/admin/spaces/{space_id}"),
+            &root_cookie,
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(failed.status(), HttpStatus::INTERNAL_SERVER_ERROR);
+    supervisor.wait_for_calls(4).await;
+    let persisted: (i64, bool) =
+        sqlx::query_as("SELECT epoch, keep_data FROM space_worker_cleanups WHERE space_id = $1")
+            .bind(space_id.as_uuid())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        persisted.0 as u64,
+        pg_test::fencing_token_for_test(&pool, space_id)
+            .await
+            .unwrap()
+    );
+    assert!(persisted.1);
+
+    host.running.shutdown().await;
+    sqlx::query("UPDATE space_worker_cleanups SET created_at = $2 WHERE space_id = $1")
+        .bind(space_id.as_uuid())
+        .bind(neha::time::Timestamp::now().as_microseconds() - 2 * 60 * 60 * 1_000_000)
+        .execute(&admin)
+        .await
+        .unwrap();
+    supervisor.state.fail_next.store(false, Ordering::SeqCst);
+    let restarted_host = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        pg_test::control_pool_from(&pool).await.unwrap(),
+        Role::Host,
+        None,
+        None,
+    )
+    .await;
+    space.running.maintenance_round_for_test().await.unwrap();
+    supervisor.wait_for_calls(5).await;
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_worker_cleanups WHERE space_id = $1")
+            .bind(space_id.as_uuid())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 0);
+    assert_eq!(
+        supervisor.state.keep_data.lock().unwrap().last(),
+        Some(&true)
+    );
+    assert_eq!(
+        supervisor.state.epochs.lock().unwrap().last().unwrap(),
+        &persisted.0.to_string()
+    );
+
+    restarted_host.running.shutdown().await;
+    space.running.shutdown().await;
+    admin.close().await;
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
+    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let database_url = database_url.to_string_lossy();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
+        .await
+        .unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+    let supervisor = Supervisor::start().await;
+    let host = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+        None,
+        None,
+    )
+    .await;
+    let space = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control,
+        Role::Space,
+        Some(supervisor.config()),
+        None,
+    )
+    .await;
+    let operator_token =
+        std::fs::read_to_string(host._directory.path().join("host/operator-token"))
+            .unwrap()
+            .trim()
+            .to_owned();
+    let setup = host
+        .root_post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": operator_token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), HttpStatus::OK, "{setup:?}");
+    let root_cookie = cookie(&setup, "__Host-neha_host");
+    let created = host
+        .root_post(
+            "/api/host/spaces",
+            Some(&root_cookie),
+            json!({"name": "Timeout", "address": "timeout"}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_id = created["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap();
+    let frozen = host
+        .root_patch(
+            &format!("/api/host/admin/spaces/{space_id}"),
+            &root_cookie,
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(frozen.status(), HttpStatus::OK, "{frozen:?}");
+    supervisor.wait_for_calls(1).await;
+
+    let member = Id::new();
+    let now = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query(
+        "INSERT INTO host_accounts (id, email, display_name, password_hash, is_operator, \
+         space_quota, created_at) VALUES ($1, $2, 'Member', 'unused', 0, 1, $3)",
+    )
+    .bind(member.to_string())
+    .bind(format!("{member}@example.com"))
+    .bind(now)
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO space_members (space_id, account_id, role, created_at, left_at) \
+         VALUES ($1, $2, 'member', $3, $3)",
+    )
+    .bind(space_id.to_string())
+    .bind(member.to_string())
+    .bind(now)
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let (reached, release) = neha_space::hosting::pause_unfreeze_cleanup_for_test(space_id);
+    let done = neha_space::hosting::unfreeze_done_for_test(space_id);
+    let client = host.client.clone();
+    let base = host.base.clone();
+    let cookie = root_cookie.clone();
+    let path = format!("/api/host/admin/spaces/{space_id}");
+    let response = tokio::spawn(async move {
+        client
+            .patch(format!("{base}{path}"))
+            .header("host", DOMAIN)
+            .header("origin", ORIGIN)
+            .header("cookie", cookie)
+            .json(&json!({"disabled": false}))
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the Space reaches synchronous unfreeze cleanup");
+    let other_space = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        pg_test::control_pool_from(&pool).await.unwrap(),
+        Role::Space,
+        None,
+        None,
+    )
+    .await;
+    let internal_path = format!("/internal/spaces/{space_id}/unfreeze");
+    let internal_host = other_space.authority();
+    let misdirected = other_space
+        .client
+        .post(format!("{}{internal_path}", other_space.base))
+        .header("host", internal_host)
+        .header(
+            "x-neha-gateway-signature",
+            internal_signature("POST", &internal_path, internal_host),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(misdirected.status(), HttpStatus::MISDIRECTED_REQUEST);
+    assert_eq!(
+        misdirected.headers().get("x-neha-owner-addr").unwrap(),
+        space.authority()
+    );
+    other_space.running.shutdown().await;
+    let response = tokio::time::timeout(Duration::from_secs(5), response)
+        .await
+        .expect("the Host times out and compensates")
+        .unwrap();
+    assert_eq!(response.status(), HttpStatus::SERVICE_UNAVAILABLE);
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), done.notified())
+        .await
+        .expect("the delayed unfreeze handler leaves after compensation");
+    supervisor.wait_for_calls(2).await;
+    let status: String = sqlx::query_scalar("SELECT status FROM host_spaces WHERE id = $1")
+        .bind(space_id.to_string())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(status, "disabled");
+    assert!(space.running.space_server_for_test(space_id).is_none());
+    assert_eq!(
+        supervisor.state.keep_data.lock().unwrap().last(),
+        Some(&true)
+    );
+    let cleanups: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_worker_cleanups WHERE space_id = $1")
+            .bind(space_id.as_uuid())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(cleanups, 0);
+
+    host.running.shutdown().await;
+    space.running.shutdown().await;
+    admin.close().await;
+    pool.close().await;
+}
+
+#[derive(Clone, Default)]
+struct S3State {
+    objects: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    deleted: Arc<tokio::sync::Mutex<Vec<String>>>,
+}
+
+struct S3Server {
+    state: S3State,
+    url: String,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+impl S3Server {
+    async fn start() -> Self {
+        let state = S3State::default();
+        let app = Router::new().fallback(s3_mock).with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            state,
+            url,
+            _task: task,
+        }
+    }
+
+    fn storage(&self) -> Storage {
+        Storage::S3(neha_space::config::S3Storage {
+            bucket: "lifecycle".to_owned(),
+            region: "us-east-1".to_owned(),
+            prefix: "spaces".to_owned(),
+            endpoint: self.url.clone(),
+            profile: None,
+            virtual_host: false,
+            sse_kms_key_id: None,
+        })
+    }
+}
+
+impl Drop for S3Server {
+    fn drop(&mut self) {
+        self._task.abort();
+    }
+}
+
+async fn s3_mock(
+    State(state): State<S3State>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::body::to_bytes;
+    use axum::http::Method;
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let path = uri.path().trim_start_matches('/');
+    let path = path.strip_prefix("lifecycle/").unwrap_or(path).to_owned();
+    if method == Method::GET
+        && uri
+            .query()
+            .is_some_and(|query| query.contains("list-type=2"))
+    {
+        let objects = state.objects.lock().await;
+        let keys = objects
+            .keys()
+            .map(|key| {
+                format!(
+                    "<Contents><Key>{key}</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified>\
+                     <ETag>\"0\"</ETag><Size>5</Size></Contents>"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+             <Name>lifecycle</Name><KeyCount>{}</KeyCount><IsTruncated>false</IsTruncated>{keys}</ListBucketResult>",
+            objects.len()
+        );
+        return axum::response::Response::builder()
+            .header("content-type", "application/xml")
+            .body(body.into())
+            .unwrap();
+    }
+    let body = to_bytes(request.into_body(), usize::MAX)
+        .await
+        .unwrap_or_default();
+    match method {
+        Method::PUT => {
+            state.objects.lock().await.insert(path, body.to_vec());
+            axum::response::Response::builder()
+                .header("etag", "\"0\"")
+                .body(String::new().into())
+                .unwrap()
+        }
+        Method::GET => {
+            let objects = state.objects.lock().await;
+            match objects.get(&path) {
+                Some(value) => axum::response::Response::new(value.clone().into()),
+                None => axum::response::Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .body(String::new().into())
+                    .unwrap(),
+            }
+        }
+        Method::HEAD => axum::response::Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(String::new().into())
+            .unwrap(),
+        Method::DELETE => {
+            state.objects.lock().await.remove(&path);
+            state.deleted.lock().await.push(path);
+            axum::response::Response::builder()
+                .status(StatusCode::NO_CONTENT)
+                .body(String::new().into())
+                .unwrap()
+        }
+        _ => axum::response::Response::new(String::new().into()),
+    }
 }

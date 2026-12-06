@@ -11,7 +11,6 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::time::Timestamp;
-#[cfg(any(test, feature = "test-support"))]
 use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgPool};
 use tokio::sync::Notify;
@@ -50,6 +49,17 @@ impl ClusterNode {
     /// Registers this Pod and starts its reserved-capacity heartbeat.
     pub async fn start(pool: PgPool, pod_addr: String) -> Result<Arc<Self>, StoreError> {
         let pod_addr = Self::advertised_pod_addr(pod_addr)?;
+        Self::start_with(pool, pod_addr, |node| {
+            Box::pin(async move { node.renew().await })
+        })
+        .await
+    }
+
+    /// Registers an internal membership without reading `NEHA_POD_ADDR`.
+    pub(crate) async fn start_without_override(
+        pool: PgPool,
+        pod_addr: String,
+    ) -> Result<Arc<Self>, StoreError> {
         Self::start_with(pool, pod_addr, |node| {
             Box::pin(async move { node.renew().await })
         })
@@ -323,6 +333,29 @@ pub async fn next_wakeup(pool: &PgPool, space_id: Id) -> Result<Option<Timestamp
 /// Atomically invalidates every old owner and returns the new Supervisor epoch.
 pub async fn bump_fencing_token(pool: &PgPool, space_id: Id) -> Result<u64, StoreError> {
     let mut transaction = pool.begin().await?;
+    let token = bump_fencing_token_in(&mut transaction, space_id).await?;
+    transaction.commit().await?;
+    Ok(token)
+}
+
+/// Bumps the fencing epoch and durably records its Worker cleanup intent.
+pub(crate) async fn bump_fencing_token_with_worker_cleanup(
+    pool: &PgPool,
+    space_id: Id,
+    keep_data: bool,
+) -> Result<u64, StoreError> {
+    let mut transaction = pool.begin().await?;
+    let token = bump_fencing_token_in(&mut transaction, space_id).await?;
+    record_worker_cleanup_in(&mut transaction, space_id, token, keep_data).await?;
+    transaction.commit().await?;
+    Ok(token)
+}
+
+/// Performs the lease bump inside a caller-owned transaction.
+pub(crate) async fn bump_fencing_token_in(
+    transaction: &mut PgConnection,
+    space_id: Id,
+) -> Result<u64, StoreError> {
     let token: i64 = space_query_scalar(
         space_id,
         "INSERT INTO space_leases (fencing_token, draining) VALUES (1, true) \
@@ -333,8 +366,69 @@ pub async fn bump_fencing_token(pool: &PgPool, space_id: Id) -> Result<u64, Stor
     )
     .fetch_one(&mut *transaction)
     .await?;
-    transaction.commit().await?;
     Ok(u64::try_from(token).unwrap_or(0))
+}
+
+/// Records the Worker cleanup that must follow one fencing epoch.
+pub(crate) async fn record_worker_cleanup_in(
+    transaction: &mut PgConnection,
+    space_id: Id,
+    epoch: u64,
+    keep_data: bool,
+) -> Result<(), StoreError> {
+    space_query(
+        space_id,
+        "INSERT INTO space_worker_cleanups (epoch, keep_data, created_at) VALUES (?, ?, ?) \
+         ON CONFLICT(space_id) DO UPDATE SET epoch = excluded.epoch, \
+         keep_data = excluded.keep_data, created_at = excluded.created_at",
+    )
+    .bind(i64::try_from(epoch).unwrap_or(i64::MAX))
+    .bind(keep_data)
+    .bind(Timestamp::now().as_microseconds())
+    .execute(&mut *transaction)
+    .await?;
+    Ok(())
+}
+
+/// Confirms a Worker cleanup only for the epoch that produced it.
+pub(crate) async fn clear_worker_cleanup(
+    pool: &PgPool,
+    space_id: Id,
+    epoch: u64,
+) -> Result<(), StoreError> {
+    space_query(
+        space_id,
+        "DELETE FROM space_worker_cleanups WHERE epoch = ?",
+    )
+    .bind(i64::try_from(epoch).unwrap_or(i64::MAX))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Returns the current Worker cleanup intent, discarding a superseded epoch.
+pub(crate) async fn pending_worker_cleanup(
+    pool: &PgPool,
+    space_id: Id,
+) -> Result<Option<(u64, bool)>, StoreError> {
+    let row = space_query(
+        space_id,
+        "SELECT wc.epoch, wc.keep_data, sl.fencing_token AS current_epoch \
+         FROM space_worker_cleanups wc JOIN space_leases sl ON sl.space_id = wc.space_id",
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let epoch: i64 = row.try_get("epoch")?;
+    let current: i64 = row.try_get("current_epoch")?;
+    let keep_data: bool = row.try_get("keep_data")?;
+    if epoch != current {
+        clear_worker_cleanup(pool, space_id, u64::try_from(epoch).unwrap_or(0)).await?;
+        return Ok(None);
+    }
+    Ok(Some((u64::try_from(epoch).unwrap_or(0), keep_data)))
 }
 
 /// Takes the cross-process wake-scanner lock for one maintenance transaction.

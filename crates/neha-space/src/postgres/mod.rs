@@ -142,7 +142,16 @@ pub async fn startup_database(
     deployment: DeploymentMode,
     storage: Option<&Storage>,
 ) -> Result<Database, PostgresError> {
-    crate::config::validate_startup_config(deployment, storage)
+    startup_database_with_resources(deployment, storage, true).await
+}
+
+/// Starts the database after validating one Hosting request plane.
+pub async fn startup_database_with_resources(
+    deployment: DeploymentMode,
+    storage: Option<&Storage>,
+    space_resources: bool,
+) -> Result<Database, PostgresError> {
+    crate::config::validate_startup_config_with_resources(deployment, storage, space_resources)
         .map_err(|error| PostgresError::Config(error.to_string()))?;
     let database = database_from_env(deployment).await?;
     verify_schema_versions(match &database {
@@ -610,6 +619,7 @@ mod tests {
             "ALTER TABLE device_logins DROP COLUMN denied_at",
             "CREATE UNIQUE INDEX device_logins_unclaimed_code \
              ON device_logins(space_id, code_hash) WHERE owner IS NULL",
+            "DROP TABLE IF EXISTS space_worker_cleanups",
             "UPDATE neha_schema SET version = 34",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
@@ -646,6 +656,14 @@ mod tests {
         .await
         .unwrap();
         assert!(old.is_none(), "the old index is gone: {old:?}");
+        let cleanup_table: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_name = 'space_worker_cleanups')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(cleanup_table, "the durable Worker cleanup table is added");
     }
 
     #[tokio::test]

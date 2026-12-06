@@ -108,8 +108,12 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             .context("NEHA_HOME is not set; set it to the deployment's data directory")?;
         let deployment = neha_space::DeploymentMode::from_env()?;
         let storage = neha_space::config::deployment_storage(home.root())?;
-        neha_space::validate_startup_config(deployment, Some(&storage))
-            .context("the multi-Space configuration is invalid")?;
+        neha_space::validate_startup_config_with_resources(
+            deployment,
+            Some(&storage),
+            role != Role::Host,
+        )
+        .context("the multi-Space configuration is invalid")?;
         let root = home.root().to_path_buf();
         let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
         let listener = TcpListener::bind((bind.as_str(), port))

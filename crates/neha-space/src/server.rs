@@ -884,6 +884,7 @@ pub mod test_support {
 
     /// Why sending a reader's recorded pages stopped, as the socket reports it.
     #[derive(Debug)]
+    #[cfg(any(test, feature = "test-support"))]
     pub enum CatchUpError {
         /// The record could not be read.
         Store,
@@ -978,6 +979,7 @@ pub mod test_support {
     }
 
     /// Sends every recorded page that fits a frame, as the socket would.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn catch_up(
         reader: &StoreReader,
         out: &tokio::sync::mpsc::Sender<neha::surface::ServerFrame>,

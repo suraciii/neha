@@ -11,7 +11,8 @@ use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 
 use super::PostgresError;
 use super::schema::{
-    enable_space_security, ensure_migrate_reader, ensure_v37_schema, grant_runtime_role,
+    enable_space_security, ensure_cluster_schema, ensure_migrate_reader, ensure_v37_schema,
+    grant_runtime_role,
 };
 
 /// Schema 37 stays expanded until Phase 1B retires the snapshot read path.
@@ -249,16 +250,7 @@ async fn apply(
 }
 
 async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
-    for statement in [
-        "ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT",
-        "CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version)",
-        "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
-        "ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut *connection)
-            .await?;
-    }
+    ensure_cluster_schema(connection).await?;
     ensure_v37_schema(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -510,7 +502,7 @@ mod tests {
         let mut transaction = connection.begin().await.unwrap();
 
         // Start from a real v36 baseline: none of the additive objects exists.
-        for table in V37_TABLES {
+        for table in V37_TABLES.iter().copied().chain(["space_worker_cleanups"]) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP TABLE IF EXISTS {table} CASCADE"
             )))
@@ -549,10 +541,23 @@ mod tests {
         );
 
         let mut transaction = admin.begin().await.unwrap();
+        sqlx::query("DROP TABLE IF EXISTS space_worker_cleanups")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
 
         let first = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap();
+        let cleanup_table: bool =
+            sqlx::query_scalar("SELECT to_regclass('space_worker_cleanups') IS NOT NULL")
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+        assert!(
+            cleanup_table,
+            "expand did not create durable Worker cleanup intents"
+        );
         sqlx::query(
             "CREATE FUNCTION neha_assign_space_id() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN NEW.space_id = neha_current_space_id(); RETURN NEW; END $$",

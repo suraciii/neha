@@ -23,12 +23,10 @@ except ModuleNotFoundError as error:
 ROOT = Path(__file__).resolve().parents[1]
 SYSTEM = "neha-system"
 WORKERS = "neha-workers"
-# neha-kek remains on the Host until H-2 evaluates whether it can be removed.
 HOST_SECRETS = {
     "neha-database",
     "neha-gateway-secret",
     "neha-host-key",
-    "neha-kek",
     "neha-operator-token",
 }
 

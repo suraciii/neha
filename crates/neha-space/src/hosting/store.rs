@@ -637,6 +637,15 @@ pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
         Box::pin(async { Ok(0) })
     }
 
+    /// Bumps the fencing epoch and persists the Worker cleanup it requires.
+    fn bump_space_fencing_with_worker_cleanup(
+        &self,
+        space_id: Id,
+        _keep_data: bool,
+    ) -> BoxFuture<'_, Result<u64, HostError>> {
+        self.bump_space_fencing(space_id)
+    }
+
     /// Takes the cross-process maintenance lease when the backend has one.
     fn try_maintenance_lock(
         &self,
@@ -674,6 +683,17 @@ impl HostStore {
     /// Invalidates a Space's old owner before a lifecycle action.
     pub(crate) async fn bump_space_fencing(&self, space_id: Id) -> Result<u64, HostError> {
         self.backend.bump_space_fencing(space_id).await
+    }
+
+    /// Bumps the fencing epoch and persists the Worker cleanup it requires.
+    pub(crate) async fn bump_space_fencing_with_worker_cleanup(
+        &self,
+        space_id: Id,
+        keep_data: bool,
+    ) -> Result<u64, HostError> {
+        self.backend
+            .bump_space_fencing_with_worker_cleanup(space_id, keep_data)
+            .await
     }
 
     /// Takes the cross-process maintenance lease.

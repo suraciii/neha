@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::HostingError;
+use crate::config::DeploymentMode;
 
 /// Where Hosting reads its 32-byte `host.key`.
 #[derive(Clone)]
@@ -30,9 +31,20 @@ impl std::fmt::Debug for HostKeyStore {
 
 impl HostKeyStore {
     /// Selects the environment store when `NEHA_HOST_KEY` is present.
-    pub(super) fn from_env(root: &Path) -> Result<Self, HostingError> {
-        match std::env::var_os("NEHA_HOST_KEY") {
+    pub(super) fn from_env(root: &Path, deployment: DeploymentMode) -> Result<Self, HostingError> {
+        Self::from_value(root, deployment, std::env::var_os("NEHA_HOST_KEY"))
+    }
+
+    fn from_value(
+        root: &Path,
+        deployment: DeploymentMode,
+        value: Option<OsString>,
+    ) -> Result<Self, HostingError> {
+        match value {
             Some(value) => Self::environment(value),
+            None if deployment.is_cluster() => Err(HostingError::Message(
+                "a Cluster deployment requires NEHA_HOST_KEY".to_owned(),
+            )),
             None => Ok(Self::File(root.join("host").join("host.key"))),
         }
     }
@@ -141,5 +153,23 @@ mod tests {
         assert_eq!(key[31], 0xff);
         assert!(key[..31].iter().all(|byte| *byte == 0));
         assert!(HostKeyStore::environment(OsString::from("00")).is_err());
+    }
+
+    #[test]
+    fn a_cluster_never_falls_back_to_a_pod_local_key() {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            HostKeyStore::from_value(directory.path(), DeploymentMode::Cluster, None),
+            Err(HostingError::Message(message)) if message.contains("NEHA_HOST_KEY")
+        ));
+        assert!(
+            HostKeyStore::from_value(
+                directory.path(),
+                DeploymentMode::Cluster,
+                Some(OsString::new()),
+            )
+            .is_err()
+        );
+        assert!(!directory.path().join("host/host.key").exists());
     }
 }

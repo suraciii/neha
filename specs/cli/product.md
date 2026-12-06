@@ -28,6 +28,10 @@ A Bot's shell runs the same CLI with a short-lived run token instead of a sign-i
 
 `neha serve --multi-space --domain <domain>` runs a multi-Space deployment. It prints the root address and the one-time operator token's file. The root domain creates the first Account and every Space answers on its own address.
 
+Cluster `neha serve --role host|space|all` reads `NEHA_HOST_KEY`; a missing or empty key refuses startup instead of creating a Pod-local key. Every Cluster Space-owning process also declares its Worker subsystem with exactly one of `NEHA_WORKER_SUPERVISOR_URL` or `NEHA_WORKERS_DISABLED=true`.
+
+The Host role is exempt, never calls the Supervisor, and delegates Worker cleanup to a Space Pod. Local and Standalone deployments keep the Supervisor optional.
+
 ## Users and invitations
 
 `neha user list` prints each User's role and display name. Every signed-in User MAY run it.

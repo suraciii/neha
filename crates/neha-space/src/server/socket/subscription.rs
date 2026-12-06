@@ -764,6 +764,7 @@ fn frame_fits(frame: &ServerFrame) -> bool {
 }
 
 /// Sends every recorded page that fits a frame, then returns the cursor.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn catch_up(
     reader: &StoreReader,
     out: &mpsc::Sender<ServerFrame>,

@@ -171,11 +171,35 @@ impl Hosting {
                 return Err(HostingError::NotFound("no such Member"));
             }
         }
+        let subject = self.subject(id, target_id);
+        if self.role == super::Role::Host {
+            return self
+                .space_backend
+                .departure_impact(id, &subject)
+                .await
+                .map_err(|error| {
+                    HostingError::Unavailable(format!("the Space impact is unavailable: {error}"))
+                });
+        }
+        #[cfg(feature = "postgres")]
+        if self.proxy.deployment().is_cluster()
+            && matches!(
+                self.owner(id).await?,
+                super::control::Owner::Cold { .. } | super::control::Owner::Unavailable
+            )
+        {
+            return self
+                .space_backend
+                .departure_impact(id, &subject)
+                .await
+                .map_err(|error| {
+                    HostingError::Unavailable(format!("the Space impact is unavailable: {error}"))
+                });
+        }
         let runtime = self
             .open_runtime(&space.address)
             .await
             .map_err(|_| HostingError::Unavailable("the Space is unavailable".to_owned()))?;
-        let subject = self.subject(id, target_id);
         let Some(local) = runtime
             .server
             .identity
@@ -496,6 +520,7 @@ impl Hosting {
         space_id: Id,
         runtime: &Arc<SpaceRuntime>,
     ) -> Result<(), HostingError> {
+        let mut failure = None;
         for (account_id, generation) in self.store.pending_space_member_cleanups(space_id).await? {
             let cleanup_lock = self.member_lifecycle_lock(space_id, account_id).await;
             let _cleanup = cleanup_lock.lock().await;
@@ -511,9 +536,10 @@ impl Hosting {
                     error = %error,
                     "a Member cleanup is still pending; other cleanups continue"
                 );
+                failure.get_or_insert(error);
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     /// Retries every Space-side Member cleanup that previously failed.
@@ -746,11 +772,22 @@ mod tests {
             Box::pin(async move { Ok(directory) })
         }
 
+        fn departure_impact(
+            &self,
+            _space_id: Id,
+            _subject: &str,
+        ) -> futures_util::future::BoxFuture<
+            'static,
+            Result<crate::commands::plane::DepartureImpact, SpaceBackendError>,
+        > {
+            Box::pin(async { Ok(crate::commands::plane::DepartureImpact::default()) })
+        }
+
         fn prepare_restore(
             &self,
             _space_id: Id,
-        ) -> futures_util::future::BoxFuture<'static, Result<(), SpaceBackendError>> {
-            Box::pin(async { Ok(()) })
+        ) -> futures_util::future::BoxFuture<'static, Result<u64, SpaceBackendError>> {
+            Box::pin(async { Ok(0) })
         }
     }
 

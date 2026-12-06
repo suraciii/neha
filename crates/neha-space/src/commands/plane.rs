@@ -71,6 +71,71 @@ pub(crate) struct DepartureImpact {
     pub groups_needing_successor: usize,
 }
 
+impl DepartureImpact {
+    /// Counts one Account's departure effects from a replayed projection.
+    pub(crate) fn for_state(state: &State, account: Id) -> Self {
+        use neha::record::BotAccess;
+        let owned_bots: Vec<Id> = state
+            .bots
+            .values()
+            .filter(|bot| bot.owner == account)
+            .map(|bot| bot.id)
+            .collect();
+        let shared_bots = owned_bots
+            .iter()
+            .filter(|id| {
+                state
+                    .bots
+                    .get(id)
+                    .is_some_and(|bot| bot.access != BotAccess::OwnerOnly)
+            })
+            .count();
+        let affected_other_standing_work = state
+            .standing_work
+            .values()
+            .filter(|work| work.creator != account && owned_bots.contains(&work.bot))
+            .count();
+        let shared_pages_to_archive = state
+            .pages
+            .values()
+            .filter(|page| {
+                page.view.owner == account
+                    && page.view.access != neha::record::PageAccess::OwnerOnly
+                    && !page.view.read_only
+            })
+            .count();
+        let private_pages_deleted = state
+            .pages
+            .values()
+            .filter(|page| {
+                page.view.owner == account
+                    && page.view.access == neha::record::PageAccess::OwnerOnly
+            })
+            .count();
+        let groups_needing_successor = state
+            .groups
+            .values()
+            .filter(|group| {
+                group.owner == account
+                    && group.members.iter().any(|member| {
+                        matches!(
+                            member.member,
+                            neha::record::GroupMemberRef::User { id } if id != account
+                        )
+                    })
+            })
+            .count();
+        Self {
+            owned_bots: owned_bots.len(),
+            shared_bots,
+            affected_other_standing_work,
+            shared_pages_to_archive,
+            private_pages_deleted,
+            groups_needing_successor,
+        }
+    }
+}
+
 /// Every shared handle a command handler can use.
 ///
 /// The HTTP server and each Run pump hold this same plane. A Bot management
@@ -129,66 +194,7 @@ impl CommandPlane {
 
     /// Counts what leaving disposes, without naming any private resource.
     pub(crate) fn departure_impact(&self, account: Id) -> DepartureImpact {
-        use neha::record::BotAccess;
-        let state = self.state.lock().expect("state lock");
-        let owned_bots: Vec<Id> = state
-            .bots
-            .values()
-            .filter(|bot| bot.owner == account)
-            .map(|bot| bot.id)
-            .collect();
-        let shared_bots = owned_bots
-            .iter()
-            .filter(|id| {
-                state
-                    .bots
-                    .get(id)
-                    .is_some_and(|bot| bot.access != BotAccess::OwnerOnly)
-            })
-            .count();
-        let affected_other_standing_work = state
-            .standing_work
-            .values()
-            .filter(|work| work.creator != account && owned_bots.contains(&work.bot))
-            .count();
-        let shared_pages_to_archive = state
-            .pages
-            .values()
-            .filter(|page| {
-                page.view.owner == account
-                    && page.view.access != neha::record::PageAccess::OwnerOnly
-                    && !page.view.read_only
-            })
-            .count();
-        let private_pages_deleted = state
-            .pages
-            .values()
-            .filter(|page| {
-                page.view.owner == account
-                    && page.view.access == neha::record::PageAccess::OwnerOnly
-            })
-            .count();
-        let groups_needing_successor = state
-            .groups
-            .values()
-            .filter(|group| {
-                group.owner == account
-                    && group.members.iter().any(|member| {
-                        matches!(
-                            member.member,
-                            neha::record::GroupMemberRef::User { id } if id != account
-                        )
-                    })
-            })
-            .count();
-        DepartureImpact {
-            owned_bots: owned_bots.len(),
-            shared_bots,
-            affected_other_standing_work,
-            shared_pages_to_archive,
-            private_pages_deleted,
-            groups_needing_successor,
-        }
+        DepartureImpact::for_state(&self.state.lock().expect("state lock"), account)
     }
 
     /// Stops every Run that acts for one Account or uses one of its Bots.

@@ -636,6 +636,9 @@ fn cluster_command(
     if let Some(pod_addr) = pod_addr {
         command.env("NEHA_POD_ADDR", pod_addr);
     }
+    if role == "space" {
+        command.env("NEHA_WORKERS_DISABLED", "true");
+    }
     command
 }
 

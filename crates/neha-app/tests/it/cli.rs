@@ -293,6 +293,7 @@ async fn a_cluster_with_a_valid_kek_starts_postgres_and_enforces_master_key_rls(
             ("NEHA_PG_INIT_DATABASE_URL", owner_url.as_str()),
             ("NEHA_PG_RUNTIME_ROLE", role.as_str()),
             ("NEHA_KEK", kek.as_str()),
+            ("NEHA_WORKERS_DISABLED", "true"),
             ("NEHA_GATEWAY_SECRET", "cluster-test-secret"),
             ("NEHA_BIND", "127.0.0.1"),
             ("NEHA_LOG", "off"),

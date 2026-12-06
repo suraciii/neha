@@ -369,3 +369,42 @@ async fn owner_lookup_failure_keeps_the_retry_queue() {
     fixture.hosting.retry_control_round().await.unwrap();
     assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
 }
+
+#[tokio::test]
+async fn expired_worker_cleanup_controls_live_until_postgres_confirms_them() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    fixture.set_cold(1).await;
+    let mut transaction = fixture.pool.begin().await.unwrap();
+    crate::postgres::cluster::record_worker_cleanup_in(&mut transaction, fixture.space, 1, true)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+    fixture
+        .hosting
+        .enqueue_control(
+            ControlRequest::Freeze {
+                space_id: fixture.space,
+                epoch: 1,
+            },
+            None,
+        )
+        .await;
+    {
+        let mut queue = fixture.hosting.control_retries.lock().await;
+        queue[0].attempts = super::CONTROL_RETRY_MAX_ATTEMPTS;
+        queue[0].expires_at = 0;
+    }
+
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+
+    sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1")
+        .bind(fixture.space.as_uuid())
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert!(fixture.hosting.control_retries.lock().await.is_empty());
+}

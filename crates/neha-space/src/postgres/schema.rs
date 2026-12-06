@@ -41,17 +41,18 @@ const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
 /// The tables an issued PostgreSQL v36 baseline already contains.
 pub(crate) const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
 
-const fn all_space_tables() -> [&'static str; 38] {
-    let mut tables = [""; 38];
+const fn all_space_tables() -> [&'static str; 39] {
+    let mut tables = [""; 39];
     let mut index = 0;
     while index < BASELINE_V36_TABLE_NAMES.len() {
         tables[index] = BASELINE_V36_TABLE_NAMES[index];
         index += 1;
     }
-    while index < tables.len() {
+    while index < tables.len() - 1 {
         tables[index] = V37_TABLES[index - BASELINE_V36_TABLE_NAMES.len()];
         index += 1;
     }
+    tables[tables.len() - 1] = "space_worker_cleanups";
     tables
 }
 
@@ -105,6 +106,7 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_cursors (space_id UUID PRIMARY KEY, last_seq BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_snapshots (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_leases (space_id UUID PRIMARY KEY, owner_id UUID, owner_pod_id UUID, fencing_token BIGINT NOT NULL DEFAULT 0, heartbeat_at TIMESTAMPTZ, draining BOOLEAN NOT NULL DEFAULT false)",
+    "CREATE TABLE IF NOT EXISTS space_worker_cleanups (space_id UUID PRIMARY KEY, epoch BIGINT NOT NULL, keep_data BOOLEAN NOT NULL, created_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false)",
     "CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at)",
@@ -295,14 +297,17 @@ async fn ensure_device_login_schema(connection: &mut PgConnection) -> Result<(),
 }
 
 /// Adds the Cluster placement tables without rewriting an existing baseline.
-async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let statements: [&str; 16] = [
+pub(super) async fn ensure_cluster_schema(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let statements: [&str; 17] = [
         "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, app_version TEXT)",
         "ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT",
         "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at)",
         "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS owner_pod_id UUID",
         "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false",
+        "CREATE TABLE IF NOT EXISTS space_worker_cleanups (space_id UUID PRIMARY KEY, epoch BIGINT NOT NULL, keep_data BOOLEAN NOT NULL, created_at BIGINT NOT NULL)",
         "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
         "UPDATE neha_schema SET min_reader_version = version WHERE min_reader_version IS NULL",
         "ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
@@ -607,9 +612,10 @@ mod tests {
     #[test]
     fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
         assert!(SPACE_TABLES.contains(&"space_leases"));
+        assert!(SPACE_TABLES.contains(&"space_worker_cleanups"));
         assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
         assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
-        assert_eq!(&SPACE_TABLES[24..], V37_TABLES);
+        assert_eq!(&SPACE_TABLES[24..SPACE_TABLES.len() - 1], V37_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
