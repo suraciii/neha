@@ -10,7 +10,14 @@ use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
 use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 
 use super::PostgresError;
-use super::schema::{enable_space_security, ensure_migrate_reader, grant_runtime_role};
+use super::schema::{
+    enable_space_security, ensure_migrate_reader, ensure_v37_schema, grant_runtime_role,
+};
+
+/// Schema 37 stays expanded until Phase 1B retires the snapshot read path.
+pub(crate) const V37_CONTRACT_READY: bool = false;
+const V37_CONTRACT_DEFERRED: &str =
+    "v37 contract is deferred until Phase 1B snapshot retirement; no schema versions were changed";
 
 /// The rollout phase to run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +108,9 @@ impl fmt::Display for SchemaMigrationReport {
 pub async fn migrate_schema(
     phase: SchemaMigration,
 ) -> Result<SchemaMigrationReport, PostgresError> {
+    if phase == SchemaMigration::Contract && !V37_CONTRACT_READY {
+        return Err(PostgresError::Config(V37_CONTRACT_DEFERRED.to_owned()));
+    }
     let url = std::env::var("NEHA_PG_INIT_DATABASE_URL")
         .ok()
         .or_else(|| std::env::var("NEHA_DATABASE_URL").ok())
@@ -149,6 +159,9 @@ async fn apply(
             supported: SCHEMA_VERSION.max(HOST_SCHEMA_VERSION),
         }
         .into());
+    }
+    if phase == SchemaMigration::Contract && !V37_CONTRACT_READY {
+        return Err(PostgresError::Config(V37_CONTRACT_DEFERRED.to_owned()));
     }
 
     let (space_minimum, host_minimum, updated_spaces, old_nodes) = match phase {
@@ -246,6 +259,7 @@ async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
             .execute(&mut *connection)
             .await?;
     }
+    ensure_v37_schema(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
@@ -363,7 +377,8 @@ mod tests {
     use super::{ContractState, SchemaMigration, apply, contract_state, read_version};
     use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
     use crate::postgres::{PostgresError, SPACE_TABLES, test_admin_pool, test_pool};
-    use crate::schema::SCHEMA_VERSION;
+    use crate::schema::{SCHEMA_VERSION, V37_TABLES};
+    use crate::store::postgres::purge;
 
     #[test]
     fn contract_gate_tracks_space_and_host_independently() {
@@ -461,7 +476,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_space_only_expand_is_idempotent_and_contracts() {
+    async fn postgres_v37_expand_is_idempotent_restores_security_and_defers_contract() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             eprintln!("skipping PostgreSQL schema rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -472,7 +487,7 @@ mod tests {
             // tests while exercising the configured runtime-role grant.
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "postgres_space_only_expand_is_idempotent_and_contracts",
+                    "postgres_v37_expand_is_idempotent_restores_security_and_defers_contract",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -494,6 +509,64 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         let mut transaction = connection.begin().await.unwrap();
 
+        // Start from a real v36 baseline: none of the additive objects exists.
+        for table in V37_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP TABLE IF EXISTS {table} CASCADE"
+            )))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE host_schema SET min_reader_version = NULL")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        let refused = crate::postgres::schema::initialize(&admin)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("run migrate-schema --expand"),
+            "{refused}"
+        );
+        assert_eq!(
+            read_version(&mut connection, "neha_schema").await.unwrap(),
+            (SCHEMA_VERSION - 1, Some(SCHEMA_VERSION - 1))
+        );
+        let refused = crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("run migrate-schema --expand"),
+            "{refused}"
+        );
+
+        let mut transaction = admin.begin().await.unwrap();
+
+        let first = apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE FUNCTION neha_assign_space_id() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN NEW.space_id = neha_current_space_id(); RETURN NEW; END $$",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER neha_assign_space_id BEFORE INSERT ON space_entities \
+             FOR EACH ROW EXECUTE FUNCTION neha_assign_space_id()",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
         for table in SPACE_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "REVOKE ALL ON TABLE {table} FROM neha_runtime"
@@ -514,15 +587,6 @@ mod tests {
             .await
             .unwrap();
         }
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = NULL")
-            .bind(SCHEMA_VERSION - 1)
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-
-        let first = apply(&mut transaction, SchemaMigration::Expand)
-            .await
-            .unwrap();
         let second = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap();
@@ -555,7 +619,38 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(policies, 1, "{table} must have one isolation policy");
+            let stale_triggers: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pg_trigger \
+                 WHERE tgrelid = to_regclass($1) AND tgname = 'neha_assign_space_id'",
+            )
+            .bind(table)
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert_eq!(stale_triggers, 0, "{table} kept a stale assignment trigger");
         }
+        for table in V37_TABLES {
+            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+            assert!(present, "expand did not create {table}");
+        }
+        let pg_fts: bool = sqlx::query_scalar("SELECT to_regclass('proj_messages_fts') IS NULL")
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+        assert!(pg_fts, "PostgreSQL must not create the SQLite FTS table");
+        let assignment_function: bool =
+            sqlx::query_scalar("SELECT to_regprocedure('neha_assign_space_id()') IS NULL")
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+        assert!(
+            assignment_function,
+            "expand kept the stale assignment function"
+        );
         transaction.commit().await.unwrap();
 
         for table in SPACE_TABLES {
@@ -582,41 +677,108 @@ mod tests {
         }
 
         let mut transaction = admin.begin().await.unwrap();
-        let old_pod = uuid::Uuid::new_v4();
-        sqlx::query("INSERT INTO cluster_nodes (pod_id, last_heartbeat) VALUES ($1, now())")
-            .bind(old_pod)
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
         let error = apply(&mut transaction, SchemaMigration::Contract)
             .await
             .unwrap_err();
         assert!(matches!(
             error,
             PostgresError::Config(ref message)
-                if message.contains("active N-1 Cluster Pods")
+                if message.contains("deferred until Phase 1B snapshot retirement")
         ));
-        sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = $1")
-            .bind(old_pod)
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-
-        let contracted = apply(&mut transaction, SchemaMigration::Contract)
-            .await
-            .unwrap();
-        assert_eq!(contracted.space_version, SCHEMA_VERSION);
-        assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
-        assert_eq!(contracted.host_version, HOST_SCHEMA_VERSION);
-        assert_eq!(contracted.host_min_reader_version, HOST_SCHEMA_VERSION);
         assert_eq!(
             read_version(&mut transaction, "neha_schema").await.unwrap(),
-            (SCHEMA_VERSION, Some(SCHEMA_VERSION))
+            (SCHEMA_VERSION - 1, Some(SCHEMA_VERSION - 1))
         );
         assert_eq!(
             read_version(&mut transaction, "host_schema").await.unwrap(),
             (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
         );
+
+        // Put one synthetic row in every new table so purge proves that the
+        // shared catalog, not only the legacy tables, is fully cleared.
+        let space = neha::id::Id::new();
+        for table in V37_TABLES {
+            let columns: Vec<(String, String)> = sqlx::query_as(
+                "SELECT column_name, data_type FROM information_schema.columns \
+                 WHERE table_schema = current_schema() AND table_name = $1 \
+                 AND column_name <> 'space_id' ORDER BY ordinal_position",
+            )
+            .bind(table)
+            .fetch_all(&mut *transaction)
+            .await
+            .unwrap();
+            let names = columns
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let values = columns
+                .iter()
+                .map(|(_, data_type)| match data_type.as_str() {
+                    "text" => "'x'",
+                    "bigint" | "integer" => "1",
+                    "bytea" => "'\\x00'",
+                    other => panic!("unsupported v37 migration type {other}"),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {table} (space_id, {names}) VALUES ($1, {values})"
+            )))
+            .bind(*space.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        }
         transaction.commit().await.unwrap();
+
+        let wrong_space = neha::id::Id::new();
+        let mut transaction = runtime.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(wrong_space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let visible: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+        assert_eq!(
+            visible, 0,
+            "a wrong Space scope saw another Space's entities"
+        );
+        let refused = sqlx::query(
+            "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ($1, 'user', 'wrong-scope', 1, '{}', 1)",
+        )
+        .bind(*space.as_uuid())
+        .execute(&mut *transaction)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.as_database_error().unwrap().code().as_deref(),
+            Some("42501"),
+            "RLS must reject a row for a different Space"
+        );
+        transaction.rollback().await.unwrap();
+
+        purge(&admin, space).await.unwrap();
+        for table in V37_TABLES {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
+            )))
+            .bind(*space.as_uuid())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+            assert_eq!(count, 0, "purge left rows in {table}");
+        }
+        let tombstone: (i64, bool) =
+            sqlx::query_as("SELECT fencing_token, draining FROM space_leases WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(tombstone, (1, true), "purge keeps the fencing tombstone");
     }
 }

@@ -1251,7 +1251,7 @@ pub(crate) async fn load_projection(
         let format_version: i32 = row.try_get("state_format_version")?;
         let seq: i64 = row.try_get("seq")?;
         let blob: Vec<u8> = row.try_get("state_blob")?;
-        if schema_version == crate::schema::build_schema_version()
+        if schema_version <= crate::schema::build_schema_version()
             && format_version == STATE_FORMAT_VERSION
         {
             match snapshot::decode(&blob) {
@@ -1387,6 +1387,12 @@ async fn write_snapshot(
     state: &State,
 ) -> Result<(), StoreError> {
     let blob = snapshot::encode(state).map_err(StoreError::Corrupt)?;
+    // During an expand rollout the physical baseline stays at N-1. Binding the
+    // snapshot to that value keeps a real N-1 binary able to read it after a
+    // rollback, while a fresh N baseline still writes N.
+    let schema_version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+        .fetch_one(&mut *transaction)
+        .await?;
     space_query(
         space_id,
         "INSERT INTO space_snapshots (schema_version, state_format_version, seq, state_blob) \
@@ -1395,7 +1401,7 @@ async fn write_snapshot(
          state_format_version = excluded.state_format_version, seq = excluded.seq, \
          state_blob = excluded.state_blob",
     )
-    .bind(crate::schema::build_schema_version())
+    .bind(schema_version)
     .bind(STATE_FORMAT_VERSION)
     .bind(seq.as_i64())
     .bind(blob)
@@ -1822,6 +1828,9 @@ mod tests {
         assert_eq!(tables.len(), SPACE_TABLES.len() - 1);
         assert!(!tables.contains(&"space_leases"));
         assert!(tables.contains(&"space_next_wakeups"));
+        for table in crate::schema::V37_TABLES {
+            assert!(tables.contains(&table), "purge lost {table}");
+        }
     }
 
     fn event() -> EventDraft {
@@ -2291,6 +2300,64 @@ mod tests {
                 "{kind:?} must refresh the wakeup index"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn snapshots_bind_the_physical_schema_version_during_expand() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!(
+                "skipping PostgreSQL snapshot version test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let user = Id::new();
+        let mut state = State::default();
+        state.users.insert(
+            user,
+            crate::state::UserView {
+                id: user,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Owner,
+                authenticator: false,
+            },
+        );
+
+        let mut transaction = (*pool).clone().begin().await.unwrap();
+        write_snapshot(&mut transaction, space, Seq::ZERO, &state)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        let fresh: i64 = space_query_scalar(space, "SELECT schema_version FROM space_snapshots")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(fresh, SCHEMA_VERSION);
+
+        // The expanded physical baseline is N-1. The snapshot write must read
+        // it from this same transaction rather than from the build constant.
+        let mut transaction = (*pool).clone().begin().await.unwrap();
+        crate::postgres::pg_query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        write_snapshot(&mut transaction, space, Seq::ZERO, &state)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        let expanded: i64 = space_query_scalar(space, "SELECT schema_version FROM space_snapshots")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(expanded, SCHEMA_VERSION - 1);
+        let (loaded, cursor) = load_projection(&pool, space).await.unwrap();
+        assert_eq!(
+            loaded, state,
+            "N accepts the N-1 snapshot written during expand"
+        );
+        assert_eq!(cursor, Seq::ZERO);
     }
 
     #[tokio::test]

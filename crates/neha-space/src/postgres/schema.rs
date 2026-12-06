@@ -9,9 +9,9 @@ use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
 use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
-use crate::schema::{SCHEMA_VERSION, SchemaError};
+use crate::schema::{SCHEMA_VERSION, SchemaError, V37_TABLES};
 
-pub(crate) const SPACE_TABLES: &[&str] = &[
+const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
     "meta",
     "events",
     "commands",
@@ -37,6 +37,26 @@ pub(crate) const SPACE_TABLES: &[&str] = &[
     "space_leases",
     "space_next_wakeups",
 ];
+
+/// The tables an issued PostgreSQL v36 baseline already contains.
+pub(crate) const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
+
+const fn all_space_tables() -> [&'static str; 38] {
+    let mut tables = [""; 38];
+    let mut index = 0;
+    while index < BASELINE_V36_TABLE_NAMES.len() {
+        tables[index] = BASELINE_V36_TABLE_NAMES[index];
+        index += 1;
+    }
+    while index < tables.len() {
+        tables[index] = V37_TABLES[index - BASELINE_V36_TABLE_NAMES.len()];
+        index += 1;
+    }
+    tables
+}
+
+/// Every Space table protected by RLS and removed by a cold-Space purge.
+pub(crate) const SPACE_TABLES: &[&str] = &all_space_tables();
 
 const CREATE_SPACE_MASTER_KEYS: &str = "CREATE TABLE IF NOT EXISTS space_master_keys (space_id UUID PRIMARY KEY, ciphertext BYTEA NOT NULL, created_at BIGINT NOT NULL, kek_version BIGINT NOT NULL DEFAULT 1 CHECK(kek_version = 1))";
 
@@ -91,6 +111,55 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE OR REPLACE FUNCTION neha_current_space_id() RETURNS UUID LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('neha.space_id', true), '')::UUID $$",
 ];
 
+/// The additive schema 37 tables and indexes, also used by `--expand`.
+const V37_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS space_entities (space_id UUID NOT NULL, kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, kind, entity_id))",
+    "CREATE INDEX IF NOT EXISTS space_entities_kind_seq ON space_entities(space_id, kind, updated_seq)",
+    "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, PRIMARY KEY(space_id, message_id))",
+    "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq ON proj_messages(space_id, chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq ON proj_messages(space_id, chat_id, thread_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_messages_run_seq ON proj_messages(space_id, run_id, seq)",
+    "CREATE TABLE IF NOT EXISTS proj_threads (space_id UUID NOT NULL, thread_id TEXT NOT NULL, group_id TEXT NOT NULL, author TEXT NOT NULL, preview TEXT NOT NULL, card_kind TEXT, file_id TEXT, created BIGINT NOT NULL, created_seq BIGINT NOT NULL, reply_count INTEGER NOT NULL, latest_json TEXT, participants_json TEXT NOT NULL, last_activity BIGINT NOT NULL, last_activity_seq BIGINT NOT NULL, last_run_status TEXT NOT NULL, PRIMARY KEY(space_id, thread_id))",
+    "CREATE INDEX IF NOT EXISTS proj_threads_group_activity ON proj_threads(space_id, group_id, last_activity_seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_threads_group_status_activity ON proj_threads(space_id, group_id, last_run_status, last_activity_seq DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_files (space_id UUID NOT NULL, file_id TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT NOT NULL, name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, file_id))",
+    "CREATE INDEX IF NOT EXISTS proj_files_chat_seq ON proj_files(space_id, chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_files_author_seq ON proj_files(space_id, author, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_files_sha256 ON proj_files(space_id, sha256)",
+    "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, PRIMARY KEY(space_id, run_id))",
+    "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(space_id, bot_id, started_at)",
+    "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq ON proj_runs(space_id, standing_work_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(space_id, chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_runs_status_started ON proj_runs(space_id, status, started_at)",
+    "CREATE TABLE IF NOT EXISTS proj_run_actions (space_id UUID NOT NULL, action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, server_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, error TEXT, image_sha256 TEXT, PRIMARY KEY(space_id, action_id))",
+    "CREATE INDEX IF NOT EXISTS proj_run_actions_run_step_seq ON proj_run_actions(space_id, run_id, step, seq)",
+    "CREATE INDEX IF NOT EXISTS proj_run_actions_run_action ON proj_run_actions(space_id, run_id, action_id)",
+    "CREATE TABLE IF NOT EXISTS proj_approvals (space_id UUID NOT NULL, approval_id TEXT NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, action_id TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL, reason TEXT NOT NULL, decided INTEGER, expired INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, handoff INTEGER NOT NULL, card_json TEXT NOT NULL, PRIMARY KEY(space_id, approval_id))",
+    "CREATE INDEX IF NOT EXISTS proj_approvals_chat_seq ON proj_approvals(space_id, chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_approvals_pending ON proj_approvals(space_id, chat_id, expires_at) WHERE decided IS NULL AND expired = 0",
+    "CREATE TABLE IF NOT EXISTS proj_questions (space_id UUID NOT NULL, question_id TEXT NOT NULL, message_id TEXT, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, step INTEGER NOT NULL, call TEXT NOT NULL, input_json TEXT NOT NULL, decision_json TEXT, answer_id TEXT, expired INTEGER NOT NULL, closed INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, PRIMARY KEY(space_id, question_id))",
+    "CREATE INDEX IF NOT EXISTS proj_questions_chat_seq ON proj_questions(space_id, chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_questions_pending ON proj_questions(space_id, chat_id, expires_at) WHERE decision_json IS NULL AND expired = 0 AND closed = 0",
+    "CREATE TABLE IF NOT EXISTS proj_pages (space_id UUID NOT NULL, page_id TEXT NOT NULL, chat_id TEXT NOT NULL, owner_id TEXT NOT NULL, bot_id TEXT NOT NULL, title TEXT NOT NULL, access TEXT NOT NULL, read_only INTEGER NOT NULL, current_version INTEGER NOT NULL, media_type TEXT NOT NULL, size BIGINT NOT NULL, sha256 TEXT NOT NULL, created BIGINT NOT NULL, updated BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, page_id))",
+    "CREATE INDEX IF NOT EXISTS proj_pages_owner_updated ON proj_pages(space_id, owner_id, updated DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_pages_bot_updated ON proj_pages(space_id, bot_id, updated DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_pages_chat_updated ON proj_pages(space_id, chat_id, updated DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_page_versions (space_id UUID NOT NULL, page_id TEXT NOT NULL, version INTEGER NOT NULL, media_type TEXT NOT NULL, size BIGINT NOT NULL, sha256 TEXT NOT NULL, at BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, page_id, version))",
+    "CREATE INDEX IF NOT EXISTS proj_page_versions_page_seq ON proj_page_versions(space_id, page_id, seq DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_compactions (space_id UUID NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, thread_key TEXT NOT NULL, bot_id TEXT NOT NULL, up_to_seq BIGINT NOT NULL, summary TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, chat_id, thread_key, bot_id))",
+    "CREATE INDEX IF NOT EXISTS proj_compactions_chat_bot ON proj_compactions(space_id, chat_id, bot_id)",
+    "CREATE TABLE IF NOT EXISTS proj_tasks (space_id UUID NOT NULL, task_id TEXT NOT NULL, group_id TEXT NOT NULL, root_message_id TEXT NOT NULL, thread_id TEXT NOT NULL, owner_id TEXT NOT NULL, assignee_id TEXT, state TEXT NOT NULL, active_run_id TEXT, claimed_by_id TEXT, created BIGINT NOT NULL, changed_seq BIGINT NOT NULL, tags_json TEXT NOT NULL, needs_json TEXT NOT NULL, PRIMARY KEY(space_id, task_id))",
+    "CREATE INDEX IF NOT EXISTS proj_tasks_group_state_changed ON proj_tasks(space_id, group_id, state, changed_seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_tasks_active_run ON proj_tasks(space_id, active_run_id)",
+    "CREATE INDEX IF NOT EXISTS proj_tasks_owner_changed ON proj_tasks(space_id, owner_id, changed_seq DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_standing_firings (space_id UUID NOT NULL, work_id TEXT NOT NULL, scheduled_at BIGINT NOT NULL, fired_at BIGINT NOT NULL, outcome_json TEXT NOT NULL, run_id TEXT, run_status TEXT, run_error TEXT, PRIMARY KEY(space_id, work_id, scheduled_at))",
+    "CREATE INDEX IF NOT EXISTS proj_standing_firings_run ON proj_standing_firings(space_id, run_id)",
+    "CREATE INDEX IF NOT EXISTS proj_standing_firings_work_fired ON proj_standing_firings(space_id, work_id, fired_at DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_group_bot_activity (space_id UUID NOT NULL, group_id TEXT NOT NULL, bot_id TEXT NOT NULL, last_message_id TEXT NOT NULL, last_seq BIGINT NOT NULL, PRIMARY KEY(space_id, group_id, bot_id))",
+    "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_group ON proj_group_bot_activity(space_id, bot_id, group_id)",
+    "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_seq ON proj_group_bot_activity(space_id, bot_id, last_seq DESC)",
+];
+
 const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_schema (version BIGINT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)",
@@ -127,16 +196,16 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     if space_version == Some(SCHEMA_VERSION) && host_version == Some(HOST_SCHEMA_VERSION) {
         ensure_cluster_schema(&mut transaction).await?;
         ensure_device_login_schema(&mut transaction).await?;
+        ensure_v37_schema(&mut transaction).await?;
         ensure_migrate_reader(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
         transaction.commit().await?;
         return Ok(());
     }
-    // A baseline older than this build but still one the PostgreSQL backend
-    // has issued. Both steps below are idempotent, so one branch serves every
-    // issued baseline: the fourth version added the master key table, and the
-    // fifth adds the column and index a declined device code needs.
+    // Older issued baselines can be rebuilt in place. A v36 baseline is the
+    // rolling-upgrade boundary: its v37 objects must come from the explicit
+    // expand command, never from a Pod's implicit initialization.
     if host_version
         .is_some_and(|version| (HOST_SCHEMA_VERSION - 1..=HOST_SCHEMA_VERSION).contains(&version))
         && space_version.is_some_and(|version| (33..SCHEMA_VERSION).contains(&version))
@@ -155,23 +224,33 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
             .await?;
         ensure_cluster_schema(&mut transaction).await?;
         ensure_device_login_schema(&mut transaction).await?;
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
-            .bind(SCHEMA_VERSION)
-            .bind(SCHEMA_VERSION - 1)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $2")
-            .bind(HOST_SCHEMA_VERSION)
-            .bind(HOST_SCHEMA_VERSION - 1)
-            .execute(&mut *transaction)
-            .await?;
+        if space_version == Some(SCHEMA_VERSION - 1) {
+            if !v37_tables_present(&mut transaction).await? {
+                return Err(SchemaError::Database(sqlx::Error::Configuration(
+                    "the PostgreSQL schema 36 baseline has no schema 37 objects; run migrate-schema --expand before startup"
+                        .into(),
+                )));
+            }
+        } else {
+            ensure_v37_schema(&mut transaction).await?;
+            sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
+                .bind(SCHEMA_VERSION)
+                .bind(SCHEMA_VERSION - 1)
+                .execute(&mut *transaction)
+                .await?;
+            sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $2")
+                .bind(HOST_SCHEMA_VERSION)
+                .bind(HOST_SCHEMA_VERSION - 1)
+                .execute(&mut *transaction)
+                .await?;
+        }
         ensure_migrate_reader(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
         transaction.commit().await?;
         return Ok(());
     }
-    for statement in SPACE_SCHEMA {
+    for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
     for statement in HOST_SCHEMA {
@@ -185,6 +264,14 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     enable_space_security(&mut transaction).await?;
     grant_runtime_role(&mut transaction).await?;
     transaction.commit().await?;
+    Ok(())
+}
+
+/// Creates the additive schema 37 objects without changing either baseline.
+pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    for statement in V37_SCHEMA {
+        sqlx::query(*statement).execute(&mut *connection).await?;
+    }
     Ok(())
 }
 
@@ -408,12 +495,30 @@ async fn baseline_versions(
     Ok((versions[0], versions[1]))
 }
 
+/// Checks only the issued v36 subset so an expanded v36 database is not
+/// mistaken for an incomplete legacy baseline.
 async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    for table in SPACE_TABLES
+    for table in BASELINE_V36_TABLES
         .iter()
         .copied()
         .filter(|table| !matches!(*table, "space_master_keys" | "space_next_wakeups"))
     {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_name = $1)",
+        )
+        .bind(table)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !exists {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) async fn v37_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    for table in V37_TABLES {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = current_schema() AND table_name = $1)",
@@ -494,13 +599,17 @@ pub(super) async fn enable_space_security(
 
 #[cfg(test)]
 mod tests {
-    use super::{HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES};
+    use std::collections::BTreeMap;
+
+    use super::{HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_SCHEMA};
+    use crate::schema::{V37_TABLES, VERSION_THIRTY_SEVEN_STATEMENTS};
 
     #[test]
     fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
         assert!(SPACE_TABLES.contains(&"space_leases"));
         assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
         assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
+        assert_eq!(&SPACE_TABLES[24..], V37_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -509,6 +618,7 @@ mod tests {
         for table in SPACE_TABLES {
             let statement = SPACE_SCHEMA
                 .iter()
+                .chain(V37_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -521,5 +631,202 @@ mod tests {
             assert!(!statement.contains("CREATE TABLE IF NOT EXISTS sessions"));
             assert!(!statement.contains("CREATE TABLE IF NOT EXISTS spaces"));
         }
+    }
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct Column {
+        data_type: String,
+        not_null: bool,
+    }
+
+    #[derive(Debug, Eq, PartialEq)]
+    struct Index {
+        table: String,
+        columns: Vec<String>,
+        predicate: Option<String>,
+    }
+
+    fn split_top_level(input: &str) -> Vec<&str> {
+        let mut parts = Vec::new();
+        let mut depth = 0;
+        let mut start = 0;
+        for (index, character) in input.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(input[start..index].trim());
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(input[start..].trim());
+        parts
+    }
+
+    fn table_shape(statement: &str) -> (String, BTreeMap<String, Column>, Vec<String>) {
+        let (name, body) = statement
+            .split_once(" (")
+            .unwrap_or_else(|| panic!("not a table statement: {statement}"));
+        let name = name
+            .split_whitespace()
+            .next_back()
+            .unwrap_or_else(|| panic!("no table name: {statement}"));
+        let body = body
+            .strip_suffix(')')
+            .unwrap_or_else(|| panic!("unterminated table: {statement}"));
+        let mut columns = BTreeMap::new();
+        let mut primary_key = Vec::new();
+        for definition in split_top_level(body) {
+            if definition.starts_with("PRIMARY KEY") {
+                let key = definition
+                    .strip_prefix("PRIMARY KEY")
+                    .and_then(|value| value.trim().strip_prefix('('))
+                    .and_then(|value| value.strip_suffix(')'))
+                    .unwrap_or_else(|| panic!("unsupported primary key: {definition}"));
+                primary_key.extend(
+                    split_top_level(key)
+                        .into_iter()
+                        .map(|column| column.to_owned()),
+                );
+                continue;
+            }
+            let mut words = definition.split_whitespace();
+            let name = words.next().expect("column name");
+            let data_type = words.next().expect("column type").to_ascii_uppercase();
+            let not_null = words.any(|word| word.eq_ignore_ascii_case("NOT NULL"));
+            columns.insert(
+                name.to_owned(),
+                Column {
+                    data_type,
+                    not_null,
+                },
+            );
+        }
+        (name.to_owned(), columns, primary_key)
+    }
+
+    fn index_shape(statement: &str) -> Option<Index> {
+        let body = statement.strip_prefix("CREATE INDEX IF NOT EXISTS ")?;
+        let (_name, body) = body.split_once(" ON ")?;
+        let (table, columns) = body.split_once('(')?;
+        let (columns, predicate) = columns
+            .split_once(')')
+            .unwrap_or_else(|| panic!("unterminated index: {statement}"));
+        Some(Index {
+            table: table.to_owned(),
+            columns: split_top_level(columns)
+                .into_iter()
+                .filter(|column| *column != "space_id")
+                .map(str::to_owned)
+                .collect(),
+            predicate: predicate.strip_prefix(" WHERE ").map(str::to_owned),
+        })
+    }
+
+    fn raw_index_columns(statement: &str) -> Vec<String> {
+        let body = statement
+            .strip_prefix("CREATE INDEX IF NOT EXISTS ")
+            .unwrap_or_else(|| panic!("not an index statement: {statement}"));
+        let (_name, body) = body
+            .split_once(" ON ")
+            .unwrap_or_else(|| panic!("index has no table: {statement}"));
+        let (_table, columns) = body
+            .split_once('(')
+            .unwrap_or_else(|| panic!("index has no columns: {statement}"));
+        let (columns, _predicate) = columns
+            .split_once(')')
+            .unwrap_or_else(|| panic!("unterminated index: {statement}"));
+        split_top_level(columns)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn v37_sqlite_and_postgres_ddl_have_the_same_portable_shape() {
+        let sqlite_tables = VERSION_THIRTY_SEVEN_STATEMENTS
+            .iter()
+            .filter_map(|statement| {
+                statement
+                    .strip_prefix("CREATE TABLE IF NOT EXISTS ")
+                    .map(|_| {
+                        let (name, columns, primary_key) = table_shape(statement);
+                        (name, (columns, primary_key))
+                    })
+            })
+            .collect::<BTreeMap<_, _>>();
+        let postgres_tables = V37_SCHEMA
+            .iter()
+            .filter_map(|statement| {
+                statement
+                    .strip_prefix("CREATE TABLE IF NOT EXISTS ")
+                    .map(|_| {
+                        let (name, columns, primary_key) = table_shape(statement);
+                        (name, (columns, primary_key))
+                    })
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(sqlite_tables.len(), V37_TABLES.len());
+        assert_eq!(postgres_tables.len(), V37_TABLES.len());
+        for table in V37_TABLES {
+            let (sqlite_columns, sqlite_key) = &sqlite_tables[table];
+            let (postgres_columns, postgres_key) = &postgres_tables[table];
+            let postgres_columns = postgres_columns
+                .iter()
+                .filter(|(name, _)| name.as_str() != "space_id")
+                .map(|(name, column)| (name.clone(), (*column).clone()))
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(sqlite_columns, &postgres_columns, "{table} columns");
+            assert_eq!(
+                postgres_key.first().map(String::as_str),
+                Some("space_id"),
+                "{table} primary key must start with space_id"
+            );
+            assert_eq!(
+                sqlite_key,
+                &postgres_key
+                    .iter()
+                    .filter(|name| name.as_str() != "space_id")
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                "{table} primary key"
+            );
+        }
+
+        let sqlite_indexes = VERSION_THIRTY_SEVEN_STATEMENTS
+            .iter()
+            .filter_map(|statement| index_shape(statement))
+            .collect::<Vec<_>>();
+        let postgres_indexes = V37_SCHEMA
+            .iter()
+            .filter_map(|statement| index_shape(statement))
+            .collect::<Vec<_>>();
+        assert_eq!(sqlite_indexes, postgres_indexes);
+        for statement in V37_SCHEMA
+            .iter()
+            .filter(|statement| statement.starts_with("CREATE INDEX"))
+        {
+            assert_eq!(
+                raw_index_columns(statement).first().map(String::as_str),
+                Some("space_id"),
+                "PostgreSQL index must start with space_id: {statement}"
+            );
+        }
+        assert!(
+            V37_SCHEMA
+                .iter()
+                .all(|statement| !statement.contains("trgm")),
+            "schema 37 must not create a text-only trigram index"
+        );
+        assert!(VERSION_THIRTY_SEVEN_STATEMENTS.iter().any(|statement| {
+            statement.contains("CREATE VIRTUAL TABLE IF NOT EXISTS proj_messages_fts")
+        }));
+        assert!(
+            V37_SCHEMA
+                .iter()
+                .all(|statement| !statement.contains("proj_messages_fts"))
+        );
     }
 }

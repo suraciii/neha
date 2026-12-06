@@ -21,6 +21,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use sha2::{Digest, Sha256};
 use sqlx::postgres::{PgArguments, PgConnection, PgPool};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Arguments as _, Connection, Row, SqliteConnection};
@@ -33,7 +34,7 @@ use crate::hosting::store::{
 };
 use crate::kek::{self, EnvKek, FileKek, KekProvider};
 use crate::postgres::{self, PostgresError};
-use crate::schema::SCHEMA_VERSION;
+use crate::schema::{SCHEMA_VERSION, V37_TABLES};
 use crate::secrets::{self, SecretsError};
 use crate::state::State;
 use crate::store::{Projection, StoreError, postgres as postgres_store, sqlite};
@@ -78,6 +79,7 @@ const HOST_TABLE_MAP: [(&str, &str); 11] = [
 ];
 
 const COPY_BATCH_ROWS: usize = 500;
+const CHECKSUM_BATCH_ROWS: usize = 1_000;
 const MIGRATE_READER_ROLE: &str = "neha_migrate_reader";
 const MIGRATE_CATALOG_TABLES: [&str; 5] = [
     "space_cursors",
@@ -214,19 +216,35 @@ async fn migrate_locked(
         "NEHA_PG_INIT_DATABASE_URL and NEHA_DATABASE_URL must use different owner and runtime roles"
             .to_owned()
     })?;
-    if !dry_run {
-        // Install additive catalog-reader DDL before the read-only preflight.
-        // Existing data is still checked before any row is migrated.
+    let initialized = target_initialized(&mut owner_connection).await?;
+    let existing_target = if initialized {
+        Some(verify_target_versions(&mut owner_connection).await?)
+    } else {
+        None
+    };
+    let target_versions = if !dry_run {
+        // Validate an existing target before initialize can fill a missing
+        // minimum reader version. A fresh target is initialized and then put
+        // through the same matrix before preflight or any row migration.
         postgres::initialize(&owner).await?;
         postgres::verify_runtime_role(&runtime).await?;
-    }
+        let versions = verify_target_versions(&mut owner_connection).await?;
+        if existing_target.is_some_and(|existing| existing != versions) {
+            return Err(invalid(
+                "unsupported PostgreSQL target schema: initialize changed the target version matrix"
+                    .to_owned(),
+            ));
+        }
+        Some(versions)
+    } else {
+        None
+    };
     let source_ids = source
         .spaces
         .iter()
         .map(|space| space.id)
         .collect::<BTreeSet<_>>();
     let mut preflight = owner_connection.begin().await?;
-    let initialized = target_initialized(&mut preflight).await?;
     let target_ids = target_space_ids(&mut preflight, &catalog).await?;
     let scoped_ids = source_ids
         .union(&target_ids)
@@ -296,22 +314,19 @@ async fn migrate_locked(
             } else {
                 Vec::new()
             };
-            let space_plans = build_space_plans(&mut transaction).await?;
             if let Some(host) = &source.host {
                 for plan in &host_plans {
                     validate_source_plan(plan, &host.columns)?;
                 }
             }
             for space in &source.spaces {
+                let space_plans =
+                    build_space_plans(&mut transaction, space.schema_version == SCHEMA_VERSION)
+                        .await?;
                 for plan in &space_plans {
                     validate_source_plan(plan, &space.columns)?;
                 }
-            }
-            if has_data {
-                if let Some(host) = &source.host {
-                    verify_host_read_only(host, &host_plans, &mut transaction, &mut report).await?;
-                }
-                for space in &source.spaces {
+                if has_data {
                     verify_space_read_only(
                         space,
                         &space_plans,
@@ -322,6 +337,11 @@ async fn migrate_locked(
                     )
                     .await?;
                 }
+            }
+            if has_data {
+                if let Some(host) = &source.host {
+                    verify_host_read_only(host, &host_plans, &mut transaction, &mut report).await?;
+                }
                 writeln!(report, "Existing target verified; dry run wrote nothing.").ok();
             } else {
                 render_planned(&mut report, &source)?;
@@ -330,33 +350,48 @@ async fn migrate_locked(
         }
         transaction.rollback().await?;
     } else {
+        let target_versions =
+            target_versions.expect("non-dry-run target versions were verified before preflight");
         let host_plans = if source.host.is_some() {
             build_host_plans(&mut owner_connection).await?
         } else {
             Vec::new()
         };
-        let space_plans = build_space_plans(&mut owner_connection).await?;
         if let Some(host) = &source.host {
             for plan in &host_plans {
                 validate_source_plan(plan, &host.columns)?;
             }
         }
+        if let Some(host) = &source.host {
+            migrate_host(
+                host,
+                &host_plans,
+                &runtime,
+                target_versions,
+                resume,
+                &mut report,
+            )
+            .await?;
+        }
         for space in &source.spaces {
+            let space_plans = build_space_plans(
+                &mut owner_connection,
+                space.schema_version == SCHEMA_VERSION,
+            )
+            .await?;
             for plan in &space_plans {
                 validate_source_plan(plan, &space.columns)?;
             }
-        }
-        if let Some(host) = &source.host {
-            migrate_host(host, &host_plans, &runtime, resume, &mut report).await?;
-        }
-        for space in &source.spaces {
             migrate_space(
                 space,
                 &space_plans,
                 &runtime,
                 &config,
-                resume,
-                source.host.is_none(),
+                target_versions,
+                SpaceMigrationOptions {
+                    resume,
+                    persist_space_id: source.host.is_none(),
+                },
                 &mut report,
             )
             .await?;
@@ -478,10 +513,24 @@ struct SourceHost {
 struct SourceSpace {
     root: PathBuf,
     id: Id,
+    schema_version: i64,
     max_seq: Seq,
     counts: BTreeMap<String, i64>,
     columns: BTreeMap<String, BTreeSet<String>>,
     state: State,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TargetVersions {
+    space_version: i64,
+    space_min_reader_version: i64,
+    host_version: i64,
+    host_min_reader_version: i64,
+}
+
+struct SpaceMigrationOptions {
+    resume: bool,
+    persist_space_id: bool,
 }
 
 impl SourceLayout {
@@ -572,7 +621,7 @@ fn space_directories(root: &Path) -> Result<BTreeMap<Id, PathBuf>, MigrationErro
 impl SourceHost {
     async fn load(path: &Path) -> Result<Self, MigrationError> {
         let mut connection = open_sqlite(path).await?;
-        verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host").await?;
+        verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host", false).await?;
         let tables = list_tables(&mut connection).await?;
         for (source, _) in HOST_TABLE_MAP {
             require(tables.contains(source), || {
@@ -625,17 +674,38 @@ impl SourceSpace {
             format!("source Space database is missing: {}", database.display())
         })?;
         let mut connection = open_sqlite(&database).await?;
-        verify_source_version(&mut connection, SCHEMA_VERSION, "Space").await?;
+        let schema_version =
+            verify_source_version(&mut connection, SCHEMA_VERSION, "Space", true).await?;
         let tables = list_tables(&mut connection).await?;
         for table in SPACE_SOURCE_TABLES {
             require(tables.contains(table), || {
                 format!("Space database is missing table {table}")
             })?;
         }
+        if schema_version == SCHEMA_VERSION {
+            for table in V37_TABLES {
+                require(tables.contains(table), || {
+                    format!("Space database is missing table {table}")
+                })?;
+            }
+        } else {
+            for table in V37_TABLES {
+                if tables.contains(table) {
+                    let count = count_sqlite(&mut connection, table).await?;
+                    require(count == 0, || {
+                        format!(
+                            "Space schema 36 source table {table} must be empty before migration"
+                        )
+                    })?;
+                }
+            }
+        }
         for table in &tables {
             require(
                 SPACE_SOURCE_TABLES.contains(&table.as_str())
                     || SPACE_SKIPPED_TABLES.contains(&table.as_str())
+                    || V37_TABLES.contains(&table.as_str())
+                    || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
                     format!(
@@ -655,6 +725,18 @@ impl SourceSpace {
                 table.to_owned(),
                 count_sqlite(&mut connection, table).await?,
             );
+        }
+        if schema_version == SCHEMA_VERSION {
+            for table in V37_TABLES {
+                columns.insert(
+                    table.to_owned(),
+                    table_columns(&mut connection, table).await?,
+                );
+                counts.insert(
+                    table.to_owned(),
+                    count_sqlite(&mut connection, table).await?,
+                );
+            }
         }
         for table in SPACE_SKIPPED_TABLES {
             if tables.contains(table) {
@@ -728,6 +810,7 @@ impl SourceSpace {
         Ok(Self {
             root: root.to_path_buf(),
             id,
+            schema_version,
             max_seq,
             counts,
             columns,
@@ -748,15 +831,25 @@ async fn verify_source_version(
     connection: &mut SqliteConnection,
     expected: i64,
     kind: &str,
-) -> Result<(), MigrationError> {
+    allow_previous: bool,
+) -> Result<i64, MigrationError> {
     let found: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
         .await?;
-    require(found == expected, || {
-        format!(
-            "{kind} schema version {found} is not the required baseline {expected}; open it with this build before migrating"
-        )
-    })
+    let accepted = found == expected || (allow_previous && found == expected - 1);
+    require(accepted, || {
+        if allow_previous {
+            format!(
+                "{kind} schema version {found} is not the supported baseline {} or {expected}; open it with this build before migrating",
+                expected - 1
+            )
+        } else {
+            format!(
+                "{kind} schema version {found} is not the required baseline {expected}; open it with this build before migrating"
+            )
+        }
+    })?;
+    Ok(found)
 }
 
 async fn list_tables(
@@ -861,13 +954,412 @@ struct TablePlan {
     synthetic: bool,
 }
 
+struct TableVerification {
+    table: String,
+    source_count: i64,
+    target_count: i64,
+    source_checksum: Option<String>,
+    target_checksum: Option<String>,
+}
+
+fn v37_primary_key(table: &str) -> &'static [&'static str] {
+    match table {
+        "space_entities" => &["kind", "entity_id"],
+        "proj_messages" => &["message_id"],
+        "proj_threads" => &["thread_id"],
+        "proj_files" => &["file_id"],
+        "proj_runs" => &["run_id"],
+        "proj_run_actions" => &["action_id"],
+        "proj_approvals" => &["approval_id"],
+        "proj_questions" => &["question_id"],
+        "proj_pages" => &["page_id"],
+        "proj_page_versions" => &["page_id", "version"],
+        "proj_compactions" => &["chat_id", "thread_key", "bot_id"],
+        "proj_tasks" => &["task_id"],
+        "proj_standing_firings" => &["work_id", "scheduled_at"],
+        "proj_group_bot_activity" => &["group_id", "bot_id"],
+        other => panic!("no v37 primary key for {other}"),
+    }
+}
+
+fn hash_text(hasher: &mut Sha256, value: Option<String>) {
+    match value {
+        None => hasher.update([0]),
+        Some(value) => {
+            hasher.update([1]);
+            hasher.update((value.len() as u64).to_le_bytes());
+            hasher.update(value.as_bytes());
+        }
+    }
+}
+
+fn hash_i64(hasher: &mut Sha256, value: Option<i64>) {
+    match value {
+        None => hasher.update([0]),
+        Some(value) => {
+            hasher.update([1]);
+            hasher.update(value.to_le_bytes());
+        }
+    }
+}
+
+fn hash_bytes(hasher: &mut Sha256, value: Option<Vec<u8>>) {
+    match value {
+        None => hasher.update([0]),
+        Some(value) => {
+            hasher.update([1]);
+            hasher.update((value.len() as u64).to_le_bytes());
+            hasher.update(value);
+        }
+    }
+}
+
+fn table_hasher(table: &str, columns: &[TargetColumn]) -> Sha256 {
+    let mut hasher = Sha256::new();
+    hasher.update(b"neha.migrate.table.v1\0");
+    hash_text(&mut hasher, Some(table.to_owned()));
+    hasher.update((columns.len() as u64).to_le_bytes());
+    for column in columns {
+        hash_text(&mut hasher, Some(column.name.clone()));
+        hash_text(&mut hasher, Some(column.data_type.clone()));
+    }
+    hasher
+}
+
+fn finish_checksum(mut hasher: Sha256, rows: usize) -> String {
+    hasher.update((rows as u64).to_le_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn empty_v37_checksum(plan: &TablePlan) -> String {
+    finish_checksum(table_hasher(&plan.target, &plan.columns), 0)
+}
+
+fn selected_columns(plan: &TablePlan) -> String {
+    plan.columns
+        .iter()
+        .map(|column| quote_ident(&column.name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[derive(Clone)]
+enum KeyValue {
+    Text(String),
+    Integer(i64),
+}
+
+impl KeyValue {
+    fn add_sqlite(
+        &self,
+        arguments: &mut sqlx::sqlite::SqliteArguments,
+    ) -> Result<(), MigrationError> {
+        match self {
+            Self::Text(value) => arguments
+                .add(value.clone())
+                .map_err(|error| invalid(format!("cannot encode SQLite checksum key: {error}"))),
+            Self::Integer(value) => arguments
+                .add(*value)
+                .map_err(|error| invalid(format!("cannot encode SQLite checksum key: {error}"))),
+        }
+    }
+
+    fn add_postgres(&self, arguments: &mut PgArguments) -> Result<(), MigrationError> {
+        match self {
+            Self::Text(value) => arguments.add(value.clone()).map_err(|error| {
+                invalid(format!("cannot encode PostgreSQL checksum key: {error}"))
+            }),
+            Self::Integer(value) => arguments.add(*value).map_err(|error| {
+                invalid(format!("cannot encode PostgreSQL checksum key: {error}"))
+            }),
+        }
+    }
+}
+
+fn key_column<'a>(plan: &'a TablePlan, name: &str) -> &'a TargetColumn {
+    plan.columns
+        .iter()
+        .find(|column| column.name == name)
+        .unwrap_or_else(|| panic!("missing key column {name} in {}", plan.target))
+}
+
+fn key_expression(plan: &TablePlan, name: &str, postgres: bool) -> String {
+    let column = key_column(plan, name);
+    let quoted = quote_ident(&column.name);
+    if column.data_type == "text" {
+        if postgres {
+            format!("{quoted} COLLATE \"C\"")
+        } else {
+            format!("{quoted} COLLATE BINARY")
+        }
+    } else {
+        quoted
+    }
+}
+
+fn key_order(plan: &TablePlan, postgres: bool) -> String {
+    v37_primary_key(&plan.target)
+        .iter()
+        .map(|name| key_expression(plan, name, postgres))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn sqlite_row_key(
+    row: &sqlx::sqlite::SqliteRow,
+    plan: &TablePlan,
+) -> Result<Vec<KeyValue>, MigrationError> {
+    v37_primary_key(&plan.target)
+        .iter()
+        .map(|name| {
+            let column = key_column(plan, name);
+            match column.data_type.as_str() {
+                "text" => row
+                    .try_get::<String, _>(column.name.as_str())
+                    .map_err(MigrationError::from)
+                    .map(KeyValue::Text),
+                "bigint" | "integer" => row
+                    .try_get::<i64, _>(column.name.as_str())
+                    .map_err(MigrationError::from)
+                    .map(KeyValue::Integer),
+                other => Err(invalid(format!(
+                    "unsupported SQLite checksum key type {other} for {}",
+                    column.name
+                ))),
+            }
+        })
+        .collect()
+}
+
+fn postgres_row_key(
+    row: &sqlx::postgres::PgRow,
+    plan: &TablePlan,
+) -> Result<Vec<KeyValue>, MigrationError> {
+    v37_primary_key(&plan.target)
+        .iter()
+        .map(|name| {
+            let column = key_column(plan, name);
+            match column.data_type.as_str() {
+                "text" => row
+                    .try_get::<String, _>(column.name.as_str())
+                    .map_err(MigrationError::from)
+                    .map(KeyValue::Text),
+                "bigint" => row
+                    .try_get::<i64, _>(column.name.as_str())
+                    .map_err(MigrationError::from)
+                    .map(KeyValue::Integer),
+                "integer" => row
+                    .try_get::<i32, _>(column.name.as_str())
+                    .map_err(MigrationError::from)
+                    .map(|value| KeyValue::Integer(i64::from(value))),
+                other => Err(invalid(format!(
+                    "unsupported PostgreSQL checksum key type {other} for {}",
+                    column.name
+                ))),
+            }
+        })
+        .collect()
+}
+
+fn hash_sqlite_row(
+    hasher: &mut Sha256,
+    row: &sqlx::sqlite::SqliteRow,
+    plan: &TablePlan,
+) -> Result<(), MigrationError> {
+    for column in &plan.columns {
+        match column.data_type.as_str() {
+            "text" => hash_text(
+                hasher,
+                row.try_get::<Option<String>, _>(column.name.as_str())?,
+            ),
+            "bigint" | "integer" => {
+                hash_i64(hasher, row.try_get::<Option<i64>, _>(column.name.as_str())?)
+            }
+            "bytea" => hash_bytes(
+                hasher,
+                row.try_get::<Option<Vec<u8>>, _>(column.name.as_str())?,
+            ),
+            other => {
+                return Err(invalid(format!(
+                    "unsupported SQLite migration type {other} for column {}",
+                    column.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn hash_postgres_row(
+    hasher: &mut Sha256,
+    row: &sqlx::postgres::PgRow,
+    plan: &TablePlan,
+) -> Result<(), MigrationError> {
+    for column in &plan.columns {
+        match column.data_type.as_str() {
+            "text" => hash_text(
+                hasher,
+                row.try_get::<Option<String>, _>(column.name.as_str())?,
+            ),
+            "bigint" => hash_i64(hasher, row.try_get::<Option<i64>, _>(column.name.as_str())?),
+            "integer" => hash_i64(
+                hasher,
+                row.try_get::<Option<i32>, _>(column.name.as_str())?
+                    .map(i64::from),
+            ),
+            "bytea" => hash_bytes(
+                hasher,
+                row.try_get::<Option<Vec<u8>>, _>(column.name.as_str())?,
+            ),
+            other => {
+                return Err(invalid(format!(
+                    "unsupported PostgreSQL migration type {other} for column {}",
+                    column.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn sqlite_v37_checksum(
+    connection: &mut SqliteConnection,
+    plan: &TablePlan,
+    batch_rows: usize,
+) -> Result<String, MigrationError> {
+    let selected = selected_columns(plan);
+    let order = key_order(plan, false);
+    let key_names = v37_primary_key(&plan.target)
+        .iter()
+        .map(|name| key_expression(plan, name, false))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut hasher = table_hasher(&plan.source, &plan.columns);
+    let mut last_key = None;
+    let mut rows_hashed = 0;
+    loop {
+        let predicate = last_key.as_ref().map(|_key: &Vec<KeyValue>| {
+            let placeholders = vec!["?"; last_key.as_ref().map_or(0, Vec::len)].join(", ");
+            format!(" WHERE ({key_names}) > ({placeholders})")
+        });
+        let mut arguments = sqlx::sqlite::SqliteArguments::default();
+        if let Some(key) = &last_key {
+            for value in key {
+                value.add_sqlite(&mut arguments)?;
+            }
+        }
+        arguments
+            .add(batch_rows as i64)
+            .map_err(|error| invalid(format!("cannot encode SQLite checksum limit: {error}")))?;
+        let sql = format!(
+            "SELECT {selected} FROM {}{predicate} ORDER BY {order} LIMIT ?",
+            quote_ident(&plan.source),
+            predicate = predicate.unwrap_or_default()
+        );
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), arguments)
+            .fetch_all(&mut *connection)
+            .await?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in &rows {
+            hasher.update([0xff]);
+            hash_sqlite_row(&mut hasher, row, plan)?;
+        }
+        rows_hashed += rows.len();
+        last_key = Some(sqlite_row_key(
+            rows.last().expect("nonempty checksum batch"),
+            plan,
+        )?);
+        if rows.len() < batch_rows {
+            break;
+        }
+    }
+    Ok(finish_checksum(hasher, rows_hashed))
+}
+
+async fn postgres_v37_checksum(
+    connection: &mut PgConnection,
+    plan: &TablePlan,
+    space: Id,
+    batch_rows: usize,
+) -> Result<String, MigrationError> {
+    let selected = selected_columns(plan);
+    let order = key_order(plan, true);
+    let key_names = v37_primary_key(&plan.target)
+        .iter()
+        .map(|name| key_expression(plan, name, true))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut hasher = table_hasher(&plan.target, &plan.columns);
+    let mut last_key = None;
+    let mut rows_hashed = 0;
+    loop {
+        let mut next_parameter = 2;
+        let predicate = last_key.as_ref().map(|_key: &Vec<KeyValue>| {
+            let placeholders = (0..last_key.as_ref().map_or(0, Vec::len))
+                .map(|_| {
+                    let placeholder = format!("${next_parameter}");
+                    next_parameter += 1;
+                    placeholder
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" AND ({key_names}) > ({placeholders})")
+        });
+        let limit_parameter = format!("${next_parameter}");
+        let mut arguments = PgArguments::default();
+        arguments
+            .add(*space.as_uuid())
+            .map_err(|error| invalid(format!("cannot encode PostgreSQL Space id: {error}")))?;
+        if let Some(key) = &last_key {
+            for value in key {
+                value.add_postgres(&mut arguments)?;
+            }
+        }
+        arguments.add(batch_rows as i64).map_err(|error| {
+            invalid(format!("cannot encode PostgreSQL checksum limit: {error}"))
+        })?;
+        let sql = format!(
+            "SELECT {selected} FROM {} WHERE space_id = $1{predicate} ORDER BY {order} LIMIT {limit_parameter}",
+            quote_ident(&plan.target),
+            predicate = predicate.unwrap_or_default()
+        );
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), arguments)
+            .fetch_all(&mut *connection)
+            .await?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in &rows {
+            hasher.update([0xff]);
+            hash_postgres_row(&mut hasher, row, plan)?;
+        }
+        rows_hashed += rows.len();
+        last_key = Some(postgres_row_key(
+            rows.last().expect("nonempty checksum batch"),
+            plan,
+        )?);
+        if rows.len() < batch_rows {
+            break;
+        }
+    }
+    Ok(finish_checksum(hasher, rows_hashed))
+}
+
 async fn build_space_plans(
     connection: &mut PgConnection,
+    include_v37: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
     for table in SPACE_SOURCE_TABLES
         .into_iter()
         .chain(SPACE_TARGET_ONLY_TABLES)
+        .chain(V37_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -876,16 +1368,31 @@ async fn build_space_plans(
                 .is_some_and(|column| column.name == "space_id" && column.data_type == "uuid"),
             || format!("PostgreSQL table {table} does not start with space_id UUID"),
         )?;
-        let columns = columns
+        let columns: Vec<TargetColumn> = columns
             .into_iter()
             .filter(|column| column.name != "space_id")
             .collect();
+        for column in &columns {
+            require(
+                matches!(
+                    column.data_type.as_str(),
+                    "text" | "bigint" | "integer" | "bytea"
+                ),
+                || {
+                    format!(
+                        "PostgreSQL table {table} column {} has unsupported migration type {}",
+                        column.name, column.data_type
+                    )
+                },
+            )?;
+        }
         plans.push(TablePlan {
             source: table.to_owned(),
             target: table.to_owned(),
             columns,
             space: true,
-            synthetic: SPACE_TARGET_ONLY_TABLES.contains(&table),
+            synthetic: SPACE_TARGET_ONLY_TABLES.contains(&table)
+                || (!include_v37 && V37_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -963,28 +1470,91 @@ fn validate_source_plan(
 }
 
 async fn target_initialized(connection: &mut PgConnection) -> Result<bool, MigrationError> {
-    Ok(table_exists(connection, "neha_schema").await?
-        && table_exists(connection, "host_schema").await?)
+    let space = table_exists(connection, "neha_schema").await?;
+    let host = table_exists(connection, "host_schema").await?;
+    require(space == host, || {
+        "unsupported PostgreSQL target schema: only one of neha_schema and host_schema exists"
+            .to_owned()
+    })?;
+    Ok(space && host)
 }
 
-async fn verify_target_versions(connection: &mut PgConnection) -> Result<(), MigrationError> {
-    for (table, expected) in [
-        ("neha_schema", SCHEMA_VERSION),
-        ("host_schema", HOST_SCHEMA_VERSION),
-    ] {
-        let found: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+async fn read_target_version(
+    connection: &mut PgConnection,
+    table: &str,
+) -> Result<(i64, Option<i64>), MigrationError> {
+    let has_minimum: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = $1 \
+         AND column_name = 'min_reader_version')",
+    )
+    .bind(table)
+    .fetch_one(&mut *connection)
+    .await?;
+    if !has_minimum {
+        let rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT version FROM {}",
             quote_ident(table)
         )))
-        .fetch_one(&mut *connection)
+        .fetch_all(&mut *connection)
         .await?;
-        require(found == expected, || {
+        require(rows.len() == 1, || {
             format!(
-                "PostgreSQL {table} version {found} is not the baseline {expected}; run migrate-db without --dry-run to initialize it"
+                "unsupported PostgreSQL target schema: {table} must contain exactly one version row"
             )
         })?;
+        return Ok((rows[0], None));
     }
-    Ok(())
+    let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT version, min_reader_version FROM {}",
+        quote_ident(table)
+    )))
+    .fetch_all(&mut *connection)
+    .await?;
+    require(rows.len() == 1, || {
+        format!(
+            "unsupported PostgreSQL target schema: {table} must contain exactly one version row"
+        )
+    })?;
+    Ok(rows[0])
+}
+
+fn version_label(minimum: Option<i64>) -> String {
+    minimum.map_or_else(|| "NULL".to_owned(), |minimum| minimum.to_string())
+}
+
+async fn verify_target_versions(
+    connection: &mut PgConnection,
+) -> Result<TargetVersions, MigrationError> {
+    let (space_version, space_minimum) = read_target_version(connection, "neha_schema").await?;
+    let (host_version, host_minimum) = read_target_version(connection, "host_schema").await?;
+    let space_supported = (space_version == SCHEMA_VERSION
+        && space_minimum == Some(SCHEMA_VERSION))
+        || (space_version == SCHEMA_VERSION - 1 && space_minimum == Some(SCHEMA_VERSION - 1));
+    let host_supported =
+        host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION);
+    require(space_supported && host_supported, || {
+        format!(
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space 37/37 or expanded 36/36 with schema 37 objects, and Host 10/10; run migrate-schema --expand before migration",
+            space_version,
+            version_label(space_minimum),
+            host_version,
+            version_label(host_minimum)
+        )
+    })?;
+    if !postgres::v37_tables_present(connection).await? {
+        return Err(invalid(format!(
+            "unsupported PostgreSQL target schema: Space {}/{} has no schema 37 objects; run migrate-schema --expand before migration",
+            space_version,
+            space_minimum.expect("supported Space minimum")
+        )));
+    }
+    Ok(TargetVersions {
+        space_version,
+        space_min_reader_version: space_minimum.expect("supported Space minimum"),
+        host_version,
+        host_min_reader_version: host_minimum.expect("supported Host minimum"),
+    })
 }
 
 async fn verify_runtime_identity(pool: &PgPool, expected_role: &str) -> Result<(), MigrationError> {
@@ -1075,6 +1645,7 @@ async fn target_has_data(
         for table in SPACE_SOURCE_TABLES
             .into_iter()
             .chain(SPACE_TARGET_ONLY_TABLES)
+            .chain(V37_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -1402,6 +1973,7 @@ async fn migrate_host(
     source: &SourceHost,
     plans: &[TablePlan],
     runtime: &PgPool,
+    target: TargetVersions,
     resume: bool,
     report: &mut String,
 ) -> Result<(), MigrationError> {
@@ -1416,12 +1988,16 @@ async fn migrate_host(
     for plan in plans {
         copy_table(&mut source_connection, &mut transaction, plan, None).await?;
     }
-    sqlx::query("INSERT INTO host_schema (version) VALUES ($1) ON CONFLICT (version) DO NOTHING")
-        .bind(HOST_SCHEMA_VERSION)
-        .execute(&mut *transaction)
-        .await?;
+    sqlx::query(
+        "INSERT INTO host_schema (version, min_reader_version) VALUES ($1, $2) \
+         ON CONFLICT (version) DO UPDATE SET min_reader_version = EXCLUDED.min_reader_version",
+    )
+    .bind(target.host_version)
+    .bind(target.host_min_reader_version)
+    .execute(&mut *transaction)
+    .await?;
     sqlx::query("DELETE FROM host_schema WHERE version <> $1")
-        .bind(HOST_SCHEMA_VERSION)
+        .bind(target.host_version)
         .execute(&mut *transaction)
         .await?;
     let mut counts = Vec::new();
@@ -1441,7 +2017,12 @@ async fn migrate_host(
     for (table, source, target) in counts {
         writeln!(report, "  {table}: {source} -> {target}").ok();
     }
-    writeln!(report, "  host_schema.version: {HOST_SCHEMA_VERSION}").ok();
+    writeln!(
+        report,
+        "  host_schema.version/min_reader_version: {}/{}",
+        target.host_version, target.host_min_reader_version
+    )
+    .ok();
     writeln!(report).ok();
     Ok(())
 }
@@ -1451,8 +2032,8 @@ async fn migrate_space(
     plans: &[TablePlan],
     runtime: &PgPool,
     config: &MigrationConfig,
-    resume: bool,
-    persist_space_id: bool,
+    target: TargetVersions,
+    options: SpaceMigrationOptions,
     report: &mut String,
 ) -> Result<(), MigrationError> {
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
@@ -1462,7 +2043,7 @@ async fn migrate_space(
     let key_plan = master_key_plan(source, config, &mut source_connection).await?;
     let home = Home::resolve(&source.root)?;
     secure_existing_master_key(&home, true)?;
-    let mut space_id_file = if persist_space_id {
+    let mut space_id_file = if options.persist_space_id {
         prepare_space_id_file(&home, source.id, true)?
     } else {
         None
@@ -1473,7 +2054,7 @@ async fn migrate_space(
     };
     let mut transaction = runtime.begin().await?;
     set_space_scope(&mut transaction, source.id).await?;
-    if resume {
+    if options.resume {
         delete_space_rows(&mut transaction, plans, source.id).await?;
     }
     for plan in plans {
@@ -1494,7 +2075,7 @@ async fn migrate_space(
          ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
     )
     .bind(*source.id.as_uuid())
-    .bind(SCHEMA_VERSION.to_string())
+    .bind(target.space_min_reader_version.to_string())
     .execute(&mut *transaction)
     .await?;
     sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1::uuid, $2)")
@@ -1578,7 +2159,7 @@ async fn verify_space_in_transaction(
     key_plan: &KeyPlan,
     write_wakeup: bool,
     connection: &mut PgConnection,
-) -> Result<Vec<(String, i64, i64)>, MigrationError> {
+) -> Result<Vec<TableVerification>, MigrationError> {
     let maximum: i64 =
         sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM events WHERE space_id = $1")
             .bind(*source.id.as_uuid())
@@ -1625,6 +2206,7 @@ async fn verify_space_in_transaction(
                 .await?;
         }
     }
+    let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
     let mut counts = Vec::new();
     for plan in plans {
         let source_count = if plan.synthetic {
@@ -1650,7 +2232,33 @@ async fn verify_space_in_transaction(
                 source.id, plan.target
             )
         })?;
-        counts.push((plan.target.clone(), source_count, target));
+        let (source_checksum, target_checksum) = if V37_TABLES.contains(&plan.target.as_str()) {
+            let (source_checksum, target_checksum) = if plan.synthetic {
+                let empty = empty_v37_checksum(plan);
+                (empty.clone(), empty)
+            } else {
+                (
+                    sqlite_v37_checksum(&mut source_connection, plan, CHECKSUM_BATCH_ROWS).await?,
+                    postgres_v37_checksum(connection, plan, source.id, CHECKSUM_BATCH_ROWS).await?,
+                )
+            };
+            require(source_checksum == target_checksum, || {
+                format!(
+                    "Space {} table {} checksum differs: source {source_checksum}, target {target_checksum}",
+                    source.id, plan.target
+                )
+            })?;
+            (Some(source_checksum), Some(target_checksum))
+        } else {
+            (None, None)
+        };
+        counts.push(TableVerification {
+            table: plan.target.clone(),
+            source_count,
+            target_count: target,
+            source_checksum,
+            target_checksum,
+        });
     }
     Ok(counts)
 }
@@ -1658,12 +2266,26 @@ async fn verify_space_in_transaction(
 fn render_space(
     report: &mut String,
     source: &SourceSpace,
-    counts: &[(String, i64, i64)],
+    counts: &[TableVerification],
     key_description: &str,
 ) -> Result<(), MigrationError> {
     writeln!(report, "Space {}:", source.id).ok();
-    for (table, source_count, target_count) in counts {
-        writeln!(report, "  {table}: {source_count} -> {target_count}").ok();
+    for verification in counts {
+        writeln!(
+            report,
+            "  {}: {} -> {}",
+            verification.table, verification.source_count, verification.target_count
+        )
+        .ok();
+        if let (Some(source_checksum), Some(target_checksum)) =
+            (&verification.source_checksum, &verification.target_checksum)
+        {
+            writeln!(
+                report,
+                "    checksum: {source_checksum} -> {target_checksum}"
+            )
+            .ok();
+        }
     }
     writeln!(
         report,
@@ -1706,6 +2328,14 @@ fn render_source_only(report: &mut String, source: &SourceLayout) -> Result<(), 
     for space in &source.spaces {
         writeln!(report, "Space {}:", space.id).ok();
         for table in SPACE_SOURCE_TABLES {
+            writeln!(
+                report,
+                "  {table}: {} -> -",
+                space.counts.get(table).copied().unwrap_or(0)
+            )
+            .ok();
+        }
+        for table in V37_TABLES {
             writeln!(
                 report,
                 "  {table}: {} -> -",
@@ -2115,5 +2745,68 @@ fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), Migr
         Ok(())
     } else {
         Err(invalid(message()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn streamed_checksum_matches_one_batch() {
+        let mut connection = SqliteConnection::connect(":memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE space_entities (\
+             kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
+             data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
+             PRIMARY KEY (kind, entity_id))",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE seq(n) AS (\
+             VALUES(0) UNION ALL SELECT n + 1 FROM seq WHERE n < 1000) \
+             INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             SELECT 'user', printf('user-%03d', n), 1, '{}', n FROM seq",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        let plan = TablePlan {
+            source: "space_entities".to_owned(),
+            target: "space_entities".to_owned(),
+            columns: vec![
+                TargetColumn {
+                    name: "kind".to_owned(),
+                    data_type: "text".to_owned(),
+                },
+                TargetColumn {
+                    name: "entity_id".to_owned(),
+                    data_type: "text".to_owned(),
+                },
+                TargetColumn {
+                    name: "dto_version".to_owned(),
+                    data_type: "integer".to_owned(),
+                },
+                TargetColumn {
+                    name: "data_json".to_owned(),
+                    data_type: "text".to_owned(),
+                },
+                TargetColumn {
+                    name: "updated_seq".to_owned(),
+                    data_type: "bigint".to_owned(),
+                },
+            ],
+            space: true,
+            synthetic: false,
+        };
+        let streamed = sqlite_v37_checksum(&mut connection, &plan, 2)
+            .await
+            .unwrap();
+        let one_batch = sqlite_v37_checksum(&mut connection, &plan, 10_000)
+            .await
+            .unwrap();
+        assert_eq!(streamed, one_batch);
     }
 }

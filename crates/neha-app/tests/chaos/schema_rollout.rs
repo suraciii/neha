@@ -2,6 +2,7 @@ use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha_space::hosting::HOST_SCHEMA_VERSION;
 use neha_space::schema::SCHEMA_VERSION;
+use neha_space::test_support::postgres::V37_TABLES;
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -40,6 +41,13 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
+        for table in V37_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP TABLE IF EXISTS {table} CASCADE"
+            )))
+            .execute(&admin)
+            .await?;
+        }
         sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN IF EXISTS app_version")
             .execute(&admin)
             .await?;
@@ -210,10 +218,13 @@ impl Rollout {
             &self._root.path().join("credential.json"),
             "unused",
             &["migrate-schema", phase],
-            &[(
-                "NEHA_PG_INIT_DATABASE_URL".to_owned(),
-                self.admin_url.clone(),
-            )],
+            &[
+                (
+                    "NEHA_PG_INIT_DATABASE_URL".to_owned(),
+                    self.admin_url.clone(),
+                ),
+                ("NEHA_PG_RUNTIME_ROLE".to_owned(), "neha_runtime".to_owned()),
+            ],
         )
     }
 
@@ -227,17 +238,6 @@ impl Rollout {
                 .fetch_one(&self.admin)
                 .await?;
         Ok((space.0, space.1, host.0, host.1))
-    }
-
-    async fn stale(&self, addr: &str) -> Result<()> {
-        sqlx::query(
-            "UPDATE cluster_nodes SET last_heartbeat = now() - interval '16 seconds' \
-             WHERE pod_addr = $1",
-        )
-        .bind(addr)
-        .execute(&self.admin)
-        .await?;
-        Ok(())
     }
 
     async fn cleanup(self) -> Result<()> {
@@ -294,18 +294,17 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn contract_refuses_active_real_n_minus_one_then_advances() -> Result<()> {
+async fn contract_is_deferred_even_with_active_real_n_minus_one() -> Result<()> {
     let rollout = Rollout::start().await?;
     cli_stdout(&rollout.migrate("--expand").await?)?;
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-before-contract")
         .await?;
-    let old_addr = old.addr.to_string();
-
     let refused = rollout.migrate("--contract").await?;
-    assert!(!refused.status.success(), "contract accepted active N-1");
+    assert!(!refused.status.success(), "v37 contract was accepted");
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("active N-1 Cluster Pods"),
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("deferred until Phase 1B snapshot retirement"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
@@ -320,27 +319,12 @@ async fn contract_refuses_active_real_n_minus_one_then_advances() -> Result<()> 
     );
 
     old.stop()?;
-    rollout.stale(&old_addr).await?;
-    let output = cli_stdout(&rollout.migrate("--contract").await?)?;
-    assert!(
-        output.contains(&format!("minimum reader: {SCHEMA_VERSION}")),
-        "{output}"
-    );
-    assert_eq!(
-        rollout.versions().await?,
-        (
-            SCHEMA_VERSION,
-            SCHEMA_VERSION,
-            HOST_SCHEMA_VERSION,
-            HOST_SCHEMA_VERSION
-        )
-    );
     rollout.cleanup().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn new_binary_accepts_expand_and_real_old_binary_refuses_contract() -> Result<()> {
+async fn new_binary_accepts_expand_and_contract_remains_deferred() -> Result<()> {
     let rollout = Rollout::start().await?;
     cli_stdout(&rollout.migrate("--expand").await?)?;
     let mut new = rollout
@@ -348,14 +332,22 @@ async fn new_binary_accepts_expand_and_real_old_binary_refuses_contract() -> Res
         .await?;
     assert!(new.is_running()?, "the N binary started after expand");
 
-    cli_stdout(&rollout.migrate("--contract").await?)?;
+    let refused = rollout.migrate("--contract").await?;
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("deferred until Phase 1B snapshot retirement")
+    );
     assert!(new.is_running()?, "the N Pod stayed ready");
     assert!(
-        rollout
-            .start_space(&rollout.old_binary, "old-after-contract")
-            .await
-            .is_err(),
-        "the real N-1 binary started after contract"
+        rollout.versions().await?
+            == (
+                SCHEMA_VERSION - 1,
+                SCHEMA_VERSION - 1,
+                HOST_SCHEMA_VERSION - 1,
+                HOST_SCHEMA_VERSION - 1
+            ),
+        "deferred contract changed a version"
     );
     new.stop()?;
     rollout.cleanup().await
@@ -363,7 +355,7 @@ async fn new_binary_accepts_expand_and_real_old_binary_refuses_contract() -> Res
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn contract_without_expand_names_the_required_phase() -> Result<()> {
+async fn contract_without_expand_is_deferred() -> Result<()> {
     let rollout = Rollout::start().await?;
     let refused = rollout.migrate("--contract").await?;
     assert!(
@@ -371,7 +363,8 @@ async fn contract_without_expand_names_the_required_phase() -> Result<()> {
         "contract accepted an unexpanded schema"
     );
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("run migrate-schema --expand first"),
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("deferred until Phase 1B snapshot retirement"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
@@ -401,6 +394,20 @@ async fn real_old_binary_opens_a_space_with_old_snapshot_and_meta_after_expand()
     host.stop()?;
 
     cli_stdout(&rollout.migrate("--expand").await?)?;
+    sqlx::query("DELETE FROM space_snapshots WHERE space_id = $1")
+        .bind(*space_id.as_uuid())
+        .execute(&rollout.admin)
+        .await?;
+    let mut new = rollout
+        .start_space(Path::new(BINARY), "new-space-after-expand")
+        .await?;
+    rollout.open_space(&new, space_id).await?;
+    new.stop()?;
+    assert_eq!(
+        rollout.snapshot_version(space_id).await?,
+        SCHEMA_VERSION - 1,
+        "N writes the expanded physical version into its snapshot"
+    );
     let mut reopened = rollout
         .start_space(&rollout.old_binary, "old-space-after-expand")
         .await?;
