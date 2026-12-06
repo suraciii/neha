@@ -365,6 +365,34 @@ fn storage_env_refuses_an_invalid_virtual_host() {
 }
 
 #[test]
+fn s3_refuses_blank_optional_profile_or_kms_key() {
+    for (env_name, field) in [
+        ("NEHA_STORAGE_PROFILE", "profile"),
+        ("NEHA_STORAGE_SSE_KMS_KEY_ID", "sse_kms_key_id"),
+    ] {
+        for blank in ["", "   "] {
+            let mut values = S3_ENV.to_vec();
+            values.push((env_name, blank));
+            let error = storage_from_values(&values).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!("storage.{field}")),
+                "{env_name}={blank:?}: {error}"
+            );
+
+            let (_dir, home) = home_with(&format!(
+                "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"us-east-1\"\n\
+                 endpoint = \"http://127.0.0.1:8333\"\n{field} = \"{blank}\"\n"
+            ));
+            let error = load_without_env(&home).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!("storage.{field}")),
+                "config {field}={blank:?}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn storage_env_refuses_a_prefix_that_could_leave_its_space() {
     for prefix in ["/spaces/acme", "spaces/../acme", r"spaces\acme"] {
         let mut values = S3_ENV.to_vec();

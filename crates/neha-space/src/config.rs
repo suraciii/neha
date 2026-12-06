@@ -424,10 +424,10 @@ fn deployment_storage_lookup(
     Ok(Storage::Local)
 }
 
-/// Reads only the storage section of the legacy Cluster root configuration.
+/// Reads only the storage section of the legacy root configuration.
 ///
-/// Other top-level sections are inherited by each Space and therefore do not
-/// participate in selecting the deployment store.
+/// Other top-level sections in the root file do not select the deployment
+/// store; each hosted Space reads its own `<home>/config.toml` for them.
 fn root_config_storage(root: &Path) -> Result<Option<Storage>, ConfigError> {
     let path = root.join(CONFIG_FILE);
     let text = match std::fs::read_to_string(&path) {
@@ -900,15 +900,17 @@ impl StorageSettings {
             ));
         }
         let prefix = prefix(self.prefix.unwrap_or_default())?;
+        let profile = optional_non_empty(self.profile, "profile")?;
+        let sse_kms_key_id = optional_non_empty(self.sse_kms_key_id, "sse_kms_key_id")?;
 
         Ok(Storage::S3(S3Storage {
             bucket,
             region,
             prefix,
             endpoint,
-            profile: self.profile,
+            profile,
             virtual_host: self.virtual_host.unwrap_or(false),
-            sse_kms_key_id: self.sse_kms_key_id,
+            sse_kms_key_id,
         }))
     }
 }
@@ -919,6 +921,18 @@ fn required(value: Option<String>, field: &str) -> Result<String, ConfigError> {
         Some(value) if !value.trim().is_empty() => Ok(value.trim().to_owned()),
         _ => Err(ConfigError::Invalid(format!(
             "storage.{field} is required when storage.backend = \"s3\""
+        ))),
+    }
+}
+
+/// Returns one optional S3 value, refusing a blank string that would otherwise
+/// pass startup and fail on the first read or write.
+fn optional_non_empty(value: Option<String>, field: &str) -> Result<Option<String>, ConfigError> {
+    match value {
+        None => Ok(None),
+        Some(value) if !value.trim().is_empty() => Ok(Some(value.trim().to_owned())),
+        Some(_) => Err(ConfigError::Invalid(format!(
+            "storage.{field} must not be empty"
         ))),
     }
 }

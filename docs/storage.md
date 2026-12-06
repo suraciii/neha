@@ -93,7 +93,7 @@ Any `NEHA_STORAGE_*` value selects S3, so name every required value. There is no
 
 When no storage variable is set, the deployment reads a `[storage]` table from `<NEHA_HOME>/host/config.toml`. A deployment already configured for Cluster can keep the same table in `<NEHA_HOME>/config.toml`. The table takes the keys above without the `NEHA_STORAGE_` prefix and the `backend`, `bucket`, `region`, `endpoint`, `prefix`, `profile`, `virtual_host`, and `sse_kms_key_id` meaning is the same as in a Space file. The sources win in this order: environment variables, `host/config.toml`, the root `config.toml`, then the local store.
 
-`host/config.toml` may contain only the `[storage]` table. A Cluster deployment's other root `config.toml` sections still belong to each Space; only the root `[storage]` selects the deployment store.
+`host/config.toml` may contain only the `[storage]` table. When a Multi-Space deployment uses a root `config.toml`, only its `[storage]` table selects the deployment store; each hosted Space reads its own `<NEHA_HOME>/spaces/<space-id>/config.toml` for per-Space settings such as limits, plugins, or catalog.
 
 A single-Space deployment reads the same `NEHA_STORAGE_*` variables first, then its `<NEHA_HOME>/config.toml` `[storage]`, then the local store.
 

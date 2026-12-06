@@ -23,10 +23,11 @@ export default function FileCard(props: FileCardProps) {
   const name = () => props.file?.name ?? props.id;
   const downloadUrl = () => `/api/files/${encodeURIComponent(props.id)}`;
   const previewUrl = () => `${downloadUrl()}?inline=1`;
-  const [previewFailed, setPreviewFailed] = createSignal(false);
+  const [failedPreviewId, setFailedPreviewId] = createSignal<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = createSignal(false);
   let previewButton: HTMLButtonElement | undefined;
-  const canPreview = () => !previewFailed() && isSafeRasterImage(props.file?.media_type);
+  const canPreview = () =>
+    failedPreviewId() !== props.id && isSafeRasterImage(props.file?.media_type);
 
   function openLightbox() {
     // The dialog remembers this control and returns focus to it on close.
@@ -71,7 +72,7 @@ export default function FileCard(props: FileCardProps) {
             alt={name()}
             loading="lazy"
             decoding="async"
-            onError={() => setPreviewFailed(true)}
+            onError={() => setFailedPreviewId(props.id)}
           />
         </button>
         <div class="file-card__details">
