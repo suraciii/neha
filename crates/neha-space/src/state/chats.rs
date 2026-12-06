@@ -41,7 +41,7 @@ pub(crate) struct ChatRuns {
     /// The flag follows the record's order, not a run's place in the queue:
     /// a later success does not hide an earlier failure and a newer failure
     /// outlives an older success until the next run begins.
-    pub(super) failed: bool,
+    pub(crate) failed: bool,
 }
 
 impl ChatRuns {

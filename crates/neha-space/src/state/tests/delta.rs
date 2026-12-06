@@ -1,5 +1,7 @@
 //! Owned StateDelta coalescing, sequence propagation, and direct-reducer A/B checks.
 
+use std::collections::{HashMap, HashSet};
+
 use neha::record::{Author, EventKind, RunStatus};
 use neha::seq::Seq;
 
@@ -588,6 +590,92 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
     let wakeup = WakeupState::from_state(&base).unwrap();
     let plan = CommitPlan::build(&base, seq(3), events, &wakeup, Timestamp::UNIX_EPOCH).unwrap();
     assert_state_eq_ignoring_ephemeral(&plan.state_delta().materialize(&base), &direct);
+    let mut applied = base.clone();
+    plan.state_delta().apply_to(&mut applied);
+    assert_state_eq_ignoring_ephemeral(&applied, &direct);
+}
+
+#[test]
+fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
+    let old = Id::new();
+    let new = Id::new();
+    let group = Id::new();
+    let old_thread = Id::new();
+    let new_thread = Id::new();
+    let old_task = Id::new();
+    let new_task = Id::new();
+    let task = |id| crate::state::TaskView {
+        task: id,
+        group,
+        root_message: Id::new(),
+        thread: Id::new(),
+        owner: Id::new(),
+        assignee: None,
+        tags: Vec::new(),
+        needs: Vec::new(),
+        state: neha::record::TaskState::Ready,
+        active_run: None,
+        claimed_by: None,
+        created: Timestamp::UNIX_EPOCH,
+        changed_seq: seq(1),
+    };
+    let thread = |id| crate::state::ThreadView {
+        id,
+        chat: group,
+        author: Author::User(Id::new()),
+        preview: "preview".to_owned(),
+        card: None,
+        file: None,
+        created: Timestamp::UNIX_EPOCH,
+        created_seq: seq(1),
+        reply_count: 0,
+        latest: None,
+        participants: Vec::new(),
+        last_activity: Timestamp::UNIX_EPOCH,
+        last_activity_seq: seq(1),
+    };
+    let mut base = State::default();
+    base.user_order.push(old);
+    base.handoff_runs.insert(old);
+    base.tasks.insert(old_task, task(old_task));
+    base.group_threads
+        .insert(group, HashMap::from([(old_thread, thread(old_thread))]));
+
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.begin_event(seq(4));
+    overlay.retain_user_order(|id| *id != old);
+    overlay.push_user_order(new);
+    overlay.remove_handoff_run(&old);
+    overlay.insert_handoff_run(new);
+    overlay
+        .task_mut(&old_task)
+        .unwrap()
+        .tags
+        .push("updated".to_owned());
+    overlay.insert_task(new_task, task(new_task));
+    overlay.remove_group_threads(group);
+    overlay.create_group_threads(group);
+    overlay.insert_group_thread(group, new_thread, thread(new_thread));
+    overlay.commit_event();
+
+    let delta = overlay.into_delta();
+    let mut applied = base.clone();
+    delta.apply_to(&mut applied);
+    assert_state_eq_ignoring_ephemeral(&applied, &delta.materialize(&base));
+    assert_eq!(applied.user_order, vec![new]);
+    assert_eq!(applied.handoff_runs, HashSet::from([new]));
+    assert!(applied.tasks.contains_key(&new_task));
+    assert_eq!(applied.tasks[&old_task].tags, vec!["updated"]);
+    assert_eq!(
+        applied
+            .group_threads
+            .get(&group)
+            .unwrap()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![new_thread]
+    );
 }
 
 #[test]

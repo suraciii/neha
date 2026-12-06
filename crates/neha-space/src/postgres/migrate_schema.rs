@@ -558,6 +558,14 @@ mod tests {
             cleanup_table,
             "expand did not create durable Worker cleanup intents"
         );
+        let prefix_index: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'space_entities_entity_c'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert!(prefix_index.contains("COLLATE \"C\""), "{prefix_index}");
         sqlx::query(
             "CREATE FUNCTION neha_assign_space_id() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN NEW.space_id = neha_current_space_id(); RETURN NEW; END $$",

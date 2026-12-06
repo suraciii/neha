@@ -77,6 +77,16 @@ impl PgQuery {
         }
     }
 
+    #[allow(dead_code)]
+    fn new_raw(sql: &str, space_id: Uuid) -> Self {
+        Self {
+            sql: sql.to_owned(),
+            arguments: PgArguments::default(),
+            space_id: Some(space_id),
+            fair: true,
+        }
+    }
+
     /// Adds one bound value.
     pub fn bind<'q, T>(mut self, value: T) -> Self
     where
@@ -222,6 +232,17 @@ where
         }
     }
 
+    #[allow(dead_code)]
+    fn new_raw(sql: &str, space_id: Uuid) -> Self {
+        Self {
+            sql: sql.to_owned(),
+            arguments: PgArguments::default(),
+            space_id: Some(space_id),
+            fair: true,
+            output: std::marker::PhantomData,
+        }
+    }
+
     /// Adds one bound value.
     pub fn bind<'q, T>(mut self, value: T) -> Self
     where
@@ -330,6 +351,17 @@ where
             arguments,
             space_id,
             fair,
+            output: std::marker::PhantomData,
+        }
+    }
+
+    #[allow(dead_code)]
+    fn new_raw(sql: &str, space_id: Uuid) -> Self {
+        Self {
+            sql: sql.to_owned(),
+            arguments: PgArguments::default(),
+            space_id: Some(space_id),
+            fair: true,
             output: std::marker::PhantomData,
         }
     }
@@ -449,6 +481,36 @@ where
 /// Starts a query explicitly scoped to one Space.
 pub fn space_query(space_id: neha::id::Id, sql: &str) -> PgQuery {
     PgQuery::new(sql, Some(*space_id.as_uuid()))
+}
+
+/// Starts a native PostgreSQL statement without SQL adaptation.
+///
+/// The caller supplies every placeholder, including an explicit `space_id`
+/// predicate. Execution still takes the fairness permit, starts a transaction
+/// for pool targets, and sets the transaction-local RLS Space.
+pub fn space_raw_query(space_id: neha::id::Id, sql: &str) -> PgQuery {
+    PgQuery::new_raw(sql, *space_id.as_uuid())
+}
+
+/// Starts a native typed row query with the same RLS guarantees as
+/// [`space_raw_query`].
+#[allow(dead_code)]
+pub fn space_raw_query_as<O>(space_id: neha::id::Id, sql: &str) -> PgQueryAs<O>
+where
+    O: for<'r> sqlx::FromRow<'r, PgRow> + Send + Unpin,
+{
+    PgQueryAs::new_raw(sql, *space_id.as_uuid())
+}
+
+/// Starts a native scalar query with the same RLS guarantees as
+/// [`space_raw_query`].
+#[allow(dead_code)]
+pub fn space_raw_query_scalar<O>(space_id: neha::id::Id, sql: &str) -> PgQueryScalar<O>
+where
+    O: Send + Unpin,
+    for<'r> O: sqlx::Decode<'r, sqlx::Postgres> + Type<sqlx::Postgres>,
+{
+    PgQueryScalar::new_raw(sql, *space_id.as_uuid())
 }
 
 /// Starts a scoped control-plane query that uses reserved pool capacity.
@@ -864,7 +926,23 @@ fn is_clause(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{SPACE_TABLES, adapt_sql};
+    use super::{
+        SPACE_TABLES, adapt_sql, space_raw_query, space_raw_query_as, space_raw_query_scalar,
+    };
+
+    #[test]
+    fn raw_queries_keep_native_placeholders_and_space_scope() {
+        let space = neha::id::Id::new();
+        let query = space_raw_query(space, "SELECT $1::text, $2::bigint");
+        assert_eq!(query.sql, "SELECT $1::text, $2::bigint");
+        assert_eq!(query.space_id, Some(*space.as_uuid()));
+        let query = space_raw_query_as::<(i64,)>(space, "SELECT $1::bigint");
+        assert_eq!(query.sql, "SELECT $1::bigint");
+        assert_eq!(query.space_id, Some(*space.as_uuid()));
+        let query = space_raw_query_scalar::<i64>(space, "SELECT $1::bigint");
+        assert_eq!(query.sql, "SELECT $1::bigint");
+        assert_eq!(query.space_id, Some(*space.as_uuid()));
+    }
 
     #[test]
     fn scopes_every_table_in_the_shared_space_catalog() {

@@ -838,6 +838,20 @@ macro_rules! define_state_access {
         }
 
         impl StateDelta {
+            /// Applies the validated touched changes to the committed State.
+            /// No reducer runs here and no complete collection is cloned.
+            pub(crate) fn apply_to(&self, state: &mut State) {
+                $(self.$field.apply_to(&mut state.$field);)*
+                $(self.$hfield.apply_to(&mut state.$hfield);)*
+                $(self.$bfield.apply_to(&mut state.$bfield);)*
+                $(self.$vfield.apply_to(&mut state.$vfield);)*
+                $(self.$hvfield.apply_to(&mut state.$hvfield);)*
+                $(self.$sfield.apply_to(&mut state.$sfield);)*
+                $(self.$ofield.apply_to(&mut state.$ofield);)*
+                $(self.$cfield.apply_to(&mut state.$cfield);)*
+                self.group_threads.apply_to(&mut state.group_threads);
+            }
+
             /// Reports duplicate positional entity IDs without changing the
             /// delta. Entity/projection materializers decide whether a primary
             /// key can represent them; reducer acceptance is unchanged here.

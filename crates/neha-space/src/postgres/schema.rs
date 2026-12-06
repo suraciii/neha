@@ -162,6 +162,8 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_seq ON proj_group_bot_activity(space_id, bot_id, last_seq DESC)",
 ];
 
+const V37_ENTITY_INDEX: &str = "CREATE INDEX IF NOT EXISTS space_entities_entity_c ON space_entities(space_id, kind, entity_id COLLATE \"C\")";
+
 const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_schema (version BIGINT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)",
@@ -233,6 +235,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
                         .into(),
                 )));
             }
+            ensure_v37_entity_index(&mut transaction).await?;
         } else {
             ensure_v37_schema(&mut transaction).await?;
             sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
@@ -255,6 +258,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
+    ensure_v37_entity_index(&mut transaction).await?;
     for statement in HOST_SCHEMA {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
@@ -274,6 +278,19 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
     for statement in V37_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
+    ensure_v37_entity_index(connection).await?;
+    Ok(())
+}
+
+/// Adds the entity prefix index to an already expanded v37 table without
+/// changing either schema baseline. This runs on the owner connection; RLS and
+/// runtime-role DDL privileges are irrelevant to index creation.
+pub(super) async fn ensure_v37_entity_index(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    sqlx::query(V37_ENTITY_INDEX)
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 
@@ -606,7 +623,7 @@ pub(super) async fn enable_space_security(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_SCHEMA};
+    use super::{HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_SCHEMA};
     use crate::schema::{V37_TABLES, VERSION_THIRTY_SEVEN_STATEMENTS};
 
     #[test]
@@ -807,11 +824,41 @@ mod tests {
             .collect::<Vec<_>>();
         let postgres_indexes = V37_SCHEMA
             .iter()
+            .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter_map(|statement| index_shape(statement))
+            .filter(|index| {
+                !index
+                    .columns
+                    .iter()
+                    .any(|column| column.contains("COLLATE \"C\""))
+            })
             .collect::<Vec<_>>();
         assert_eq!(sqlite_indexes, postgres_indexes);
+        let prefix_indexes = V37_SCHEMA
+            .iter()
+            .chain(std::iter::once(&V37_ENTITY_INDEX))
+            .filter_map(|statement| index_shape(statement))
+            .filter(|index| {
+                index
+                    .columns
+                    .iter()
+                    .any(|column| column.contains("COLLATE \"C\""))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(prefix_indexes.len(), 1);
+        assert_eq!(prefix_indexes[0].table, "space_entities");
+        assert_eq!(
+            prefix_indexes[0].columns,
+            vec!["kind".to_owned(), "entity_id COLLATE \"C\"".to_owned()]
+        );
+        assert!(
+            VERSION_THIRTY_SEVEN_STATEMENTS
+                .iter()
+                .all(|statement| !statement.contains("COLLATE \"C\""))
+        );
         for statement in V37_SCHEMA
             .iter()
+            .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter(|statement| statement.starts_with("CREATE INDEX"))
         {
             assert_eq!(
