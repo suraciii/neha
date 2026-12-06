@@ -14,19 +14,18 @@ use neha::record::{
 use super::*;
 
 /// Adds the User named by the event's author.
-pub(super) fn apply_joined(
-    state: &mut State,
-    event: &Event,
-    data: UserJoined,
-) -> Result<(), String> {
+pub(super) fn apply_joined<S>(state: &mut S, event: &Event, data: UserJoined) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(id) = event.author else {
         return Err("a joined User must author the event".to_owned());
     };
     let role = data.role();
-    if state.users.contains_key(&id) {
+    if state.user(&id).is_some() {
         return Err("a User joined the record twice".to_owned());
     }
-    if role.owns() && state.users.values().any(|user| user.role.owns()) {
+    if role.owns() && state.users().any(|user| user.role.owns()) {
         return Err("the record already has a Space Owner".to_owned());
     }
     let joined = UserView {
@@ -35,8 +34,8 @@ pub(super) fn apply_joined(
         role,
         authenticator: false,
     };
-    state.users.insert(id, joined);
-    state.user_order.push(id);
+    state.insert_user(id, joined);
+    state.push_user_order(id);
     Ok(())
 }
 
@@ -44,43 +43,37 @@ pub(super) fn apply_joined(
 /// contract survives them. The event is written only after the trusted leave
 /// orchestration has deleted the User's Bots, Vault entries, personal MCP
 /// servers, and Standing Work and revoked or deleted their Computers.
-pub(super) fn apply_removed(
-    state: &mut State,
+pub(super) fn apply_removed<S>(
+    state: &mut S,
     event: &Event,
     data: UserRemoved,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(user) = event.author else {
         return Err("a removed User must author the event".to_owned());
     };
-    if user != data.user || !state.users.contains_key(&user) {
+    if user != data.user || state.user(&user).is_none() {
         return Err("a removed User must exist and author the event".to_owned());
     }
-    if state.users.get(&user).is_some_and(|view| view.role.owns()) {
+    if state.user(&user).is_some_and(|view| view.role.owns()) {
         return Err("the Space Owner cannot leave".to_owned());
     }
-    if !state
-        .users
-        .get(&data.owner)
-        .is_some_and(|view| view.role.owns())
-    {
+    if !state.user(&data.owner).is_some_and(|view| view.role.owns()) {
         return Err("a removed User names the Space Owner".to_owned());
     }
-    if state.bots.values().any(|bot| bot.owner == user) {
+    if state.bots().any(|bot| bot.owner == user) {
         return Err("a removed User still owns a Bot".to_owned());
     }
-    if state.vault.iter().any(|entry| entry.owner == user) {
+    if state.vault().any(|entry| entry.owner == user) {
         return Err("a removed User still owns a Vault entry".to_owned());
     }
-    if state
-        .standing_work
-        .values()
-        .any(|work| work.creator == user)
-    {
+    if state.standing_work().any(|work| work.creator == user) {
         return Err("a removed User still owns Standing Work".to_owned());
     }
     if state
-        .mcps
-        .iter()
+        .mcps()
         .any(|server| server.scope == neha::record::McpScope::User && server.user == Some(user))
     {
         return Err("a removed User still owns an MCP server".to_owned());
@@ -88,16 +81,15 @@ pub(super) fn apply_removed(
     // Private Pages disappear. Shared Pages become the Space Owner's read-only
     // archive and keep the audience they already had.
     let owned_pages = state
-        .pages
-        .iter()
+        .pages_entries()
         .filter_map(|(id, page)| {
             (page.view.owner == user).then_some((*id, page.view.access.clone()))
         })
         .collect::<Vec<_>>();
     for (id, access) in owned_pages {
         if access == PageAccess::OwnerOnly {
-            state.pages.remove(&id);
-        } else if let Some(page) = state.pages.get_mut(&id) {
+            state.remove_page(&id);
+        } else if let Some(page) = optional(state.page_mut(&id))? {
             page.view.owner = data.owner;
             page.view.read_only = true;
             page.view.updated = event.at;
@@ -108,22 +100,24 @@ pub(super) fn apply_removed(
     // A Group Owner is succeeded by the earliest remaining User manager, or
     // the earliest remaining User. Bots cannot own Groups. With no User left,
     // the Group is deleted while its Messages stay in the record and projection.
-    let groups = state.groups.keys().copied().collect::<Vec<_>>();
+    let groups = state
+        .groups_entries()
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>();
     for group in groups {
-        let Some(view) = state.groups.get_mut(&group) else {
+        state.update_standing_work_where(
+            |_, work| work.conversation == group && work.creator == user,
+            |_, work| {
+                work.paused = true;
+                work.next_due = None;
+            },
+        );
+        let Some(view) = state.group_mut(&group) else {
             continue;
         };
         view.members
             .retain(|member| member.member != GroupMemberRef::User { id: user });
-        for work in state
-            .standing_work
-            .values_mut()
-            .filter(|work| work.conversation == group && work.creator == user)
-        {
-            work.paused = true;
-            work.next_due = None;
-        }
-        if view.owner == user {
+        let remove_group = if view.owner == user {
             let successor = view
                 .members
                 .iter()
@@ -146,81 +140,77 @@ pub(super) fn apply_removed(
                 {
                     member.role = GroupRole::Manage;
                 }
+                false
             } else {
-                state.groups.remove(&group);
-                state.group_order.retain(|known| *known != group);
-                state.group_threads.remove(&group);
+                true
             }
+        } else {
+            false
+        };
+        if remove_group {
+            state.remove_group(&group);
+            state.retain_group_order(|known| *known != group);
+            state.remove_group_threads(group);
         }
     }
 
     // The leave orchestration already revoked Local credentials and deleted
     // Hosted Computers. Their durable rows leave the roster with the User.
     let computers = state
-        .computers
-        .iter()
+        .computers_entries()
         .filter_map(|(id, computer)| (computer.owner == user).then_some(*id))
         .collect::<std::collections::HashSet<_>>();
-    state.computers.retain(|id, _| !computers.contains(id));
-    state.computer_order.retain(|id| !computers.contains(id));
+    state.retain_computers(|id, _| !computers.contains(id));
+    state.retain_computer_order(|id| !computers.contains(id));
 
     // Private Chats cannot outlive their owner. Group history is deliberately
     // untouched, including Messages left by the departing User.
     let chats = state
-        .chats
-        .iter()
+        .chats_entries()
         .filter_map(|(id, chat)| (chat.owner == user).then_some(*id))
         .collect::<std::collections::HashSet<_>>();
-    state.chats.retain(|id, _| !chats.contains(id));
-    state
-        .messages
-        .retain(|message| !chats.contains(&message.chat));
-    state.files.retain(|file| !chats.contains(&file.chat));
+    state.retain_chats(|id, _| !chats.contains(id));
+    state.retain_messages(|message| !chats.contains(&message.chat));
+    state.retain_files(|file| !chats.contains(&file.chat));
     let removed_runs = state
-        .runs
-        .iter()
+        .runs_entries()
         .filter_map(|(id, run)| (chats.contains(&run.chat)).then_some(*id))
         .collect::<std::collections::HashSet<_>>();
-    state.runs.retain(|id, _| !removed_runs.contains(id));
+    state.retain_runs(|id, _| !removed_runs.contains(id));
     for run in removed_runs {
-        state.run_usage.remove(&run);
+        state.remove_run_usage(&run);
     }
     for chat in chats {
-        state.chat_runs.remove(&chat);
+        state.remove_chat_runs(&chat);
     }
 
-    state.users.remove(&user);
-    state.user_order.retain(|known| *known != user);
-    state
-        .notification_mutes
-        .retain(|(owner, _), _| *owner != user);
-    state.in_flight_modes.remove(&user);
-    state.primary_bots.remove(&user);
-    state
-        .first_use_allowed
-        .retain(|(_, owner, _)| *owner != user);
-    state.script_runs.retain(|(_, owner, _, _)| *owner != user);
-    state.mcp_calls.retain(|(_, owner, _, _)| *owner != user);
+    state.remove_user(&user);
+    state.retain_user_order(|known| *known != user);
+    state.retain_notification_mutes(|(owner, _), _| *owner != user);
+    state.remove_in_flight_mode(&user);
+    state.remove_primary_bot(&user);
+    state.retain_first_use_allowed(|(_, owner, _)| *owner != user);
+    state.retain_script_runs(|(_, owner, _, _)| *owner != user);
+    state.retain_mcp_calls(|(_, owner, _, _)| *owner != user);
     Ok(())
 }
 
 /// Changes another User's role as the Space Owner.
-pub(super) fn apply_updated(
-    state: &mut State,
+pub(super) fn apply_updated<S>(
+    state: &mut S,
     event: &Event,
     data: UserUpdated,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(actor) = event.author else {
         return Err("a role change must be authored by a User".to_owned());
     };
-    if !state
-        .users
-        .get(&actor)
-        .is_some_and(|actor| actor.role.owns())
-    {
+    if !state.user(&actor).is_some_and(|actor| actor.role.owns()) {
         return Err("only the Space Owner changes a role".to_owned());
     }
-    let Some(user) = state.users.get_mut(&data.user) else {
+    let Some(user) = state.user_mut(&data.user) else {
         return Err("no such User".to_owned());
     };
     if user.role == neha::role::Role::Owner {
@@ -236,85 +226,89 @@ pub(super) fn apply_invitation_changed() -> Result<(), String> {
 }
 
 /// Changes a Space setting as the Space Owner or an Admin.
-pub(super) fn apply_space_updated(
-    state: &mut State,
+pub(super) fn apply_space_updated<S>(
+    state: &mut S,
     event: &Event,
     data: SpaceUpdated,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(actor) = event.author else {
         return Err("a Space setting must be authored by a User".to_owned());
     };
     if !state
-        .users
-        .get(&actor)
+        .user(&actor)
         .is_some_and(|user| user.role.administers())
     {
         return Err("only the Space Owner or an Admin changes the Space's settings".to_owned());
     }
-    let was_paused = state.standing_work_paused;
-    state.welcome_bot_setting = Some(data.welcome_bot);
-    state.standing_work_paused = data.standing_work_paused;
+    let was_paused = state.standing_work_paused();
+    state.set_welcome_bot_setting(Some(data.welcome_bot));
+    state.set_standing_work_paused(data.standing_work_paused);
     if was_paused && !data.standing_work_paused {
         let now = event.at;
-        for work in state
-            .standing_work
-            .values_mut()
-            .filter(|work| !work.paused && !work.done)
-        {
-            work.next_due = crate::standing::next_due(&work.trigger, now, &work.time_zone);
-        }
+        state.update_standing_work_where(
+            |_, work| !work.paused && !work.done,
+            |_, work| {
+                work.next_due = crate::standing::next_due(&work.trigger, now, &work.time_zone);
+            },
+        );
     }
     Ok(())
 }
 
 /// Changes Desktop quotas as the Space Owner or an Admin.
-pub(super) fn apply_space_quotas_updated(
-    state: &mut State,
+pub(super) fn apply_space_quotas_updated<S>(
+    state: &mut S,
     event: &Event,
     data: SpaceQuotasUpdated,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(actor) = event.author else {
         return Err("Desktop quotas must be authored by a User".to_owned());
     };
     if !state
-        .users
-        .get(&actor)
+        .user(&actor)
         .is_some_and(|user| user.role.administers())
     {
         return Err("only the Space Owner or an Admin changes the Space's settings".to_owned());
     }
-    state.desktop_quotas = Some((data.desktops_per_user, data.desktops_per_space));
+    state.set_desktop_quotas(Some((data.desktops_per_user, data.desktops_per_space)));
     Ok(())
 }
 
 /// Transfers Space ownership from the acting Owner to another User.
-pub(super) fn apply_transferred(
-    state: &mut State,
+pub(super) fn apply_transferred<S>(
+    state: &mut S,
     event: &Event,
     data: UserTransferred,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(owner) = event.author else {
         return Err("a transfer must be authored by a User".to_owned());
     };
-    if !state.users.get(&owner).is_some_and(|user| user.role.owns()) {
+    if !state.user(&owner).is_some_and(|user| user.role.owns()) {
         return Err("only the Space Owner transfers the Space".to_owned());
     }
     if data.to == owner {
         return Err("the Space cannot transfer to its Owner".to_owned());
     }
-    if !state.users.contains_key(&data.to) {
+    if state.user(&data.to).is_none() {
         return Err("no such User".to_owned());
     }
     // The target becomes the Owner before the outgoing Owner becomes an
     // Admin, so the projection never holds no Owner.
     state
-        .users
-        .get_mut(&data.to)
+        .user_mut(&data.to)
         .expect("the target was just checked")
         .role = neha::role::Role::Owner;
     state
-        .users
-        .get_mut(&owner)
+        .user_mut(&owner)
         .expect("the author was just checked")
         .role = neha::role::Role::Admin;
     Ok(())

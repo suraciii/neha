@@ -14,24 +14,27 @@ use neha::record::{
 use super::*;
 
 /// Registers an MCP server and the User who connected it.
-pub(super) fn apply_added(
-    state: &mut State,
+pub(super) fn apply_added<S>(
+    state: &mut S,
     event: &Event,
     data: McpServerAdded,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(by) = event.author else {
         return Err("an MCP server is connected by a User".to_owned());
     };
     if by != data.by {
         return Err("an MCP server is connected by its account".to_owned());
     }
-    if state.mcps.len() >= super::MAX_MCP_SERVERS {
+    if state.mcps().count() >= super::MAX_MCP_SERVERS {
         return Err(format!(
             "a Space connects at most {} MCP servers",
             super::MAX_MCP_SERVERS
         ));
     }
-    if state.mcps.iter().any(|view| view.name == data.name) {
+    if state.mcps().any(|view| view.name == data.name) {
         return Err("a Space holds one MCP server under each name".to_owned());
     }
     match data.scope {
@@ -42,7 +45,7 @@ pub(super) fn apply_added(
         // projection only keeps what the record says.
         _ => {}
     }
-    state.mcps.push(McpServerView {
+    state.push_mcp(McpServerView {
         server: data.server,
         plugin: data.plugin,
         headers: data.headers,
@@ -62,18 +65,19 @@ pub(super) fn apply_added(
 }
 
 /// Changes a server's address without changing its scope or owner.
-pub(super) fn apply_updated(
-    state: &mut State,
+pub(super) fn apply_updated<S>(
+    state: &mut S,
     event: &Event,
     data: McpServerUpdated,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(by) = event.author else {
         return Err("an MCP server is updated by a User".to_owned());
     };
-    let position = state
-        .mcps
-        .iter()
-        .position(|view| view.server == data.server)
+    let server = state
+        .mcp(&data.server)
         .ok_or("an updated server must exist")?;
     // The event's `scope` describes the credential change for the event
     // stream's visibility only: it is never the server's own scope. The
@@ -81,15 +85,14 @@ pub(super) fn apply_updated(
     // recorded.
     let changes_configuration =
         data.url.is_some() || data.command.is_some() || data.headers.is_some();
-    if changes_configuration
-        && state.mcps[position].plugin.is_none()
-        && state.mcps[position].by != by
-    {
+    if changes_configuration && server.plugin.is_none() && server.by != by {
         return Err(
             "only the account that connected a server changes its configuration".to_owned(),
         );
     }
-    let server = &mut state.mcps[position];
+    let server = state
+        .mcp_mut(&data.server)
+        .ok_or("an updated server must exist")?;
     if let Some(url) = data.url {
         if server.transport() != McpTransport::StreamableHttp {
             return Err("an MCP server update keeps its transport".to_owned());
@@ -116,41 +119,41 @@ pub(super) fn apply_updated(
 }
 
 /// Removes a server and keeps the index a later cleanup reads.
-pub(super) fn apply_removed(state: &mut State, data: McpServerRemoved) -> Result<(), String> {
+pub(super) fn apply_removed<S: StateAccess>(
+    state: &mut S,
+    data: McpServerRemoved,
+) -> Result<(), String> {
     // Keep what a cleanup that names only the server needs before the view
     // leaves. A removal of a server the projection does not hold leaves the
     // index alone: a replay of the same removal is then idempotent, and a
     // historical record's odd shape does not fail the whole projection.
-    if let Some(position) = state
-        .mcps
-        .iter()
-        .position(|view| view.server == data.server)
-    {
-        let name = state.mcps[position].name.clone();
-        let scope = state.mcps[position].scope;
-        let user = state.mcps[position].user;
-        state
-            .removed_mcps
-            .insert(data.server, RemovedMcpView { name, scope, user });
-        state.mcps.remove(position);
-        for bot in state.bots.values_mut() {
-            bot.mcps.retain(|server| *server != data.server);
-        }
+    if let Some(server) = state.mcp(&data.server) {
+        let name = server.name.clone();
+        let scope = server.scope;
+        let user = server.user;
+        state.insert_removed_mcp(data.server, RemovedMcpView { name, scope, user });
+        state.remove_mcp(&data.server);
+        state.update_bots_where(
+            |_, bot| bot.mcps.contains(&data.server),
+            |_, bot| bot.mcps.retain(|server| *server != data.server),
+        );
     }
     Ok(())
 }
 
 /// Enables an MCP server for a Bot.
-pub(super) fn apply_bot_enabled(state: &mut State, data: BotMcpEnabled) -> Result<(), String> {
-    if !state.bots.contains_key(&data.bot) {
+pub(super) fn apply_bot_enabled<S: StateAccess>(
+    state: &mut S,
+    data: BotMcpEnabled,
+) -> Result<(), String> {
+    if state.bot(&data.bot).is_none() {
         return Err("an enabled server belongs to an existing Bot".to_owned());
     }
-    if state.mcp(data.server).is_none() {
+    if state.mcp(&data.server).is_none() {
         return Err("an enabled server must exist".to_owned());
     }
     let bot = state
-        .bots
-        .get_mut(&data.bot)
+        .bot_mut(&data.bot)
         .ok_or("an enabled server belongs to an existing Bot")?;
     if !bot.mcps.contains(&data.server) {
         bot.mcps.push(data.server);
@@ -159,10 +162,12 @@ pub(super) fn apply_bot_enabled(state: &mut State, data: BotMcpEnabled) -> Resul
 }
 
 /// Disables an MCP server that is currently enabled for a Bot.
-pub(super) fn apply_bot_disabled(state: &mut State, data: BotMcpDisabled) -> Result<(), String> {
+pub(super) fn apply_bot_disabled<S: StateAccess>(
+    state: &mut S,
+    data: BotMcpDisabled,
+) -> Result<(), String> {
     let bot = state
-        .bots
-        .get_mut(&data.bot)
+        .bot_mut(&data.bot)
         .ok_or("a disabled server belongs to an existing Bot")?;
     let position = bot
         .mcps
@@ -177,7 +182,7 @@ impl State {
     /// Returns one MCP server.
     #[must_use]
     pub fn mcp(&self, server: Id) -> Option<&McpServerView> {
-        self.mcps.iter().find(|view| view.server == server)
+        StateCollections::mcp(self, &server)
     }
 
     /// Returns the server with one name.

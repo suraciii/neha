@@ -13,16 +13,15 @@ use neha::record::{
 use super::*;
 
 /// Adds a Skill to the Space or one Bot's library.
-pub(super) fn apply_added(
-    state: &mut State,
-    event: &Event,
-    data: SkillAdded,
-) -> Result<(), String> {
+pub(super) fn apply_added<S>(state: &mut S, event: &Event, data: SkillAdded) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(by) = event.author else {
         return Err("a skill is added by a User".to_owned());
     };
     match data.library {
-        SkillLibrary::Bot if !state.bots.contains_key(&data.bot.unwrap_or_default()) => {
+        SkillLibrary::Bot if state.bot(&data.bot.unwrap_or_default()).is_none() => {
             return Err("a Bot's skill belongs to an existing Bot".to_owned());
         }
         SkillLibrary::Space if data.bot.is_some() => {
@@ -31,14 +30,14 @@ pub(super) fn apply_added(
         _ => {}
     }
     let library = data.bot.unwrap_or_default();
-    if state.skills.iter().any(|view| {
+    if state.skills().any(|view| {
         view.library == data.library
             && view.bot.unwrap_or_default() == library
             && view.name == data.name
     }) {
         return Err("a library holds one skill under each name".to_owned());
     }
-    state.skills.push(SkillView {
+    state.push_skill(SkillView {
         id: data.skill,
         plugin: data.plugin,
         library: data.library,
@@ -56,29 +55,31 @@ pub(super) fn apply_added(
 }
 
 /// Replaces a Skill's contents while keeping its identity and library.
-pub(super) fn apply_updated(
-    state: &mut State,
+pub(super) fn apply_updated<S>(
+    state: &mut S,
     _event: &Event,
     data: SkillUpdated,
-) -> Result<(), String> {
-    let position = state
-        .skills
-        .iter()
-        .position(|view| view.id == data.skill)
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let current = state
+        .skill(&data.skill)
         .ok_or("an updated skill must exist")?;
-    let current = &state.skills[position];
     if current.library != data.library || current.bot != data.bot || current.plugin != data.plugin {
         return Err("a skill update keeps its library and package".to_owned());
     }
-    if state.skills.iter().enumerate().any(|(index, view)| {
-        index != position
+    if state.skills().any(|view| {
+        view.id != data.skill
             && view.library == data.library
             && view.bot == data.bot
             && view.name == data.name
     }) {
         return Err("a library holds one skill under each name".to_owned());
     }
-    let skill = &mut state.skills[position];
+    let skill = state
+        .skill_mut(&data.skill)
+        .ok_or("an updated skill must exist")?;
     skill.name = data.name;
     skill.description = data.description;
     skill.body = data.body;
@@ -89,33 +90,36 @@ pub(super) fn apply_updated(
 }
 
 /// Removes a Skill and every Bot's enabled reference to it.
-pub(super) fn apply_removed(state: &mut State, data: SkillRemoved) -> Result<(), String> {
-    let position = state
-        .skills
-        .iter()
-        .position(|view| view.id == data.skill)
+pub(super) fn apply_removed<S: StateAccess>(
+    state: &mut S,
+    data: SkillRemoved,
+) -> Result<(), String> {
+    state
+        .remove_skill(&data.skill)
         .ok_or("a removed skill must exist")?;
-    state.skills.remove(position);
-    for bot in state.bots.values_mut() {
-        bot.skills.retain(|skill| *skill != data.skill);
-    }
+    state.update_bots_where(
+        |_, _| true,
+        |_, bot| bot.skills.retain(|skill| *skill != data.skill),
+    );
     Ok(())
 }
 
 /// Enables a Skill for a Bot that may use it.
-pub(super) fn apply_bot_enabled(state: &mut State, data: BotSkillEnabled) -> Result<(), String> {
-    if !state.bots.contains_key(&data.bot) {
+pub(super) fn apply_bot_enabled<S: StateAccess>(
+    state: &mut S,
+    data: BotSkillEnabled,
+) -> Result<(), String> {
+    if state.bot(&data.bot).is_none() {
         return Err("an enabled skill belongs to an existing Bot".to_owned());
     }
-    let Some(skill) = state.skill(data.skill) else {
+    let Some(skill) = state.skill(&data.skill) else {
         return Err("an enabled skill must exist".to_owned());
     };
     if skill.library == SkillLibrary::Bot && skill.bot != Some(data.bot) {
         return Err("a Bot enables only its own skills and the Space's".to_owned());
     }
     let bot = state
-        .bots
-        .get_mut(&data.bot)
+        .bot_mut(&data.bot)
         .ok_or("an enabled skill belongs to an existing Bot")?;
     if !bot.skills.contains(&data.skill) {
         bot.skills.push(data.skill);
@@ -124,10 +128,12 @@ pub(super) fn apply_bot_enabled(state: &mut State, data: BotSkillEnabled) -> Res
 }
 
 /// Disables a Skill that is currently enabled for a Bot.
-pub(super) fn apply_bot_disabled(state: &mut State, data: BotSkillDisabled) -> Result<(), String> {
+pub(super) fn apply_bot_disabled<S: StateAccess>(
+    state: &mut S,
+    data: BotSkillDisabled,
+) -> Result<(), String> {
     let bot = state
-        .bots
-        .get_mut(&data.bot)
+        .bot_mut(&data.bot)
         .ok_or("a disabled skill belongs to an existing Bot")?;
     let position = bot
         .skills
@@ -142,7 +148,7 @@ impl State {
     /// Returns a skill by identifier.
     #[must_use]
     pub fn skill(&self, skill: Id) -> Option<&SkillView> {
-        self.skills.iter().find(|view| view.id == skill)
+        StateCollections::skill(self, &skill)
     }
 
     /// Returns the skills a Bot may use: the Space's, when enabled for it,

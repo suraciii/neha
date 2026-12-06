@@ -3,13 +3,11 @@
 //! A Space rebuilds this state by replaying its record. Commands append
 //! events, then apply the same events to keep the projection current.
 
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 use ts_rs::TS;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngExt as _;
 
 use neha::id::Id;
@@ -18,8 +16,7 @@ use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
     ComputerSharing, Event, EventData, GroupBotSubscription, GroupMemberRef, GroupRole, McpScope,
     McpTransport, NotificationScope, PageAccess, PlanEntry, QuestionDecision, QuestionInput,
-    RuleEffect, RunReply, RunResumeReason, RunWaitReason, ScreenControlAction, SkillFile,
-    SkillLibrary, TakeoverAnswer,
+    RuleEffect, RunReply, RunWaitReason, SkillFile, SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -27,11 +24,16 @@ use neha::vault::{VaultBots, VaultKind};
 use neha_loop::tools;
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+pub(crate) use access::{Lookup, ReadSet};
+pub(crate) use access::{StateAccess, StateCollections, optional, present, required};
 pub use neha::record::RunStatus;
 /// A File, as the projection holds it and a client reads it.
 pub use neha::surface::FileSummary as FileView;
 /// A Page, as the projection holds it and a client reads it.
 pub use neha::surface::{PageSummary as PageSummaryView, PageView};
+#[cfg(test)]
+pub(crate) use overlay::OverlayState;
 pub use standing::{StandingWorkFireView, StandingWorkView};
 
 /// The deterministic command that records a User's one initial Bot offer.
@@ -45,8 +47,10 @@ use crate::store::Projection;
 #[cfg(test)]
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
 
+mod access;
 mod approvals;
 mod board;
+mod overlay;
 pub(crate) use board::forms_cycle;
 mod bots;
 mod chats;
@@ -1681,7 +1685,7 @@ pub struct PageRecord {
 
 /// The billed Model calls of one Run, without counting a step summary twice.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct RunUsage {
+pub(crate) struct RunUsage {
     total: Usage,
     /// Steps whose billed Model reply is already counted.
     replies: HashSet<u32>,
@@ -1974,14 +1978,7 @@ impl State {
     /// Returns whether a User may start work for a Bot in a Conversation.
     #[must_use]
     pub fn can_act_in_conversation(&self, conversation: Id, bot: Id, account: Id) -> bool {
-        if let Some(chat) = self.chats.get(&conversation) {
-            return chat.owner == account
-                && chat.bot == bot
-                && self.can_use_bot(bot, account).is_some();
-        }
-        self.group_role(conversation, account)
-            .is_some_and(|role| role.includes(GroupRole::Post))
-            && self.bot_role(conversation, bot).is_some()
+        StateAccess::can_act_in_conversation(self, conversation, bot, account)
     }
 
     /// Whether one Page's access lets the account read it.
@@ -2056,179 +2053,192 @@ impl Projection for State {
     }
 
     fn apply(&mut self, event: &Event) -> Result<(), String> {
+        apply_event::<State>(self, event)
+    }
+}
+
+/// Applies one event through the sole reducer shared by full and overlay state.
+pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), String> {
+    state.begin_event();
+    let result = (|| {
         let data = event
             .kind
             .decode(&event.data)
             .map_err(|error| error.to_string())?;
         match data {
-            EventData::UserJoined(data) => users::apply_joined(self, event, data)?,
-            EventData::UserRemoved(data) => users::apply_removed(self, event, data)?,
-            EventData::UserUpdated(data) => users::apply_updated(self, event, data)?,
+            EventData::UserJoined(data) => users::apply_joined(state, event, data)?,
+            EventData::UserRemoved(data) => users::apply_removed(state, event, data)?,
+            EventData::UserUpdated(data) => users::apply_updated(state, event, data)?,
             EventData::InvitationChanged(_) => users::apply_invitation_changed()?,
-            EventData::SpaceUpdated(data) => users::apply_space_updated(self, event, data)?,
+            EventData::SpaceUpdated(data) => users::apply_space_updated(state, event, data)?,
             EventData::SpaceQuotasUpdated(data) => {
-                users::apply_space_quotas_updated(self, event, data)?
+                users::apply_space_quotas_updated(state, event, data)?
             }
-            EventData::UserTransferred(data) => users::apply_transferred(self, event, data)?,
-            EventData::ProviderAdded(data) => providers::apply_added(self, data)?,
-            EventData::ProviderKeyReplaced(data) => providers::apply_key_replaced(self, data)?,
-            EventData::BotCreated(data) => bots::apply_created(self, event, data)?,
-            EventData::BotMoved(data) => bots::apply_moved(self, data)?,
-            EventData::BotUpdated(data) => bots::apply_updated(self, data)?,
-            EventData::BotRenamed(data) => bots::apply_renamed(self, data)?,
-            EventData::BotAccessChanged(data) => bots::apply_access_changed(self, event, data)?,
-            EventData::BotDeleted(data) => bots::apply_deleted(self, event, data)?,
-            EventData::ProviderModelsUpdated(data) => providers::apply_models_updated(self, data)?,
-            EventData::ProviderRemoved(data) => providers::apply_removed(self, data)?,
-            EventData::ComputerCreated(data) => computers::apply_created(self, data)?,
-            EventData::ComputerUpdated(data) => computers::apply_updated(self, event, data)?,
-            EventData::ComputerRenamed(data) => computers::apply_renamed(self, event, data)?,
-            EventData::ComputerDeleted(data) => computers::apply_deleted(self, event, data)?,
-            EventData::ChatCreated(data) => chats::apply_created(self, data)?,
-            EventData::GroupCreated(data) => groups::apply_created(self, event, data)?,
-            EventData::GroupMemberAdded(data) => groups::apply_member_added(self, event, data)?,
-            EventData::GroupMemberRemoved(data) => groups::apply_member_removed(self, event, data)?,
-            EventData::GroupGrantSet(data) => groups::apply_grant_set(self, event, data)?,
-            EventData::GroupGrantRevoked(data) => groups::apply_grant_revoked(self, event, data)?,
+            EventData::UserTransferred(data) => users::apply_transferred(state, event, data)?,
+            EventData::ProviderAdded(data) => providers::apply_added(state, data)?,
+            EventData::ProviderKeyReplaced(data) => providers::apply_key_replaced(state, data)?,
+            EventData::BotCreated(data) => bots::apply_created(state, event, data)?,
+            EventData::BotMoved(data) => bots::apply_moved(state, data)?,
+            EventData::BotUpdated(data) => bots::apply_updated(state, data)?,
+            EventData::BotRenamed(data) => bots::apply_renamed(state, data)?,
+            EventData::BotAccessChanged(data) => bots::apply_access_changed(state, event, data)?,
+            EventData::BotDeleted(data) => bots::apply_deleted(state, event, data)?,
+            EventData::ProviderModelsUpdated(data) => providers::apply_models_updated(state, data)?,
+            EventData::ProviderRemoved(data) => providers::apply_removed(state, data)?,
+            EventData::ComputerCreated(data) => computers::apply_created(state, data)?,
+            EventData::ComputerUpdated(data) => computers::apply_updated(state, event, data)?,
+            EventData::ComputerRenamed(data) => computers::apply_renamed(state, event, data)?,
+            EventData::ComputerDeleted(data) => computers::apply_deleted(state, event, data)?,
+            EventData::ChatCreated(data) => chats::apply_created(state, data)?,
+            EventData::GroupCreated(data) => groups::apply_created(state, event, data)?,
+            EventData::GroupMemberAdded(data) => groups::apply_member_added(state, event, data)?,
+            EventData::GroupMemberRemoved(data) => {
+                groups::apply_member_removed(state, event, data)?
+            }
+            EventData::GroupGrantSet(data) => groups::apply_grant_set(state, event, data)?,
+            EventData::GroupGrantRevoked(data) => groups::apply_grant_revoked(state, event, data)?,
             EventData::GroupBotSubscriptionSet(data) => {
-                groups::apply_subscription_set(self, event, data)?
+                groups::apply_subscription_set(state, event, data)?
             }
-            EventData::GroupDeleted(data) => groups::apply_deleted(self, event, data)?,
+            EventData::GroupDeleted(data) => groups::apply_deleted(state, event, data)?,
             EventData::GroupStateChanged(_) => {}
-            EventData::GroupBoardSet(data) => board::apply_group_board_set(self, event, data)?,
-            EventData::TaskCreated(data) => board::apply_created(self, event, data)?,
-            EventData::TaskUpdated(data) => board::apply_updated(self, event, data)?,
-            EventData::TaskStateChanged(data) => board::apply_state_changed(self, event, data)?,
-            EventData::BoardCreated(data) => board::apply_board_created(self, event, data)?,
-            EventData::BoardUpdated(data) => board::apply_board_updated(self, event, data)?,
-            EventData::BoardDeleted(data) => board::apply_board_deleted(self, event, data)?,
+            EventData::GroupBoardSet(data) => board::apply_group_board_set(state, event, data)?,
+            EventData::TaskCreated(data) => board::apply_created(state, event, data)?,
+            EventData::TaskUpdated(data) => board::apply_updated(state, event, data)?,
+            EventData::TaskStateChanged(data) => board::apply_state_changed(state, event, data)?,
+            EventData::BoardCreated(data) => board::apply_board_created(state, event, data)?,
+            EventData::BoardUpdated(data) => board::apply_board_updated(state, event, data)?,
+            EventData::BoardDeleted(data) => board::apply_board_deleted(state, event, data)?,
             EventData::NotificationMuted(data) => {
                 let Author::User(author) = event.author else {
                     return Err("a notification mute is written by a User".to_owned());
                 };
-                if author != data.user || !self.users.contains_key(&author) {
+                if author != data.user || state.user(&author).is_none() {
                     return Err("a User changes only their own notification mute".to_owned());
                 }
                 // Replay records the preference, not today's access. A later
                 // membership or access change can make the scope harmless;
                 // it must never make an already committed event unappliable.
-                self.notification_mutes
-                    .insert((data.user, data.scope), data.muted);
+                state.insert_notification_mute((data.user, data.scope), data.muted);
             }
             EventData::UserInFlightMode(data) => {
                 let Author::User(author) = event.author else {
                     return Err("an in-flight mode is written by a User".to_owned());
                 };
-                if author != data.user || !self.users.contains_key(&author) {
+                if author != data.user || state.user(&author).is_none() {
                     return Err("a User changes only their own in-flight mode".to_owned());
                 }
-                self.in_flight_modes.insert(data.user, data.in_flight_mode);
+                state.insert_in_flight_mode(data.user, data.in_flight_mode);
             }
             EventData::UserPrimaryBotSet(data) => {
                 let Author::User(author) = event.author else {
                     return Err("a Primary Bot is chosen by a User".to_owned());
                 };
-                if author != data.user || !self.users.contains_key(&author) {
+                if author != data.user || state.user(&author).is_none() {
                     return Err("a User chooses only their own Primary Bot".to_owned());
                 }
                 if event.command == Some(primary_bot_offer_command(data.user)) {
-                    self.primary_bot_initialized.insert(data.user);
+                    state.insert_primary_bot_initialized(data.user);
                 }
                 match data.bot {
                     Some(bot) => {
-                        if self
-                            .bots
-                            .get(&bot)
+                        if state
+                            .bot(&bot)
                             .is_some_and(|known| known.owner == data.user)
                         {
-                            self.primary_bots.insert(data.user, bot);
+                            state.insert_primary_bot(data.user, bot);
                         } else {
                             // The pointer decides an entry point, not a right.
                             // A made-up one, or one whose Bot a race removed
                             // first, leaves the slot empty instead of failing
                             // the whole record on replay.
-                            self.primary_bots.remove(&data.user);
+                            state.remove_primary_bot(&data.user);
                         }
                     }
                     None => {
-                        self.primary_bots.remove(&data.user);
+                        state.remove_primary_bot(&data.user);
                     }
                 }
             }
-            EventData::FileAdded(data) => chats::apply_file_added(self, event, data)?,
-            EventData::PageCreated(data) => pages::apply_created(self, event, data)?,
-            EventData::PageSaved(data) => pages::apply_saved(self, event, data)?,
-            EventData::PageRenamed(data) => pages::apply_renamed(self, event, data)?,
-            EventData::PageAccessChanged(data) => pages::apply_access_changed(self, event, data)?,
-            EventData::PageDeleted(data) => pages::apply_deleted(self, event, data)?,
-            EventData::PageTransferred(data) => pages::apply_transferred(self, event, data)?,
-            EventData::PageArchived(data) => pages::apply_archived(self, event, data)?,
-            EventData::MessageAdded(data) => chats::apply_message_added(self, event, data)?,
-            EventData::RunQueued(data) => runs::apply_queued(self, event, data)?,
-            EventData::RunStarted(data) => runs::apply_started(self, event, data)?,
-            EventData::RunContext(data) => runs::apply_context(self, event, data)?,
-            EventData::RunAccess(data) => runs::apply_access(self, event, data)?,
-            EventData::RunFinished(data) => runs::apply_finished(self, event, data)?,
-            EventData::RunStep(data) => runs::apply_step(self, event, data)?,
-            EventData::ActionStarted(data) => runs::apply_action_started(self, event, data)?,
-            EventData::ActionFinished(data) => runs::apply_action_finished(self, event, data)?,
-            EventData::RunReply(data) => runs::apply_reply(self, event, data)?,
-            EventData::RunSteered(data) => runs::apply_steered(self, event, data)?,
-            EventData::ApprovalRequested(data) => approvals::apply_requested(self, event, data)?,
-            EventData::ApprovalDecided(data) => approvals::apply_decided(self, event, data)?,
-            EventData::ApprovalExpired(data) => approvals::apply_expired(self, event, data)?,
-            EventData::RuleAdded(data) => approvals::apply_rule_added(self, event, data)?,
-            EventData::RuleRemoved(data) => approvals::apply_rule_removed(self, event, data)?,
-            EventData::SkillAdded(data) => skills::apply_added(self, event, data)?,
-            EventData::SkillUpdated(data) => skills::apply_updated(self, event, data)?,
-            EventData::SkillRemoved(data) => skills::apply_removed(self, data)?,
-            EventData::BotSkillEnabled(data) => skills::apply_bot_enabled(self, data)?,
-            EventData::BotSkillDisabled(data) => skills::apply_bot_disabled(self, data)?,
-            EventData::McpServerAdded(data) => mcp::apply_added(self, event, data)?,
-            EventData::McpServerUpdated(data) => mcp::apply_updated(self, event, data)?,
-            EventData::McpServerRemoved(data) => mcp::apply_removed(self, data)?,
-            EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(self, data)?,
-            EventData::BotMcpDisabled(data) => mcp::apply_bot_disabled(self, data)?,
-            EventData::PluginInstalled(data) => plugins::apply_installed(self, event, data)?,
-            EventData::PluginUpdated(data) => plugins::apply_updated(self, event, data)?,
-            EventData::PluginReported(data) => plugins::apply_reported(self, data)?,
-            EventData::PluginRemoved(data) => plugins::apply_removed(self, data)?,
-            EventData::PluginEnabled(data) => plugins::apply_enabled(self, data)?,
-            EventData::PluginDisabled(data) => plugins::apply_disabled(self, data)?,
-            EventData::MemoryAdded(data) => memory::apply_added(self, event, data)?,
-            EventData::MemoryRemoved(data) => memory::apply_removed(self, event, data)?,
-            EventData::MemoryAnswered(data) => memory::apply_answered(self, event, data)?,
-            EventData::ChatCompacted(data) => chats::apply_compacted(self, event, data)?,
-            EventData::RunWaiting(data) => runs::apply_waiting(self, event, data)?,
-            EventData::RunResumed(data) => runs::apply_resumed(self, event, data)?,
-            EventData::ScreenControl(data) => runs::apply_screen_control(self, event, data)?,
-            EventData::RunPlanned(data) => runs::apply_planned(self, event, data)?,
-            EventData::VaultRequested(data) => vault::apply_requested(self, event, data)?,
-            EventData::VaultSaved(data) => vault::apply_saved(self, event, data)?,
-            EventData::VaultAnswered(data) => vault::apply_answered(self, event, data)?,
-            EventData::VaultDeclined(data) => vault::apply_declined(self, event, data)?,
-            EventData::CredentialExpired(data) => vault::apply_expired(self, event, data)?,
-            EventData::VaultRemoved(data) => vault::apply_removed(self, event, data)?,
-            EventData::VaultUsed(data) => vault::apply_used(self, event, data)?,
-            EventData::VaultUpdated(data) => vault::apply_updated(self, event, data)?,
-            EventData::QuestionRequested(data) => questions::apply_requested(self, event, data)?,
-            EventData::QuestionDecided(data) => questions::apply_decided(self, event, data)?,
-            EventData::QuestionExpired(data) => questions::apply_expired(self, event, data)?,
-            EventData::StandingWorkAdded(data) => standing::apply_added(self, event, data)?,
-            EventData::StandingWorkUpdated(data) => standing::apply_updated(self, event, data)?,
-            EventData::StandingWorkRemoved(data) => standing::apply_removed(self, event, data)?,
-            EventData::StandingWorkFired(data) => standing::apply_fired(self, event, data)?,
+            EventData::FileAdded(data) => chats::apply_file_added(state, event, data)?,
+            EventData::PageCreated(data) => pages::apply_created(state, event, data)?,
+            EventData::PageSaved(data) => pages::apply_saved(state, event, data)?,
+            EventData::PageRenamed(data) => pages::apply_renamed(state, event, data)?,
+            EventData::PageAccessChanged(data) => pages::apply_access_changed(state, event, data)?,
+            EventData::PageDeleted(data) => pages::apply_deleted(state, event, data)?,
+            EventData::PageTransferred(data) => pages::apply_transferred(state, event, data)?,
+            EventData::PageArchived(data) => pages::apply_archived(state, event, data)?,
+            EventData::MessageAdded(data) => chats::apply_message_added(state, event, data)?,
+            EventData::RunQueued(data) => runs::apply_queued(state, event, data)?,
+            EventData::RunStarted(data) => runs::apply_started(state, event, data)?,
+            EventData::RunContext(data) => runs::apply_context(state, event, data)?,
+            EventData::RunAccess(data) => runs::apply_access(state, event, data)?,
+            EventData::RunFinished(data) => runs::apply_finished(state, event, data)?,
+            EventData::RunStep(data) => runs::apply_step(state, event, data)?,
+            EventData::ActionStarted(data) => runs::apply_action_started(state, event, data)?,
+            EventData::ActionFinished(data) => runs::apply_action_finished(state, event, data)?,
+            EventData::RunReply(data) => runs::apply_reply(state, event, data)?,
+            EventData::RunSteered(data) => runs::apply_steered(state, event, data)?,
+            EventData::ApprovalRequested(data) => approvals::apply_requested(state, event, data)?,
+            EventData::ApprovalDecided(data) => approvals::apply_decided(state, event, data)?,
+            EventData::ApprovalExpired(data) => approvals::apply_expired(state, event, data)?,
+            EventData::RuleAdded(data) => approvals::apply_rule_added(state, event, data)?,
+            EventData::RuleRemoved(data) => approvals::apply_rule_removed(state, event, data)?,
+            EventData::SkillAdded(data) => skills::apply_added(state, event, data)?,
+            EventData::SkillUpdated(data) => skills::apply_updated(state, event, data)?,
+            EventData::SkillRemoved(data) => skills::apply_removed(state, data)?,
+            EventData::BotSkillEnabled(data) => skills::apply_bot_enabled(state, data)?,
+            EventData::BotSkillDisabled(data) => skills::apply_bot_disabled(state, data)?,
+            EventData::McpServerAdded(data) => mcp::apply_added(state, event, data)?,
+            EventData::McpServerUpdated(data) => mcp::apply_updated(state, event, data)?,
+            EventData::McpServerRemoved(data) => mcp::apply_removed(state, data)?,
+            EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(state, data)?,
+            EventData::BotMcpDisabled(data) => mcp::apply_bot_disabled(state, data)?,
+            EventData::PluginInstalled(data) => plugins::apply_installed(state, event, data)?,
+            EventData::PluginUpdated(data) => plugins::apply_updated(state, event, data)?,
+            EventData::PluginReported(data) => plugins::apply_reported(state, data)?,
+            EventData::PluginRemoved(data) => plugins::apply_removed(state, data)?,
+            EventData::PluginEnabled(data) => plugins::apply_enabled(state, data)?,
+            EventData::PluginDisabled(data) => plugins::apply_disabled(state, data)?,
+            EventData::MemoryAdded(data) => memory::apply_added(state, event, data)?,
+            EventData::MemoryRemoved(data) => memory::apply_removed(state, event, data)?,
+            EventData::MemoryAnswered(data) => memory::apply_answered(state, event, data)?,
+            EventData::ChatCompacted(data) => chats::apply_compacted(state, event, data)?,
+            EventData::RunWaiting(data) => runs::apply_waiting(state, event, data)?,
+            EventData::RunResumed(data) => runs::apply_resumed(state, event, data)?,
+            EventData::ScreenControl(data) => runs::apply_screen_control(state, event, data)?,
+            EventData::RunPlanned(data) => runs::apply_planned(state, event, data)?,
+            EventData::VaultRequested(data) => vault::apply_requested(state, event, data)?,
+            EventData::VaultSaved(data) => vault::apply_saved(state, event, data)?,
+            EventData::VaultAnswered(data) => vault::apply_answered(state, event, data)?,
+            EventData::VaultDeclined(data) => vault::apply_declined(state, event, data)?,
+            EventData::CredentialExpired(data) => vault::apply_expired(state, event, data)?,
+            EventData::VaultRemoved(data) => vault::apply_removed(state, event, data)?,
+            EventData::VaultUsed(data) => vault::apply_used(state, event, data)?,
+            EventData::VaultUpdated(data) => vault::apply_updated(state, event, data)?,
+            EventData::QuestionRequested(data) => questions::apply_requested(state, event, data)?,
+            EventData::QuestionDecided(data) => questions::apply_decided(state, event, data)?,
+            EventData::QuestionExpired(data) => questions::apply_expired(state, event, data)?,
+            EventData::StandingWorkAdded(data) => standing::apply_added(state, event, data)?,
+            EventData::StandingWorkUpdated(data) => standing::apply_updated(state, event, data)?,
+            EventData::StandingWorkRemoved(data) => standing::apply_removed(state, event, data)?,
+            EventData::StandingWorkFired(data) => standing::apply_fired(state, event, data)?,
             EventData::StandingWorkFingerprint(data) => {
-                standing::apply_fingerprint(self, event, data)?
+                standing::apply_fingerprint(state, event, data)?
             }
             EventData::StandingWorkAutoPaused(data) => {
-                standing::apply_auto_paused(self, event, data)?
+                standing::apply_auto_paused(state, event, data)?
             }
             EventData::StandingWorkStopped(_) => {}
         }
-
         Ok(())
+    })();
+    if result.is_err() {
+        state.rollback_event();
+    } else {
+        state.commit_event();
     }
+    result
 }
 
 #[cfg(test)]

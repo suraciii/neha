@@ -15,7 +15,7 @@ use neha::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{RunStatus, State};
+use super::{RunStatus, State, StateAccess, optional, required};
 
 /// A Standing Work item as a client reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -79,20 +79,23 @@ pub struct StandingWorkFireView {
 }
 
 /// Projects a Standing Work creation.
-pub(super) fn apply_added(
-    state: &mut State,
+pub(super) fn apply_added<S>(
+    state: &mut S,
     event: &Event,
     data: StandingWorkAdded,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     if event.author != Author::Bot(data.bot) || event.acting != Some(data.creator) {
         return Err("a Standing Work is created by its Bot for its creator".to_owned());
     }
-    if !state.users.contains_key(&data.creator)
+    if state.user(&data.creator).is_none()
         || !state.can_act_in_conversation(data.conversation, data.bot, data.creator)
     {
         return Err("a Standing Work creator may use its Bot in its Conversation".to_owned());
     }
-    if state.standing_work.contains_key(&data.work) {
+    if state.standing_work_item(&data.work).is_some() {
         return Err("a Standing Work is created once".to_owned());
     }
     let next_due = match &data.trigger {
@@ -104,7 +107,7 @@ pub(super) fn apply_added(
             crate::standing::next_due(&data.trigger, event.at, &data.time_zone)
         }
     };
-    state.standing_work.insert(
+    state.insert_standing_work(
         data.work,
         StandingWorkView {
             work: data.work,
@@ -174,69 +177,84 @@ impl StandingWorkView {
 }
 
 /// Projects a partial Standing Work update.
-pub(super) fn apply_updated(
-    state: &mut State,
+pub(super) fn apply_updated<S>(
+    state: &mut S,
     event: &Event,
     data: StandingWorkUpdate,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let work = state
-        .standing_work
-        .get(&data.work)
+        .standing_work_item(&data.work)
         .cloned()
         .ok_or("a Standing Work update names existing work")?;
     if event.author != Author::Bot(work.bot)
         || event
             .acting
-            .is_none_or(|acting| !state.users.contains_key(&acting))
+            .is_none_or(|acting| state.user(&acting).is_none())
     {
         return Err("a Standing Work update is written by its Bot for a User".to_owned());
     }
     let mut next = work.updated(&data, event.at);
     next.seq = event.seq;
     let work = state
-        .standing_work
-        .get_mut(&data.work)
+        .standing_work_item_mut(&data.work)
         .expect("checked above");
     *work = next;
     Ok(())
 }
 
 /// Removes a Standing Work while keeping its history.
-pub(super) fn apply_removed(
-    state: &mut State,
+pub(super) fn apply_removed<S>(
+    state: &mut S,
     event: &Event,
     data: StandingWorkRemoved,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let work = state
-        .standing_work
-        .get(&data.work)
+        .standing_work_item(&data.work)
         .ok_or("a removed Standing Work exists")?;
     if event.author != Author::Bot(work.bot)
         || event
             .acting
-            .is_none_or(|acting| !state.users.contains_key(&acting))
+            .is_none_or(|acting| state.user(&acting).is_none())
     {
         return Err("a Standing Work removal is written by its Bot for a User".to_owned());
     }
-    state.standing_work.remove(&data.work);
+    state.remove_standing_work(&data.work);
     Ok(())
 }
 
 /// Projects one occurrence and advances the schedule exactly once.
-pub(super) fn apply_fired(
-    state: &mut State,
+pub(super) fn apply_fired<S>(
+    state: &mut S,
     event: &Event,
     data: StandingWorkFired,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let work = state
-        .standing_work
-        .get(&data.work)
+        .standing_work_item(&data.work)
         .cloned()
         .ok_or("a Standing Work firing names existing work")?;
     if event.author != Author::Bot(work.bot) || event.acting != Some(work.creator) {
         return Err("a Standing Work firing is written by its Bot for its creator".to_owned());
     }
-    let history = state.standing_firings.entry(data.work).or_default();
+    let (run_status, run_error) = match &data.outcome {
+        StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => (
+            optional(state.run(run))?.map(|run| run.status),
+            optional(state.run(run))?.and_then(|run| run.error.clone()),
+        ),
+        StandingOutcome::Skipped { .. } => (None, None),
+    };
+    let history = required(
+        state.standing_firing_entry(data.work),
+        "a Standing Work firing names existing work",
+    )?;
     if history
         .iter()
         .any(|firing| firing.scheduled_at == data.scheduled_at)
@@ -256,13 +274,6 @@ pub(super) fn apply_fired(
         );
     let one_time =
         matches!(&work.trigger, StandingTrigger::Schedule(schedule) if schedule.at.is_some());
-    let (run_status, run_error) = match &data.outcome {
-        StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => (
-            state.runs.get(run).map(|run| run.status),
-            state.runs.get(run).and_then(|run| run.error.clone()),
-        ),
-        StandingOutcome::Skipped { .. } => (None, None),
-    };
     history.push(StandingWorkFireView {
         scheduled_at: data.scheduled_at,
         fired_at: event.at,
@@ -271,8 +282,7 @@ pub(super) fn apply_fired(
         run_error,
     });
     let work = state
-        .standing_work
-        .get_mut(&data.work)
+        .standing_work_item_mut(&data.work)
         .expect("checked above");
     if one_time {
         if !preserve_due {
@@ -291,14 +301,16 @@ pub(super) fn apply_fired(
 }
 
 /// Projects a Watcher fingerprint without exposing it on the wire.
-pub(super) fn apply_fingerprint(
-    state: &mut State,
+pub(super) fn apply_fingerprint<S>(
+    state: &mut S,
     event: &Event,
     data: StandingWorkFingerprint,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let work = state
-        .standing_work
-        .get_mut(&data.work)
+        .standing_work_item_mut(&data.work)
         .ok_or("a Standing Work fingerprint names existing work")?;
     if event.author != Author::Bot(work.bot) || event.acting != Some(work.creator) {
         return Err("a Standing Work fingerprint is written by its Bot for its creator".to_owned());
@@ -308,14 +320,16 @@ pub(super) fn apply_fingerprint(
 }
 
 /// Projects the five-failure auto-pause.
-pub(super) fn apply_auto_paused(
-    state: &mut State,
+pub(super) fn apply_auto_paused<S>(
+    state: &mut S,
     event: &Event,
     data: StandingWorkAutoPaused,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let work = state
-        .standing_work
-        .get_mut(&data.work)
+        .standing_work_item_mut(&data.work)
         .ok_or("an auto-paused Standing Work exists")?;
     if event.author != Author::Bot(work.bot) || event.acting != Some(work.creator) {
         return Err("a Standing Work auto-pause is written by its Bot for its creator".to_owned());
@@ -328,24 +342,27 @@ pub(super) fn apply_auto_paused(
 }
 
 /// Carries a run's terminal state into history and counts only Started runs.
-pub(super) fn apply_run_finished(
-    state: &mut State,
+pub(super) fn apply_run_finished<S>(
+    state: &mut S,
     run: Id,
     status: RunStatus,
     error: Option<&str>,
-) {
-    let Some(record) = state.runs.get(&run) else {
-        return;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let Some(record) = optional(state.run(&run))? else {
+        return Ok(());
     };
     let Some(work_id) = record.standing_work else {
-        return;
+        return Ok(());
     };
-    let started = state.standing_firings.get(&work_id).is_some_and(|history| {
+    let started = optional(state.standing_firing(&work_id))?.is_some_and(|history| {
         history.iter().any(|firing| {
             matches!(firing.outcome, StandingOutcome::Started { run: started, .. } if started == run)
         })
     });
-    if let Some(history) = state.standing_firings.get_mut(&work_id) {
+    if let Some(history) = optional(state.standing_firing_mut(&work_id))? {
         for firing in history {
             let matches = match firing.outcome {
                 StandingOutcome::Started { run: started, .. } => started == run,
@@ -359,10 +376,10 @@ pub(super) fn apply_run_finished(
         }
     }
     if !started {
-        return;
+        return Ok(());
     }
-    let Some(work) = state.standing_work.get_mut(&work_id) else {
-        return;
+    let Some(work) = state.standing_work_item_mut(&work_id) else {
+        return Ok(());
     };
     if matches!(
         &work.trigger,
@@ -386,6 +403,7 @@ pub(super) fn apply_run_finished(
         }
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting | RunStatus::Cancelled => {}
     }
+    Ok(())
 }
 
 impl State {

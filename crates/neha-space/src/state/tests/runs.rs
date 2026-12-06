@@ -531,7 +531,9 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
             "memory answer".to_owned(),
         );
         state.record_run_reply_usage(run, 1, Some(usage));
-        state.refresh_run_usage(run, Seq::from_i64(seq).unwrap());
+        state
+            .refresh_run_usage(run, Seq::from_i64(seq).unwrap())
+            .unwrap();
         runs.push((run, status));
     }
 
@@ -2354,7 +2356,7 @@ fn the_chat_projection_reads_its_index_not_the_record_history() {
         .collect();
     state.runs.clear();
     for (chat, _) in &chats {
-        state.project_chat_view(*chat);
+        state.project_chat_view(*chat).unwrap();
     }
     let after: Vec<(ChatStatus, Option<Id>)> = chats
         .iter()

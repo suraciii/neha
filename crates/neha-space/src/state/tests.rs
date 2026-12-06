@@ -10,7 +10,8 @@ use neha::vault::{VaultBots, VaultKind};
 
 use super::{
     AFTER_CONTROL_NOTE, AccessView, BOT_TOKEN_TTL, BotToken, ChatStatus, ChatView,
-    FULL_ACCESS_CONSENT_VERSION, PlanProgress, RunStatus, State, TAKEOVER_DECLINED_NOTE,
+    FULL_ACCESS_CONSENT_VERSION, Lookup, OverlayState, PlanProgress, ReadSet, RunStatus, State,
+    TAKEOVER_DECLINED_NOTE, apply_event,
 };
 use crate::store::Projection as _;
 
@@ -30,6 +31,7 @@ mod computers;
 mod files;
 mod groups;
 mod mcp;
+mod overlay;
 mod pages;
 mod plugins;
 mod settings;

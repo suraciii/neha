@@ -10,25 +10,29 @@ use neha::record::{
     RuleRemoved,
 };
 
+use super::access::Lookup;
 use super::*;
 
 /// Records an Approval card and parks the Run on it.
-pub(super) fn apply_requested(
-    state: &mut State,
+pub(super) fn apply_requested<S>(
+    state: &mut S,
     event: &Event,
     data: Box<ApprovalRequested>,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     // A server-served call names its server in the Computer field, because no
     // Computer runs it; every other card names the one the action runs on.
     if let Some(server) = data.server
-        && state.mcp(server).is_none()
+        && state.mcp(&server).is_none()
     {
         return Err("an approval must name a connected server".to_owned());
     }
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("an approval must belong to a started run")?;
+    let run = required(
+        state.run(&data.run),
+        "an approval must belong to a started run",
+    )?;
     if !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
         return Err("an approval must belong to a working run".to_owned());
     }
@@ -42,13 +46,13 @@ pub(super) fn apply_requested(
     if data.ambiguous && data.rule.is_some() {
         return Err("an ambiguous approval names no rule".to_owned());
     }
-    if state
-        .approvals
-        .iter()
-        .any(|view| view.approval == data.approval)
-    {
+    if state.approvals().any(|view| view.approval == data.approval) {
         return Err("an approval is recorded once".to_owned());
     }
+    let run = required(
+        state.run_mut(&data.run),
+        "an approval must belong to a started run",
+    )?;
     run.status = RunStatus::Waiting;
     run.approval = Some(data.approval);
     // The card shows the directory the run works in, so the User answers
@@ -56,7 +60,7 @@ pub(super) fn apply_requested(
     // directory has none to project.
     let cwd = run.cwd.clone();
     super::board::apply_run_waiting(state, data.run, true);
-    state.approvals.push(ApprovalView {
+    state.push_approval(ApprovalView {
         approval: data.approval,
         run: data.run,
         bot: data.bot,
@@ -92,27 +96,28 @@ pub(super) fn apply_requested(
     // The card records the calls its step skipped before it, so the allowed
     // resume reads them at their positions.
     if !data.skipped.is_empty() {
-        state.wait_skips.insert(data.run, data.skipped.clone());
+        state.insert_wait_skip(data.run, data.skipped.clone());
     }
     // The card parks the reply its action belongs to, so the allowed resume
     // rechecks the screen against the observation the Model decided from.
-    state.run_decisions.insert(data.run, data.decision);
-    state.follow_run(data.run);
+    state.insert_run_decision(data.run, data.decision);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Expires one unattended Approval without running its action.
-pub(super) fn apply_expired(
-    state: &mut State,
+pub(super) fn apply_expired<S>(
+    state: &mut S,
     event: &Event,
     data: ApprovalExpired,
-) -> Result<(), String> {
-    let position = state
-        .approvals
-        .iter()
-        .position(|view| view.approval == data.approval)
-        .ok_or("an expired approval must have been requested")?;
-    let approval = &state.approvals[position];
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let approval = state
+        .approval(&data.approval)
+        .ok_or("an expired approval must have been requested")?
+        .clone();
     if approval.decided.is_some() || approval.expired {
         return Err("an approval expires only while it is undecided".to_owned());
     }
@@ -124,63 +129,63 @@ pub(super) fn apply_expired(
     {
         return Err("an approval expires as its run's Bot".to_owned());
     }
-    let run = state
-        .runs
-        .get(&data.run)
-        .ok_or("an expired approval must belong to a started run")?;
+    let run = required(
+        state.run(&data.run),
+        "an expired approval must belong to a started run",
+    )?;
     if run.status != RunStatus::Waiting || run.approval != Some(data.approval) {
         return Err("an approval expires only while its run waits for it".to_owned());
     }
-    state.approvals[position].expired = true;
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("an expired approval must belong to a started run")?;
+    state
+        .approval_mut(&data.approval)
+        .ok_or("an expired approval must have been requested")?
+        .expired = true;
+    let run = required(
+        state.run_mut(&data.run),
+        "an expired approval must belong to a started run",
+    )?;
     run.approval = None;
     run.status = RunStatus::Running;
     super::board::apply_run_waiting(state, data.run, false);
     // The action never ran. Its resumed step reads this exact tool result and
     // records the call as skipped, so no replay can execute it later.
     let skip = neha::record::SkippedCall {
-        call: state.approvals[position].call.clone(),
+        call: approval.call.clone(),
         text: "expired".to_owned(),
-        index: Some(state.approvals[position].index),
+        index: Some(approval.index),
     };
-    state.wait_skips.entry(data.run).or_default().push(skip);
-    state.follow_run(data.run);
+    state.wait_skip_entry(data.run).push(skip);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Applies the acting User's answer to one Approval.
-pub(super) fn apply_decided(
-    state: &mut State,
+pub(super) fn apply_decided<S>(
+    state: &mut S,
     event: &Event,
     data: ApprovalDecided,
-) -> Result<(), String> {
-    let position = state
-        .approvals
-        .iter()
-        .position(|view| view.approval == data.approval)
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let approval = state
+        .approval(&data.approval)
         .ok_or("a decided approval must have been requested")?;
-    if state.approvals[position].decided.is_some() || state.approvals[position].expired {
+    if approval.decided.is_some() || approval.expired {
         return Err("an approval is decided once".to_owned());
     }
-    if state.approvals[position].run != data.run {
+    if approval.run != data.run {
         return Err("a decided approval must name its run".to_owned());
     }
-    let chat = state.approvals[position].chat;
-    let answered = if state.approvals[position].reason == ApprovalReason::SpaceManagement {
-        state.may_answer_space_management(
-            state.approvals[position].bot,
-            state.approvals[position].acting,
-            data.user,
-        )
-    } else if state.groups.contains_key(&chat) {
+    let chat = approval.chat;
+    let answered = if approval.reason == ApprovalReason::SpaceManagement {
+        state.may_answer_space_management(approval.bot, approval.acting, data.user)
+    } else if state.group(&chat).is_some() {
         state
             .group_role(chat, data.user)
             .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
     } else {
-        state.approvals[position].acting == data.user
+        approval.acting == data.user
     };
     if !answered
         || event.acting != Some(data.user)
@@ -189,18 +194,17 @@ pub(super) fn apply_decided(
         return Err("an approval is answered by its acting User".to_owned());
     }
 
-    if state.approvals[position].reason == ApprovalReason::SpaceManagement
+    if approval.reason == ApprovalReason::SpaceManagement
         && data.lasting
-        && neha_loop::tools::space_management_lasting_scope(
-            &state.approvals[position].tool,
-            &state.approvals[position].arguments,
-        )
-        .is_none()
+        && neha_loop::tools::space_management_lasting_scope(&approval.tool, &approval.arguments)
+            .is_none()
     {
         return Err("a one-shot Space management approval cannot last".to_owned());
     }
     let (allow, reason, bot, acting, computer, scope, chat) = {
-        let approval = &mut state.approvals[position];
+        let approval = state
+            .approval_mut(&data.approval)
+            .ok_or("a decided approval must have been requested")?;
         approval.decided = Some(data.allow);
         (
             data.allow,
@@ -212,43 +216,48 @@ pub(super) fn apply_decided(
             approval.chat,
         )
     };
-    let group = state.groups.contains_key(&chat);
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a decided approval must belong to a started run")?;
+    let group = state.group(&chat).is_some();
+    let run = required(
+        state.run_mut(&data.run),
+        "a decided approval must belong to a started run",
+    )?;
     if run.approval == Some(data.approval) {
         run.approval = None;
     }
     if allow {
         run.status = RunStatus::Running;
+    }
+    // Consent sets are written only after the Run lookup succeeds, matching
+    // the legacy reducer's observable partial-update order.
+    if allow {
         if !group && reason == ApprovalReason::FirstUseLocal {
-            state.first_use_allowed.insert((bot, acting, computer));
+            state.insert_first_use_allowed((bot, acting, computer));
         }
         if !group && reason == ApprovalReason::FirstAppControl {
-            state.app_control_runs.insert(data.run);
+            state.insert_app_control_run(data.run);
         }
         if !group && reason == ApprovalReason::FirstScreenUse {
             // The answer covers every later screen action of the run it was
             // given in, whether or not it also lasts. A lasting answer's
             // rules carry the consent for later runs.
-            state.screen_runs.insert(data.run);
+            state.insert_screen_run(data.run);
         }
-        if reason == ApprovalReason::Grant {
+        if reason == ApprovalReason::Grant && !group {
             // The owner answered a grant card, which names the Bot, the
             // folder, and the machine: that also answers the first use of
             // this machine.
-            if !group {
-                state.first_use_allowed.insert((bot, acting, computer));
-            }
-            // The folder is allowed for the action this answer resumed,
-            // whether or not the answer also lasts for later runs. A lasting
-            // answer updates the Bot, which the run's pinned access
-            // deliberately ignores.
+            state.insert_first_use_allowed((bot, acting, computer));
+        }
+    }
+    if allow && reason == ApprovalReason::Grant {
+        // The folder is allowed for the action this answer resumed, whether or
+        // not the answer also lasts for later runs. A lasting answer updates
+        // the Bot, which the run's pinned access deliberately ignores.
+        if let Lookup::Loaded(run) = state.run_mut(&data.run) {
             run.once_grant = scope;
         }
     }
-    state.follow_run(data.run);
+    state.follow_run(data.run)?;
     if allow {
         super::board::apply_run_waiting(state, data.run, false);
     }
@@ -256,12 +265,15 @@ pub(super) fn apply_decided(
 }
 
 /// Adds a lasting Rule made by its User.
-pub(super) fn apply_rule_added(
-    state: &mut State,
+pub(super) fn apply_rule_added<S>(
+    state: &mut S,
     event: &Event,
     data: RuleAdded,
-) -> Result<(), String> {
-    if !state.bots.contains_key(&data.bot) {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    if state.bot(&data.bot).is_none() {
         return Err("a rule must belong to an existing Bot".to_owned());
     }
     if event.acting != Some(data.user)
@@ -269,10 +281,10 @@ pub(super) fn apply_rule_added(
     {
         return Err("a rule is made by its User".to_owned());
     }
-    if state.rules.iter().any(|rule| rule.rule == data.rule) {
+    if state.rules().any(|rule| rule.rule == data.rule) {
         return Err("a rule is recorded once".to_owned());
     }
-    state.rules.push(RuleView {
+    state.push_rule(RuleView {
         rule: data.rule,
         bot: data.bot,
         user: data.user,
@@ -291,17 +303,20 @@ pub(super) fn apply_rule_added(
 }
 
 /// Removes a Rule as the User named by the record.
-pub(super) fn apply_rule_removed(
-    state: &mut State,
+pub(super) fn apply_rule_removed<S>(
+    state: &mut S,
     event: &Event,
     data: RuleRemoved,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     if event.acting != Some(data.user)
         || !matches!(event.author, Author::User(author) if author == data.user)
     {
         return Err("a rule is removed by the User who removed it".to_owned());
     }
-    let Some(position) = state.rules.iter().position(|rule| rule.rule == data.rule) else {
+    let Some(rule) = state.rule(&data.rule) else {
         // A package cleanup and a User's rule removal can name the same rule
         // while both are deciding. The record is append-only, so replay must
         // treat the later removal as the idempotent no-op it is on the wire.
@@ -309,10 +324,10 @@ pub(super) fn apply_rule_removed(
     };
     // `user` names the remover, not the maker: a Bot's owner may remove a
     // rule another User made.
-    if state.rules[position].bot != data.bot {
+    if rule.bot != data.bot {
         return Err("a removed rule must name its Bot".to_owned());
     }
-    state.rules.remove(position);
+    state.remove_rule(&data.rule);
     Ok(())
 }
 

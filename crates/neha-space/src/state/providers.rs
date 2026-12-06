@@ -129,14 +129,17 @@ fn recorded_model(
 }
 
 /// Applies a Provider and the catalogue it was created with.
-pub(super) fn apply_added(state: &mut State, data: ProviderAdded) -> Result<(), String> {
+pub(super) fn apply_added<S: StateAccess>(
+    state: &mut S,
+    data: ProviderAdded,
+) -> Result<(), String> {
     let protocol = recorded_protocol(&data.protocol);
     let catalog_vendor = data.vendor.clone();
     let metadata_vendor = data.metadata_vendor.clone();
     // Absence is the legacy shape: a reader that predates the field infers
     // discovery from it, and the writer keeps it absent for compatibility.
     let discovery_mode = data.discovery_mode;
-    state.providers.insert(
+    state.insert_provider(
         data.provider,
         ProviderView {
             id: data.provider,
@@ -148,10 +151,8 @@ pub(super) fn apply_added(state: &mut State, data: ProviderAdded) -> Result<(), 
         },
     );
     if data.default_model.is_some() {
-        for model in state.models.values_mut() {
-            model.is_default = false;
-        }
-        state.default_thinking = data.thinking;
+        state.update_models(|_, model| model.is_default = false);
+        state.set_default_thinking(data.thinking);
     }
     for model in data.models {
         let source = model
@@ -165,28 +166,28 @@ pub(super) fn apply_added(state: &mut State, data: ProviderAdded) -> Result<(), 
                 None => neha::surface::ModelSource::Legacy,
             });
         let view = recorded_model(model, data.provider, protocol, data.default_model, source);
-        state.models.insert(view.id, view);
+        state.insert_model(view.id, view);
     }
     Ok(())
 }
 
 /// A replaced key changes no projected Model, but its Provider must exist.
-pub(super) fn apply_key_replaced(
-    state: &mut State,
+pub(super) fn apply_key_replaced<S: StateAccess>(
+    state: &S,
     data: ProviderKeyReplaced,
 ) -> Result<(), String> {
-    if !state.providers.contains_key(&data.provider) {
+    if state.provider(&data.provider).is_none() {
         return Err("no such Provider".to_owned());
     }
     Ok(())
 }
 
 /// Replaces a Provider's catalogue. A Bot whose Model it drops keeps its choice.
-pub(super) fn apply_models_updated(
-    state: &mut State,
+pub(super) fn apply_models_updated<S: StateAccess>(
+    state: &mut S,
     data: ProviderModelsUpdated,
 ) -> Result<(), String> {
-    if !state.providers.contains_key(&data.provider) {
+    if state.provider(&data.provider).is_none() {
         return Err("an updated Provider must exist".to_owned());
     }
     if let Some(default) = data.default_model
@@ -195,26 +196,21 @@ pub(super) fn apply_models_updated(
         return Err("an updated Provider's default Model must exist".to_owned());
     }
     let old: Vec<Id> = state
-        .models
-        .values()
+        .models()
         .filter(|model| model.provider == data.provider)
         .map(|model| model.id)
         .collect();
     for id in &old {
-        state.models.remove(id);
+        state.remove_model(id);
     }
     if data.default_model.is_some() {
-        for model in state.models.values_mut() {
-            model.is_default = false;
-        }
+        state.update_models(|_, model| model.is_default = false);
     }
     let protocol = state
-        .providers
-        .get(&data.provider)
+        .provider(&data.provider)
         .and_then(|provider| recorded_protocol(&provider.protocol));
     let catalog_vendor = state
-        .providers
-        .get(&data.provider)
+        .provider(&data.provider)
         .and_then(|provider| provider.vendor.clone());
     for model in data.models {
         let source = model
@@ -228,27 +224,27 @@ pub(super) fn apply_models_updated(
                 None => neha::surface::ModelSource::Legacy,
             });
         let view = recorded_model(model, data.provider, protocol, data.default_model, source);
-        state.models.insert(view.id, view);
+        state.insert_model(view.id, view);
     }
     Ok(())
 }
 
 /// Removes a Provider and its Models, clearing a default that named one.
-pub(super) fn apply_removed(state: &mut State, data: ProviderRemoved) -> Result<(), String> {
-    if state.providers.remove(&data.provider).is_none() {
+pub(super) fn apply_removed<S: StateAccess>(
+    state: &mut S,
+    data: ProviderRemoved,
+) -> Result<(), String> {
+    if state.remove_provider(&data.provider).is_none() {
         return Err("no such Provider".to_owned());
     }
     let removed_default = state
-        .models
-        .values()
+        .models()
         .any(|model| model.provider == data.provider && model.is_default);
-    state
-        .models
-        .retain(|_, model| model.provider != data.provider);
+    state.retain_models(|_, model| model.provider != data.provider);
     // A removal may take the Space's default with it. The record then holds no
     // default rather than naming a Model it does not hold.
     if removed_default {
-        state.default_thinking = None;
+        state.set_default_thinking(None);
     }
     Ok(())
 }

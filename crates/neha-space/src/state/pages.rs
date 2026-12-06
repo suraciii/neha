@@ -15,11 +15,14 @@ use neha::record::{
 use super::*;
 
 /// Creates a Page before its first saved version.
-pub(super) fn apply_created(
-    state: &mut State,
+pub(super) fn apply_created<S>(
+    state: &mut S,
     event: &Event,
     data: PageCreated,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::Bot(author) = event.author else {
         return Err("a Page must be authored by a Bot".to_owned());
     };
@@ -29,26 +32,26 @@ pub(super) fn apply_created(
     if author != data.bot || acting != data.owner {
         return Err("a Page's author and acting User must match its record".to_owned());
     }
-    if !state.users.contains_key(&data.owner) {
+    if state.user(&data.owner).is_none() {
         return Err("a Page's owner must be an existing User".to_owned());
     }
-    if !state.bots.contains_key(&data.bot) {
+    if state.bot(&data.bot).is_none() {
         return Err("a Page's Bot must exist".to_owned());
     }
-    let access = if let Some(chat) = state.chats.get(&data.source_chat) {
+    let access = if let Some(chat) = state.chat(&data.source_chat) {
         if chat.bot != data.bot || chat.owner != data.owner {
             return Err("a Page must come from its Bot's Chat with its owner".to_owned());
         }
         PageAccess::OwnerOnly
-    } else if state.groups.contains_key(&data.source_chat) {
+    } else if state.group(&data.source_chat).is_some() {
         PageAccess::Group
     } else {
         return Err("a Page must come from an existing Chat or Group".to_owned());
     };
-    if state.pages.contains_key(&data.page) {
+    if present(state.page(&data.page))? {
         return Err("a Page cannot be created twice".to_owned());
     }
-    state.pages.insert(
+    state.insert_page(
         data.page,
         PageRecord {
             view: PageView {
@@ -74,17 +77,21 @@ pub(super) fn apply_created(
 }
 
 /// Saves the next immutable version of a Page.
-pub(super) fn apply_saved(state: &mut State, event: &Event, data: PageSaved) -> Result<(), String> {
+pub(super) fn apply_saved<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: PageSaved,
+) -> Result<(), String> {
     let Author::Bot(author) = event.author else {
         return Err("a Page version must be authored by a Bot".to_owned());
     };
     let acting = event
         .acting
         .ok_or("a Page version names the User it was made for")?;
-    let page = state
-        .pages
-        .get_mut(&data.page)
-        .ok_or("a Page version must belong to an existing Page")?;
+    let page = required(
+        state.page_mut(&data.page),
+        "a Page version must belong to an existing Page",
+    )?;
     if page.view.bot != author || page.view.owner != acting {
         return Err("a Page version must come from its Page's Bot and owner".to_owned());
     }
@@ -116,18 +123,18 @@ pub(super) fn apply_saved(state: &mut State, event: &Event, data: PageSaved) -> 
 }
 
 /// Renames a Page as its owner.
-pub(super) fn apply_renamed(
-    state: &mut State,
+pub(super) fn apply_renamed<S>(
+    state: &mut S,
     event: &Event,
     data: PageRenamed,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(author) = event.author else {
         return Err("a Page rename must be authored by a User".to_owned());
     };
-    let page = state
-        .pages
-        .get_mut(&data.page)
-        .ok_or("a renamed Page must exist")?;
+    let page = required(state.page_mut(&data.page), "a renamed Page must exist")?;
     if page.view.owner != author {
         return Err("only a Page's owner renames it".to_owned());
     }
@@ -138,18 +145,18 @@ pub(super) fn apply_renamed(
 }
 
 /// Changes a Page's sharing as its owner.
-pub(super) fn apply_access_changed(
-    state: &mut State,
+pub(super) fn apply_access_changed<S>(
+    state: &mut S,
     event: &Event,
     data: PageAccessChanged,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(author) = event.author else {
         return Err("a Page sharing change must be authored by a User".to_owned());
     };
-    let page = state
-        .pages
-        .get_mut(&data.page)
-        .ok_or("a shared Page must exist")?;
+    let page = required(state.page(&data.page), "a shared Page must exist")?;
     if page.view.owner != author {
         return Err("only a Page's owner changes its sharing".to_owned());
     }
@@ -162,11 +169,12 @@ pub(super) fn apply_access_changed(
     data.access.validate().map_err(|error| error.to_string())?;
     if let PageAccess::People { users } = &data.access {
         for user in users {
-            if *user == page.view.owner || !state.users.contains_key(user) {
+            if *user == page.view.owner || state.user(user).is_none() {
                 return Err("a Page's People must be other existing Users".to_owned());
             }
         }
     }
+    let page = required(state.page_mut(&data.page), "a shared Page must exist")?;
     page.view.access = data.access;
     page.view.updated = event.at;
     page.view.seq = event.seq;
@@ -174,18 +182,18 @@ pub(super) fn apply_access_changed(
 }
 
 /// Deletes a Page as its owner.
-pub(super) fn apply_deleted(
-    state: &mut State,
+pub(super) fn apply_deleted<S>(
+    state: &mut S,
     event: &Event,
     data: PageDeleted,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(author) = event.author else {
         return Err("a Page delete must be authored by a User".to_owned());
     };
-    let page = state
-        .pages
-        .get(&data.page)
-        .ok_or("a deleted Page must exist")?;
+    let page = required(state.page(&data.page), "a deleted Page must exist")?;
     if page.view.owner != author {
         return Err("only a Page's owner deletes it".to_owned());
     }
@@ -195,34 +203,30 @@ pub(super) fn apply_deleted(
     if data.source_chat.is_some_and(|chat| chat != page.view.chat) {
         return Err("a Page deletion names its own Conversation".to_owned());
     }
-    state.pages.remove(&data.page);
+    state.remove_page(&data.page);
     Ok(())
 }
 
 /// Transfers a departed User's shared Page to the Space Owner as a read-only
 /// archive. The existing People, Space, or Group audience stays unchanged.
-pub(super) fn apply_transferred(
-    state: &mut State,
+pub(super) fn apply_transferred<S>(
+    state: &mut S,
     event: &Event,
     data: PageTransferred,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(from) = event.author else {
         return Err("a Page transfer must be authored by a User".to_owned());
     };
-    if from != data.from || !state.users.contains_key(&from) {
+    if from != data.from || state.user(&from).is_none() {
         return Err("a Page transfer names its departing owner".to_owned());
     }
-    if !state
-        .users
-        .get(&data.to)
-        .is_some_and(|user| user.role.owns())
-    {
+    if !state.user(&data.to).is_some_and(|user| user.role.owns()) {
         return Err("a Page transfers only to the Space Owner".to_owned());
     }
-    let page = state
-        .pages
-        .get_mut(&data.page)
-        .ok_or("a transferred Page must exist")?;
+    let page = required(state.page_mut(&data.page), "a transferred Page must exist")?;
     if page.view.owner != data.from || page.view.read_only {
         return Err("only a departing owner's editable Page transfers".to_owned());
     }
@@ -237,11 +241,14 @@ pub(super) fn apply_transferred(
 }
 
 /// Keeps another User's Page when its author Bot's owner leaves the Space.
-pub(super) fn apply_archived(
-    state: &mut State,
+pub(super) fn apply_archived<S>(
+    state: &mut S,
     event: &Event,
     data: PageArchived,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(archived_by) = event.author else {
         return Err("a Page archive must be authored by a User".to_owned());
     };
@@ -249,16 +256,12 @@ pub(super) fn apply_archived(
         return Err("a Page archive names its author".to_owned());
     }
     let bot = state
-        .bots
-        .get(&data.bot)
+        .bot(&data.bot)
         .ok_or("an archived Page's Bot must exist")?;
     if bot.owner != archived_by {
         return Err("only a Bot's owner archives its Pages on leave".to_owned());
     }
-    let page = state
-        .pages
-        .get_mut(&data.page)
-        .ok_or("an archived Page must exist")?;
+    let page = required(state.page_mut(&data.page), "an archived Page must exist")?;
     if page.view.bot != data.bot || page.view.owner == archived_by {
         return Err("only another User's Page outlives its Bot's owner".to_owned());
     }
