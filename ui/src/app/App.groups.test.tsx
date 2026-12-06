@@ -1799,11 +1799,12 @@ describe("App Groups", () => {
     await waitFor(() => expect(button(view, "Allow once")).toBeTruthy());
   });
 
-  it("keeps the Chat Computer panel out of a wide Group", async () => {
+  it("keeps the Chat Computer panel out of a wide Group but shows its Subagents", async () => {
     desktop();
     flush(() => setViewWidth(1280));
     const view = await openGroup();
-    expect(view.container.querySelector(".computer")).toBeNull();
+    expect(view.container.querySelector(".computer:not(.computer--group)")).toBeNull();
+    expect(view.container.querySelector(".computer--group")).not.toBeNull();
   });
 
   it("shows a spectator a read-only Group Approval with no private action details", async () => {

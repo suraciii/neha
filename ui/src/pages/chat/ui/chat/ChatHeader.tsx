@@ -77,7 +77,7 @@ function SubagentRow(props: {
   item: SubagentItem;
   commands: Commands;
   accountId: string;
-  canStop: boolean;
+  onChanged?: () => void;
 }) {
   const panelId = createUniqueId();
   const [expanded, setExpanded] = createSignal(false);
@@ -122,6 +122,7 @@ function SubagentRow(props: {
     setStopFailed(null);
     try {
       await stopSubagent(props.commands, props.item.subagent);
+      props.onChanged?.();
       setExpanded(false);
     } catch {
       setStopFailed(t("chat.subagent.stopFailed"));
@@ -143,7 +144,7 @@ function SubagentRow(props: {
           <span class="chat__agent-title">{title()}</span>{" "}
           <span class="chat__agent-status">· {subagentStatus(props.item.status)}</span>
         </button>
-        <Show when={props.canStop && activeSubagent(props.item.status)}>
+        <Show when={detail()?.can_stop === true && activeSubagent(props.item.status)}>
           <button
             class="chat__agent-stop"
             type="button"
@@ -235,7 +236,7 @@ export function SubagentList(props: {
   items: SubagentItem[];
   commands: Commands;
   accountId: string;
-  canStop: boolean;
+  onChanged?: () => void;
 }) {
   return (
     <div class="chat__agents">
@@ -245,7 +246,7 @@ export function SubagentList(props: {
             item={item}
             commands={props.commands}
             accountId={props.accountId}
-            canStop={props.canStop}
+            onChanged={props.onChanged}
           />
         )}
       </For>
@@ -257,8 +258,8 @@ export function SubagentPanel(props: {
   items: SubagentItem[];
   commands: Commands;
   accountId: string;
-  canStop: boolean;
   conversationKey: Accessor<string>;
+  onChanged?: () => void;
 }) {
   const panelId = createUniqueId();
   const [open, setOpen] = createSignal(false);
@@ -336,7 +337,7 @@ export function SubagentPanel(props: {
             items={props.items}
             commands={props.commands}
             accountId={props.accountId}
-            canStop={props.canStop}
+            onChanged={props.onChanged}
           />
         </section>
       </Show>
@@ -349,20 +350,7 @@ export function SubagentPanel(props: {
 export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
   const background = () => props.group?.background ?? props.chat?.background ?? [];
-  const canStopSubagent = () => {
-    if (props.chat?.owner === props.account.id || props.bot?.owner === props.account.id) {
-      return true;
-    }
-    if (props.messages.some((message) => message.acting === props.account.id)) return true;
-    const groupBots = new Set(
-      (props.group?.members ?? [])
-        .filter((member) => member.member.kind === "bot")
-        .map((member) => member.member.id),
-    );
-    return (props.bots ?? []).some(
-      (bot) => bot.owner === props.account.id && groupBots.has(bot.id),
-    );
-  };
+
   const [groupMenu, setGroupMenu] = createSignal(false);
   let groupMenuWrap: HTMLDivElement | undefined;
   let groupMenuTrigger: HTMLButtonElement | undefined;
@@ -524,7 +512,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
           items={background()}
           commands={props.commands}
           accountId={props.account.id}
-          canStop={canStopSubagent()}
           conversationKey={() =>
             `${props.conversationId}/${props.chat?.id ?? ""}/${props.group?.id ?? ""}/${props.threadRequest?.thread ?? ""}/${props.threadRequest?.request ?? ""}`
           }

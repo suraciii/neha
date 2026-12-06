@@ -201,6 +201,7 @@ export interface SubagentItem {
   title: string;
   status: RunStatus;
   run?: string;
+  can_stop?: boolean;
 }
 
 export interface SubagentDetail extends SubagentItem {
@@ -211,6 +212,7 @@ export interface SubagentDetail extends SubagentItem {
   error?: string | null;
   steps: number;
   plan: number;
+  can_stop?: boolean;
   output?: string | null;
 }
 
@@ -219,6 +221,7 @@ export interface SubagentListItem {
   title: string;
   status: RunStatus;
   runs: number;
+  can_stop?: boolean;
 }
 
 export interface SubagentStopResult {

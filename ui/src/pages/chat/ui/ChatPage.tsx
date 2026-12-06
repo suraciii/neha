@@ -35,6 +35,7 @@ import type { ChatPane, FrozenChat } from "../model/panes";
 import { type ChatSetter, type ChatState, setDraft } from "../model/store";
 import ChatView from "./ChatView";
 import ComputerPanel from "./ComputerPanel";
+import { SubagentList } from "./chat/ChatHeader";
 
 export interface ChatPageProps {
   // The signed-in account.
@@ -560,9 +561,6 @@ export default function ChatPage(props: ChatPageProps) {
           commands={props.commands}
           conversationId={chat.activeChat?.id ?? null}
           background={chat.activeChat?.background}
-          canStopSubagent={
-            chat.activeChat?.owner === account().id || chat.activeBot?.owner === account().id
-          }
           localComputerId={localComputerId()}
           status={chatStatus()}
           activity={activity()}
@@ -571,6 +569,27 @@ export default function ChatPage(props: ChatPageProps) {
             setTakeoverClaim(false);
           }}
         />
+      </Show>
+      {/* A Group has no single Computer column, but its background Runs are
+          still one conversation's work; a wide viewport gets the same
+          read-only detail/Stop surface beside the Group. */}
+      <Show when={chatSurface() && chat.activeGroup !== null && isWide()}>
+        <aside class="computer computer--group" aria-labelledby="group-subagents-title">
+          <div class="computer__head">
+            <h2 class="computer__title" id="group-subagents-title">
+              {t("chat.subagent.title")}
+            </h2>
+          </div>
+          <Show when={(chat.activeGroup?.background ?? []).length > 0}>
+            <section class="computer__subagents">
+              <SubagentList
+                items={chat.activeGroup?.background ?? []}
+                commands={props.commands}
+                accountId={account().id}
+              />
+            </section>
+          </Show>
+        </aside>
       </Show>
       <Show when={!showChat()}>
         <Show

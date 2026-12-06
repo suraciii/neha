@@ -41,7 +41,6 @@ interface ComputerPanelProps {
   commands: Commands;
   conversationId: string | null;
   background?: SubagentItem[];
-  canStopSubagent?: boolean;
   // The Computer paired to this desktop shell, null in a browser, and undefined
   // only while the shell's one-shot read is pending.
   localComputerId?: string | null;
@@ -63,28 +62,35 @@ function statusOf(status: ChatStatus): string {
 // Local screen is status-only; another browser may open a read-only viewer.
 export default function ComputerPanel(props: ComputerPanelProps) {
   const [recent, setRecent] = createSignal<SubagentListItem[]>([]);
+  const [revision, setRevision] = createSignal(0);
+  let generation = 0;
   createEffect(
-    () => props.conversationId,
-    (conversation) => {
+    () =>
+      [
+        props.conversationId,
+        revision(),
+        (props.background ?? []).map((item) => `${item.subagent}:${item.status}`).join("|"),
+      ] as const,
+    ([conversation]) => {
+      const current = ++generation;
       if (conversation === null) {
         setRecent([]);
         return;
       }
-      let live = true;
-      setRecent([]);
+      // Re-read when the live background changes or a row stops: a recent
+      // snapshot must not keep a terminal Run as running after its background
+      // line disappears.
       void listSubagents(props.commands, conversation)
         .then((items) => {
-          if (live) setRecent(items.slice(0, 20));
+          if (current === generation) setRecent(items.slice(0, 20));
         })
         .catch(() => {
           // The active background projection remains useful when the broader
           // recent read is unavailable.
         });
-      return () => {
-        live = false;
-      };
     },
   );
+  const refreshRecent = () => setRevision((value) => value + 1);
   const subagents = (): SubagentItem[] => {
     const active = props.background ?? [];
     const activeIds = new Set(active.map((item) => item.subagent));
@@ -342,7 +348,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             items={subagents()}
             commands={props.commands}
             accountId={props.accountId}
-            canStop={props.canStopSubagent === true}
+            onChanged={refreshRecent}
           />
         </section>
       </Show>

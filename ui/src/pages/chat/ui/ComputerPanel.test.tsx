@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Chat, Commands, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -52,7 +52,6 @@ function view(
   options: {
     commands?: Commands;
     background?: NonNullable<Chat["background"]>;
-    canStopSubagent?: boolean;
   } = {},
 ) {
   const onWatch = vi.fn();
@@ -69,7 +68,6 @@ function view(
       commands={commands}
       conversationId="h1"
       background={options.background}
-      canStopSubagent={options.canStopSubagent}
       localComputerId={localComputerId}
       status="idle"
       activity={null}
@@ -249,6 +247,7 @@ describe("ComputerPanel Subagents", () => {
           started_at: "2026-01-01T09:30:00.000Z",
           steps: 5,
           plan: 3,
+          can_stop: true,
           output: "Panel output",
           error: null,
         };
@@ -262,7 +261,6 @@ describe("ComputerPanel Subagents", () => {
     const panel = view({}, null, bot, {
       commands,
       background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
-      canStopSubagent: true,
     });
 
     await waitFor(() =>
@@ -271,7 +269,14 @@ describe("ComputerPanel Subagents", () => {
       ),
     );
     expect(command).toHaveBeenCalledWith("subagent_list", { chat: "h1" });
-    expect(panel.container.querySelectorAll(".chat__agent-stop")).toHaveLength(1);
+    fireEvent.click(
+      element<HTMLButtonElement>(panel.container, "[data-subagent='s1'] .chat__agent-summary"),
+    );
+    await waitFor(() =>
+      expect(
+        panel.container.querySelector("[data-subagent='s1'] .chat__agent-stop"),
+      ).not.toBeNull(),
+    );
     expect(panel.container.querySelector("[data-subagent='s2'] .chat__agent-stop")).toBeNull();
 
     fireEvent.click(
@@ -287,6 +292,67 @@ describe("ComputerPanel Subagents", () => {
     expect(command).not.toHaveBeenCalledWith("run_stop", expect.anything());
   });
 
+  it("re-reads recent work when its background line ends", async () => {
+    let ended = false;
+    const command = vi.fn(async (name: string) => {
+      if (name === "subagent_list") {
+        return {
+          subagents: [
+            {
+              subagent: "s1",
+              title: "Research",
+              status: ended ? "succeeded" : "running",
+              runs: 1,
+              can_stop: !ended,
+            },
+          ],
+        };
+      }
+      if (name === "subagent_show") {
+        return {
+          subagent: "s1",
+          title: "Research",
+          status: "running",
+          acting: "u1",
+          chat: "h1",
+          run: "sub1",
+          steps: 1,
+          plan: 0,
+          can_stop: true,
+        };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const [background, setBackground] = createSignal<NonNullable<Chat["background"]>>([
+      { subagent: "s1", title: "Research", status: "running", run: "sub1" },
+    ]);
+    const panel = render(() => (
+      <ComputerPanel
+        bot={bot}
+        computer={computer}
+        accountId="u1"
+        commands={{ command } as unknown as Commands}
+        conversationId="h1"
+        background={background()}
+        localComputerId={null}
+        status="idle"
+        activity={null}
+        onWatch={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__subagents")?.textContent).toContain(
+        "Research",
+      ),
+    );
+    ended = true;
+    setBackground([]);
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__subagents")?.textContent).toContain(
+        "Succeeded",
+      ),
+    );
+  });
   it("offers no Stop to a reader without Subagent stop authority", async () => {
     const panel = view({}, null, bot, {
       background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],

@@ -69,6 +69,7 @@ function threadView(options: { account?: Account } = {}) {
         started_at: "2026-01-01T09:30:00.000Z",
         steps: 3,
         plan: 1,
+        can_stop: true,
         output: "Thread output",
         error: null,
       };
@@ -173,13 +174,13 @@ describe("ThreadView Subagent panel", () => {
         element<HTMLButtonElement>(view.container, ".thread-view__head .chat__background"),
       ),
     );
-    await waitFor(() => expect(view.container.querySelector(".chat__agent-stop")).not.toBeNull());
     fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__agent-summary"));
     await waitFor(() =>
       expect(view.container.querySelector(".chat__agent-detail")?.textContent).toContain(
         "Thread output",
       ),
     );
+    await waitFor(() => expect(view.container.querySelector(".chat__agent-stop")).not.toBeNull());
     fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__agent-stop"));
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),

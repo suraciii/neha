@@ -58,6 +58,7 @@ function header(
         started_at: "2026-01-01T09:30:00.000Z",
         steps: 4,
         plan: 2,
+        can_stop: (options.detailActing ?? account.id) === account.id,
         output: "Found the answer",
         error: options.detailError ?? null,
       };
@@ -164,7 +165,7 @@ describe("ChatHeader Subagent panel", () => {
     expect(view.container.querySelector(".chat__stop")).toBeNull();
     flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
     await waitFor(() =>
-      expect(view.container.querySelectorAll(".chat__agent-stop")).toHaveLength(2),
+      expect(view.container.querySelectorAll(".chat__agent-stop")).toHaveLength(0),
     );
 
     fireEvent.click(
@@ -181,6 +182,12 @@ describe("ChatHeader Subagent panel", () => {
     expect(detail).toContain("Plan entries2");
     expect(view.command).toHaveBeenCalledWith("subagent_show", { subagent: "s1" });
 
+    fireEvent.click(
+      element<HTMLButtonElement>(view.container, "[data-subagent='s2'] .chat__agent-summary"),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-subagent='s2'] .chat__agent-stop")).not.toBeNull(),
+    );
     fireEvent.click(
       element<HTMLButtonElement>(view.container, "[data-subagent='s2'] .chat__agent-stop"),
     );
