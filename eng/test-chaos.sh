@@ -6,12 +6,25 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 unset CARGO_TARGET_DIR
 
-old_ref=${NEHA_TEST_OLD_REF:-648cab6cb0d9b6d13db8e55a4d5e4b8df042fc9c}
+old_ref=${NEHA_TEST_OLD_REF:-a9eeccda352daf46431b3ec6002d78183e5f8009}
 old_target=target/chaos-old
 old_source=target/chaos-old-source
 old_binary=$root/$old_target/debug/neha
 
 if [[ -z ${NEHA_TEST_OLD_BINARY:-} ]]; then
+  current_schema=$(sed -n 's/^pub const SCHEMA_VERSION: i64 = \([0-9][0-9]*\);/\1/p' \
+    crates/neha-space/src/schema.rs)
+  old_schema=$(git show "$old_ref:crates/neha-space/src/schema.rs" |
+    sed -n 's/^pub const SCHEMA_VERSION: i64 = \([0-9][0-9]*\);/\1/p')
+  if [[ -z ${current_schema:-} || -z ${old_schema:-} ]]; then
+    echo "cannot read SCHEMA_VERSION for the checkout or $old_ref" >&2
+    exit 1
+  fi
+  if ((old_schema != current_schema - 1)); then
+    echo "NEHA_TEST_OLD_REF $old_ref has schema $old_schema; expected N-1=$((current_schema - 1))" >&2
+    echo "point it at the commit one schema version behind this checkout" >&2
+    exit 1
+  fi
   if [[ ! -x "$old_binary" || ! -f "$old_target/ref" || $(<"$old_target/ref") != "$old_ref" ]]; then
     [[ "$old_target" == target/chaos-old && "$old_source" == target/chaos-old-source ]]
     rm -rf -- "$old_target" "$old_source"
