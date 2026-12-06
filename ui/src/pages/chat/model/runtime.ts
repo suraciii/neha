@@ -537,6 +537,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The Chat each Run this page heard about works in, from the events that name
   // both. A Run's end names no Chat, so the page remembers it here.
   const runChats = new Map<string, string>();
+  // The title a Subagent's parent gave it, so a later Approval card can name
+  // the source without waiting for an approval read.
+  const runTitles = new Map<string, string>();
   // The Thread root each Run belongs to. A Bot Message event may name only its
   // Run, so the request that started the Run supplies the missing Thread id.
   const runThreads = new Map<string, string>();
@@ -649,9 +652,43 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       chatState.activeChat !== null && hasApp(chatState.messages) ? leavingValues() : null,
   });
 
-  function noteRun(run: string, chat: string, bot?: string | null) {
+  function noteRun(run: string, chat: string, bot?: string | null, title?: unknown) {
     if (!runChats.has(run)) runChats.set(run, chat);
     if (bot) runBots.set(run, bot);
+    if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
+  }
+
+  // A Subagent Run changes the open Chat's read-only background line without a
+  // roster read. A Group refreshes its own projection instead.
+  function applyBackground(
+    event: RecordEvent,
+    data: Record<string, unknown>,
+    chat: string | null,
+    run: string | null,
+  ) {
+    if (!chat || !run) return;
+    const current = chatState.activeChat;
+    if (!current || current.id !== chat) return;
+    const background = current.background ?? [];
+    if (event.kind === "neha.run.finished") {
+      const next = background.filter((item) => item.run !== run);
+      if (next.length !== background.length) {
+        updateChat({ activeChat: { ...current, background: next } });
+      }
+      return;
+    }
+    const subagent = typeof data.subagent === "string" ? data.subagent : null;
+    if (!subagent) return;
+    const title =
+      typeof data.subagent_title === "string"
+        ? data.subagent_title
+        : (runTitles.get(run) ?? "Subagent");
+    const status: "running" | "queued" = event.kind === "neha.run.started" ? "running" : "queued";
+    const next = [
+      ...background.filter((item) => item.subagent !== subagent),
+      { subagent, title, status, run },
+    ];
+    updateChat({ activeChat: { ...current, background: next } });
   }
 
   function noteThreads(messages: Message[]) {
@@ -746,6 +783,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
     for (const run of runs) {
       runChats.delete(run);
+      runTitles.delete(run);
       runThreads.delete(run);
       runBots.delete(run);
       settledRuns.delete(run);
@@ -1585,6 +1623,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     ) {
       const run = typeof data.run === "string" ? data.run : null;
       const owner = chat ?? (run ? runChats.get(run) : null);
+      applyBackground(event, data, chat, run);
       if (owner && isGroupConversation(owner)) void refreshGroups();
     }
     if (
@@ -1882,7 +1921,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         return;
       }
       if (run && chat) {
-        noteRun(run, chat, typeof data.bot === "string" ? data.bot : null);
+        noteRun(run, chat, typeof data.bot === "string" ? data.bot : null, data.subagent_title);
         holdRun(setChatState, chat, run, "queued");
         // The command result may hold an older place than the record does.
         if (activeId() === chat && isFollowing(run)) void refreshRunPlace(run);
@@ -1892,7 +1931,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.run.started") {
       if (data.quiet === true || (run !== null && quietRuns.has(run))) return;
       if (!run || !chat) return;
-      noteRun(run, chat, typeof data.bot === "string" ? data.bot : null);
+      noteRun(run, chat, typeof data.bot === "string" ? data.bot : null, data.subagent_title);
       setWait(setChatState, run, null);
       holdRun(setChatState, chat, run, "running");
       if (activeId() !== chat) return;
@@ -2072,6 +2111,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       const approval = approvalRequested(event);
       if (!approval) return;
+      const title = runTitles.get(approval.run);
+      if (title) approval.subagent_title = title;
       noteRun(approval.run, approval.chat, approval.bot);
       // A quiet Watcher check still shows an Approval the User must answer, but
       // it does not put the Chat into Working or Waiting state.

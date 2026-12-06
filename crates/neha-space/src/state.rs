@@ -671,7 +671,7 @@ pub struct ChatView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<RunWaitView>,
     /// Subagents working in this Chat.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
 }
@@ -702,7 +702,7 @@ pub struct ChatListEntry {
     /// Whether the caller may use the Bot now.
     pub bot_usable: bool,
     /// Subagents working in this Chat.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
 }
@@ -779,7 +779,7 @@ pub struct GroupView {
     #[ts(optional)]
     pub board_id: Option<Id>,
     /// Subagents working in any Thread of this Group.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
 }
@@ -937,7 +937,7 @@ pub struct ThreadSummary {
     /// Waiting, Working, Failed, or Idle as the Thread's Runs stand.
     pub status: ChatStatus,
     /// Subagents working in this Thread.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
 }

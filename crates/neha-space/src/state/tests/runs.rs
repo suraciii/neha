@@ -2780,6 +2780,10 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
             .collect::<Vec<_>>(),
         [(subagent, "Research", RunStatus::Running)]
     );
+    assert!(
+        state.background_for_thread(chat, Id::new()).is_empty(),
+        "a Chat-level Subagent is not listed under a Group Thread"
+    );
     assert_eq!(
         state
             .active_runs(bot_id)

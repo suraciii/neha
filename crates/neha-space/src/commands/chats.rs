@@ -739,7 +739,11 @@ async fn open_chat_outcome(
         state
             .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-        state.chat_with(bot, account.id).cloned()
+        state.chat_with(bot, account.id).map(|chat| {
+            let mut chat = chat.clone();
+            chat.background = Some(state.background_for_chat(chat.id));
+            chat
+        })
     };
     let Some(chat) = chat else {
         return Ok(None);
