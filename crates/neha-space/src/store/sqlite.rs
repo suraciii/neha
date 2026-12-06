@@ -554,6 +554,22 @@ impl SqliteStore {
             .ok()
             .and_then(Seq::from_i64)
             .ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+        let (event_count, min_seq, max_seq): (i64, i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM events",
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        if event_count != last_seq.as_i64()
+            || max_seq != last_seq.as_i64()
+            || (last_seq.as_i64() > 0 && min_seq != 1)
+            || (last_seq == Seq::ZERO && event_count != 0)
+        {
+            return Err(corrupt(format!(
+                "events shape (count {event_count}, min {min_seq}, max {max_seq}) \
+             does not match last_seq {}",
+                last_seq.as_i64()
+            )));
+        }
         let rows = sqlx::query(
             "SELECT key, value FROM meta WHERE key IN \
              ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
@@ -635,17 +651,27 @@ impl SqliteStore {
 
     /// Replays the whole record into a projection.
     pub async fn replay(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
+        let last = self.last_seq().await?;
         let mut cursor = Seq::ZERO;
-        loop {
-            let page = self.events_from(cursor, PAGE_SIZE).await?;
-            for event in &page.events {
+        while cursor < last {
+            let mut connection = self.reader.acquire().await?;
+            let page = read_raw_events_from(&mut connection, cursor, PAGE_SIZE).await?;
+            if page.next <= cursor {
+                return Err(corrupt("record replay made no progress"));
+            }
+            let RawEventPage { events: raw, next } = page;
+            let events = RawEventPage { events: raw, next }.into_events_until(cursor, last)?;
+            for event in &events {
                 projection.apply(event).map_err(StoreError::Corrupt)?;
             }
-            if page.next <= cursor {
-                return Ok(cursor);
-            }
-            cursor = page.next;
+            cursor = next;
         }
+        if cursor != last {
+            return Err(corrupt(format!(
+                "record replay ended at {cursor:?}, expected last_seq {last:?}"
+            )));
+        }
+        Ok(last)
     }
 
     /// Returns a recorded command, if the record holds it.
@@ -1225,7 +1251,7 @@ async fn rebuild_projections(
             return Err(corrupt("projection replay made no progress"));
         }
         let RawEventPage { events: raw, next } = page;
-        let events = RawEventPage { events: raw, next }.into_events(cursor)?;
+        let events = RawEventPage { events: raw, next }.into_events_until(cursor, last)?;
         cursor = next;
         if events.is_empty() {
             continue;
@@ -1245,6 +1271,11 @@ async fn rebuild_projections(
         plan.apply(applied_seq, &mut state, &mut wakeup)
             .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
         applied_seq = next;
+    }
+    if cursor != last {
+        return Err(corrupt(format!(
+            "projection replay ended at {cursor:?}, expected last_seq {last:?}"
+        )));
     }
 
     let mut transaction = connection
@@ -1902,12 +1933,12 @@ fn decode_event(row: &sqlx::sqlite::SqliteRow) -> Result<Option<Event>, StoreErr
             EventDataError::Version(_) => StoreError::UpgradeRequired {
                 kind: kind.as_str().to_owned(),
             },
-            error => corrupt(&error.to_string()),
+            error => corrupt(error.to_string()),
         })?;
     kind.validate_author(author, acting)
-        .map_err(|error| corrupt(&error.to_string()))?;
+        .map_err(|error| corrupt(error.to_string()))?;
     kind.decode(&data)
-        .map_err(|error| corrupt(&error.to_string()))?;
+        .map_err(|error| corrupt(error.to_string()))?;
 
     Ok(Some(Event {
         seq,
@@ -1926,8 +1957,8 @@ fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
         .transpose()
 }
 
-fn corrupt(reason: &str) -> StoreError {
-    StoreError::Corrupt(reason.to_owned())
+fn corrupt(reason: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(reason.into())
 }
 
 impl RecordBackend for SqliteStore {

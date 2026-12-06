@@ -362,6 +362,22 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_but_corrupt_empty_cache_rebuilds() {
     .unwrap();
     assert_eq!(settings, 1);
     close_sqlite(record, projected).await;
+
+    sqlx::query(
+        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (1, 'invitation_changed', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the failed open released its record")
+        .close()
+        .await
+        .unwrap();
     pool.close().await;
 }
 
@@ -597,6 +613,76 @@ async fn sqlite_rebuild_rejects_a_missing_physical_authority_row() {
     pool.close().await;
 }
 
+#[tokio::test]
+async fn sqlite_rebuild_rejects_extra_tail_before_appending_future_state() {
+    let directory = tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let record = Store::open(&home).await.unwrap();
+    for index in 0..2 {
+        record
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("replay:extra:{index}"),
+                vec![invitation()],
+            ))
+            .await
+            .unwrap();
+    }
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query(
+        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (3, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert!(record.rebuild_projections().await.is_err());
+    assert_eq!(marker(&pool, "projection_seq").await, None);
+    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(2).unwrap());
+    drop(record);
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the failed open released its record")
+        .close()
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_trusted_startup_rejects_a_missing_middle_event() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let users = [Id::new(), Id::new(), Id::new()];
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:trusted-gap".to_owned(),
+            users.iter().map(|user| joined(*user, "Trusted")).collect(),
+        ))
+        .await
+        .unwrap();
+    close_sqlite(record, projected).await;
+    let pool = sqlite_pool(&directory).await;
+    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("3"));
+    sqlx::query("DELETE FROM events WHERE seq = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the failed open released its record")
+        .close()
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor() {
@@ -746,6 +832,135 @@ async fn postgres_rebuild_rejects_a_missing_physical_authority_row() {
     .await
     .unwrap();
     assert_eq!(marker, None);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_rebuild_rejects_extra_tail_before_appending_future_state() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Store::open_postgres((*pool).clone(), space).await.unwrap();
+    for index in 0..2 {
+        record
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("replay:pg-extra:{index}"),
+                vec![invitation()],
+            ))
+            .await
+            .unwrap();
+    }
+    crate::postgres::space_raw_query(
+        space,
+        "INSERT INTO events \
+         (space_id, seq, kind, class, version, at, author, acting, command, data) \
+         VALUES ($1, 3, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+
+    assert!(record.rebuild_projections().await.is_err());
+    let marker: Option<String> = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_optional(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(marker, None);
+    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(2).unwrap());
+    record.close().await.unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the failed open released its record")
+        .close()
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_trusted_startup_rejects_a_missing_middle_event() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let users = [Id::new(), Id::new(), Id::new()];
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-trusted-gap".to_owned(),
+            users.iter().map(|user| joined(*user, "Trusted")).collect(),
+        ))
+        .await
+        .unwrap();
+    projected.checkpoint().await.unwrap();
+    drop(projected);
+    drop(record);
+    crate::postgres::space_raw_query(space, "DELETE FROM events WHERE space_id = $1 AND seq = 2")
+        .bind(*space.as_uuid())
+        .execute(&*pool)
+        .await
+        .unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the failed open released its record")
+        .close()
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_seq0_fresh_rejects_events_without_cursor() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    crate::postgres::space_raw_query(
+        space,
+        "INSERT INTO events \
+         (space_id, seq, kind, class, version, at, author, acting, command, data) \
+         VALUES ($1, 1, 'invitation_changed', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the failed open released its record")
+        .close()
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "postgres")]

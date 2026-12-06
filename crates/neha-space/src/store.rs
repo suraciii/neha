@@ -294,6 +294,22 @@ impl RawEventPage {
         }
         Ok(events)
     }
+
+    /// Validates a bounded replay page. Rows beyond the authoritative cursor
+    /// are rejected before their events can reach State or projection writers.
+    pub(crate) fn into_events_until(
+        self,
+        cursor: Seq,
+        last: Seq,
+    ) -> Result<Vec<Event>, StoreError> {
+        if self.next > last {
+            return Err(StoreError::Corrupt(format!(
+                "the record contains events beyond last_seq {last:?}: found {}",
+                self.next
+            )));
+        }
+        self.into_events(cursor)
+    }
 }
 
 pub(crate) trait ReadBackend: Send + Sync {

@@ -867,6 +867,28 @@ impl PostgresStore {
         .fetch_one(&mut *transaction)
         .await?;
         let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+        let shape = space_raw_query(
+            self.space_id,
+            "SELECT COUNT(*) AS event_count, COALESCE(MIN(seq), 0) AS min_seq, \
+             COALESCE(MAX(seq), 0) AS max_seq FROM events WHERE space_id = $1",
+        )
+        .bind(*self.space_id.as_uuid())
+        .fetch_one(&mut *transaction)
+        .await?;
+        let event_count: i64 = shape.try_get("event_count")?;
+        let min_seq: i64 = shape.try_get("min_seq")?;
+        let max_seq: i64 = shape.try_get("max_seq")?;
+        if event_count != last_seq.as_i64()
+            || max_seq != last_seq.as_i64()
+            || (last_seq.as_i64() > 0 && min_seq != 1)
+            || (last_seq == Seq::ZERO && event_count != 0)
+        {
+            return Err(corrupt(format!(
+                "events shape (count {event_count}, min {min_seq}, max {max_seq}) \
+                 does not match last_seq {}",
+                last_seq.as_i64()
+            )));
+        }
         let rows = space_raw_query(
             self.space_id,
             "SELECT key, value FROM meta WHERE space_id = $1 AND key = ANY($2)",
@@ -968,7 +990,7 @@ impl PostgresStore {
             if page.next <= cursor {
                 return Err(corrupt("projection replay made no progress"));
             }
-            let events = page.clone().into_events(cursor)?;
+            let events = page.clone().into_events_until(cursor, last)?;
             cursor = page.next;
             if events.is_empty() {
                 continue;
@@ -998,6 +1020,11 @@ impl PostgresStore {
             plan.apply(applied_seq, &mut state, &mut wakeup)
                 .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
             applied_seq = next;
+        }
+        if cursor != last {
+            return Err(corrupt(format!(
+                "projection replay ended at {cursor:?}, expected last_seq {last:?}"
+            )));
         }
         let (mut transaction, _) = self.begin_write().await?;
         if last == Seq::ZERO {
@@ -1438,6 +1465,31 @@ pub(crate) async fn load_projection(
     pool: &PgPool,
     space_id: Id,
 ) -> Result<(State, Seq), StoreError> {
+    let last: i64 = space_query_scalar(space_id, "SELECT last_seq FROM space_cursors")
+        .fetch_one(pool)
+        .await?;
+    let last = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+    let shape = space_query(
+        space_id,
+        "SELECT COUNT(*) AS event_count, COALESCE(MIN(seq), 0) AS min_seq, \
+         COALESCE(MAX(seq), 0) AS max_seq FROM events",
+    )
+    .fetch_one(pool)
+    .await?;
+    let event_count: i64 = shape.try_get("event_count")?;
+    let min_seq: i64 = shape.try_get("min_seq")?;
+    let max_seq: i64 = shape.try_get("max_seq")?;
+    if event_count != last.as_i64()
+        || max_seq != last.as_i64()
+        || (last.as_i64() > 0 && min_seq != 1)
+        || (last == Seq::ZERO && event_count != 0)
+    {
+        return Err(corrupt(format!(
+            "events shape (count {event_count}, min {min_seq}, max {max_seq}) \
+             does not match last_seq {}",
+            last.as_i64()
+        )));
+    }
     let row = space_query(
         space_id,
         "SELECT schema_version, state_format_version, seq, state_blob FROM space_snapshots",
@@ -1472,17 +1524,27 @@ pub(crate) async fn load_projection(
             );
         }
     }
-    loop {
-        let page = read_events(pool, space_id, cursor, PAGE_SIZE).await?;
-        for event in &page.events {
-            state.apply(event).map_err(StoreError::Corrupt)?;
-        }
+    if cursor > last {
+        return Err(corrupt("snapshot cursor is ahead of last_seq"));
+    }
+    while cursor < last {
+        let page = read_raw_events(pool, space_id, cursor, PAGE_SIZE).await?;
         if page.next <= cursor {
-            state.prune_finished_replay_state();
-            return Ok((state, cursor));
+            return Err(corrupt("record replay made no progress"));
+        }
+        let events = page.clone().into_events_until(cursor, last)?;
+        for event in &events {
+            state.apply(event).map_err(StoreError::Corrupt)?;
         }
         cursor = page.next;
     }
+    if cursor != last {
+        return Err(corrupt(format!(
+            "record replay ended at {cursor:?}, expected last_seq {last:?}"
+        )));
+    }
+    state.prune_finished_replay_state();
+    Ok((state, last))
 }
 
 /// Reads a cold Space projection without taking its writer lease.
@@ -1638,6 +1700,24 @@ async fn read_events(
     Ok(page)
 }
 
+async fn read_raw_events(
+    pool: &PgPool,
+    space_id: Id,
+    cursor: Seq,
+    limit: usize,
+) -> Result<RawEventPage, StoreError> {
+    let _permit = space_semaphore(space_id)
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await?;
+    let mut transaction = connection.begin().await?;
+    let page = read_raw_events_from(&mut transaction, space_id, cursor, limit).await?;
+    transaction.commit().await?;
+    Ok(page)
+}
+
 /// Reads one scoped event page without taking a lease or writing a snapshot.
 pub(crate) async fn read_events_from(
     connection: &mut PgConnection,
@@ -1709,7 +1789,7 @@ pub(crate) async fn rebuild_projections_in_transaction(
         if page.next <= cursor {
             return Err(corrupt("projection replay made no progress"));
         }
-        let events = page.clone().into_events(cursor)?;
+        let events = page.clone().into_events_until(cursor, last)?;
         cursor = page.next;
         if events.is_empty() {
             continue;
@@ -1728,6 +1808,11 @@ pub(crate) async fn rebuild_projections_in_transaction(
         plan.apply(applied_seq, &mut state, &mut wakeup)
             .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
         applied_seq = next;
+    }
+    if cursor != last {
+        return Err(corrupt(format!(
+            "projection replay ended at {cursor:?}, expected last_seq {last:?}"
+        )));
     }
     if last == Seq::ZERO {
         let settings = crate::entities::EntityMaterializer::initial_settings(&state)
@@ -1793,12 +1878,12 @@ fn decode_event(row: &PgRow) -> Result<Option<Event>, StoreError> {
             EventDataError::Version(_) => StoreError::UpgradeRequired {
                 kind: kind.as_str().to_owned(),
             },
-            error => corrupt(&error.to_string()),
+            error => corrupt(error.to_string()),
         })?;
     kind.validate_author(author, acting)
-        .map_err(|error| corrupt(&error.to_string()))?;
+        .map_err(|error| corrupt(error.to_string()))?;
     kind.decode(&data)
-        .map_err(|error| corrupt(&error.to_string()))?;
+        .map_err(|error| corrupt(error.to_string()))?;
     Ok(Some(Event {
         seq,
         kind,
@@ -1816,8 +1901,8 @@ fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
         .transpose()
 }
 
-fn corrupt(reason: &str) -> StoreError {
-    StoreError::Corrupt(reason.to_owned())
+fn corrupt(reason: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(reason.into())
 }
 
 impl RecordBackend for PostgresStore {
@@ -2631,6 +2716,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(expanded, SCHEMA_VERSION - 1);
+        space_raw_query(
+            space,
+            "INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 0) \
+             ON CONFLICT(space_id) DO UPDATE SET last_seq = 0",
+        )
+        .bind(*space.as_uuid())
+        .execute(&*pool)
+        .await
+        .unwrap();
         let (loaded, cursor) = load_projection(&pool, space).await.unwrap();
         assert_eq!(
             loaded, state,

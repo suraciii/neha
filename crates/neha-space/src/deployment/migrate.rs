@@ -1000,7 +1000,7 @@ async fn projection_oracle(
         if page.next <= cursor {
             return Err(invalid("source projection replay made no progress"));
         }
-        let events = page.clone().into_events(cursor)?;
+        let events = page.clone().into_events_until(cursor, last)?;
         cursor = page.next;
         if events.is_empty() {
             continue;
@@ -1016,6 +1016,11 @@ async fn projection_oracle(
         plan.apply(applied_seq, &mut state, &mut wakeup)
             .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
         applied_seq = next;
+    }
+    if cursor != last {
+        return Err(invalid(format!(
+            "source projection replay ended at {cursor:?}, expected last_seq {last:?}"
+        )));
     }
     let mut transaction = oracle.begin().await?;
     if last == Seq::ZERO {
