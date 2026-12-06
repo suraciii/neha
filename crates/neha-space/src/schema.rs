@@ -8,7 +8,29 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 36;
+pub const SCHEMA_VERSION: i64 = 37;
+
+/// The business tables added by the additive schema 37 expansion.
+///
+/// SQLite adds the `proj_messages_fts` virtual table separately. Its shadow
+/// tables are implementation details and are not Space business tables.
+#[doc(hidden)]
+pub const V37_TABLES: [&str; 14] = [
+    "space_entities",
+    "proj_messages",
+    "proj_threads",
+    "proj_files",
+    "proj_runs",
+    "proj_run_actions",
+    "proj_approvals",
+    "proj_questions",
+    "proj_pages",
+    "proj_page_versions",
+    "proj_compactions",
+    "proj_tasks",
+    "proj_standing_firings",
+    "proj_group_bot_activity",
+];
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
@@ -319,6 +341,153 @@ const VERSION_THIRTY_FIVE_STATEMENTS: [&str; 3] = [
 /// `neha migrate-schema --expand`.
 const VERSION_THIRTY_SIX_STATEMENTS: [&str; 0] = [];
 
+/// Version 37 adds the entity cache and the core projection tables.
+///
+/// Every table keeps SQLite's standard rowid so the offline migrator can page
+/// it by `_rowid_`. Business columns use only the portable types shared with
+/// PostgreSQL. The FTS5 virtual table and its shadow tables are excluded from
+/// the business catalog and from offline migration.
+pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS space_entities (\
+         kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
+         data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
+         PRIMARY KEY (kind, entity_id))",
+    "CREATE INDEX IF NOT EXISTS space_entities_kind_seq \
+      ON space_entities(kind, updated_seq)",
+    "CREATE TABLE IF NOT EXISTS proj_messages (\
+         message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, \
+         author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, \
+         file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, \
+         reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, \
+         mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, \
+         compacted INTEGER NOT NULL, compacted_summary TEXT, \
+         PRIMARY KEY (message_id))",
+    "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq \
+      ON proj_messages(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq \
+      ON proj_messages(chat_id, thread_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_messages_run_seq ON proj_messages(run_id, seq)",
+    "CREATE TABLE IF NOT EXISTS proj_threads (\
+         thread_id TEXT NOT NULL, group_id TEXT NOT NULL, author TEXT NOT NULL, \
+         preview TEXT NOT NULL, card_kind TEXT, file_id TEXT, created BIGINT NOT NULL, \
+         created_seq BIGINT NOT NULL, reply_count INTEGER NOT NULL, latest_json TEXT, \
+         participants_json TEXT NOT NULL, last_activity BIGINT NOT NULL, \
+         last_activity_seq BIGINT NOT NULL, last_run_status TEXT NOT NULL, \
+         PRIMARY KEY (thread_id))",
+    "CREATE INDEX IF NOT EXISTS proj_threads_group_activity \
+      ON proj_threads(group_id, last_activity_seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_threads_group_status_activity \
+      ON proj_threads(group_id, last_run_status, last_activity_seq DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_files (\
+         file_id TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT NOT NULL, \
+         name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, \
+         size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, \
+         seq BIGINT NOT NULL, PRIMARY KEY (file_id))",
+    "CREATE INDEX IF NOT EXISTS proj_files_chat_seq ON proj_files(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_files_author_seq ON proj_files(author, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_files_sha256 ON proj_files(sha256)",
+    "CREATE TABLE IF NOT EXISTS proj_runs (\
+         run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, \
+         acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, \
+         origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, \
+         standing_scheduled_at BIGINT, status TEXT NOT NULL, started_at BIGINT, \
+         started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, \
+         reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, \
+         question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, \
+         access_json TEXT, usage_uncached_input BIGINT NOT NULL, \
+         usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, \
+         usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, \
+         steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, \
+         waiting_json TEXT, PRIMARY KEY (run_id))",
+    "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(bot_id, started_at)",
+    "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
+      ON proj_runs(standing_work_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_runs_status_started ON proj_runs(status, started_at)",
+    "CREATE TABLE IF NOT EXISTS proj_run_actions (\
+         action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, \
+         seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, \
+         server_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, \
+         finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, \
+         shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, \
+         error TEXT, image_sha256 TEXT, PRIMARY KEY (action_id))",
+    "CREATE INDEX IF NOT EXISTS proj_run_actions_run_step_seq \
+      ON proj_run_actions(run_id, step, seq)",
+    "CREATE INDEX IF NOT EXISTS proj_run_actions_run_action \
+      ON proj_run_actions(run_id, action_id)",
+    "CREATE TABLE IF NOT EXISTS proj_approvals (\
+         approval_id TEXT NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, \
+         bot_id TEXT NOT NULL, action_id TEXT NOT NULL, tool TEXT NOT NULL, \
+         summary TEXT NOT NULL, reason TEXT NOT NULL, decided INTEGER, \
+         expired INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, \
+         handoff INTEGER NOT NULL, card_json TEXT NOT NULL, PRIMARY KEY (approval_id))",
+    "CREATE INDEX IF NOT EXISTS proj_approvals_chat_seq \
+      ON proj_approvals(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_approvals_pending ON proj_approvals(chat_id, expires_at) \
+      WHERE decided IS NULL AND expired = 0",
+    "CREATE TABLE IF NOT EXISTS proj_questions (\
+         question_id TEXT NOT NULL, message_id TEXT, run_id TEXT NOT NULL, \
+         chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, \
+         step INTEGER NOT NULL, call TEXT NOT NULL, input_json TEXT NOT NULL, \
+         decision_json TEXT, answer_id TEXT, expired INTEGER NOT NULL, \
+         closed INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, \
+         PRIMARY KEY (question_id))",
+    "CREATE INDEX IF NOT EXISTS proj_questions_chat_seq \
+      ON proj_questions(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_questions_pending ON proj_questions(chat_id, expires_at) \
+      WHERE decision_json IS NULL AND expired = 0 AND closed = 0",
+    "CREATE TABLE IF NOT EXISTS proj_pages (\
+         page_id TEXT NOT NULL, chat_id TEXT NOT NULL, owner_id TEXT NOT NULL, \
+         bot_id TEXT NOT NULL, title TEXT NOT NULL, access TEXT NOT NULL, \
+         read_only INTEGER NOT NULL, current_version INTEGER NOT NULL, \
+         media_type TEXT NOT NULL, size BIGINT NOT NULL, sha256 TEXT NOT NULL, \
+         created BIGINT NOT NULL, updated BIGINT NOT NULL, seq BIGINT NOT NULL, \
+         PRIMARY KEY (page_id))",
+    "CREATE INDEX IF NOT EXISTS proj_pages_owner_updated ON proj_pages(owner_id, updated DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_pages_bot_updated ON proj_pages(bot_id, updated DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_pages_chat_updated ON proj_pages(chat_id, updated DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_page_versions (\
+         page_id TEXT NOT NULL, version INTEGER NOT NULL, media_type TEXT NOT NULL, \
+         size BIGINT NOT NULL, sha256 TEXT NOT NULL, at BIGINT NOT NULL, \
+         seq BIGINT NOT NULL, PRIMARY KEY (page_id, version))",
+    "CREATE INDEX IF NOT EXISTS proj_page_versions_page_seq \
+      ON proj_page_versions(page_id, seq DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_compactions (\
+         chat_id TEXT NOT NULL, thread_id TEXT, thread_key TEXT NOT NULL, \
+         bot_id TEXT NOT NULL, up_to_seq BIGINT NOT NULL, summary TEXT NOT NULL, \
+         seq BIGINT NOT NULL, PRIMARY KEY (chat_id, thread_key, bot_id))",
+    "CREATE INDEX IF NOT EXISTS proj_compactions_chat_bot \
+      ON proj_compactions(chat_id, bot_id)",
+    "CREATE TABLE IF NOT EXISTS proj_tasks (\
+         task_id TEXT NOT NULL, group_id TEXT NOT NULL, root_message_id TEXT NOT NULL, \
+         thread_id TEXT NOT NULL, owner_id TEXT NOT NULL, assignee_id TEXT, \
+         state TEXT NOT NULL, active_run_id TEXT, claimed_by_id TEXT, \
+         created BIGINT NOT NULL, changed_seq BIGINT NOT NULL, tags_json TEXT NOT NULL, \
+         needs_json TEXT NOT NULL, PRIMARY KEY (task_id))",
+    "CREATE INDEX IF NOT EXISTS proj_tasks_group_state_changed \
+      ON proj_tasks(group_id, state, changed_seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_tasks_active_run ON proj_tasks(active_run_id)",
+    "CREATE INDEX IF NOT EXISTS proj_tasks_owner_changed \
+      ON proj_tasks(owner_id, changed_seq DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_standing_firings (\
+         work_id TEXT NOT NULL, scheduled_at BIGINT NOT NULL, fired_at BIGINT NOT NULL, \
+         outcome_json TEXT NOT NULL, run_id TEXT, run_status TEXT, run_error TEXT, \
+         PRIMARY KEY (work_id, scheduled_at))",
+    "CREATE INDEX IF NOT EXISTS proj_standing_firings_run ON proj_standing_firings(run_id)",
+    "CREATE INDEX IF NOT EXISTS proj_standing_firings_work_fired \
+      ON proj_standing_firings(work_id, fired_at DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_group_bot_activity (\
+         group_id TEXT NOT NULL, bot_id TEXT NOT NULL, last_message_id TEXT NOT NULL, \
+         last_seq BIGINT NOT NULL, PRIMARY KEY (group_id, bot_id))",
+    "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_group \
+      ON proj_group_bot_activity(bot_id, group_id)",
+    "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_seq \
+      ON proj_group_bot_activity(bot_id, last_seq DESC)",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS proj_messages_fts USING fts5(\
+         message_id UNINDEXED, chat_id UNINDEXED, text_folded, \
+         tokenize = 'trigram case_sensitive 1')",
+];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -363,6 +532,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_THIRTY_FOUR_STATEMENTS,
     &VERSION_THIRTY_FIVE_STATEMENTS,
     &VERSION_THIRTY_SIX_STATEMENTS,
+    VERSION_THIRTY_SEVEN_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -468,10 +638,12 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
     )))
     .execute(&mut *transaction)
     .await?;
-    if stored_min_reader_version.is_none() {
+    // SQLite has no mixed-process rollout. Crossing the v37 boundary admits
+    // only this build, while older direct upgrades keep their existing gate.
+    if stored_min_reader_version.is_none() || version == SCHEMA_VERSION - 1 {
         sqlx::query(
             "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
-             ON CONFLICT(key) DO NOTHING",
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind(SCHEMA_VERSION.to_string())
         .execute(&mut *transaction)

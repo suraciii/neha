@@ -153,6 +153,18 @@ The Operator MAY configure server-side encryption with a KMS key (SSE-KMS) for t
 
 Storage is one seam: above it, no directory name and no bucket name appears.
 
+### Entity and projection tables
+
+Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`, `proj_tasks`, `proj_standing_firings`, and `proj_group_bot_activity`.
+
+`space_entities` stores versioned internal entity DTOs. Each projection table stores one read-model row shape. The projection tables MUST NOT become a second authority for the Event record.
+
+SQLite MUST keep the standard rowid for every new business table. Business columns MUST use only `TEXT`, `BIGINT`, `INTEGER`, or `BYTEA`. PostgreSQL MUST prefix every primary key and index with `space_id`.
+
+SQLite MUST also create the `proj_messages_fts` FTS5 virtual table with the `trigram case_sensitive 1` tokenizer. Its shadow tables MUST NOT be treated as business tables. PostgreSQL MUST NOT create an FTS table or FTS shadow tables.
+
+Message substring search MAY use a PostgreSQL `pg_trgm` GIN index on `proj_messages(text_folded)`. Extension creation and index creation MUST NOT block startup or expand when the database role lacks permission. A missing index MUST leave `LIKE ESCAPE '\'` search correct.
+
 ### Single-writer ownership and fencing
 
 Only one Space process owns a Space at a time, so no authority decision is made from another process's stale projection.
@@ -178,7 +190,9 @@ Liveness tracks Pods rather than individual Spaces so renewals stay proportional
 
 ### Snapshots, passivation, and cold wakeups
 
-When activating a Space, the owner loads `space_snapshots` if `schema_version` and `state_format_version` match and replays only Events after `snapshot.seq`. The owner MUST discard an incompatible snapshot and rebuild from full replay.
+When activating a Space, the owner loads `space_snapshots` if the snapshot's `schema_version` is no newer than the build and `state_format_version` matches, then replays only Events after `snapshot.seq`. The owner MUST discard an incompatible snapshot and rebuild from full replay.
+
+A snapshot written during an expanded PostgreSQL rollout MUST use the physical `neha_schema.version`, not the build's target schema version. An N-1 reader MUST refuse a snapshot written at schema N.
 
 A Space updates `space_next_wakeups` durably inside every transaction that creates, updates, or fires Standing Work, and whenever a waiting Run has a pending Request expiry.
 
@@ -212,13 +226,17 @@ Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, 
 
 The Space keeps `schema_version` (highest applied migration) and `min_reader_version` (oldest compatible build) inside the record's database, and each build writes the versions it knows.
 
-In Local and Standalone SQLite deployments, a Space migrates an older record in place in one transaction, and a failed migration leaves the version it found. PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations.
+In Local and Standalone SQLite deployments, a Space migrates an older record in place in one transaction, and a failed migration leaves the version it found. A SQLite migration from schema 36 to 37 MUST set both `user_version` and `min_reader_version` to 37.
+
+PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 37` and `min_reader_version = 37`.
 
 SQLite start applies two gates in order. A Space MUST first refuse `user_version` newer than the build's `SCHEMA_VERSION`, because every reader MUST understand the physical schema.
 
 A Space MUST then refuse `min_reader_version` newer than the build's `SCHEMA_VERSION`, because the writer declares which readers it supports. A build at schema 33 therefore refuses `user_version = 34` even when `min_reader_version = 32`.
 
-A Cluster deployment MUST NOT run implicit destructive migrations on Pod boot. Upgrades MUST run an expand-and-contract pre-upgrade migration that advances `schema_version` while keeping `min_reader_version` compatible with the previous build during rolling rollouts, then raise `min_reader_version` after rollout completes.
+A Cluster deployment MUST NOT run implicit destructive migrations on Pod boot. An upgrade MUST run expand before the rolling rollout and keep `min_reader_version` compatible with the previous build.
+
+A contract-ready upgrade MUST then run contract and raise `min_reader_version` after the rollout completes. Schema 37 stops after expand until Phase 1B enables contract.
 
 On `SIGTERM`, a Cluster Space Pod MUST set `cluster_nodes.draining = true`, then checkpoint, close, and release its owned Spaces at a bounded rate to avoid thundering herds.
 
@@ -477,7 +495,13 @@ Let N be the build's Space schema version and H be its Host schema version. The 
 
 Expand MUST add only backward-compatible objects. It MUST leave each physical schema version unchanged. It MUST apply forced row-level security and configured role grants to every Space table.
 
-The Space and Host minimum reader versions MUST advance independently:
+For Space schema 37, expand MUST create `space_entities` and the 13 core projection tables. It MUST leave `neha_schema.version = 36` and `min_reader_version = 36`. It MUST preserve `space_snapshots`.
+
+A schema 37 binary MUST refuse a version 36 database that lacks the schema 37 objects, and the refusal MUST name `migrate-schema --expand`.
+
+Space schema 37 `--contract` MUST refuse in every supported gate state. The refusal MUST say `v37 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
+
+For a future contract-ready schema version, the Space and Host minimum reader versions MUST advance independently:
 
 | Dimension | Expanded state | Contract state |
 | --- | --- | --- |
@@ -488,18 +512,18 @@ Expand MUST set an older dimension's minimum reader version to one below its tar
 
 A Space-only upgrade MUST NOT require the Host to be at H-1. A Host-only upgrade MUST NOT require the Space to be at N-1.
 
-Each Space's `meta.min_reader_version` MUST match the global Space minimum after either phase. The N binary MUST accept an expanded N-1 physical Space baseline. After a Space expand, the real N-1 binary MUST keep its exact-version startup gate and remain able to restart during the mixed rollout.
+Each Space's `meta.min_reader_version` MUST match the global Space minimum after expand or a future contract. The N binary MUST accept an expanded N-1 physical Space baseline. After a Space expand, the real N-1 binary MUST keep its exact-version startup gate and remain able to restart during the mixed rollout.
 
-Contract MUST accept each dimension only in its expanded or contract state. It MUST refuse an older physical version or any other minimum reader version. That refusal MUST name `migrate-schema --expand` as the required phase.
+A future contract MUST accept each dimension only in its expanded or contract state. It MUST refuse an older physical version or any other minimum reader version. That refusal MUST name `migrate-schema --expand` as the required phase.
 
-A contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete the Host rollout before contract.
+A future contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete the Host rollout before contract.
 
-After the checks pass, contract MUST advance each expanded dimension to its target. It MUST set both minimum reader versions to their targets. If both dimensions are already at their targets, contract MUST succeed without changing their physical versions.
+After the checks pass, a future contract MUST advance each expanded dimension to its target. It MUST set both minimum reader versions to their targets. If both dimensions are already at their targets, that contract MUST succeed without changing their physical versions.
 
-A real N-1 binary started after contract MUST be refused as too new. Expand and contract MUST remain separate transactions. This release has no destructive old column or table to remove.
+A real N-1 binary started after a future contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Schema 37 expand MUST NOT remove an old column or table.
 
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
 - `host_config` is not implemented. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- PostgreSQL still uses transitional versioned `space_snapshots`. The Event Phase 1 entity and projection schema is not implemented.
+- Schema 37 creates the entity and projection tables, but their writers and readers are not implemented yet. PostgreSQL still uses transitional versioned `space_snapshots`, and schema 37 contract remains deferred until Phase 1B.

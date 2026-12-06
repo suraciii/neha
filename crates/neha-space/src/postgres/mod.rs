@@ -213,6 +213,15 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
                 "{table} schema version {found} has no minimum reader version; run migrate-schema --expand"
             )));
         }
+        if table == "neha_schema" && supported == crate::schema::SCHEMA_VERSION {
+            let mut connection = pool.acquire().await?;
+            if !schema::v37_tables_present(&mut connection).await? {
+                return Err(PostgresError::Config(
+                    "the PostgreSQL schema has no schema 37 objects; run migrate-schema --expand before startup"
+                        .to_owned(),
+                ));
+            }
+        }
     }
     Ok(())
 }

@@ -591,13 +591,17 @@ Every Local Computer MUST pair again. External File-store bytes and Worker conta
 
 Expand MUST lower only an older dimension's minimum reader version to one below its target. For a dimension already at its target, expand MUST preserve an existing minimum reader version or set the target when none exists. After a Space expand, a real N-1 Space binary MUST remain able to start.
 
-`--contract` MUST accept each dimension only at its target version and minimum reader version, or one version below both. It MUST refuse an older physical version or any other minimum reader version.
+For Space schema 37, expand MUST create `space_entities` and the 13 core projection tables. It MUST keep Space `version = 36` and `min_reader_version = 36`. A fresh PostgreSQL baseline MUST use Space version 37 and minimum reader version 37.
 
-For a gate refusal, the error MUST name the found Space and Host versions when either physical version is too old. For any other gate refusal, it MUST name `migrate-schema --expand` as the required phase.
+Space schema 37 `--contract` MUST refuse before database work with `v37 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
 
-A contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. The refusal MUST name the active N-1 Cluster Pods. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete their rollout before contract.
+For a future contract-ready schema, `--contract` MUST accept each dimension only at its target version and minimum reader version, or one version below both. It MUST refuse an older physical version or any other minimum reader version.
 
-After the checks pass, `--contract` MUST advance each expanded dimension to its target. It MUST set both minimum reader versions to their targets. If both dimensions are already at their targets, it MUST succeed without changing their physical versions.
+For a future gate refusal, the error MUST name the found Space and Host versions when either physical version is too old. For any other future gate refusal, it MUST name `migrate-schema --expand` as the required phase.
+
+A future contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. The refusal MUST name the active N-1 Cluster Pods. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete their rollout before contract.
+
+After the checks pass, a future contract MUST advance each expanded dimension to its target. It MUST set both minimum reader versions to their targets. If both dimensions are already at their targets, it MUST succeed without changing their physical versions.
 
 `neha migrate-db --data <root> [--dry-run] [--resume]` migrates a stopped SQLite Home or multi-Space deployment to PostgreSQL. The server build MUST include the `postgres` feature. The command MUST refuse a Space whose `space.lock` is held and MUST name the required stop action.
 
@@ -615,7 +619,11 @@ It MUST copy `space_master_keys` under the same KEK, or reseal the same master k
 
 Migration MUST tighten an existing `secrets/master.key` to owner-only permissions. A dry run MUST leave those permissions unchanged.
 
-The command MUST skip transitional `space_snapshots` and ephemeral `space_leases`; replay rebuilds the projection and runtime startup creates ownership state. It MUST reject an unknown source table instead of skipping it.
+The command MUST skip transitional `space_snapshots` and ephemeral `space_leases`; replay rebuilds the projection and runtime startup creates ownership state. Except for the FTS names below, it MUST reject an unknown source table instead of skipping it.
+
+The command MUST accept a Space source at schema 36 or 37. A schema 36 source MUST leave the target's schema 37 tables empty. A schema 37 source MUST copy `space_entities` and the 13 core projection tables.
+
+The command MUST skip `proj_messages_fts` and every `proj_messages_fts*` shadow table. New business tables MUST keep the standard rowid and the portable column types stated in the [Space design](../space/design.md#entity-and-projection-tables).
 
 The command MUST report source and target row counts for every migrated table, each Space's maximum event sequence, and a full projection comparison. A mismatch MUST return a nonzero exit status.
 

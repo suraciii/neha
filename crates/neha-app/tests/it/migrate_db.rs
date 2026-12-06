@@ -19,6 +19,7 @@ use neha::time::Timestamp;
 use neha_space::hosting::HostStore;
 use neha_space::identity::Identity;
 use neha_space::secrets::Secrets;
+use neha_space::test_support::postgres::V37_TABLES;
 use neha_space::{Home, Store};
 use serde_json::json;
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -657,6 +658,121 @@ async fn dry_run_writes_nothing_and_a_running_space_is_refused() {
     );
     assert!(!target.initialized().await);
     server.stop();
+    target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_thirty_six_source_migrates_with_empty_v37_tables() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+    let mut source = open_sqlite(&database).await;
+    sqlx::query("DROP TABLE proj_messages_fts")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    for table in V37_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut source)
+            .await
+            .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 36")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '36' WHERE key = 'min_reader_version'")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    source.close().await.unwrap();
+
+    let migrated = migrate(&target, &seed.root, false, false, &[]);
+    assert_success(&migrated);
+    let report = stdout(&migrated);
+    assert!(report.contains("space_entities: 0 -> 0"), "{report}");
+    assert!(report.contains("proj_messages: 0 -> 0"), "{report}");
+    for table in V37_TABLES {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
+        )))
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "v36 source populated {table}");
+    }
+    assert_success(&migrate(&target, &seed.root, true, false, &[]));
+    target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+    let mut source = open_sqlite(&database).await;
+    sqlx::query(
+        "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         VALUES ('user', 'user-1', 1, '{}', 1)",
+    )
+    .execute(&mut source)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO proj_messages \
+         (message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, \
+          file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, \
+          all_bots, compacted, compacted_summary) \
+         VALUES ('message-1', 'chat-1', NULL, NULL, '{}', NULL, 'Hello', 'hello', \
+          NULL, NULL, 1, 1, NULL, NULL, '[]', '[]', 0, 0, NULL)",
+    )
+    .execute(&mut source)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO proj_messages_fts (message_id, chat_id, text_folded) \
+         VALUES ('message-1', 'chat-1', 'hello')",
+    )
+    .execute(&mut source)
+    .await
+    .unwrap();
+    source.close().await.unwrap();
+
+    let migrated = migrate(&target, &seed.root, false, false, &[]);
+    assert_success(&migrated);
+    let report = stdout(&migrated);
+    assert!(report.contains("space_entities: 1 -> 1"), "{report}");
+    assert!(report.contains("proj_messages: 1 -> 1"), "{report}");
+    let entities: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(entities, 1);
+    let message: String = sqlx::query_scalar(
+        "SELECT text FROM proj_messages WHERE space_id = $1 AND message_id = 'message-1'",
+    )
+    .bind(*seed.space.as_uuid())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(message, "Hello");
+    let pg_fts: bool = sqlx::query_scalar("SELECT to_regclass('proj_messages_fts') IS NULL")
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert!(pg_fts, "migrate-db must not copy the SQLite FTS table");
+    assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
 

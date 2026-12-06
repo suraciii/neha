@@ -33,7 +33,7 @@ use crate::hosting::store::{
 };
 use crate::kek::{self, EnvKek, FileKek, KekProvider};
 use crate::postgres::{self, PostgresError};
-use crate::schema::SCHEMA_VERSION;
+use crate::schema::{SCHEMA_VERSION, V37_TABLES};
 use crate::secrets::{self, SecretsError};
 use crate::state::State;
 use crate::store::{Projection, StoreError, postgres as postgres_store, sqlite};
@@ -296,22 +296,19 @@ async fn migrate_locked(
             } else {
                 Vec::new()
             };
-            let space_plans = build_space_plans(&mut transaction).await?;
             if let Some(host) = &source.host {
                 for plan in &host_plans {
                     validate_source_plan(plan, &host.columns)?;
                 }
             }
             for space in &source.spaces {
+                let space_plans =
+                    build_space_plans(&mut transaction, space.schema_version == SCHEMA_VERSION)
+                        .await?;
                 for plan in &space_plans {
                     validate_source_plan(plan, &space.columns)?;
                 }
-            }
-            if has_data {
-                if let Some(host) = &source.host {
-                    verify_host_read_only(host, &host_plans, &mut transaction, &mut report).await?;
-                }
-                for space in &source.spaces {
+                if has_data {
                     verify_space_read_only(
                         space,
                         &space_plans,
@@ -321,6 +318,11 @@ async fn migrate_locked(
                         &mut report,
                     )
                     .await?;
+                }
+            }
+            if has_data {
+                if let Some(host) = &source.host {
+                    verify_host_read_only(host, &host_plans, &mut transaction, &mut report).await?;
                 }
                 writeln!(report, "Existing target verified; dry run wrote nothing.").ok();
             } else {
@@ -335,21 +337,23 @@ async fn migrate_locked(
         } else {
             Vec::new()
         };
-        let space_plans = build_space_plans(&mut owner_connection).await?;
         if let Some(host) = &source.host {
             for plan in &host_plans {
                 validate_source_plan(plan, &host.columns)?;
-            }
-        }
-        for space in &source.spaces {
-            for plan in &space_plans {
-                validate_source_plan(plan, &space.columns)?;
             }
         }
         if let Some(host) = &source.host {
             migrate_host(host, &host_plans, &runtime, resume, &mut report).await?;
         }
         for space in &source.spaces {
+            let space_plans = build_space_plans(
+                &mut owner_connection,
+                space.schema_version == SCHEMA_VERSION,
+            )
+            .await?;
+            for plan in &space_plans {
+                validate_source_plan(plan, &space.columns)?;
+            }
             migrate_space(
                 space,
                 &space_plans,
@@ -478,6 +482,7 @@ struct SourceHost {
 struct SourceSpace {
     root: PathBuf,
     id: Id,
+    schema_version: i64,
     max_seq: Seq,
     counts: BTreeMap<String, i64>,
     columns: BTreeMap<String, BTreeSet<String>>,
@@ -572,7 +577,7 @@ fn space_directories(root: &Path) -> Result<BTreeMap<Id, PathBuf>, MigrationErro
 impl SourceHost {
     async fn load(path: &Path) -> Result<Self, MigrationError> {
         let mut connection = open_sqlite(path).await?;
-        verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host").await?;
+        verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host", false).await?;
         let tables = list_tables(&mut connection).await?;
         for (source, _) in HOST_TABLE_MAP {
             require(tables.contains(source), || {
@@ -625,17 +630,27 @@ impl SourceSpace {
             format!("source Space database is missing: {}", database.display())
         })?;
         let mut connection = open_sqlite(&database).await?;
-        verify_source_version(&mut connection, SCHEMA_VERSION, "Space").await?;
+        let schema_version =
+            verify_source_version(&mut connection, SCHEMA_VERSION, "Space", true).await?;
         let tables = list_tables(&mut connection).await?;
         for table in SPACE_SOURCE_TABLES {
             require(tables.contains(table), || {
                 format!("Space database is missing table {table}")
             })?;
         }
+        if schema_version == SCHEMA_VERSION {
+            for table in V37_TABLES {
+                require(tables.contains(table), || {
+                    format!("Space database is missing table {table}")
+                })?;
+            }
+        }
         for table in &tables {
             require(
                 SPACE_SOURCE_TABLES.contains(&table.as_str())
                     || SPACE_SKIPPED_TABLES.contains(&table.as_str())
+                    || V37_TABLES.contains(&table.as_str())
+                    || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
                     format!(
@@ -655,6 +670,18 @@ impl SourceSpace {
                 table.to_owned(),
                 count_sqlite(&mut connection, table).await?,
             );
+        }
+        if schema_version == SCHEMA_VERSION {
+            for table in V37_TABLES {
+                columns.insert(
+                    table.to_owned(),
+                    table_columns(&mut connection, table).await?,
+                );
+                counts.insert(
+                    table.to_owned(),
+                    count_sqlite(&mut connection, table).await?,
+                );
+            }
         }
         for table in SPACE_SKIPPED_TABLES {
             if tables.contains(table) {
@@ -728,6 +755,7 @@ impl SourceSpace {
         Ok(Self {
             root: root.to_path_buf(),
             id,
+            schema_version,
             max_seq,
             counts,
             columns,
@@ -748,15 +776,25 @@ async fn verify_source_version(
     connection: &mut SqliteConnection,
     expected: i64,
     kind: &str,
-) -> Result<(), MigrationError> {
+    allow_previous: bool,
+) -> Result<i64, MigrationError> {
     let found: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
         .await?;
-    require(found == expected, || {
-        format!(
-            "{kind} schema version {found} is not the required baseline {expected}; open it with this build before migrating"
-        )
-    })
+    let accepted = found == expected || (allow_previous && found == expected - 1);
+    require(accepted, || {
+        if allow_previous {
+            format!(
+                "{kind} schema version {found} is not the supported baseline {} or {expected}; open it with this build before migrating",
+                expected - 1
+            )
+        } else {
+            format!(
+                "{kind} schema version {found} is not the required baseline {expected}; open it with this build before migrating"
+            )
+        }
+    })?;
+    Ok(found)
 }
 
 async fn list_tables(
@@ -863,11 +901,13 @@ struct TablePlan {
 
 async fn build_space_plans(
     connection: &mut PgConnection,
+    include_v37: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
     for table in SPACE_SOURCE_TABLES
         .into_iter()
         .chain(SPACE_TARGET_ONLY_TABLES)
+        .chain(V37_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -876,16 +916,31 @@ async fn build_space_plans(
                 .is_some_and(|column| column.name == "space_id" && column.data_type == "uuid"),
             || format!("PostgreSQL table {table} does not start with space_id UUID"),
         )?;
-        let columns = columns
+        let columns: Vec<TargetColumn> = columns
             .into_iter()
             .filter(|column| column.name != "space_id")
             .collect();
+        for column in &columns {
+            require(
+                matches!(
+                    column.data_type.as_str(),
+                    "text" | "bigint" | "integer" | "bytea"
+                ),
+                || {
+                    format!(
+                        "PostgreSQL table {table} column {} has unsupported migration type {}",
+                        column.name, column.data_type
+                    )
+                },
+            )?;
+        }
         plans.push(TablePlan {
             source: table.to_owned(),
             target: table.to_owned(),
             columns,
             space: true,
-            synthetic: SPACE_TARGET_ONLY_TABLES.contains(&table),
+            synthetic: SPACE_TARGET_ONLY_TABLES.contains(&table)
+                || (!include_v37 && V37_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1075,6 +1130,7 @@ async fn target_has_data(
         for table in SPACE_SOURCE_TABLES
             .into_iter()
             .chain(SPACE_TARGET_ONLY_TABLES)
+            .chain(V37_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -1706,6 +1762,14 @@ fn render_source_only(report: &mut String, source: &SourceLayout) -> Result<(), 
     for space in &source.spaces {
         writeln!(report, "Space {}:", space.id).ok();
         for table in SPACE_SOURCE_TABLES {
+            writeln!(
+                report,
+                "  {table}: {} -> -",
+                space.counts.get(table).copied().unwrap_or(0)
+            )
+            .ok();
+        }
+        for table in V37_TABLES {
             writeln!(
                 report,
                 "  {table}: {} -> -",

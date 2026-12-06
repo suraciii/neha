@@ -900,6 +900,17 @@ mod tests {
             adapt_sql("INSERT INTO meta (key, value) VALUES (?, ?)").0,
             "INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3)"
         );
+        assert_eq!(
+            adapt_sql(
+                "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) VALUES (?, ?, ?, ?, ?)"
+            )
+            .0,
+            "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) VALUES ($1, $2, $3, $4, $5, $6)"
+        );
+        assert_eq!(
+            adapt_sql("UPDATE proj_messages SET text = ? WHERE message_id = ?").0,
+            "UPDATE proj_messages SET text = $2 WHERE message_id = $3 AND proj_messages.space_id = $1 "
+        );
     }
 
     #[test]
