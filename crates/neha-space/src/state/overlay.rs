@@ -138,6 +138,10 @@ where
     where
         V: Default,
     {
+        if matches!(self.changes.get(&key), Some(EntityDelta::Delete)) {
+            self.changes
+                .insert(key.clone(), EntityDelta::Upsert(V::default()));
+        }
         if !self.changes.contains_key(&key) {
             if !read_set.contains::<H>(&key) {
                 return Lookup::NotLoaded(super::access::EntityKey { key });
@@ -435,14 +439,14 @@ where
     }
 
     pub(crate) fn get_mut(&mut self, key: &Id, read_set: &ReadSet) -> Lookup<&mut T, H> {
-        if !self.changes.contains_key(key)
-            && let Some(value) = self.base.iter().find(|value| (self.id)(value) == *key)
-        {
+        if !self.changes.contains_key(key) {
             if !read_set.contains::<H>(key) {
                 return Lookup::NotLoaded(super::access::EntityKey { key: *key });
             }
-            self.changes
-                .insert(*key, EntityDelta::Upsert(value.clone()));
+            if let Some(value) = self.base.iter().find(|value| (self.id)(value) == *key) {
+                self.changes
+                    .insert(*key, EntityDelta::Upsert(value.clone()));
+            }
         }
         if let Some(change) = self.changes.get_mut(key) {
             return match change {
@@ -799,6 +803,12 @@ where
     }
 
     pub(crate) fn remove_group(&mut self, group: Id) -> Option<HashMap<Id, V>> {
+        let existed = self.base.contains_key(&group)
+            || matches!(self.groups.get(&group), Some(GroupDelta::Replace(_)))
+            || self.changes.keys().any(|(known, _)| *known == group);
+        if !existed {
+            return None;
+        }
         let mut threads = self.base.get(&group).cloned().unwrap_or_default();
         if let Some(GroupDelta::Replace(replacement)) = self.groups.get(&group) {
             threads = replacement.clone();
