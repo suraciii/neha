@@ -1413,7 +1413,9 @@ mod tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
-        crate::postgres::space_raw_query(space, "SET LOCAL plan_cache_mode = force_generic_plan")
+        // Match the writer's transaction-local custom planning. Generic plans
+        // have chosen a kind-wide Filter on supported PostgreSQL versions.
+        crate::postgres::space_raw_query(space, "SET LOCAL plan_cache_mode = force_custom_plan")
             .execute(&mut *transaction)
             .await
             .unwrap();

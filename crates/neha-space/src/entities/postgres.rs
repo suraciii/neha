@@ -117,6 +117,12 @@ async fn delete_run_children(
     action_ids: &[Id],
     _updated_seq: Seq,
 ) -> Result<(), StoreError> {
+    // Bound prefix ranges need custom planning to keep the C-collation
+    // expression index in the plan on every supported PostgreSQL version.
+    // This is transaction-local and costs six small plans per RunFinished.
+    space_raw_query(space_id, "SET LOCAL plan_cache_mode = force_custom_plan")
+        .execute(&mut *transaction)
+        .await?;
     let prefix = format!("[\"{run}\",");
     let upper = format!("[\"{run}\"-");
     for kind in RUN_TUPLE_KINDS {
