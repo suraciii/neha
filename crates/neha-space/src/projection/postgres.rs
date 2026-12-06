@@ -159,6 +159,55 @@ async fn delete_one(
             .execute(&mut *transaction)
             .await?;
         }
+        ProjectionMutation::RunActionsReconcile {
+            run_id,
+            final_action_ids,
+            stale_action_ids,
+            delete_all,
+        } => {
+            if *delete_all {
+                space_raw_query(
+                    space_id,
+                    "DELETE FROM proj_run_actions WHERE space_id = $1 AND run_id = $2",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(run_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            } else if final_action_ids.len() <= MAX_BATCH_ROWS {
+                let mut sql = String::from(
+                    "DELETE FROM proj_run_actions WHERE space_id = $1 AND run_id = $2 \
+                     AND action_id NOT IN (",
+                );
+                for index in 0..final_action_ids.len() {
+                    if index > 0 {
+                        sql.push(',');
+                    }
+                    sql.push_str(&format!("${}", index + 3));
+                }
+                sql.push(')');
+                let mut query = space_raw_query(space_id, &sql)
+                    .bind(*space_id.as_uuid())
+                    .bind(run_id.to_string());
+                for action in final_action_ids {
+                    query = query.bind(action.to_string());
+                }
+                query.execute(&mut *transaction).await?;
+            } else {
+                for chunk in stale_action_ids.chunks(MAX_BATCH_ROWS) {
+                    space_raw_query(
+                        space_id,
+                        "DELETE FROM proj_run_actions WHERE space_id = $1 AND run_id = $2 \
+                         AND action_id = ANY($3)",
+                    )
+                    .bind(*space_id.as_uuid())
+                    .bind(run_id.to_string())
+                    .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+            }
+        }
         ProjectionMutation::RunDelete {
             run_id,
             chat_id,

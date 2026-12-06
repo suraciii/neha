@@ -44,11 +44,7 @@ pub(crate) async fn write_projections(
             .filter_map(|mutation| mutation.row().filter(|row| row.table() == table))
             .map(ProjectionRowData::new)
             .collect::<Vec<_>>();
-        for chunk in rows.chunks(
-            (MAX_BINDS / table.primary_key().len().max(1))
-                .min(MAX_BATCH_ROWS)
-                .min((MAX_BINDS / chunk_width(rows.first())).max(1)),
-        ) {
+        for chunk in rows.chunks(chunk_row_limit(table, chunk_width(rows.first()))) {
             if table == ProjectionTable::Messages {
                 // RETURNING gives the exact FTS rowid mapping; multi-row
                 // RETURNING order is not a portable contract.
@@ -124,6 +120,12 @@ fn chunk_width(row: Option<&ProjectionRowData<'_>>) -> usize {
     row.map_or(1, |row| row.values.len().max(1))
 }
 
+pub(super) fn chunk_row_limit(table: ProjectionTable, width: usize) -> usize {
+    (MAX_BINDS / table.primary_key().len().max(1))
+        .min(MAX_BATCH_ROWS)
+        .min((MAX_BINDS / width.max(1)).max(1))
+}
+
 fn bind_value<'q>(
     query: sqlx::query::Query<'q, Sqlite, SqliteArguments>,
     value: ProjectionValue,
@@ -162,6 +164,55 @@ async fn delete_one(
                 .bind(page.to_string())
                 .execute(&mut *transaction)
                 .await?;
+        }
+        ProjectionMutation::RunActionsReconcile {
+            run_id,
+            final_action_ids,
+            stale_action_ids,
+            delete_all,
+        } => {
+            if *delete_all {
+                sqlx::query("DELETE FROM proj_run_actions WHERE run_id = ?")
+                    .bind(run_id.to_string())
+                    .execute(&mut *transaction)
+                    .await?;
+            } else if final_action_ids.len() < MAX_BINDS {
+                let mut sql = String::from(
+                    "DELETE FROM proj_run_actions WHERE run_id = ? AND action_id NOT IN (",
+                );
+                for index in 0..final_action_ids.len() {
+                    if index > 0 {
+                        sql.push(',');
+                    }
+                    sql.push('?');
+                }
+                sql.push(')');
+                let mut query =
+                    sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(run_id.to_string());
+                for action in final_action_ids {
+                    query = query.bind(action.to_string());
+                }
+                query.execute(&mut *transaction).await?;
+            } else {
+                for chunk in stale_action_ids.chunks(MAX_BINDS - 1) {
+                    let mut sql = String::from(
+                        "DELETE FROM proj_run_actions WHERE run_id = ? AND action_id IN (",
+                    );
+                    for index in 0..chunk.len() {
+                        if index > 0 {
+                            sql.push(',');
+                        }
+                        sql.push('?');
+                    }
+                    sql.push(')');
+                    let mut query =
+                        sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(run_id.to_string());
+                    for action in chunk {
+                        query = query.bind(action.to_string());
+                    }
+                    query.execute(&mut *transaction).await?;
+                }
+            }
         }
         ProjectionMutation::RunDelete {
             run_id,

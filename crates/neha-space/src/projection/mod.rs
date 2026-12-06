@@ -788,6 +788,13 @@ pub(crate) enum ProjectionMutation {
         message_id: Id,
         refresh_status: bool,
     },
+    /// Removes actions left by a previous run incarnation with the same ID.
+    RunActionsReconcile {
+        run_id: Id,
+        final_action_ids: Vec<Id>,
+        stale_action_ids: Vec<Id>,
+        delete_all: bool,
+    },
     ActionUpsert(Box<ActionRow>),
     ApprovalUpsert(Box<ApprovalRow>),
     ApprovalDelete(Id),
@@ -819,6 +826,7 @@ impl ProjectionMutation {
                 | Self::ThreadDelete(_)
                 | Self::FileDelete(_)
                 | Self::RunDelete { .. }
+                | Self::RunActionsReconcile { .. }
                 | Self::PageVersionsDelete(_)
                 | Self::ApprovalDelete(_)
                 | Self::QuestionDelete(_)
@@ -853,6 +861,10 @@ impl ProjectionMutation {
             Self::RunDelete { run_id, .. } | Self::ResolveRunThread { run_id, .. } => {
                 ProjectionRowKey::text(ProjectionTable::Runs, *run_id)
             }
+            Self::RunActionsReconcile { run_id, .. } => ProjectionRowKey {
+                table: ProjectionTable::Actions,
+                parts: vec![ProjectionKey::Text(run_id.to_string())],
+            },
             Self::ActionUpsert(row) => row.key(),
             Self::ApprovalUpsert(row) => row.key(),
             Self::ApprovalDelete(id) => ProjectionRowKey::text(ProjectionTable::Approvals, *id),

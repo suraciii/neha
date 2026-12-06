@@ -461,6 +461,25 @@ fn collect_runs(
             Change::Upsert(touch) => {
                 let row = run_row(base, delta, &touch.value)?;
                 output.upsert(&row, false)?;
+                let final_actions = touch
+                    .value
+                    .actions
+                    .iter()
+                    .map(|action| action.id)
+                    .collect::<BTreeSet<_>>();
+                let stale_actions = base
+                    .run(run_id)
+                    .into_iter()
+                    .flat_map(|run| run.actions.iter())
+                    .map(|action| action.id)
+                    .filter(|action| !final_actions.contains(action))
+                    .collect::<Vec<_>>();
+                output.delete(ProjectionMutation::RunActionsReconcile {
+                    run_id: touch.value.id,
+                    final_action_ids: final_actions.iter().copied().collect(),
+                    stale_action_ids: stale_actions,
+                    delete_all: final_actions.is_empty(),
+                });
                 output.insert(ProjectionMutation::ResolveRunThread {
                     run_id: touch.value.id,
                     chat_id: touch.value.chat,
