@@ -656,8 +656,15 @@ impl State {
             let Some(node) = rendezvous::select(&placement.id.to_string(), &snapshot.nodes) else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
+            tracing::info!(
+                target: "neha::gateway",
+                event = "gateway.wake.cold",
+                space = %placement.id,
+                upstream = %node.addr,
+                "forwarding an internal activation to a cold Space"
+            );
             return self
-                .forward_space(request, peer, &placement, node.addr)
+                .forward_space(request, peer, &placement, node.addr, route)
                 .await;
         }
         let Some(owner) = owner else {
@@ -671,17 +678,20 @@ impl State {
             match self.wake(node.addr, placement.id, &host, peer).await {
                 WakeOutcome::Ready => {
                     return self
-                        .forward_space(request, peer, &placement, node.addr)
+                        .forward_space(request, peer, &placement, node.addr, route)
                         .await;
                 }
                 WakeOutcome::Owner(addr) => {
                     self.remember_owner(&placement, &snapshot, addr);
-                    return self.forward_space(request, peer, &placement, addr).await;
+                    return self
+                        .forward_space(request, peer, &placement, addr, route)
+                        .await;
                 }
                 WakeOutcome::Failed(status) => return status.into_response(),
             }
         };
-        self.forward_space(request, peer, &placement, owner).await
+        self.forward_space(request, peer, &placement, owner, route)
+            .await
     }
 
     async fn wake(
@@ -692,6 +702,13 @@ impl State {
         peer: SocketAddr,
     ) -> WakeOutcome {
         let target = format!("/internal/spaces/{space_id}/wake");
+        tracing::info!(
+            target: "neha::gateway",
+            event = "gateway.wake.cold",
+            space = %space_id,
+            upstream = %addr,
+            "waking a cold Space before forwarding the request"
+        );
         let uri = target
             .parse::<Uri>()
             .expect("a generated wake path is valid");
@@ -762,6 +779,7 @@ impl State {
         peer: SocketAddr,
         placement: &SpacePlacement,
         addr: SocketAddr,
+        route: RouteKind,
     ) -> Response {
         let (parts, body) = request.into_parts();
         let on_upgrade = parts.extensions.get::<HyperOnUpgrade>().cloned();
@@ -790,8 +808,54 @@ impl State {
             .await
         {
             Ok(response) => response,
-            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::gateway",
+                    event = "gateway.space.forward_failed",
+                    space = %placement.id,
+                    upstream = %addr,
+                    error = %error.message(),
+                    connect = %error.is_connect(),
+                    "the selected Space Pod could not receive the request"
+                );
+                if !error.is_connect() {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                let replayable = match &replay {
+                    Replay::Empty => true,
+                    Replay::Continue(shared) => !shared.started.load(Ordering::SeqCst),
+                    Replay::Never => false,
+                };
+                if !replayable {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                let host = match single_host(&head.headers) {
+                    Ok(host) => host,
+                    Err(status) => return status.into_response(),
+                };
+                let target = match self
+                    .connection_retry_target(placement, addr, route, &host, peer)
+                    .await
+                {
+                    Ok(target) => target,
+                    Err(status) => return status.into_response(),
+                };
+                let Some(retry_body) = connection_retry_body(&replay, &mut head, &first_abandoned)
+                else {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                };
+                match self
+                    .send(head.clone(), retry_body, target, peer, None)
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+                }
+            }
         };
+        // A connection retry may still answer 421. Reuse the one 421 retry
+        // below with the snapshot from the connection refresh: three sends is
+        // the per-request ceiling, and the directory is never refreshed twice.
         if first.status() != StatusCode::MISDIRECTED_REQUEST {
             return self.finish_response(first, on_upgrade).await;
         }
@@ -832,6 +896,56 @@ impl State {
         self.finish_response(second, on_upgrade).await
     }
 
+    /// Recomputes one failed connection's destination from a fresh directory.
+    async fn connection_retry_target(
+        &self,
+        placement: &SpacePlacement,
+        failed_addr: SocketAddr,
+        route: RouteKind,
+        host: &str,
+        peer: SocketAddr,
+    ) -> Result<SocketAddr, StatusCode> {
+        self.refresh().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let current = self.snapshot().map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let current_placement = current
+            .space_by_id(placement.id)
+            .ok_or(StatusCode::BAD_GATEWAY)?;
+        if !current_placement.active && matches!(route, RouteKind::Public | RouteKind::PublicSingle)
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let owner = current_placement
+            .owner
+            .filter(|addr| current.node(*addr).is_some());
+        if let Some(owner) = owner {
+            if owner == failed_addr {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            self.remember_owner(current_placement, &current, owner);
+            return Ok(owner);
+        }
+        match route {
+            RouteKind::InternalControl => Err(StatusCode::NO_CONTENT),
+            RouteKind::InternalActivation => {
+                rendezvous::select(&current_placement.id.to_string(), &current.nodes)
+                    .map(|node| node.addr)
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+            }
+            RouteKind::Public | RouteKind::PublicSingle => {
+                let node = rendezvous::select(&current_placement.id.to_string(), &current.nodes)
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                match self.wake(node.addr, current_placement.id, host, peer).await {
+                    WakeOutcome::Ready => Ok(node.addr),
+                    WakeOutcome::Owner(owner) => {
+                        self.remember_owner(current_placement, &current, owner);
+                        Ok(owner)
+                    }
+                    WakeOutcome::Failed(status) => Err(status),
+                }
+            }
+        }
+    }
+
     async fn send(
         &self,
         head: RequestHead,
@@ -839,10 +953,10 @@ impl State {
         upstream: impl ToString,
         peer: SocketAddr,
         continue_gate: Option<Arc<ContinueGate>>,
-    ) -> Result<hyper::Response<Incoming>, String> {
+    ) -> Result<hyper::Response<Incoming>, SendError> {
         let upstream = upstream.to_string();
         let host = single_host(&head.headers)
-            .map_err(|_| "the request has no valid Host header".to_owned())?;
+            .map_err(|_| SendError::Other("the request has no valid Host header".to_owned()))?;
         let target = raw_target(&head.uri);
         let (client_ip, proto) = forwarded(&self.config, peer, &head.headers);
         let mut headers = end_to_end_headers(&head.headers);
@@ -869,7 +983,7 @@ impl State {
             .authority(upstream.as_str())
             .path_and_query(target)
             .build()
-            .map_err(|error| format!("invalid upstream target: {error}"))?;
+            .map_err(|error| SendError::Other(format!("invalid upstream target: {error}")))?;
         let mut request = hyper::Request::new(body);
         *request.method_mut() = head.method;
         *request.uri_mut() = uri;
@@ -883,10 +997,13 @@ impl State {
                 }
             });
         }
-        self.client
-            .request(request)
-            .await
-            .map_err(|error| error.to_string())
+        self.client.request(request).await.map_err(|error| {
+            if error.is_connect() {
+                SendError::Connect
+            } else {
+                SendError::Other(error.to_string())
+            }
+        })
     }
 
     fn valid_owner(&self, headers: &HeaderMap, snapshot: &ClusterSnapshot) -> Option<SocketAddr> {
@@ -942,6 +1059,26 @@ enum WakeOutcome {
     Ready,
     Owner(SocketAddr),
     Failed(StatusCode),
+}
+
+#[derive(Debug)]
+enum SendError {
+    /// The connector failed before Hyper could write the request head or body.
+    Connect,
+    Other(String),
+}
+
+impl SendError {
+    fn is_connect(&self) -> bool {
+        matches!(self, Self::Connect)
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Connect => "upstream connection failed",
+            Self::Other(message) => message,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1111,6 +1248,31 @@ impl Replay {
             }));
         }
         Self::Never
+    }
+}
+
+/// Rebuilds a request after a connector failure, before any request bytes exist.
+///
+/// `Continue` re-checks `started`: a connector error must leave it false. The
+/// gate and abandoned handling match the existing 421 retry contract; streamed
+/// bodies are never replayed.
+fn connection_retry_body(
+    replay: &Replay,
+    head: &mut RequestHead,
+    first_abandoned: &Arc<AtomicBool>,
+) -> Option<Body> {
+    match replay {
+        Replay::Empty => Some(Body::empty()),
+        Replay::Continue(shared) if !shared.started.load(Ordering::SeqCst) => {
+            first_abandoned.store(true, Ordering::SeqCst);
+            shared.gate.allowed.store(true, Ordering::SeqCst);
+            head.headers.remove(EXPECT);
+            Some(Body::new(ReplayBody::new(
+                Arc::clone(shared),
+                Arc::new(AtomicBool::new(false)),
+            )))
+        }
+        Replay::Continue(_) | Replay::Never => None,
     }
 }
 
