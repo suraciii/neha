@@ -56,6 +56,10 @@ Edit `.env`:
 | `NEHA_HOST_DATA_DIR` | The absolute path to `deploy/data` on the Docker host, such as `/srv/neha/data` |
 | `NEHA_SUPERVISOR_TOKEN` | A long random secret shared by the Space and Supervisor |
 | `NEHA_WORKER_IMAGE` | The worker image tag you built, `neha-worker:dev` for a local build |
+| `NEHA_WORKER_CPUS` | vCPUs per worker; `2.0` by default, sized for the desktop a worker runs |
+| `NEHA_WORKER_MEMORY` | Memory per worker; `2g` by default |
+| `NEHA_WORKER_PIDS` | Processes and threads per worker; `2048` by default, because Chromium alone holds about a hundred threads and the cgroup `pids` counter counts threads |
+| `NEHA_WORKER_SHM_SIZE` | `/dev/shm` per worker; `256m` by default |
 | `NEHA_WORKER_ALWAYS_ON` | `0` to wake a worker when it has work; `1` to keep every worker running |
 | `NEHA_WORKER_IDLE_SECONDS` | How long a worker with no work stays running; the default is 600 seconds |
 | `NEHA_WORKER_EGRESS` | `auto`, `restricted`, or `open`; [Worker egress](#worker-egress) explains the tradeoff |
@@ -119,6 +123,8 @@ Send a Message to a Bot and the first run wakes the Computer:
 5. After `NEHA_WORKER_IDLE_SECONDS` with no queued, running, or waiting run, the manager stops the worker again.
 
 A worker that has stopped starts again on the next Message. A run already in flight when its Computer goes offline is recorded as failed or unknown, as the Computer contract says.
+
+The Space asks the Supervisor to reconcile a worker before every wake. The Supervisor reuses a container whose image and resources match the current configuration, and replaces a stopped one whose image or resources differ in place, on the same Workspace, so a rebuilt image or a changed default above reaches an existing Computer without touching its files. A running worker is never replaced under a Bot; it is replaced on a later wake, after the idle stop.
 
 The worker's shell starts in the Bot's own directory under `/workspace`, and the whole Computer Workspace is readable and writable, so Bots on one Computer share files. A worker's `/tmp` is temporary and disappears when the container stops.
 

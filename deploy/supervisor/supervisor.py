@@ -39,9 +39,18 @@ CONTAINER_SPACES_DIR = Path(
     os.environ.get("NEHA_CONTAINER_SPACES_DIR", "/spaces")
 ).resolve()
 WORKER_EGRESS = os.environ.get("NEHA_WORKER_EGRESS", "auto")
-WORKER_CPUS = os.environ.get("NEHA_WORKER_CPUS", "1.0")
-WORKER_MEMORY = os.environ.get("NEHA_WORKER_MEMORY", "1g")
-WORKER_PIDS = int(os.environ.get("NEHA_WORKER_PIDS", "256"))
+# A Hosted Computer's Worker runs a desktop: Xvnc, openbox, and one Chromium
+# with its renderers. Chromium alone holds about a hundred threads, and cgroup
+# `pids` counts threads, so the defaults below are sized for the desktop rather
+# than for a bare container. Rakazo's computer container states the same
+# baseline (2 vCPU, 2 GB, 2048 PIDs); `docs/computer.md` records the choice.
+WORKER_CPUS = os.environ.get("NEHA_WORKER_CPUS", "2.0")
+WORKER_MEMORY = os.environ.get("NEHA_WORKER_MEMORY", "2g")
+WORKER_PIDS = int(os.environ.get("NEHA_WORKER_PIDS", "2048"))
+# Chromium's shared memory defaults to /dev/shm, which Docker caps at 64 MiB.
+# The browser starts with `--disable-dev-shm-usage` so an older Worker without
+# this mount still runs; a Worker created by this Supervisor gets a real one.
+WORKER_SHM_SIZE = os.environ.get("NEHA_WORKER_SHM_SIZE", "256m")
 WORKER_UID = 10001
 WORKER_GID = 10001
 BIND = os.environ.get("NEHA_SUPERVISOR_BIND", "0.0.0.0")
@@ -182,6 +191,21 @@ def memory_bytes(value: str) -> int:
     if text and text[-1] in units:
         return int(float(text[:-1]) * units[text[-1]])
     return int(text)
+
+
+def worker_resources() -> dict[str, int]:
+    """The resources every Worker is meant to have.
+
+    One map owns the numbers: `container_config` creates a Worker with them and
+    `_ensure_worker` compares an existing container against them, so a changed
+    default reaches an existing Computer without a second copy of the values.
+    """
+    return {
+        "Memory": memory_bytes(WORKER_MEMORY),
+        "NanoCpus": int(float(WORKER_CPUS) * 1_000_000_000),
+        "PidsLimit": WORKER_PIDS,
+        "ShmSize": memory_bytes(WORKER_SHM_SIZE),
+    }
 
 
 def worker_name(computer: str) -> str:
@@ -482,9 +506,7 @@ def container_config(
             "CapDrop": ["ALL"],
             "SecurityOpt": ["no-new-privileges"],
             "NetworkMode": network,
-            "Memory": memory_bytes(WORKER_MEMORY),
-            "NanoCpus": int(float(WORKER_CPUS) * 1_000_000_000),
-            "PidsLimit": WORKER_PIDS,
+            **worker_resources(),
             "Init": True,
             "RestartPolicy": {"Name": "no"},
         },
@@ -523,6 +545,62 @@ def find_worker(computer: str, space_id: str | None = None) -> str | None:
     return info.get("Id") if info else None
 
 
+def _remove_container(container: str) -> None:
+    """Removes one container and leaves its Workspace alone.
+
+    `delete_worker` also clears the Workspace. Replacing a Worker because its
+    image or resources changed must not, because the Bot's files live there.
+    """
+    docker(
+        "DELETE",
+        f"/containers/{urllib.parse.quote(container, safe='')}?force=1",
+    )
+
+
+def _worker_image_id(image: str) -> str | None:
+    """Returns the image id a Worker would start, or None when it is unknown.
+
+    A Supervisor may run before its Worker image exists (a fresh checkout, or a
+    build still running). An unknown id keeps the existing container: replacing
+    a working Worker on a failed lookup would stop a Bot for no reason.
+    """
+    try:
+        info = docker("GET", f"/images/{urllib.parse.quote(image, safe='')}/json")
+    except DockerError:
+        return None
+    return info.get("Id") if isinstance(info, dict) else None
+
+
+def _worker_drift(info: dict[str, Any], image: str) -> bool:
+    """Whether a container predates the image or resources it should have.
+
+    A drift is only actionable once the image the Worker should start can be
+    resolved. Replacing a container with an image Docker does not have would
+    delete the only Worker the Computer has.
+    """
+    wanted = _worker_image_id(image)
+    if wanted is None:
+        return False
+    current = info.get("Image")
+    if not isinstance(current, str) or current != wanted:
+        return True
+    host = info.get("HostConfig")
+    host = host if isinstance(host, dict) else {}
+    return any(host.get(name) != value for name, value in worker_resources().items())
+
+
+def _worker_running(info: dict[str, Any]) -> bool:
+    """Whether the container is running, erring toward "running".
+
+    A missing or malformed state is no evidence that a Worker is stopped, and
+    a replacement removes the container: only an explicit `Running is False`
+    allows it.
+    """
+    state = info.get("State")
+    running = state.get("Running") if isinstance(state, dict) else None
+    return running is not False
+
+
 def ensure_worker(
     computer: str,
     workspace: str,
@@ -544,10 +622,22 @@ def _ensure_worker(
     image: str | None,
 ) -> str:
     workspace_location(workspace, space_id, computer)
-    existing = find_worker(computer, space_id)
+    existing_info = find_worker_info(computer, space_id)
     workspace_container_path(workspace, space_id, True, computer)
-    if existing:
-        return existing
+    wanted_image = (
+        image.strip()
+        if isinstance(image, str) and image.strip()
+        else WORKER_IMAGE
+    )
+    if existing_info is not None:
+        existing = existing_info.get("Id")
+        if not _worker_drift(existing_info, wanted_image):
+            return existing
+        # A running Worker may be executing a Bot's action; it is replaced on
+        # a later ensure, once the Supervisor has stopped it for idleness.
+        if _worker_running(existing_info):
+            return existing
+        _remove_container(existing)
     name = worker_name(computer)
     path = f"/containers/create?name={urllib.parse.quote(name, safe='')}"
     created = docker(
@@ -581,10 +671,7 @@ def delete_worker(computer: str, space_id: str | None = None) -> bool:
     with computer_operation(computer, space_id):
         container = find_worker(computer, space_id)
         if container is not None:
-            docker(
-                "DELETE",
-                f"/containers/{urllib.parse.quote(container, safe='')}?force=1",
-            )
+            _remove_container(container)
         remove_workspace(computer, space_id)
         forget_reset_state(computer, space_id)
         return container is not None

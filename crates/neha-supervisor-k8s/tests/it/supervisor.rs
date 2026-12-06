@@ -627,6 +627,21 @@ async fn start_builds_a_fenced_pod_adopts_its_image_and_recreates_a_mismatch() {
         pod["spec"]["volumes"][1]["emptyDir"]["medium"],
         json!("Memory")
     );
+    assert_eq!(
+        pod["spec"]["volumes"][2]["emptyDir"]["medium"],
+        json!("Memory")
+    );
+    assert_eq!(
+        pod["spec"]["volumes"][2]["emptyDir"]["sizeLimit"],
+        json!("256Mi")
+    );
+    let mounts = container["volumeMounts"].as_array().unwrap();
+    assert!(
+        mounts
+            .iter()
+            .any(|mount| mount["name"] == "shm" && mount["mountPath"] == "/dev/shm"),
+        "the Worker Pod mounts a writable /dev/shm"
+    );
     let env = container["env"].as_array().unwrap();
     assert!(
         env.iter()

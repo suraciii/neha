@@ -2031,6 +2031,60 @@ async fn an_admin_force_stops_another_users_desktop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_wake_after_a_forced_stop_reconciles_the_worker_before_starting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Ada Box".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+
+    command(&mut socket, CommandCall::ComputerWake { computer }).await;
+    wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
+
+    // The forced stop reaches the runtime directly, so the manager's own view
+    // of the worker is stale until the next wake.
+    command(&mut socket, CommandCall::ComputerAdminStop { computer }).await;
+    wait_for_call(&calls, &format!("/v1/workers/{computer}/stop")).await;
+    let before_wake = calls.lock().unwrap().len();
+
+    command(&mut socket, CommandCall::ComputerWake { computer }).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (starts, reconciled) = {
+            let calls = calls.lock().unwrap();
+            let starts = calls
+                .iter()
+                .filter(|call| call.path == format!("/v1/workers/{computer}/start"))
+                .count();
+            let reconciled = calls[before_wake..]
+                .iter()
+                .any(|call| call.path == "/v1/workers");
+            (starts, reconciled)
+        };
+        if starts >= 2 {
+            assert!(
+                reconciled,
+                "the Supervisor was not asked to reconcile the stopped Worker"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the Worker was not woken again"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn admin_force_stop_respects_always_on() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;

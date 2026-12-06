@@ -92,9 +92,10 @@ services:
       NEHA_SPACE_URL: http://space:7337
       NEHA_PUBLIC_HOST: ${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
       NEHA_WORKER_EGRESS: ${NEHA_WORKER_EGRESS:-auto}
-      NEHA_WORKER_CPUS: ${NEHA_WORKER_CPUS:-1.0}
-      NEHA_WORKER_MEMORY: ${NEHA_WORKER_MEMORY:-1g}
-      NEHA_WORKER_PIDS: ${NEHA_WORKER_PIDS:-256}
+      NEHA_WORKER_CPUS: ${NEHA_WORKER_CPUS:-2.0}
+      NEHA_WORKER_MEMORY: ${NEHA_WORKER_MEMORY:-2g}
+      NEHA_WORKER_PIDS: ${NEHA_WORKER_PIDS:-2048}
+      NEHA_WORKER_SHM_SIZE: ${NEHA_WORKER_SHM_SIZE:-256m}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # The Supervisor is trusted deployment infrastructure. It manages the

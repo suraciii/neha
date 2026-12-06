@@ -132,7 +132,13 @@ type ReadyProbe = std::sync::Arc<dyn Fn(u32, SocketAddr) -> bool + Send + Sync>;
 /// One Bot's desktop.
 struct Desktop {
     address: ScreenAddress,
-    children: Vec<Child>,
+    /// The X server, the window manager, and the browser, in start order.
+    ///
+    /// The roles are named so a program that quit can be replaced on its own:
+    /// a desktop is still a desktop while its X server answers.
+    server: Child,
+    manager: Child,
+    browser: Child,
     /// The X server's process id, so every later watch can ask whether the
     /// endpoint it is about to use is still this desktop's.
     x_pid: u32,
@@ -223,7 +229,26 @@ impl Desktops {
             self.stop(bot).await;
             let _ = stale;
         } else if let Some(address) = self.address(bot) {
-            return Ok(address);
+            // A desktop keeps its display while its X server answers. The
+            // window manager or the browser may have quit under it (OOM, a
+            // Bot's `pkill`, a crash): replace the program here instead of
+            // serving a screen that will never show a window.
+            let repaired = {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .expect("the desktop table is not poisoned");
+                match inner.get_mut(bot) {
+                    Some(desktop) => self.repair(bot, desktop),
+                    None => Ok(()),
+                }
+            };
+            match repaired {
+                Ok(()) => return Ok(address),
+                // A program this Computer cannot start again leaves the
+                // desktop unusable: the whole group is replaced below.
+                Err(_) => self.stop(bot).await,
+            }
         }
         let display = self.free_display().await?;
         let folder = self.root.join(bot);
@@ -231,7 +256,7 @@ impl Desktops {
             .await
             .map_err(|error| ScreenError::Starting(format!("{}: {error}", folder.display())))?;
         let address = ScreenAddress::of(display);
-        let (children, x_pid) = match self.spawn(bot, &folder, address).await {
+        let (server, manager, browser, x_pid) = match self.spawn(bot, &folder, address).await {
             Ok(started) => started,
             Err(error) => {
                 clean_display(display);
@@ -242,7 +267,7 @@ impl Desktops {
         // must not enter the table after the drain, or it would outlive the
         // channel that owns it.
         if self.closed.load(Ordering::SeqCst) {
-            end(children).await;
+            end(vec![server, manager, browser]).await;
             return Err(ScreenError::Unavailable(
                 "this Computer stopped serving screens".to_owned(),
             ));
@@ -255,11 +280,69 @@ impl Desktops {
             bot.to_owned(),
             Desktop {
                 address,
-                children,
+                server,
+                manager,
+                browser,
                 x_pid,
             },
         );
         Ok(address)
+    }
+
+    /// Replaces a desktop's window manager or browser that quit.
+    ///
+    /// `try_wait` also reaps a child that has exited, so a crashed browser
+    /// leaves no `<defunct>` behind. The X server is not replaced here: the
+    /// caller only repairs a desktop whose server still answers.
+    fn repair(&self, bot: &str, desktop: &mut Desktop) -> Result<(), ScreenError> {
+        let display = format!(":{}", desktop.address.display);
+        // A reaped child's id is gone; the process group id is still the
+        // leader's, so capture it before `try_wait` reaps the leader.
+        let manager_pid = desktop.manager.id();
+        let manager_exited = desktop.manager.try_wait().map_err(|error| {
+            ScreenError::Starting(format!("the window manager could not be watched: {error}"))
+        })?;
+        if manager_exited.is_some() {
+            kill_group(manager_pid);
+            desktop.manager = start(
+                manager_command(&self.settings, &display, desktop.address.display),
+                "the window manager",
+            )?;
+        }
+        let browser_pid = desktop.browser.id();
+        let browser_exited = desktop.browser.try_wait().map_err(|error| {
+            ScreenError::Starting(format!("the browser could not be watched: {error}"))
+        })?;
+        if browser_exited.is_some() {
+            // `try_wait` reaped the browser itself; its renderers and helpers
+            // are still in its process group, which the group id still names.
+            kill_group(browser_pid);
+            let folder = self.root.join(bot);
+            let mut browser = start(
+                browser_command(&self.settings, &display, &folder),
+                "the browser",
+            )?;
+            // A browser that quits at once is not a repair: let the caller
+            // replace the whole desktop instead of serving an empty screen.
+            let replacement = browser.id();
+            match browser.try_wait() {
+                Ok(Some(status)) => {
+                    kill_group(replacement);
+                    return Err(ScreenError::Starting(format!(
+                        "the browser exited at once ({status})"
+                    )));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    kill_group(replacement);
+                    return Err(ScreenError::Starting(format!(
+                        "the browser could not be watched: {error}"
+                    )));
+                }
+            }
+            desktop.browser = browser;
+        }
+        Ok(())
     }
 
     /// Returns the first display whose number is free and whose port is quiet.
@@ -356,6 +439,21 @@ impl Desktops {
             .map(|desktop| desktop.address)
     }
 
+    /// Returns the X server's and the browser's process ids, for a test.
+    #[cfg(test)]
+    fn pids(&self, bot: &str) -> Option<(u32, u32)> {
+        self.inner
+            .lock()
+            .expect("the desktop table is not poisoned")
+            .get(bot)
+            .map(|desktop| {
+                (
+                    desktop.server.id().unwrap_or_default(),
+                    desktop.browser.id().unwrap_or_default(),
+                )
+            })
+    }
+
     /// Stops a Bot's desktop and everything it started.
     pub async fn stop(&self, bot: &str) {
         let desktop = self
@@ -365,7 +463,7 @@ impl Desktops {
             .remove(bot);
         if let Some(desktop) = desktop {
             let display = desktop.address.display;
-            end(desktop.children).await;
+            end(vec![desktop.server, desktop.manager, desktop.browser]).await;
             clean_display(display);
         }
     }
@@ -393,7 +491,7 @@ impl Desktops {
             .collect();
         for desktop in desktops {
             let display = desktop.address.display;
-            end(desktop.children).await;
+            end(vec![desktop.server, desktop.manager, desktop.browser]).await;
             clean_display(display);
         }
     }
@@ -408,7 +506,7 @@ impl Desktops {
         bot: &str,
         folder: &Path,
         address: ScreenAddress,
-    ) -> Result<(Vec<Child>, u32), ScreenError> {
+    ) -> Result<(Child, Child, Child, u32), ScreenError> {
         let display = format!(":{}", address.display);
         let mut server = Command::new(&self.settings.server);
         server
@@ -451,30 +549,12 @@ impl Desktops {
             end(vec![x_server]).await;
             return Err(error);
         }
-        let mut children = vec![x_server];
-
-        let mut manager = Command::new(&self.settings.window_manager);
-        // Openbox keeps its session/config under HOME. A worker's real home
-        // is read-only or absent, and a manager that cannot initialize does
-        // not map the browser window.
-        let manager_home =
-            std::env::temp_dir().join(format!("neha-window-manager-{}", address.display));
-        let _ = std::fs::create_dir_all(&manager_home);
-        manager
-            .env_clear()
-            // Replace a manager left by an abandoned start and rescan any
-            // window that was already created.
-            .arg("--replace")
-            .env("PATH", DESKTOP_PATH)
-            .env("DISPLAY", &display)
-            .env("HOME", manager_home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        match start(manager, "the window manager") {
+        let manager = match start(
+            manager_command(&self.settings, &display, address.display),
+            "the window manager",
+        ) {
             Ok(child) => {
                 guard.watch(&child);
-                children.push(child);
                 // Do not let the browser map before the manager owns the
                 // display: such a window can stay unmapped forever.
                 let _ = crate::screen_driver::wait_for_window_manager(
@@ -482,12 +562,13 @@ impl Desktops {
                     Duration::from_millis(500),
                 )
                 .await;
+                child
             }
             Err(error) => {
-                end(std::mem::take(&mut children)).await;
+                end(vec![x_server]).await;
                 return Err(error);
             }
-        }
+        };
 
         let browser = browser_command(&self.settings, &display, folder);
         let mut browser = match start(browser, "the browser") {
@@ -496,7 +577,7 @@ impl Desktops {
                 child
             }
             Err(error) => {
-                end(std::mem::take(&mut children)).await;
+                end(vec![x_server, manager]).await;
                 return Err(error);
             }
         };
@@ -505,20 +586,17 @@ impl Desktops {
         tokio::time::sleep(BROWSER_SETTLE).await;
         match browser.try_wait() {
             Ok(Some(status)) => {
-                children.push(browser);
-                end(std::mem::take(&mut children)).await;
+                end(vec![x_server, manager, browser]).await;
                 Err(ScreenError::Starting(format!(
                     "the browser exited at once ({status})"
                 )))
             }
             Ok(None) => {
-                children.push(browser);
                 guard.disarm();
-                Ok((children, x_pid))
+                Ok((x_server, manager, browser, x_pid))
             }
             Err(error) => {
-                children.push(browser);
-                end(std::mem::take(&mut children)).await;
+                end(vec![x_server, manager, browser]).await;
                 Err(ScreenError::Starting(format!(
                     "the browser could not be watched: {error}"
                 )))
@@ -573,6 +651,29 @@ impl Drop for StartGuard {
 }
 
 /// Starts one program in its own process group.
+/// Builds the window manager of one desktop.
+///
+/// Openbox keeps its session and configuration under `HOME`. A worker's real
+/// home is read-only or absent, and a manager that cannot initialize does not
+/// map the browser window, so each desktop gets a scratch home of its own.
+fn manager_command(settings: &DesktopSettings, display: &str, number: u16) -> Command {
+    let manager_home = std::env::temp_dir().join(format!("neha-window-manager-{number}"));
+    let _ = std::fs::create_dir_all(&manager_home);
+    let mut manager = Command::new(&settings.window_manager);
+    manager
+        .env_clear()
+        // Replace a manager left by an abandoned start and rescan any window
+        // that was already created.
+        .arg("--replace")
+        .env("PATH", DESKTOP_PATH)
+        .env("DISPLAY", display)
+        .env("HOME", manager_home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    manager
+}
+
 /// Builds the browser of one desktop.
 ///
 /// The browser works in the Bot's folder: its profile sits beside the Bot's
@@ -801,6 +902,22 @@ fn owns_listener(_pid: u32, vnc: SocketAddr) -> bool {
 }
 
 /// Ends a desktop's programs and everything in their process groups.
+/// Kills the process group a child led, including members that outlived it.
+///
+/// `try_wait` reaps the child itself, and its process group id stays valid
+/// while another member lives, so a crashed browser's renderers and helpers
+/// are still reached.
+fn kill_group(pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
 async fn end(mut children: Vec<Child>) {
     for child in &mut children {
         #[cfg(unix)]
@@ -1063,6 +1180,79 @@ mod tests {
         // Three probes: the first start, the cached check that failed, and the
         // start that replaced it.
         assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 3);
+        desktops.stop("bot-1").await;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until_exited(pid: u32) {
+        // `WNOWAIT` reports the exit without reaping it, so the desktop's own
+        // `try_wait` still sees the child and reaps it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(result, 0, "the browser did not exit");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn process_exists(pid: u32) -> bool {
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_desktop_whose_browser_quit_starts_a_new_one_on_the_same_display() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let address = ScreenAddress::of(94);
+        let starts = root.path().join("starts");
+        let idle = script("sleep 60");
+        let settings = DesktopSettings {
+            server: idle.clone(),
+            window_manager: idle,
+            browser: mark_and_sleep(&starts),
+            displays: address.display..=address.display,
+            ..settings(&script("sleep 60"))
+        };
+        let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
+        let served = desktops.ensure("bot-1").await.expect("the desktop starts");
+        let (server, browser) = desktops.pids("bot-1").expect("the desktop is running");
+        unsafe {
+            libc::kill(browser as i32, libc::SIGKILL);
+        }
+        // The browser has exited but is not reaped: the next screen action
+        // must replace it instead of reporting a missing window.
+        wait_until_exited(browser);
+        let repaired = desktops
+            .ensure("bot-1")
+            .await
+            .expect("the desktop is repaired");
+        assert_eq!(repaired, served, "the display and X server stay");
+        let (same_server, replacement) = desktops.pids("bot-1").expect("the desktop is running");
+        assert_eq!(same_server, server, "the X server is not replaced");
+        assert_ne!(replacement, browser, "the browser is replaced");
+        assert!(
+            !process_exists(browser),
+            "the exited browser is reaped, not left as a zombie"
+        );
+        // The replacement is spawned, not waited for: give its shell the
+        // moment it needs to record the start, without a fixed sleep.
+        let mut lines = 0;
+        for _ in 0..100 {
+            lines = std::fs::read_to_string(&starts)
+                .expect("the starts")
+                .lines()
+                .count();
+            if lines == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(lines, 2, "the browser was started twice");
         desktops.stop("bot-1").await;
     }
 
