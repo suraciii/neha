@@ -1811,4 +1811,29 @@ describe("App Groups", () => {
       [...view.container.querySelectorAll(".activity__bot")].map((node) => node.textContent),
     ).toEqual(["Scout", "Quill"]);
   });
+
+  it("moves a Group's background Subagent to Waiting while it asks", async () => {
+    const group: Group = {
+      ...groupFixture(),
+      background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
+    };
+    const view = await openGroup([], group);
+    await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
+
+    record("neha.approval.requested", {
+      approval: "a1",
+      run: "sub1",
+      bot: "b1",
+      chat: "g1",
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "shell: printf hi",
+      reason: "rule",
+    });
+    await waitFor(() => expect(view.container.textContent).toContain("Research · Waiting"));
+
+    record("neha.approval.decided", { approval: "a1", run: "sub1", decided: true, allow: true });
+    await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
+  });
 });

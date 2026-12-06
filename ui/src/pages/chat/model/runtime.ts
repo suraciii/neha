@@ -692,16 +692,23 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   function setBackgroundStatus(run: string, status: "running" | "waiting") {
-    const current = chatState.activeChat;
-    if (!current) return;
-    const background = current.background ?? [];
-    if (!background.some((item) => item.run === run)) return;
-    updateChat({
-      activeChat: {
+    type Background = NonNullable<ChatState["activeChat"]>["background"];
+    const update = <T extends { background?: Background }>(current: T): T | null => {
+      const background = current.background ?? [];
+      if (!background.some((item) => item.run === run)) return null;
+      return {
         ...current,
         background: background.map((item) => (item.run === run ? { ...item, status } : item)),
-      },
-    });
+      } as T;
+    };
+    if (chatState.activeChat) {
+      const next = update(chatState.activeChat);
+      if (next) updateChat({ activeChat: next });
+    }
+    if (chatState.activeGroup) {
+      const next = update(chatState.activeGroup);
+      if (next) updateChat({ activeGroup: next });
+    }
   }
 
   function noteThreads(messages: Message[]) {
@@ -2163,7 +2170,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         return;
       }
       if (approval && run) applyDecision(approval, run, data.allow === true, event.seq);
-      if (run) setBackgroundStatus(run, "running");
+      if (run && data.allow === true) setBackgroundStatus(run, "running");
       // A granted approval lets its Run work again, wherever it runs; a denied
       // one ends it. Either way the approval no longer waits for the User.
       if (run) {

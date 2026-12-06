@@ -46,6 +46,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
   const background = () => props.group?.background ?? props.chat?.background ?? [];
   const [backgroundOpen, setBackgroundOpen] = createSignal(false);
+  // A panel left open through an empty background must not open by itself for
+  // the next Subagent.
+  createEffect(
+    () => background().length,
+    (length) => {
+      if (length === 0) setBackgroundOpen(false);
+    },
+  );
   const [groupMenu, setGroupMenu] = createSignal(false);
   let groupMenuWrap: HTMLDivElement | undefined;
   let groupMenuTrigger: HTMLButtonElement | undefined;
@@ -208,7 +216,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
             class="chat__background"
             type="button"
             aria-expanded={backgroundOpen() ? "true" : "false"}
+            aria-controls="chat-background-panel"
             onClick={() => setBackgroundOpen((open) => !open)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setBackgroundOpen(false);
+            }}
           >
             <span class="chat__background-label">
               {t("chat.background.count", { count: background().length })}
@@ -218,7 +230,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             </Show>
           </button>
           <Show when={backgroundOpen()}>
-            <div class="chat__background-panel">
+            <div class="chat__background-panel" id="chat-background-panel">
               <For each={background()}>
                 {(item) => <p class="chat__background-row">{backgroundItem(item)}</p>}
               </For>
