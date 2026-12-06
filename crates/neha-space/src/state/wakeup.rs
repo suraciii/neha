@@ -3,12 +3,15 @@
 //! This cache mirrors only the scheduling consequences of the full projection.
 //! It never copies Messages, Run payloads, or Standing Work instructions. Active
 //! Run and Group metadata is retained because expiry validity and Group grants
-//! depend on it; terminal Run history is represented only by the Standing Work
-//! occurrences that can still affect the next due instant.
+//! depend on it. Terminal Runs survive only while an unresolved Approval or
+//! Vault request can revive them. Standing Work history is compressed into
+//! reachable occurrence intervals, with explicit capacity errors instead of
+//! silent truncation; quiet Runs that precede their Work retain a bounded
+//! orphan identity until the Work appears or the Run is cascaded away.
 
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 use neha::id::Id;
 use neha::record::{
@@ -17,15 +20,27 @@ use neha::record::{
 };
 use neha::time::Timestamp;
 
+use crate::model::Usage;
 use crate::standing;
-use crate::state::State;
+use crate::state::{RunWaitView, State};
+
+const MAX_OCCURRENCE_INTERVALS: usize = 256;
+const MAX_STARTED_RUNS_PER_WORK: usize = 256;
+const MAX_ORPHAN_QUIET_OCCURRENCES: usize = 256;
 
 /// The scheduling subset of the projection used by the wakeup index.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WakeupState {
     works: HashMap<Id, WorkWakeup>,
-    occurrences: HashMap<Id, BTreeMap<Timestamp, Option<Id>>>,
+    occurrences: HashMap<Id, OccurrenceLog>,
     runs: HashMap<Id, RunWakeup>,
+    /// Terminal Runs that a late Approval or Vault answer can still revive.
+    /// This set is bounded by unresolved requests, not by terminal Run history.
+    terminal_runs: HashMap<Id, RunWakeup>,
+    revivable: HashMap<RevivableKey, RevivableRequest>,
+    /// Quiet Runs may be recorded before their Standing Work in legacy logs.
+    /// Keep only the small identity needed to backfill or cascade them.
+    orphan_quiet: HashMap<Id, BTreeSet<OrphanQuiet>>,
     expiries: HashMap<ExpiryKey, PendingExpiry>,
     groups: HashMap<Id, Option<GroupRole>>,
     standing_work_paused: bool,
@@ -41,6 +56,76 @@ struct WorkWakeup {
     paused: bool,
     done: bool,
     next_due: Option<Timestamp>,
+    started_runs: BTreeSet<Id>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct OccurrenceLog {
+    intervals: Vec<OccurrenceInterval>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OccurrenceInterval {
+    start: Timestamp,
+    end: Timestamp,
+}
+
+impl OccurrenceLog {
+    fn contains(&self, at: Timestamp) -> bool {
+        self.intervals
+            .iter()
+            .any(|interval| interval.start <= at && at <= interval.end)
+    }
+
+    fn insert(
+        &mut self,
+        at: Timestamp,
+        trigger: &StandingTrigger,
+        time_zone: &str,
+    ) -> Result<(), String> {
+        if self.contains(at) {
+            return Ok(());
+        }
+        let predecessor = self
+            .intervals
+            .iter()
+            .position(|interval| standing::next_due(trigger, interval.end, time_zone) == Some(at));
+        let successor = self.intervals.iter().position(|interval| {
+            standing::next_due(trigger, at, time_zone) == Some(interval.start)
+        });
+        if predecessor.is_none()
+            && successor.is_none()
+            && self.intervals.len() >= MAX_OCCURRENCE_INTERVALS
+        {
+            return Err(
+                "Standing Work occurrence metadata exceeds its bounded interval capacity"
+                    .to_owned(),
+            );
+        }
+        let mut start = at;
+        let mut end = at;
+        if let Some(index) = successor {
+            end = self.intervals.remove(index).end;
+        }
+        if let Some(index) = predecessor {
+            start = self.intervals.remove(index).start;
+        }
+        let position = self
+            .intervals
+            .iter()
+            .position(|interval| interval.start > start)
+            .unwrap_or(self.intervals.len());
+        self.intervals
+            .insert(position, OccurrenceInterval { start, end });
+        Ok(())
+    }
+
+    fn retain_from(&mut self, next_due: Timestamp) {
+        self.intervals.retain(|interval| interval.end >= next_due);
+        for interval in &mut self.intervals {
+            interval.start = interval.start.max(next_due);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,12 +137,44 @@ struct RunWakeup {
     origin: RunOrigin,
     status: RunStatus,
     started: bool,
+    /// Mirrors the active Run's start instant for late-answer revival semantics.
+    started_at: Option<Timestamp>,
+    /// Mirrors the active Run's usage snapshot without retaining Run history.
+    usage: Option<Usage>,
+    /// Mirrors takeover state so a revived Run follows the same wait lifecycle.
+    waiting: Option<RunWaitView>,
     standing_work: Option<Id>,
     standing_scheduled_at: Option<Timestamp>,
     quiet: bool,
     approval: Option<Id>,
     vault_request: Option<Id>,
+    vault_step: Option<u32>,
+    vault_call: Option<String>,
     question: Option<Id>,
+    revivable: BTreeSet<RevivableKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum RevivableKey {
+    Approval(Id),
+    Credential(Id),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RevivableRequest {
+    run: Id,
+    bot: Id,
+    chat: Id,
+    step: Option<u32>,
+    call: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct OrphanQuiet {
+    run: Id,
+    bot: Id,
+    private_owner: Option<Id>,
+    at: Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,7 +205,7 @@ struct PendingExpiry {
 
 impl WakeupState {
     /// Builds the cache from a fully replayed projection.
-    pub(crate) fn from_state(state: &State) -> Self {
+    pub(crate) fn from_state(state: &State) -> Result<Self, String> {
         let mut wakeup = Self {
             standing_work_paused: state.standing_work_paused,
             ..Self::default()
@@ -96,7 +213,77 @@ impl WakeupState {
         for (id, group) in &state.groups {
             wakeup.groups.insert(*id, group.everyone);
         }
+        for approval in &state.approvals {
+            if approval.decided.is_none()
+                && !approval.expired
+                && state.runs.contains_key(&approval.run)
+            {
+                wakeup.revivable.insert(
+                    RevivableKey::Approval(approval.approval),
+                    RevivableRequest {
+                        run: approval.run,
+                        bot: approval.bot,
+                        chat: approval.chat,
+                        step: None,
+                        call: None,
+                    },
+                );
+            }
+        }
+        for request in state.vault_requests.values() {
+            if request.pending() && state.runs.contains_key(&request.run) {
+                wakeup.revivable.insert(
+                    RevivableKey::Credential(request.request),
+                    RevivableRequest {
+                        run: request.run,
+                        bot: request.bot,
+                        chat: request.chat,
+                        step: Some(request.step),
+                        call: Some(request.call.clone()),
+                    },
+                );
+            }
+        }
         for (id, work) in &state.standing_work {
+            let one_time = matches!(
+                &work.trigger,
+                StandingTrigger::Schedule(schedule) if schedule.at.is_some()
+            );
+            let mut started_runs = BTreeSet::new();
+            let mut occurrences = OccurrenceLog::default();
+            if let Some(history) = state.standing_firings.get(id) {
+                for firing in history {
+                    if one_time && let StandingOutcome::Started { run, .. } = firing.outcome {
+                        if started_runs.len() >= MAX_STARTED_RUNS_PER_WORK
+                            && !started_runs.contains(&run)
+                        {
+                            return Err(
+                                "Standing Work started-run metadata exceeds its bounded capacity"
+                                    .to_owned(),
+                            );
+                        }
+                        started_runs.insert(run);
+                    }
+                    if !work.done {
+                        let retain = work.next_due.is_none_or(|next_due| {
+                            firing.scheduled_at >= next_due
+                                && occurrence_reachable(
+                                    &work.trigger,
+                                    &work.time_zone,
+                                    next_due,
+                                    firing.scheduled_at,
+                                )
+                        });
+                        if retain {
+                            occurrences.insert(
+                                firing.scheduled_at,
+                                &work.trigger,
+                                &work.time_zone,
+                            )?;
+                        }
+                    }
+                }
+            }
             wakeup.works.insert(
                 *id,
                 WorkWakeup {
@@ -108,50 +295,76 @@ impl WakeupState {
                     paused: work.paused,
                     done: work.done,
                     next_due: work.next_due,
+                    started_runs,
                 },
             );
-            if let Some(history) = state.standing_firings.get(id) {
-                let occurrences = wakeup.occurrences.entry(*id).or_default();
-                for firing in history {
-                    let started = match firing.outcome {
-                        StandingOutcome::Started { run, .. } => Some(run),
-                        StandingOutcome::Checked { .. } | StandingOutcome::Skipped { .. } => None,
-                    };
-                    occurrences.insert(firing.scheduled_at, started);
-                }
+            if !work.done && !occurrences.intervals.is_empty() {
+                wakeup.occurrences.insert(*id, occurrences);
             }
         }
         for run in state.runs.values() {
             if run.quiet
                 && let (Some(work), Some(at)) = (run.standing_work, run.standing_scheduled_at)
-                && wakeup.works.contains_key(&work)
             {
-                wakeup.record_occurrence(work, at, None);
+                if wakeup.works.contains_key(&work) {
+                    wakeup.record_occurrence(work, at, None)?;
+                } else {
+                    wakeup.insert_orphan_quiet(
+                        work,
+                        OrphanQuiet {
+                            run: run.id,
+                            bot: run.bot,
+                            private_owner: state.chats.get(&run.chat).map(|chat| chat.owner),
+                            at,
+                        },
+                    )?;
+                }
             }
-            if !matches!(
+            let active = matches!(
                 run.status,
                 RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            ) {
+            );
+            let revivable = wakeup
+                .revivable
+                .iter()
+                .filter_map(|(key, request)| (request.run == run.id).then_some(*key))
+                .collect::<BTreeSet<_>>();
+            if !active && revivable.is_empty() {
                 continue;
             }
-            wakeup.runs.insert(
-                run.id,
-                RunWakeup {
-                    chat: run.chat,
-                    bot: run.bot,
-                    acting: run.acting,
-                    private_owner: state.chats.get(&run.chat).map(|chat| chat.owner),
-                    origin: run.origin,
-                    status: run.status,
-                    started: run.started.is_some(),
-                    standing_work: run.standing_work,
-                    standing_scheduled_at: run.standing_scheduled_at,
-                    quiet: run.quiet,
-                    approval: run.approval,
-                    vault_request: run.vault_request,
-                    question: run.question,
-                },
-            );
+            let run_id = run.id;
+            let (vault_step, vault_call) = run
+                .vault_request
+                .and_then(|request| state.vault_requests.get(&request))
+                .map_or((None, None), |request| {
+                    (Some(request.step), Some(request.call.clone()))
+                });
+            let run = RunWakeup {
+                chat: run.chat,
+                bot: run.bot,
+                acting: run.acting,
+                private_owner: state.chats.get(&run.chat).map(|chat| chat.owner),
+                origin: run.origin,
+                status: run.status,
+                started: run.started.is_some(),
+                started_at: run.started_at,
+                usage: run.usage,
+                waiting: run.waiting.clone(),
+                standing_work: run.standing_work,
+                standing_scheduled_at: run.standing_scheduled_at,
+                quiet: run.quiet,
+                approval: run.approval,
+                vault_request: run.vault_request,
+                vault_step,
+                vault_call,
+                question: run.question,
+                revivable,
+            };
+            if active {
+                wakeup.runs.insert(run_id, run);
+            } else {
+                wakeup.terminal_runs.insert(run_id, run);
+            }
         }
         for (at, request) in crate::expiry::pending_expiries(state) {
             let key = match request.kind() {
@@ -182,7 +395,7 @@ impl WakeupState {
         for id in wakeup.works.keys().copied().collect::<Vec<_>>() {
             wakeup.prune_occurrences(id);
         }
-        wakeup
+        Ok(wakeup)
     }
 
     /// Applies one already-validated event to the cache.
@@ -288,8 +501,27 @@ impl WakeupState {
                         paused: false,
                         done: false,
                         next_due,
+                        started_runs: BTreeSet::new(),
                     },
                 );
+                if let Some(orphaned) = self.orphan_quiet.remove(&data.work) {
+                    for quiet in orphaned {
+                        self.record_occurrence(data.work, quiet.at, None)?;
+                    }
+                }
+                let quiet_occurrences = self
+                    .runs
+                    .values()
+                    .filter(|run| {
+                        run.quiet
+                            && run.standing_work == Some(data.work)
+                            && run.standing_scheduled_at.is_some()
+                    })
+                    .map(|run| run.standing_scheduled_at.expect("checked above"))
+                    .collect::<Vec<_>>();
+                for at in quiet_occurrences {
+                    self.record_occurrence(data.work, at, None)?;
+                }
                 self.prune_occurrences(data.work);
             }
             EventData::StandingWorkUpdated(data) => {
@@ -318,11 +550,14 @@ impl WakeupState {
                 self.prune_occurrences(data.work);
             }
             EventData::StandingWorkRemoved(data) => {
-                // Standing Work IDs are single-use for the life of the record:
-                // commands create them with Id::new() and retries are idempotent.
+                // The production command path creates IDs with Id::new() and
+                // relies on never reusing them; the legacy reducer itself only
+                // checks current existence and does not enforce that invariant.
                 // Full State retains firing history after removal, but keeping
                 // that unbounded history here only to support a synthetic
-                // remove/re-add of the same ID would defeat this cache's bound.
+                // remove/re-add would defeat this cache's bound. Production
+                // never reuses the ID; synthetic reuse is outside this cache's
+                // contract and is not detected at runtime.
                 self.works.remove(&data.work);
                 self.occurrences.remove(&data.work);
             }
@@ -349,7 +584,7 @@ impl WakeupState {
                     StandingOutcome::Started { run, .. } => Some(run),
                     StandingOutcome::Checked { .. } | StandingOutcome::Skipped { .. } => None,
                 };
-                self.record_occurrence(data.work, data.scheduled_at, started);
+                self.record_occurrence(data.work, data.scheduled_at, started)?;
                 let work = self.works.get_mut(&data.work).expect("read above");
                 if one_time {
                     if !preserve_due {
@@ -380,7 +615,19 @@ impl WakeupState {
                 if data.quiet
                     && let (Some(work), Some(at)) = (data.standing_work, data.standing_scheduled_at)
                 {
-                    self.record_occurrence(work, at, None);
+                    if self.works.contains_key(&work) {
+                        self.record_occurrence(work, at, None)?;
+                    } else {
+                        self.insert_orphan_quiet(
+                            work,
+                            OrphanQuiet {
+                                run: data.run,
+                                bot: data.bot,
+                                private_owner,
+                                at,
+                            },
+                        )?;
+                    }
                 }
                 self.runs.insert(
                     data.run,
@@ -392,34 +639,54 @@ impl WakeupState {
                         origin: data.origin,
                         status: RunStatus::Queued,
                         started: false,
+                        started_at: None,
+                        usage: Some(Usage::default()),
+                        waiting: None,
                         standing_work: data.standing_work,
                         standing_scheduled_at: data.standing_scheduled_at,
                         quiet: data.quiet,
                         approval: None,
                         vault_request: None,
+                        vault_step: None,
+                        vault_call: None,
                         question: None,
+                        revivable: BTreeSet::new(),
                     },
                 );
             }
             EventData::RunStarted(data) => {
-                let private_owner = self.private_owner(data.chat, event.acting);
-                let run = self.runs.entry(data.run).or_insert_with(|| RunWakeup {
-                    chat: data.chat,
-                    bot: data.bot,
-                    acting: event.acting.expect("validated start names its User"),
-                    private_owner,
-                    origin: RunOrigin::User,
-                    status: RunStatus::Running,
-                    started: true,
-                    standing_work: None,
-                    standing_scheduled_at: None,
-                    quiet: false,
-                    approval: None,
-                    vault_request: None,
-                    question: None,
-                });
-                run.status = RunStatus::Running;
-                run.started = true;
+                if let Some(mut run) = self.terminal_runs.remove(&data.run) {
+                    run.status = RunStatus::Running;
+                    run.started = true;
+                    run.started_at = Some(event.at);
+                    self.runs.insert(data.run, run);
+                } else {
+                    let private_owner = self.private_owner(data.chat, event.acting);
+                    let run = self.runs.entry(data.run).or_insert_with(|| RunWakeup {
+                        chat: data.chat,
+                        bot: data.bot,
+                        acting: event.acting.expect("validated start names its User"),
+                        private_owner,
+                        origin: RunOrigin::User,
+                        status: RunStatus::Running,
+                        started: true,
+                        started_at: Some(event.at),
+                        usage: Some(Usage::default()),
+                        waiting: None,
+                        standing_work: None,
+                        standing_scheduled_at: None,
+                        quiet: false,
+                        approval: None,
+                        vault_request: None,
+                        vault_step: None,
+                        vault_call: None,
+                        question: None,
+                        revivable: BTreeSet::new(),
+                    });
+                    run.status = RunStatus::Running;
+                    run.started = true;
+                    run.started_at = Some(event.at);
+                }
             }
             EventData::RunWaiting(data) => {
                 let run = self
@@ -431,6 +698,27 @@ impl WakeupState {
                 } else {
                     RunStatus::Waiting
                 };
+                match data.answer {
+                    None => {
+                        run.waiting = Some(RunWaitView {
+                            reason: data.reason,
+                            text: data.text,
+                            answer: None,
+                            request: data.request,
+                        });
+                    }
+                    Some(answer) => {
+                        if let Some(waiting) = run.waiting.as_mut() {
+                            waiting.answer = Some(answer);
+                            if answer == neha::record::TakeoverAnswer::TakeControl
+                                && data.reason == neha::record::RunWaitReason::Control
+                            {
+                                waiting.reason = neha::record::RunWaitReason::Control;
+                                waiting.text = None;
+                            }
+                        }
+                    }
+                }
             }
             EventData::RunResumed(data) => {
                 let run = self
@@ -438,6 +726,7 @@ impl WakeupState {
                     .get_mut(&data.run)
                     .ok_or("wakeup run resume names an active run")?;
                 run.status = RunStatus::Running;
+                run.waiting = None;
             }
             EventData::RunFinished(data) => {
                 let started_work = self
@@ -446,11 +735,8 @@ impl WakeupState {
                     .and_then(|run| run.standing_work)
                     .filter(|work| self.occurrence_started(*work, data.run))
                     .or_else(|| {
-                        self.occurrences.iter().find_map(|(work, occurrences)| {
-                            occurrences
-                                .values()
-                                .any(|started| *started == Some(data.run))
-                                .then_some(*work)
+                        self.works.iter().find_map(|(work, metadata)| {
+                            metadata.started_runs.contains(&data.run).then_some(*work)
                         })
                     });
                 if let Some(work_id) = started_work
@@ -468,12 +754,25 @@ impl WakeupState {
                     work.paused = false;
                     work.next_due = None;
                 }
-                self.remove_run(data.run);
+                if let Some(work_id) = started_work {
+                    self.prune_occurrences(work_id);
+                }
+                self.finish_run(data.run, data.status);
             }
             EventData::ApprovalRequested(data) => {
-                let run = self.run_mut_for_request(data.run, data.chat, data.bot, data.acting);
+                let run = self.run_mut(data.run)?;
                 run.status = RunStatus::Waiting;
                 run.approval = Some(data.approval);
+                self.register_revivable(
+                    RevivableKey::Approval(data.approval),
+                    RevivableRequest {
+                        run: data.run,
+                        bot: data.bot,
+                        chat: data.chat,
+                        step: None,
+                        call: None,
+                    },
+                );
                 if let Some(at) = data.expires_at {
                     self.expiries.insert(
                         ExpiryKey::Approval(data.approval),
@@ -489,23 +788,39 @@ impl WakeupState {
             }
             EventData::ApprovalDecided(data) => {
                 self.expiries.remove(&ExpiryKey::Approval(data.approval));
-                if let Ok(run) = self.run_mut(data.run) {
-                    run.approval = None;
-                    if data.allow {
-                        run.status = RunStatus::Running;
-                    }
+                self.resolve_revivable(RevivableKey::Approval(data.approval));
+                let run = self.run_any_mut(data.run)?;
+                run.approval = None;
+                if data.allow {
+                    run.status = RunStatus::Running;
+                    self.revive_run(data.run)?;
+                } else {
+                    self.cleanup_terminal_run(data.run);
                 }
             }
             EventData::ApprovalExpired(data) => {
                 self.expiries.remove(&ExpiryKey::Approval(data.approval));
+                self.resolve_revivable(RevivableKey::Approval(data.approval));
                 let run = self.run_mut(data.run)?;
                 run.approval = None;
                 run.status = RunStatus::Running;
             }
             EventData::VaultRequested(data) => {
-                let run = self.run_mut_for_request(data.run, data.chat, data.bot, data.acting);
+                let run = self.run_mut(data.run)?;
                 run.status = RunStatus::Waiting;
                 run.vault_request = Some(data.request);
+                run.vault_step = Some(data.step);
+                run.vault_call = Some(data.call.clone());
+                self.register_revivable(
+                    RevivableKey::Credential(data.request),
+                    RevivableRequest {
+                        run: data.run,
+                        bot: data.bot,
+                        chat: data.chat,
+                        step: Some(data.step),
+                        call: Some(data.call.clone()),
+                    },
+                );
                 if let Some(at) = data.expires_at {
                     self.expiries.insert(
                         ExpiryKey::Credential(data.request),
@@ -521,49 +836,47 @@ impl WakeupState {
             }
             EventData::VaultSaved(data) => {
                 if let Some(request) = data.request {
-                    let run = self
-                        .expiries
-                        .get(&ExpiryKey::Credential(request))
-                        .map(|expiry| expiry.run);
                     self.expiries.remove(&ExpiryKey::Credential(request));
-                    if let Some(run) = run {
-                        self.run_mut(run)?.status = RunStatus::Running;
-                    }
+                    let revivable = self
+                        .resolve_revivable(RevivableKey::Credential(request))
+                        .ok_or("wakeup Vault save names a revivable request")?;
+                    self.run_any_mut(revivable.run)?.status = RunStatus::Running;
+                    self.revive_run(revivable.run)?;
                 }
             }
             EventData::VaultDeclined(data) => {
                 self.expiries.remove(&ExpiryKey::Credential(data.request));
-                if let Ok(run) = self.run_mut(data.run)
+                self.resolve_revivable(RevivableKey::Credential(data.request));
+                if let Ok(run) = self.run_any_mut(data.run)
                     && run.vault_request == Some(data.request)
                 {
                     run.vault_request = None;
+                    run.vault_step = None;
+                    run.vault_call = None;
                 }
+                self.cleanup_terminal_run(data.run);
             }
             EventData::VaultAnswered(data) => {
-                let answered = self.expiries.iter().find_map(|(key, expiry)| {
-                    (expiry.run == data.run
-                        && expiry.step == Some(data.step)
-                        && expiry.call.as_deref() == Some(data.call.as_str()))
-                    .then_some(*key)
-                });
-                if let Some(key) = answered {
-                    self.expiries.remove(&key);
-                    if let ExpiryKey::Credential(request) = key
-                        && let Ok(run) = self.run_mut(data.run)
-                        && run.vault_request == Some(request)
-                    {
-                        run.vault_request = None;
-                    }
+                if let Ok(run) = self.run_any_mut(data.run)
+                    && run.vault_step == Some(data.step)
+                    && run.vault_call.as_deref() == Some(data.call.as_str())
+                {
+                    run.vault_request = None;
+                    run.vault_step = None;
+                    run.vault_call = None;
                 }
             }
             EventData::CredentialExpired(data) => {
                 self.expiries.remove(&ExpiryKey::Credential(data.request));
+                self.resolve_revivable(RevivableKey::Credential(data.request));
                 let run = self.run_mut(data.run)?;
                 run.vault_request = None;
+                run.vault_step = None;
+                run.vault_call = None;
                 run.status = RunStatus::Running;
             }
             EventData::QuestionRequested(data) => {
-                let run = self.run_mut_for_request(data.run, data.chat, data.bot, data.acting);
+                let run = self.run_mut(data.run)?;
                 run.status = RunStatus::Waiting;
                 run.question = Some(data.question);
                 if let Some(at) = data.expires_at {
@@ -604,22 +917,33 @@ impl WakeupState {
                 let runs = self
                     .runs
                     .iter()
+                    .chain(self.terminal_runs.iter())
                     .filter_map(|(id, run)| (run.bot == data.bot).then_some(*id))
                     .collect::<Vec<_>>();
                 for run in runs {
                     self.remove_run(run);
                 }
                 self.expiries.retain(|_, expiry| expiry.bot != data.bot);
+                self.orphan_quiet.retain(|_, entries| {
+                    entries.retain(|quiet| quiet.bot != data.bot);
+                    !entries.is_empty()
+                });
+                self.revivable.retain(|_, request| request.bot != data.bot);
             }
             EventData::UserRemoved(data) => {
                 let runs = self
                     .runs
                     .iter()
+                    .chain(self.terminal_runs.iter())
                     .filter_map(|(id, run)| (run.private_owner == Some(data.user)).then_some(*id))
                     .collect::<Vec<_>>();
                 for run in runs {
                     self.remove_run(run);
                 }
+                self.orphan_quiet.retain(|_, entries| {
+                    entries.retain(|quiet| quiet.private_owner != Some(data.user));
+                    !entries.is_empty()
+                });
             }
             _ => {}
         }
@@ -667,7 +991,7 @@ impl WakeupState {
             let handled = self
                 .occurrences
                 .get(&id)
-                .is_some_and(|occurrences| occurrences.contains_key(&cursor));
+                .is_some_and(|occurrences| occurrences.contains(cursor));
             if !handled {
                 return Some(cursor);
             }
@@ -676,31 +1000,88 @@ impl WakeupState {
         None
     }
 
-    fn record_occurrence(&mut self, work: Id, at: Timestamp, started: Option<Id>) {
-        let occurrences = self.occurrences.entry(work).or_default();
-        match occurrences.entry(at) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(started);
+    fn record_occurrence(
+        &mut self,
+        work: Id,
+        at: Timestamp,
+        started: Option<Id>,
+    ) -> Result<(), String> {
+        let Some(metadata) = self.works.get(&work) else {
+            return Ok(());
+        };
+        let next_due = metadata.next_due;
+        let one_time = matches!(
+            &metadata.trigger,
+            StandingTrigger::Schedule(schedule) if schedule.at.is_some()
+        );
+        let trigger = metadata.trigger.clone();
+        let time_zone = metadata.time_zone.clone();
+        if let Some(run) = started
+            && one_time
+        {
+            let started_runs = &mut self.works.get_mut(&work).expect("read above").started_runs;
+            if started_runs.len() >= MAX_STARTED_RUNS_PER_WORK && !started_runs.contains(&run) {
+                return Err(
+                    "Standing Work started-run metadata exceeds its bounded capacity".to_owned(),
+                );
             }
-            std::collections::btree_map::Entry::Occupied(mut entry) if started.is_some() => {
-                entry.insert(started);
-            }
-            std::collections::btree_map::Entry::Occupied(_) => {}
+            started_runs.insert(run);
         }
+        let Some(next_due) = next_due else {
+            // With no due instant full State cannot consult this work's
+            // occurrences. A later resume computes a due after the recorded
+            // manual events, so only one-time Started run identities above are
+            // needed to reproduce RunFinished.
+            return Ok(());
+        };
+        if at < next_due {
+            return Ok(());
+        }
+        if !occurrence_reachable(&trigger, &time_zone, next_due, at) {
+            // Manual Run now timestamps need not land on the schedule grid.
+            // Full State retains them, but next_unhandled can never visit them.
+            return Ok(());
+        }
+        let occurrences = self.occurrences.entry(work).or_default();
+        occurrences.insert(at, &trigger, &time_zone)?;
+        self.prune_occurrences(work);
+        Ok(())
+    }
+
+    fn insert_orphan_quiet(&mut self, work: Id, quiet: OrphanQuiet) -> Result<(), String> {
+        let count = self.orphan_quiet.values().map(BTreeSet::len).sum::<usize>();
+        let existing = self
+            .orphan_quiet
+            .get(&work)
+            .is_some_and(|entries| entries.contains(&quiet));
+        if count >= MAX_ORPHAN_QUIET_OCCURRENCES && !existing {
+            return Err("quiet Run occurrence metadata exceeds its bounded capacity".to_owned());
+        }
+        self.orphan_quiet.entry(work).or_default().insert(quiet);
+        Ok(())
     }
 
     fn occurrence_started(&self, work: Id, run: Id) -> bool {
-        self.occurrences
+        self.works
             .get(&work)
-            .is_some_and(|occurrences| occurrences.values().any(|started| *started == Some(run)))
+            .is_some_and(|work| work.started_runs.contains(&run))
     }
 
     fn prune_occurrences(&mut self, id: Id) {
-        if let Some(work) = self.works.get(&id)
-            && let Some(next_due) = work.next_due
-            && let Some(occurrences) = self.occurrences.get_mut(&id)
-        {
-            occurrences.retain(|at, _| *at >= next_due);
+        let Some(work) = self.works.get(&id) else {
+            return;
+        };
+        let Some(next_due) = work.next_due else {
+            if work.done {
+                self.occurrences.remove(&id);
+            }
+            return;
+        };
+        if let Some(occurrences) = self.occurrences.get_mut(&id) {
+            occurrences.retain_from(next_due);
+            if occurrences.intervals.is_empty() {
+                self.occurrences.remove(&id);
+            }
         }
     }
 
@@ -733,29 +1114,147 @@ impl WakeupState {
             .ok_or_else(|| format!("wakeup metadata omitted active run {run}"))
     }
 
-    fn run_mut_for_request(&mut self, run: Id, chat: Id, bot: Id, acting: Id) -> &mut RunWakeup {
-        let private_owner = self.private_owner(chat, Some(acting));
-        self.runs.entry(run).or_insert_with(|| RunWakeup {
-            chat,
-            bot,
-            acting,
-            private_owner,
-            origin: RunOrigin::User,
-            status: RunStatus::Running,
-            started: true,
-            standing_work: None,
-            standing_scheduled_at: None,
-            quiet: false,
-            approval: None,
-            vault_request: None,
-            question: None,
-        })
+    fn run_any_mut(&mut self, run: Id) -> Result<&mut RunWakeup, String> {
+        self.runs
+            .get_mut(&run)
+            .or_else(|| self.terminal_runs.get_mut(&run))
+            .ok_or_else(|| format!("wakeup metadata omitted run {run}"))
+    }
+
+    fn register_revivable(&mut self, key: RevivableKey, request: RevivableRequest) {
+        let run = request.run;
+        self.revivable.insert(key, request);
+        if let Some(run) = self
+            .runs
+            .get_mut(&run)
+            .or_else(|| self.terminal_runs.get_mut(&run))
+        {
+            run.revivable.insert(key);
+        }
+    }
+
+    fn resolve_revivable(&mut self, key: RevivableKey) -> Option<RevivableRequest> {
+        let request = self.revivable.remove(&key)?;
+        if let Some(run) = self
+            .runs
+            .get_mut(&request.run)
+            .or_else(|| self.terminal_runs.get_mut(&request.run))
+        {
+            run.revivable.remove(&key);
+        }
+        Some(request)
+    }
+
+    fn revive_run(&mut self, run: Id) -> Result<&mut RunWakeup, String> {
+        if let Some(mut metadata) = self.terminal_runs.remove(&run) {
+            metadata.status = RunStatus::Running;
+            self.runs.insert(run, metadata);
+        }
+        self.run_mut(run)
+    }
+
+    fn cleanup_terminal_run(&mut self, run: Id) {
+        if self
+            .terminal_runs
+            .get(&run)
+            .is_some_and(|run| run.revivable.is_empty())
+        {
+            self.terminal_runs.remove(&run);
+        }
+    }
+
+    fn finish_run(&mut self, run: Id, status: RunStatus) {
+        let Some(mut metadata) = self
+            .runs
+            .remove(&run)
+            .or_else(|| self.terminal_runs.remove(&run))
+        else {
+            self.expiries.retain(|_, expiry| expiry.run != run);
+            return;
+        };
+        metadata.status = status;
+        metadata.approval = None;
+        metadata.vault_request = None;
+        metadata.vault_step = None;
+        metadata.vault_call = None;
+        metadata.question = None;
+        metadata.waiting = None;
+        self.expiries.retain(|_, expiry| expiry.run != run);
+        if !metadata.revivable.is_empty() {
+            self.terminal_runs.insert(run, metadata);
+        }
     }
 
     fn remove_run(&mut self, run: Id) {
         self.runs.remove(&run);
+        self.terminal_runs.remove(&run);
         self.expiries.retain(|_, expiry| expiry.run != run);
+        self.revivable.retain(|_, request| request.run != run);
+        self.orphan_quiet.retain(|_, entries| {
+            entries.retain(|quiet| quiet.run != run);
+            !entries.is_empty()
+        });
     }
+
+    /// Returns whether the cache currently treats a Run as active.
+    #[cfg(test)]
+    pub(crate) fn has_active_run(&self, run: Id) -> bool {
+        self.runs.contains_key(&run)
+    }
+
+    /// Returns the number of terminal Runs retained for late answers.
+    #[cfg(test)]
+    pub(crate) fn terminal_run_count(&self) -> usize {
+        self.terminal_runs.len()
+    }
+
+    /// Returns the number of unresolved requests that can revive a Run.
+    #[cfg(test)]
+    pub(crate) fn revivable_count(&self) -> usize {
+        self.revivable.len()
+    }
+
+    /// Returns the active Vault request identity kept for one Run.
+    #[cfg(test)]
+    pub(crate) fn vault_request_meta(&self, run: Id) -> Option<(Id, u32, String)> {
+        let run = self.runs.get(&run)?;
+        Some((run.vault_request?, run.vault_step?, run.vault_call.clone()?))
+    }
+
+    /// Returns the number of retained occurrences for one Standing Work.
+    #[cfg(test)]
+    pub(crate) fn occurrence_count(&self, work: Id) -> usize {
+        self.occurrences
+            .get(&work)
+            .map_or(0, |occurrences| occurrences.intervals.len())
+    }
+
+    /// Returns the number of quiet occurrences waiting for their Work.
+    #[cfg(test)]
+    pub(crate) fn orphan_quiet_count(&self) -> usize {
+        self.orphan_quiet.values().map(BTreeSet::len).sum()
+    }
+}
+
+fn occurrence_reachable(
+    trigger: &StandingTrigger,
+    time_zone: &str,
+    mut cursor: Timestamp,
+    at: Timestamp,
+) -> bool {
+    for _ in 0..200_000 {
+        if cursor == at {
+            return true;
+        }
+        if cursor > at {
+            return false;
+        }
+        let Some(next) = standing::next_due(trigger, cursor, time_zone) else {
+            return false;
+        };
+        cursor = next;
+    }
+    false
 }
 
 /// Whether an append can change the durable wakeup deadline.

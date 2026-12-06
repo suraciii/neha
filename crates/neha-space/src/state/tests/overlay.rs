@@ -70,7 +70,7 @@ fn apply_both(
         event.seq
     );
     assert_eq!(overlay.base(), &base_before, "the immutable base changed");
-    let wakeup = WakeupState::from_state(&direct_before);
+    let wakeup = WakeupState::from_state(&direct_before).unwrap();
     let base_seq = Seq::from_i64(event.seq.as_i64().checked_sub(1).unwrap()).unwrap();
     match CommitPlan::build(
         &direct_before,
@@ -313,7 +313,7 @@ fn every_event_kind_has_the_same_direct_and_overlay_outcome() {
             let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
             assert_eq!(direct_result, overlay_result);
             assert!(direct_result.is_err());
-            let wakeup = WakeupState::from_state(&base);
+            let wakeup = WakeupState::from_state(&base).unwrap();
             assert_eq!(
                 CommitPlan::build(&base, Seq::ZERO, vec![event.clone()], &wakeup, event.at,),
                 Err(CommitPlanError::Event {

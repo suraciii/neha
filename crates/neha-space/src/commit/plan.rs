@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn empty_and_non_contiguous_batches_leave_the_inputs_unchanged() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base);
+        let wakeup = WakeupState::from_state(&base).unwrap();
         assert_eq!(
             CommitPlan::build(
                 &base,
@@ -265,13 +265,13 @@ mod tests {
             })
         );
         assert_eq!(base, State::default());
-        assert_eq!(wakeup, WakeupState::from_state(&base));
+        assert_eq!(wakeup, WakeupState::from_state(&base).unwrap());
     }
 
     #[test]
     fn a_rejected_prefix_discards_the_overlay_and_wakeup_clone() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base);
+        let wakeup = WakeupState::from_state(&base).unwrap();
         let user = Id::new();
         let error = CommitPlan::build(
             &base,
@@ -290,13 +290,13 @@ mod tests {
             }
         );
         assert_eq!(base, State::default());
-        assert_eq!(wakeup, WakeupState::from_state(&base));
+        assert_eq!(wakeup, WakeupState::from_state(&base).unwrap());
     }
 
     #[test]
     fn apply_matches_direct_reduction_and_swaps_the_small_cache() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base);
+        let wakeup = WakeupState::from_state(&base).unwrap();
         let user = Id::new();
         let invitation = event(
             EventKind::InvitationChanged,
@@ -319,13 +319,13 @@ mod tests {
         plan.apply(Seq::ZERO, &mut applied, &mut applied_wakeup)
             .unwrap();
         assert_eq!(applied, direct);
-        assert_eq!(applied_wakeup, WakeupState::from_state(&direct));
+        assert_eq!(applied_wakeup, WakeupState::from_state(&direct).unwrap());
     }
 
     #[test]
     fn apply_rejects_an_advanced_or_lagging_base_without_mutating_it() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base);
+        let wakeup = WakeupState::from_state(&base).unwrap();
         let user = Id::new();
         for (current, expected) in [
             (Seq::from_i64(1).unwrap(), Seq::ZERO),
