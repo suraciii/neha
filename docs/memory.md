@@ -132,5 +132,5 @@ To teach the Bot a lasting preference, ask it in a Chat to remember the preferen
 ## Limits
 
 - Memory has no on or off switch.
-- Sharing a Bot as a template is not available. A template copy carries the Bot's `owner` rules that still apply, and no `note`, `user`, or `group` entry.
+- Sharing a Bot as a template is not available. A template copy carries the Bot's instructions and `owner` rules that still apply, and no `note`, `user`, or `group` entry.
 - Deleting a Bot takes its Chats, its memory, and its details with it. Group Messages stay with a deleted-name marker.

@@ -117,10 +117,9 @@ impl MemoryPrompt {
 
 /// The memory sections that apply to one request.
 ///
-/// The entries are listed in the record's order: the Bot's job first when the
-/// owner's earliest rule gives one, then the other rules, then the notes under
-/// a label that marks them as data. The same record and request give the same
-/// sections; an empty result means no entry applies.
+/// The entries are listed in the record's order: the rules first, then the
+/// notes under a label that marks them as data. The same record and request
+/// give the same sections; an empty result means no entry applies.
 #[cfg(test)]
 pub(crate) fn memory_prompt(state: &Mutex<State>, pending: &PendingRun) -> MemoryPrompt {
     memory_prompt_for(state, pending.bot.id, pending.chat.id(), pending.acting)

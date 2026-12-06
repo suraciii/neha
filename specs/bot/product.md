@@ -156,7 +156,7 @@ A write that passes a limit changes nothing, and the Bot says that its memory is
 
 A memory write needs no approval, and no Ask or Allow rule covers it.
 
-A template copy carries the Bot's `owner` rules that still apply, and no `note`, `user`, or `group` entry.
+A template copy carries the Bot's instructions and `owner` rules that still apply, and no `note`, `user`, or `group` entry.
 
 Memory has no on or off switch.
 

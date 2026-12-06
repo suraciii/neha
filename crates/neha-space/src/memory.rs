@@ -405,7 +405,9 @@ fn plan_memory_write(
     target_removable: impl Fn(&MemoryView) -> bool,
 ) -> Result<PlannedMemoryWrite, MemorySaveRefusal> {
     // The same text, in the same Bot, kind, scope, and acting User, changes
-    // nothing: a replay writes no second entry.
+    // nothing when no other entry is being replaced: a replay writes no second
+    // entry. When the write replaces other entries into that text, those
+    // entries still supersede and the duplicate folds into the new entry.
     let same = |entry: &&MemoryView| {
         entry.kind == kind
             && entry.scope == scope
@@ -413,7 +415,10 @@ fn plan_memory_write(
             && entry.acting == acting
             && entry.text == text
     };
-    if let Some(existing) = state.active_memories_of(bot).into_iter().find(same) {
+    let existing = state.active_memories_of(bot).into_iter().find(same);
+    if let Some(existing) = existing
+        && replaces.iter().all(|id| *id == existing.memory)
+    {
         return Ok(PlannedMemoryWrite::Unchanged {
             output: remember_output(state, bot, existing.memory, kind, scope, scope_id, &[]),
         });
@@ -453,6 +458,11 @@ fn plan_memory_write(
             )));
         }
         targets.push(entry);
+    }
+    if let Some(existing) = existing
+        && seen.insert(existing.memory)
+    {
+        targets.push(existing);
     }
     // Each scope has its own budget. Only a replaced entry of this scope and
     // kind frees room: a cross-scope replacement releases nothing here, and
