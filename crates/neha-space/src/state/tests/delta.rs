@@ -50,9 +50,9 @@ fn map_delta_coalesces_create_delete_and_delete_recreate_with_last_touch_seq() {
     overlay.insert_user(absent, created);
     overlay.remove_user(&absent);
     overlay.commit_event();
-    let delta = overlay.into_delta().unwrap();
+    let delta = overlay.into_delta();
     assert!(delta.users.changes.is_empty());
-    assert_eq!(delta.materialize(&base), base);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &base);
 
     let mut overlay = OverlayState::new(&base, ReadSet::all());
     overlay.begin_event(seq(4));
@@ -64,7 +64,7 @@ fn map_delta_coalesces_create_delete_and_delete_recreate_with_last_touch_seq() {
     overlay.insert_user(owner, recreated.clone());
     overlay.commit_event();
     let expected = overlay.materialize();
-    let delta = overlay.into_delta().unwrap();
+    let delta = overlay.into_delta();
     assert_eq!(delta.users.changes.len(), 1);
     let (id, change) = &delta.users.changes[0];
     assert_eq!(*id, owner);
@@ -73,7 +73,7 @@ fn map_delta_coalesces_create_delete_and_delete_recreate_with_last_touch_seq() {
     };
     assert_eq!(touch.seq, seq(5));
     assert_eq!(touch.value, recreated);
-    assert_eq!(delta.materialize(&base), expected);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
 }
 
 #[test]
@@ -107,15 +107,16 @@ fn set_order_and_scalar_deltas_coalesce_and_keep_the_last_touch_seq() {
     overlay.commit_event();
 
     let expected = overlay.materialize();
-    let delta = overlay.into_delta().unwrap();
+    let delta = overlay.into_delta();
     assert_eq!(delta.handoff_runs.changes, vec![(user, true, seq(5))]);
     assert_eq!(delta.user_order.removed, vec![(0, user)]);
-    assert_eq!(delta.user_order.appended, vec![user]);
+    assert_eq!(delta.user_order.appended, vec![user, user]);
     assert_eq!(delta.user_order.seq, Some(seq(8)));
     let paused = delta.standing_work_paused.value.as_ref().unwrap();
     assert!(!paused.value);
     assert_eq!(paused.seq, seq(10));
-    assert_eq!(delta.materialize(&base), expected);
+    assert_eq!(expected.user_order, vec![user, user]);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
 
     let absent = Id::new();
     let empty = State::default();
@@ -126,14 +127,51 @@ fn set_order_and_scalar_deltas_coalesce_and_keep_the_last_touch_seq() {
     overlay.begin_event(seq(5));
     overlay.remove_handoff_run(&absent);
     overlay.commit_event();
-    assert!(
-        overlay
-            .into_delta()
-            .unwrap()
-            .handoff_runs
-            .changes
-            .is_empty()
+    assert!(overlay.into_delta().handoff_runs.changes.is_empty());
+}
+
+#[test]
+fn duplicate_order_appends_and_retains_match_direct_vec_semantics() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let create = |seq| {
+        event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            seq,
+        )
+    };
+    let base = State::default();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    for event in [create(1), create(2)] {
+        apply_both_ok(&mut direct, &mut overlay, &event);
+    }
+    assert_eq!(direct.computer_order, vec![computer, computer]);
+    let delta = overlay.clone().into_delta();
+    assert_eq!(delta.computer_order.appended, vec![computer, computer]);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
+
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerDeleted,
+            Author::User(owner),
+            serde_json::json!({"computer": computer}),
+            3,
+        ),
     );
+    assert!(direct.computer_order.is_empty());
+    let delta = overlay.into_delta();
+    assert!(delta.computer_order.appended.is_empty());
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
 }
 
 #[test]
@@ -156,7 +194,7 @@ fn vec_recreate_moves_to_the_end_as_one_append_and_repeated_moves_coalesce() {
         apply_event::<OverlayState<'_>>(&mut overlay, event).unwrap();
     }
     let expected = overlay.materialize();
-    assert_eq!(expected, direct);
+    assert_state_eq_ignoring_ephemeral(&expected, &direct);
     assert_eq!(
         direct
             .mcps
@@ -166,14 +204,14 @@ fn vec_recreate_moves_to_the_end_as_one_append_and_repeated_moves_coalesce() {
         vec![second, first]
     );
 
-    let delta = overlay.into_delta().unwrap();
+    let delta = overlay.into_delta();
     assert!(delta.mcps.base.is_empty());
     assert_eq!(delta.mcps.appended.len(), 1);
     let append = &delta.mcps.appended[0];
     assert_eq!(append.replaces_base, Some(0));
     assert_eq!(append.touch.seq, seq(6));
     assert_eq!(append.touch.value.name, "first-final");
-    assert_eq!(delta.materialize(&base), direct);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
 }
 
 #[test]
@@ -193,7 +231,7 @@ fn vec_removal_keeps_base_index_and_append_order() {
         direct.apply(event).unwrap();
         apply_event::<OverlayState<'_>>(&mut overlay, event).unwrap();
     }
-    let delta = overlay.into_delta().unwrap();
+    let delta = overlay.into_delta();
     assert_eq!(delta.mcps.base.len(), 1);
     assert_eq!(delta.mcps.base[0].id, middle);
     assert_eq!(delta.mcps.base[0].index, 1);
@@ -202,7 +240,7 @@ fn vec_removal_keeps_base_index_and_append_order() {
     );
     assert_eq!(delta.mcps.appended[0].replaces_base, None);
     assert_eq!(delta.mcps.appended[0].touch.seq, seq(5));
-    assert_eq!(delta.materialize(&base), direct);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
     assert_eq!(
         direct
             .mcps
@@ -214,19 +252,24 @@ fn vec_removal_keeps_base_index_and_append_order() {
 }
 
 #[test]
-fn duplicate_ids_in_the_final_vec_delta_are_rejected_instead_of_overwritten() {
+fn duplicate_ids_in_the_final_vec_delta_are_preserved_and_diagnosed() {
     let server = Id::new();
     let empty = State::default();
+    let mut direct = empty.clone();
     let mut overlay = OverlayState::new(&empty, ReadSet::all());
     for event in [
         mcp_added(server, "first", 4),
         mcp_added(server, "second", 5),
     ] {
+        direct.apply(&event).unwrap();
         apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
     }
-    let error = overlay.into_delta().unwrap_err();
-    assert_eq!(error.collection, "mcps");
-    assert!(error.message.contains("occurs more than once"), "{error}");
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert_eq!(delta.mcps.appended.len(), 2);
+    assert_eq!(delta.duplicate_ids(), vec![("mcps", server)]);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&empty), &direct);
+    assert_state_eq_ignoring_ephemeral(&expected, &direct);
 }
 
 #[test]
@@ -301,7 +344,7 @@ fn btree_vec_replacement_and_nested_threads_keep_their_last_touch_seq() {
     ] {
         apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
     }
-    let delta = overlay.into_delta().unwrap();
+    let delta = overlay.into_delta();
     assert_eq!(delta.mcps.base.len(), 1);
     let Change::Upsert(server) = &delta.mcps.base[0].change else {
         panic!("MCP update must be an upsert");
@@ -365,14 +408,14 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
         direct.apply(&event).unwrap();
         apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
     }
-    let delta = overlay.into_delta().unwrap();
+    let delta = overlay.into_delta();
     assert!(delta.group_threads.threads.is_empty());
     assert_eq!(delta.group_threads.groups.len(), 1);
     assert!(matches!(
         delta.group_threads.groups[0].1,
         GroupChange::Delete { seq: deleted } if deleted == seq(4)
     ));
-    assert_eq!(delta.materialize(&base), direct);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
     assert!(direct.messages.iter().any(|message| message.id == root));
 
     let mut empty = State::default();
@@ -399,7 +442,7 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
     ] {
         apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
     }
-    let delta = overlay.into_delta().unwrap();
+    let delta = overlay.into_delta();
     assert!(delta.group_threads.groups.is_empty());
     assert!(delta.group_threads.threads.is_empty());
 }
@@ -536,10 +579,15 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
     for event in &events {
         direct.apply(event).unwrap();
     }
-    assert_eq!(direct, generator);
+    assert_eq!(direct.url, base.url, "the reducer wrote State::url");
+    assert_eq!(
+        direct.resetting_computers, base.resetting_computers,
+        "the reducer wrote State::resetting_computers"
+    );
+    assert_state_eq_ignoring_ephemeral(&direct, &generator);
     let wakeup = WakeupState::from_state(&base).unwrap();
     let plan = CommitPlan::build(&base, seq(3), events, &wakeup, Timestamp::UNIX_EPOCH).unwrap();
-    assert_eq!(plan.state_delta().materialize(&base), direct);
+    assert_state_eq_ignoring_ephemeral(&plan.state_delta().materialize(&base), &direct);
 }
 
 #[test]
@@ -1040,5 +1088,81 @@ fn delta_test_registry_covers_every_event_kind() {
     for kind in EventKind::ALL {
         let name = format!("EventKind::{kind:?}");
         assert!(source.contains(&name), "missing delta path for {name}");
+    }
+}
+
+#[test]
+fn state_delta_covers_every_non_ephemeral_state_field() {
+    const EPHEMERAL_STATE_FIELDS: &[&str] = &["url", "resetting_computers"];
+
+    let state_source = include_str!("../../state.rs");
+    let state_body = state_source
+        .split("pub struct State {")
+        .nth(1)
+        .expect("State struct")
+        .split("\n}\n\nimpl State")
+        .next()
+        .expect("State struct end");
+    let state_fields = state_body
+        .lines()
+        .filter(|line| line.starts_with("    ") && !line.starts_with("        "))
+        .filter(|line| {
+            let line = line.trim();
+            !line.starts_with("//") && !line.starts_with("#[")
+        })
+        .filter_map(|line| line.split_once(':'))
+        .filter_map(|(declaration, _)| declaration.split_whitespace().next_back())
+        .collect::<std::collections::BTreeSet<_>>();
+
+    let access_source = include_str!("../access.rs");
+    let collections = access_source
+        .split("define_state_access! {")
+        .nth(1)
+        .expect("State collection specification")
+        .split("\n}\n\nimpl StateAccess for State")
+        .next()
+        .expect("State collection specification end");
+    let mut delta_fields = collections
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            for prefix in [
+                "map ", "hmap ", "btree ", "vec ", "hvec ", "set ", "order ", "scalar ",
+            ] {
+                if let Some(rest) = line.strip_prefix(prefix) {
+                    return rest.split_whitespace().next();
+                }
+            }
+            None
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    delta_fields.insert("group_threads");
+
+    assert!(
+        delta_fields.is_subset(&state_fields),
+        "StateDelta names fields absent from State: {:?}",
+        delta_fields.difference(&state_fields).collect::<Vec<_>>()
+    );
+    let excluded = state_fields
+        .difference(&delta_fields)
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let ephemeral = EPHEMERAL_STATE_FIELDS
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        excluded, ephemeral,
+        "update the explicit runtime-ephemeral StateDelta exclusion list"
+    );
+    for field in EPHEMERAL_STATE_FIELDS {
+        assert!(
+            state_fields.contains(field),
+            "State removed ephemeral field {field}"
+        );
+        assert!(
+            !delta_fields.contains(field),
+            "StateDelta contains ephemeral field {field}"
+        );
     }
 }

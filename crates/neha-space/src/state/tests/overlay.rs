@@ -69,6 +69,14 @@ fn apply_both(
         event.kind.as_str(),
         event.seq
     );
+    assert_eq!(
+        direct.url, direct_before.url,
+        "the reducer wrote runtime-ephemeral State::url"
+    );
+    assert_eq!(
+        direct.resetting_computers, direct_before.resetting_computers,
+        "the reducer wrote runtime-ephemeral State::resetting_computers"
+    );
     assert_eq!(overlay.base(), &base_before, "the immutable base changed");
     let wakeup = WakeupState::from_state(&direct_before).unwrap();
     let base_seq = Seq::from_i64(event.seq.as_i64().checked_sub(1).unwrap()).unwrap();
@@ -88,21 +96,25 @@ fn apply_both(
             );
             let mut planned = direct_before.clone();
             let mut planned_wakeup = wakeup;
-            assert_eq!(
-                plan.state_delta().materialize(&direct_before),
-                direct.clone(),
-                "CommitPlan delta differs after {} at {}",
-                event.kind.as_str(),
-                event.seq
+            assert_state_eq_ignoring_ephemeral_with_message(
+                &plan.state_delta().materialize(&direct_before),
+                direct,
+                format_args!(
+                    "CommitPlan delta differs after {} at {}",
+                    event.kind.as_str(),
+                    event.seq
+                ),
             );
             plan.apply(base_seq, &mut planned, &mut planned_wakeup)
                 .unwrap();
-            assert_eq!(
+            assert_state_eq_ignoring_ephemeral_with_message(
                 &planned,
                 direct,
-                "CommitPlan differs after {} at {}",
-                event.kind.as_str(),
-                event.seq
+                format_args!(
+                    "CommitPlan differs after {} at {}",
+                    event.kind.as_str(),
+                    event.seq
+                ),
             );
             assert_eq!(
                 planned_wakeup.next_wakeup_at(event.at),
@@ -129,21 +141,22 @@ fn apply_both(
         }
     }
     if overlay_result.is_ok() {
-        let delta = overlay
-            .clone()
-            .into_delta()
-            .unwrap_or_else(|error| panic!("invalid delta for {}: {error}", event.kind.as_str()));
-        assert_eq!(
-            delta.materialize(overlay.base()),
-            direct.clone(),
-            "StateDelta differs after {} at {}",
-            event.kind.as_str(),
-            event.seq
+        let delta = overlay.clone().into_delta();
+        assert_state_eq_ignoring_ephemeral_with_message(
+            &delta.materialize(overlay.base()),
+            direct,
+            format_args!(
+                "StateDelta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            ),
         );
         let materialized = overlay.materialize();
-        if direct != &materialized {
-            let left = serde_json::to_value(direct).unwrap();
-            let right = serde_json::to_value(&materialized).unwrap();
+        let direct_comparable = state_without_ephemeral(direct);
+        let materialized_comparable = state_without_ephemeral(&materialized);
+        if direct_comparable != materialized_comparable {
+            let left = serde_json::to_value(&direct_comparable).unwrap();
+            let right = serde_json::to_value(&materialized_comparable).unwrap();
             if let Some((left, right, path)) = first_difference(&left, &right, "$") {
                 panic!(
                     "different state after {} at {}: {path}: direct={left:?} overlay={right:?}",
@@ -158,16 +171,16 @@ fn apply_both(
             );
         }
     } else {
-        let delta = overlay.clone().into_delta().unwrap();
-        assert_eq!(
-            delta.materialize(overlay.base()),
-            overlay_before,
-            "a rejected event leaked into StateDelta"
+        let delta = overlay.clone().into_delta();
+        assert_state_eq_ignoring_ephemeral_with_message(
+            &delta.materialize(overlay.base()),
+            &overlay_before,
+            format_args!("a rejected event leaked into StateDelta"),
         );
-        assert_eq!(
-            overlay.materialize(),
-            overlay_before,
-            "a rejected event left a partial overlay update"
+        assert_state_eq_ignoring_ephemeral_with_message(
+            &overlay.materialize(),
+            &overlay_before,
+            format_args!("a rejected event left a partial overlay update"),
         );
         // Legacy direct application may already have mutated before its error.
         // Reset it to the last committed overlay state so later prefixes still
@@ -1567,19 +1580,19 @@ fn duplicate_ordered_ids_preserve_first_match_and_position_semantics() {
             5,
         ),
     );
-    let removed = event(
-        EventKind::PluginRemoved,
-        Author::User(owner),
-        serde_json::json!({"plugin": plugin}),
-        6,
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::PluginRemoved,
+            Author::User(owner),
+            serde_json::json!({"plugin": plugin}),
+            6,
+        ),
     );
-    let direct_result = apply_event::<State>(&mut direct, &removed);
-    let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &removed);
-    assert_eq!(direct_result, overlay_result);
-    assert!(direct_result.is_ok());
     assert!(direct.mcps.is_empty());
     assert!(overlay.materialize().mcps.is_empty());
-    assert_eq!(overlay.into_delta().unwrap_err().collection, "mcps");
+    assert_eq!(overlay.into_delta().duplicate_ids(), vec![("mcps", server)]);
 }
 
 #[test]

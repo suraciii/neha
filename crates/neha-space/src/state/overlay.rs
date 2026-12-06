@@ -10,6 +10,12 @@
 //! [`VecAppend::replaces_base`] names the old base slot: materialization removes
 //! that slot and appends the final value, preserving the direct reducer's
 //! move-to-end order without emitting a tombstone plus a second entity ID.
+//!
+//! Duplicate positional IDs are preserved exactly as the direct reducer's Vec
+//! and order-vector operations produce them. [`StateDelta::duplicate_ids`] is a
+//! diagnostic only: entity/projection materializers in PR-2c2.1b fail fast when
+//! a primary key cannot represent a duplicate. This PR does not add a
+//! pre-commit rejection or change reducer acceptance.
 
 #![allow(dead_code)]
 
@@ -168,6 +174,11 @@ pub(crate) struct VecAppend<T> {
 }
 
 /// Touched base positions and appended entities of an ordered Vec.
+///
+/// Duplicate IDs are preserved by position, matching the direct reducer's Vec
+/// semantics. [`VecDelta::duplicate_ids`] is diagnostic only; the entity and
+/// projection materializers in PR-2c2.1b must fail fast when a primary key is
+/// not representable. This PR does not change which records the reducer accepts.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct VecDelta<T> {
     /// Base point updates and removals, ordered by base index.
@@ -182,6 +193,26 @@ impl<T> Default for VecDelta<T> {
             base: Vec::new(),
             appended: Vec::new(),
         }
+    }
+}
+
+impl<T> VecDelta<T> {
+    /// Returns each entity ID that occurs more than once in this delta.
+    /// This diagnostic never rewrites or deduplicates the positional delta.
+    pub(crate) fn duplicate_ids(&self, id: fn(&T) -> Id) -> Vec<Id> {
+        let mut seen = HashSet::new();
+        let mut duplicates = Vec::new();
+        for id in self
+            .base
+            .iter()
+            .map(|change| change.id)
+            .chain(self.appended.iter().map(|append| id(&append.touch.value)))
+        {
+            if !seen.insert(id) && !duplicates.contains(&id) {
+                duplicates.push(id);
+            }
+        }
+        duplicates
     }
 }
 
@@ -263,7 +294,7 @@ impl<K> SetDelta<K> {
 /// Coalesced changes to one order vector.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct OrderDelta {
-    /// Newly appended IDs, deduplicated in append order.
+    /// Newly appended IDs, including duplicates, in direct Vec::push order.
     pub(crate) appended: Vec<Id>,
     /// Removed base positions and their IDs, ordered by base index.
     pub(crate) removed: Vec<(usize, Id)>,
@@ -379,36 +410,6 @@ impl GroupThreadsDelta {
         }
         state
     }
-}
-
-/// A reducer or overlay produced an ambiguous touched delta.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("invalid {collection} delta: {message}")]
-pub(crate) struct StateDeltaError {
-    /// The State collection that failed validation.
-    pub(crate) collection: &'static str,
-    /// The invariant that failed.
-    pub(crate) message: String,
-}
-
-fn duplicate_id(collection: &'static str, id: Id) -> StateDeltaError {
-    StateDeltaError {
-        collection,
-        message: format!("entity ID {id} occurs more than once in the final delta"),
-    }
-}
-
-fn ensure_unique_ids(
-    collection: &'static str,
-    ids: impl IntoIterator<Item = Id>,
-) -> Result<(), StateDeltaError> {
-    let mut seen = HashSet::new();
-    for id in ids {
-        if !seen.insert(id) {
-            return Err(duplicate_id(collection, id));
-        }
-    }
-    Ok(())
 }
 
 /// A map overlay with typed point reads and touched-key writes.
@@ -1060,10 +1061,7 @@ where
         }
     }
 
-    pub(crate) fn into_delta(
-        self,
-        collection: &'static str,
-    ) -> Result<VecDelta<T>, StateDeltaError> {
+    pub(crate) fn into_delta(self) -> VecDelta<T> {
         let Self {
             base,
             slots,
@@ -1104,17 +1102,10 @@ where
                 }
             }
         }
-        ensure_unique_ids(
-            collection,
-            changes
-                .iter()
-                .map(|change| change.id)
-                .chain(appended.iter().map(|append| id(&append.touch.value))),
-        )?;
-        Ok(VecDelta {
+        VecDelta {
             base: changes,
             appended,
-        })
+        }
     }
 
     pub(crate) fn materialize(&self, _base: &[T]) -> Vec<T> {
@@ -1228,9 +1219,7 @@ impl<'a> OverlayOrder<'a> {
     }
 
     pub(crate) fn push(&mut self, id: Id, seq: Seq) {
-        if !self.appended.contains(&id) {
-            self.appended.push(id);
-        }
+        self.appended.push(id);
         self.last_seq = Some(seq);
     }
 
@@ -1520,7 +1509,7 @@ where
 }
 
 impl OverlayNestedMap<'_, ThreadView, GroupThreads> {
-    pub(crate) fn into_delta(self) -> Result<GroupThreadsDelta, StateDeltaError> {
+    pub(crate) fn into_delta(self) -> GroupThreadsDelta {
         let Self {
             base,
             changes,
@@ -1563,21 +1552,10 @@ impl OverlayNestedMap<'_, ThreadView, GroupThreads> {
             }
         }
         thread_changes.sort_by_key(|((group, thread), _)| (*group, *thread));
-        let mut seen = HashSet::new();
-        for ((group, thread), _) in &thread_changes {
-            if !seen.insert((*group, *thread)) {
-                return Err(StateDeltaError {
-                    collection: "group_threads",
-                    message: format!(
-                        "entity ID ({group}, {thread}) occurs more than once in the final delta"
-                    ),
-                });
-            }
-        }
-        Ok(GroupThreadsDelta {
+        GroupThreadsDelta {
             threads: thread_changes,
             groups: group_changes,
-        })
+        }
     }
 }
 

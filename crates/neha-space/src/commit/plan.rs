@@ -38,6 +38,8 @@ impl CommitPlan {
     /// event must carry its successor, and every later event must be contiguous.
     /// Events are reduced in order over one overlay, so later events observe
     /// earlier writes. A rejection discards the overlay and cloned wakeup cache.
+    /// Duplicate positional IDs stay in `state_delta` and are diagnosed, not
+    /// rejected; entity/projection materializers own PK fail-fast behavior.
     pub(crate) fn build(
         base: &State,
         expected_seq: Seq,
@@ -84,12 +86,7 @@ impl CommitPlan {
                 })?;
         }
         let next_wakeup_at = next_wakeup.next_wakeup_at(now);
-        let state_delta = overlay
-            .into_delta()
-            .map_err(|error| CommitPlanError::Delta {
-                collection: error.collection,
-                message: error.message,
-            })?;
+        let state_delta = overlay.into_delta();
         Ok(Self {
             expected_seq,
             events: events.into(),
@@ -197,14 +194,6 @@ pub(crate) enum CommitPlanError {
         /// The event sequence.
         seq: Seq,
         /// The cache invariant error.
-        message: String,
-    },
-    /// The overlay produced an ambiguous or otherwise invalid touched delta.
-    #[error("invalid {collection} delta: {message}")]
-    Delta {
-        /// The State collection that failed validation.
-        collection: &'static str,
-        /// The failed delta invariant.
         message: String,
     },
     /// A validated event failed while being applied after COMMIT.
@@ -397,12 +386,12 @@ mod tests {
     }
 
     #[test]
-    fn build_rejects_duplicate_ids_in_the_final_delta() {
+    fn build_preserves_duplicate_ids_and_diagnoses_them() {
         let base = State::default();
         let wakeup = WakeupState::from_state(&base).unwrap();
         let author = Id::new();
         let server = Id::new();
-        let events = ["first", "second"]
+        let events: Vec<_> = ["first", "second"]
             .into_iter()
             .enumerate()
             .map(|(index, name)| {
@@ -420,15 +409,25 @@ mod tests {
                 )
             })
             .collect();
-        let error = CommitPlan::build(&base, Seq::ZERO, events, &wakeup, Timestamp::UNIX_EPOCH)
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            CommitPlanError::Delta {
-                collection: "mcps",
-                ..
-            }
-        ));
+        let mut direct = base.clone();
+        for event in &events {
+            direct.apply(event).unwrap();
+        }
+        let plan = CommitPlan::build(
+            &base,
+            Seq::ZERO,
+            events.clone(),
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        assert_eq!(plan.state_delta().duplicate_ids(), vec![("mcps", server)]);
+        let mut applied = base.clone();
+        let mut applied_wakeup = wakeup;
+        plan.apply(Seq::ZERO, &mut applied, &mut applied_wakeup)
+            .unwrap();
+        assert_eq!(applied, direct);
+        assert_eq!(applied.mcps.len(), 2);
         assert_eq!(base, State::default());
     }
 }

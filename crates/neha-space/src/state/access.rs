@@ -782,7 +782,17 @@ macro_rules! define_state_access {
 
         /// The owned, coalesced changes produced by one validated event batch.
         /// Every State collection in the specification above has one field, so
-        /// adding a collection cannot silently omit it from the delta.
+        /// adding a reducer-touched collection cannot silently omit it from the
+        /// delta. This covers durable state and reducer-derived in-memory state.
+        ///
+        /// `State::url` and `State::resetting_computers` are deliberately not in
+        /// this surface: they are runtime ephemeral state, not reducer output,
+        /// and must never enter entities or projections. The source guard in
+        /// `state/tests/delta.rs` fails when this exclusion list changes.
+        ///
+        /// Positional duplicate IDs are retained. `duplicate_ids` diagnoses
+        /// them without rejecting the batch; entity/projection materializers
+        /// own primary-key fail-fast behavior in PR-2c2.1b.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub(crate) struct StateDelta {
             $(
@@ -819,6 +829,33 @@ macro_rules! define_state_access {
             )*
             /// Touched Group Threads and group structure.
             pub(crate) group_threads: super::overlay::GroupThreadsDelta,
+        }
+
+        impl StateDelta {
+            /// Reports duplicate positional entity IDs without changing the
+            /// delta. Entity/projection materializers decide whether a primary
+            /// key can represent them; reducer acceptance is unchanged here.
+            #[allow(dead_code)]
+            pub(crate) fn duplicate_ids(&self) -> Vec<(&'static str, Id)> {
+                let mut duplicates = Vec::new();
+                $(
+                    duplicates.extend(
+                        self.$vfield
+                            .duplicate_ids(super::overlay::id_of::<$vkind>)
+                            .into_iter()
+                            .map(|id| (stringify!($vfield), id)),
+                    );
+                )*
+                $(
+                    duplicates.extend(
+                        self.$hvfield
+                            .duplicate_ids(super::overlay::id_of::<$hvkind>)
+                            .into_iter()
+                            .map(|id| (stringify!($hvfield), id)),
+                    );
+                )*
+                duplicates
+            }
         }
 
         #[derive(Clone)]
@@ -873,18 +910,18 @@ macro_rules! define_state_access {
 
             /// Consumes the overlay and exports only touched after-images,
             /// tombstones, order changes, and scalars.
-            pub(crate) fn into_delta(self) -> Result<StateDelta, super::overlay::StateDeltaError> {
-                Ok(StateDelta {
+            pub(crate) fn into_delta(self) -> StateDelta {
+                StateDelta {
                     $($field: self.$field.into_delta(),)*
                     $($hfield: self.$hfield.into_delta(),)*
                     $($bfield: self.$bfield.into_delta(),)*
-                    $($vfield: self.$vfield.into_delta(stringify!($vfield))?,)*
-                    $($hvfield: self.$hvfield.into_delta(stringify!($hvfield))?,)*
+                    $($vfield: self.$vfield.into_delta(),)*
+                    $($hvfield: self.$hvfield.into_delta(),)*
                     $($sfield: self.$sfield.into_delta(),)*
                     $($ofield: self.$ofield.into_delta(),)*
                     $($cfield: self.$cfield.into_delta(),)*
-                    group_threads: self.group_threads.into_delta()?,
-                })
+                    group_threads: self.group_threads.into_delta(),
+                }
             }
 
             #[cfg(test)]
