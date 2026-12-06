@@ -25,7 +25,8 @@ interface GroupRowProps {
 
 export function GroupRow(props: GroupRowProps) {
   const state = (): "waiting" | "working" | "unread" | null =>
-    props.status === "waiting"
+    props.status === "waiting" ||
+    (props.group.background ?? []).some((item) => item.status === "waiting")
       ? "waiting"
       : props.status === "working"
         ? "working"
@@ -49,6 +50,13 @@ export function GroupRow(props: GroupRowProps) {
         : t("chat.working");
     }
     return "";
+  };
+  const backgroundLabel = () => {
+    const count = props.group.background?.length ?? 0;
+    if (count === 0) return "";
+    return t(count === 1 ? "chat.background.count.one" : "chat.background.count.other", {
+      count,
+    });
   };
   const preview = () => {
     const recorded = props.preview;
@@ -84,7 +92,16 @@ export function GroupRow(props: GroupRowProps) {
           </Show>
           <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
         </span>
-        <Show when={state() !== null} fallback={<span class="roster__preview">{preview()}</span>}>
+        <Show
+          when={state() !== null}
+          fallback={
+            backgroundLabel() ? (
+              <span class="roster__preview">{backgroundLabel()}</span>
+            ) : (
+              <span class="roster__preview">{preview()}</span>
+            )
+          }
+        >
           <span class={`roster__state roster__state--${state()}`}>{stateLabel()}</span>
         </Show>
       </span>

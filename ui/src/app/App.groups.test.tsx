@@ -1635,7 +1635,7 @@ describe("App Groups", () => {
     flush(() => fireEvent.click(element(view, ".group-thread-root")));
     await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
     const thread = element(view, ".thread-view");
-    expect(thread.querySelector(".thread-view__background")).toBeNull();
+    expect(thread.querySelector(".thread-view__head .chat__background")).toBeNull();
 
     // The Space projects the Thread's background from both its Group and its
     // Thread summaries; the live event alone changes the Group the page holds.
@@ -1661,7 +1661,8 @@ describe("App Groups", () => {
     });
     await waitFor(() =>
       expect(
-        element(view, ".thread-view").querySelector(".thread-view__background")?.textContent,
+        element(view, ".thread-view").querySelector(".thread-view__head .chat__background")
+          ?.textContent,
       ).toContain("Research"),
     );
   });

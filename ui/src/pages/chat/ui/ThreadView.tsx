@@ -13,7 +13,7 @@ import type {
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import Icon from "@/shared/ui/Icon";
-import { backgroundItem } from "./chat/background";
+import { SubagentPanel } from "./chat/ChatHeader";
 import Composer from "./chat/Composer";
 import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
@@ -54,6 +54,19 @@ export default function ThreadView(props: ThreadViewProps) {
     props.summaries.find((known) => known.thread.id === props.thread),
   );
   const background = () => summary()?.background ?? [];
+  const canStopSubagent = () => {
+    const root = messages().find((message) => message.id === props.thread);
+    if (root?.acting === props.account.id) return true;
+    if (root?.author.kind === "user" && root.author.id === props.account.id) return true;
+    const groupBots = new Set(
+      props.group.members
+        .filter((member) => member.member.kind === "bot")
+        .map((member) => member.member.id),
+    );
+    return (props.bots ?? []).some(
+      (bot) => bot.owner === props.account.id && groupBots.has(bot.id),
+    );
+  };
   const title = () =>
     summary()?.thread.preview ??
     messages()
@@ -364,12 +377,13 @@ export default function ThreadView(props: ThreadViewProps) {
           {(known) => <span class="thread-view__status">{statusLabel(known().status)}</span>}
         </Show>
         <Show when={background().length > 0}>
-          <span class="thread-view__background">
-            {t("chat.background.count", { count: background().length })}
-            <Show when={background().at(-1)}>
-              {(item) => <span> · {backgroundItem(item())}</span>}
-            </Show>
-          </span>
+          <SubagentPanel
+            items={background()}
+            commands={props.commands}
+            accountId={props.account.id}
+            canStop={canStopSubagent()}
+            conversationKey={() => `${props.group.id}/${props.thread}`}
+          />
         </Show>
       </header>
       <Show when={error()}>

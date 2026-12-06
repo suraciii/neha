@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Computer } from "@/shared/api";
+import type { Bot, Chat, Commands, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import ComputerPanel from "./ComputerPanel";
@@ -49,20 +49,34 @@ function view(
   overrides: Partial<Computer> = {},
   localComputerId?: string | null,
   shownBot: Bot = bot,
+  options: {
+    commands?: Commands;
+    background?: NonNullable<Chat["background"]>;
+    canStopSubagent?: boolean;
+  } = {},
 ) {
   const onWatch = vi.fn();
+  const commands =
+    options.commands ??
+    ({
+      command: vi.fn(async () => ({ subagents: [] })),
+    } as unknown as Commands);
   const rendered = render(() => (
     <ComputerPanel
       bot={shownBot}
       computer={{ ...computer, ...overrides }}
       accountId="u1"
+      commands={commands}
+      conversationId="h1"
+      background={options.background}
+      canStopSubagent={options.canStopSubagent}
       localComputerId={localComputerId}
       status="idle"
       activity={null}
       onWatch={onWatch}
     />
   ));
-  return { ...rendered, onWatch };
+  return { ...rendered, onWatch, commands };
 }
 
 function permissionRows(container: HTMLElement): string[][] {
@@ -70,6 +84,12 @@ function permissionRows(container: HTMLElement): string[][] {
     row.querySelector("dt")?.textContent ?? "",
     row.querySelector("dd")?.textContent ?? "",
   ]);
+}
+
+function element<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = container.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
 }
 
 afterEach(() => {
@@ -204,5 +224,76 @@ describe("ComputerPanel screen capability", () => {
       ["桌面录制", "未知"],
       ["屏幕访问", "未知"],
     ]);
+  });
+});
+
+describe("ComputerPanel Subagents", () => {
+  it("lists active and recent work, expands details, and stops only active work", async () => {
+    const command = vi.fn(async (name: string, args?: { subagent?: string }) => {
+      if (name === "subagent_list") {
+        return {
+          subagents: [
+            { subagent: "s1", title: "Research", status: "running", runs: 1 },
+            { subagent: "s2", title: "Review", status: "succeeded", runs: 2 },
+          ],
+        };
+      }
+      if (name === "subagent_show") {
+        return {
+          subagent: args?.subagent,
+          title: "Research",
+          status: "running",
+          acting: "u1",
+          chat: "h1",
+          run: "sub1",
+          started_at: "2026-01-01T09:30:00.000Z",
+          steps: 5,
+          plan: 3,
+          output: "Panel output",
+          error: null,
+        };
+      }
+      if (name === "subagent_stop") {
+        return { subagent: args?.subagent, status: "cancelled", runs: ["sub1"] };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const commands = { command } as unknown as Commands;
+    const panel = view({}, null, bot, {
+      commands,
+      background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
+      canStopSubagent: true,
+    });
+
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__subagents")?.textContent).toContain(
+        "Review",
+      ),
+    );
+    expect(command).toHaveBeenCalledWith("subagent_list", { chat: "h1" });
+    expect(panel.container.querySelectorAll(".chat__agent-stop")).toHaveLength(1);
+    expect(panel.container.querySelector("[data-subagent='s2'] .chat__agent-stop")).toBeNull();
+
+    fireEvent.click(
+      element<HTMLButtonElement>(panel.container, "[data-subagent='s1'] .chat__agent-summary"),
+    );
+    await waitFor(() =>
+      expect(panel.container.querySelector(".chat__agent-detail")?.textContent).toContain(
+        "Panel output",
+      ),
+    );
+    fireEvent.click(element<HTMLButtonElement>(panel.container, ".chat__agent-stop"));
+    await waitFor(() => expect(command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }));
+    expect(command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+  });
+
+  it("offers no Stop to a reader without Subagent stop authority", async () => {
+    const panel = view({}, null, bot, {
+      background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
+    });
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__subagents")).not.toBeNull(),
+    );
+    expect(panel.container.querySelector(".chat__agent-stop")).toBeNull();
   });
 });

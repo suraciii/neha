@@ -1,0 +1,214 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Account, Bot, Commands, Group, Message, ThreadSummary } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import ThreadView from "./ThreadView";
+
+const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
+const bot = { id: "b1", owner: "u1", name: "Scout" } as unknown as Bot;
+const group: Group = {
+  id: "g1",
+  owner: "u1",
+  name: "Team",
+  created: "2026-01-01T00:00:00.000Z",
+  members: [{ member: { kind: "bot", id: "b1" } }, { member: { kind: "user", id: "u1" } }],
+  status: "idle",
+  active_runs: [],
+};
+const root: Message = {
+  id: "t1",
+  chat: "g1",
+  thread_id: "t1",
+  author: { kind: "user", id: "u1" },
+  acting: "u1",
+  text: "Research this",
+  file: null,
+  at: "2026-01-01T09:00:00.000Z",
+  seq: "t1",
+  run: null,
+};
+const background = [{ subagent: "s1", title: "Research", status: "running" as const, run: "sub1" }];
+
+function summary(thread: string): ThreadSummary {
+  return {
+    thread: {
+      id: thread,
+      chat: "g1",
+      author: { kind: "user", id: "u1" },
+      preview: "Research this",
+      created: "2026-01-01T09:00:00.000Z",
+      created_seq: thread,
+      reply_count: 0,
+      participants: [{ kind: "user", id: "u1" }],
+      last_activity: "2026-01-01T09:00:00.000Z",
+      last_activity_seq: thread,
+    },
+    status: "idle",
+    background,
+  };
+}
+
+function element<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = container.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
+}
+
+function threadView(options: { account?: Account } = {}) {
+  const command = vi.fn(async (name: string, args?: { subagent?: string; thread?: string }) => {
+    if (name === "conversation_read") return [root];
+    if (name === "subagent_show") {
+      return {
+        subagent: args?.subagent,
+        title: "Research",
+        status: "running",
+        acting: "u1",
+        chat: "g1",
+        run: "sub1",
+        started_at: "2026-01-01T09:30:00.000Z",
+        steps: 3,
+        plan: 1,
+        output: "Thread output",
+        error: null,
+      };
+    }
+    if (name === "subagent_stop") {
+      return { subagent: args?.subagent, status: "cancelled", runs: ["sub1"] };
+    }
+    throw new Error(`unexpected command ${name}`);
+  });
+  const commands = { command } as unknown as Commands;
+  const [thread, setThread] = createSignal("t1");
+  const viewer = options.account ?? account;
+  const base = {
+    conversationId: "g1:t1",
+    conversationLoaded: true,
+    account: viewer,
+    users: [],
+    commands,
+    pageEvents: 0,
+    bot: null,
+    chat: null,
+    group,
+    bots: [bot],
+    groupApprovals: [],
+    activities: [],
+    groupWaitingOn: null,
+    computer: null,
+    localComputerId: null,
+    messages: [],
+    files: {},
+    approvals: [],
+    credentials: [],
+    questions: {},
+    submitting: false,
+    status: "idle" as const,
+    inFlightMode: "steer" as const,
+    queue: null,
+    busy: false,
+    canStop: false,
+    stopping: false,
+    onStop: () => {},
+    activity: null,
+    stopped: null,
+    focus: null,
+    focusMessage: null,
+    onFocused: () => {},
+    screenOpen: false,
+    onScreenToggle: () => {},
+    waiting: null,
+    waitingRun: null,
+    claim: false,
+    onClaimed: () => {},
+    takeoverPending: false,
+    onTakeover: () => {},
+    deciding: null,
+    answering: null,
+    decidingQuestion: null,
+    error: null,
+    draft: "",
+    edits: 0,
+    onDraft: () => {},
+    onEdit: () => {},
+    onSend: async () => "sent" as const,
+    onDecide: () => {},
+    onDecideQuestion: () => {},
+    onSaveCredential: () => {},
+    onDeclineCredential: () => {},
+    onAllowAll: () => {},
+    onBack: () => {},
+    onBot: () => {},
+  };
+  const Harness = () => (
+    <ThreadView
+      {...base}
+      thread={thread()}
+      summaries={[summary("t1"), summary("t2")]}
+      tasks={[]}
+      onCreateTask={() => {}}
+      onPromoteTask={() => {}}
+      onEditTask={() => {}}
+      onTaskChanged={() => {}}
+      onClose={() => {}}
+      onOpenPage={() => {}}
+    />
+  );
+  return { ...render(Harness), command, setThread };
+}
+
+afterEach(() => {
+  cleanup();
+  flush(() => setLocale("en-US"));
+});
+
+describe("ThreadView Subagent panel", () => {
+  it("opens details and stops only the selected background Subagent", async () => {
+    const view = threadView();
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view__head .chat__background")).not.toBeNull(),
+    );
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(view.container, ".thread-view__head .chat__background"),
+      ),
+    );
+    await waitFor(() => expect(view.container.querySelector(".chat__agent-stop")).not.toBeNull());
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__agent-summary"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__agent-detail")?.textContent).toContain(
+        "Thread output",
+      ),
+    );
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__agent-stop"));
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
+    );
+    expect(view.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+  });
+
+  it("keeps a non-acting reader on the summary and closes when the Thread changes", async () => {
+    const view = threadView({ account: { ...account, id: "u2" } });
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view__head .chat__background")).not.toBeNull(),
+    );
+    const trigger = element<HTMLButtonElement>(
+      view.container,
+      ".thread-view__head .chat__background",
+    );
+    flush(() => fireEvent.click(trigger));
+    expect(view.container.querySelector(".chat__agent-stop")).toBeNull();
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__agent-summary"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__agent-heading")?.textContent).toContain(
+        "Research",
+      ),
+    );
+    expect(view.container.querySelector(".chat__agent-detail")?.textContent).not.toContain(
+      "Thread output",
+    );
+
+    flush(() => view.setThread("t2"));
+    expect(view.container.querySelector(".chat__background-panel")).toBeNull();
+  });
+});

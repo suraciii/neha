@@ -42,7 +42,9 @@ The Space does not serve its home directory or any file outside the client direc
 
 ## Subagents
 
-Subagent status is a read-only projection: `ChatView.background`, `ThreadSummary.background`, and `ApprovalView.subagent_title` name active child work. No client command starts, steers, or stops a Subagent; the parent Bot is the only actor. A client that does not know the fields ignores them.
+Subagent status is a projection: `ChatView.background`, `ThreadSummary.background`, and `ApprovalView.subagent_title` name active child work.
+
+A client command does not create a Subagent or send it a Message; the parent Bot is the only actor that starts or steers one. An authorized User MAY read and stop one through `subagent_list`, `subagent_show`, and `subagent_stop`. A client that does not know the fields ignores them.
 
 ## Notifications
 

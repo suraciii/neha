@@ -1,7 +1,8 @@
-import { For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import {
   type Bot,
   type ChatStatus,
+  type Commands,
   type Computer,
   computerOffersScreen,
   type RunActivity,
@@ -16,6 +17,8 @@ import {
   localComputerIsHere,
 } from "../model/computer";
 import { planProgress, runningTool } from "../model/runs";
+import { listSubagents, type SubagentItem, type SubagentListItem } from "../model/runtime";
+import { SubagentList } from "./chat/ChatHeader";
 import "./ComputerPanel.css";
 
 // The viewport that gives the Chat its third column: the roster and the panel
@@ -35,6 +38,10 @@ interface ComputerPanelProps {
   activity: RunActivity | null;
   // The signed-in User, so a remote Local screen is offered only to its owner.
   accountId: string;
+  commands: Commands;
+  conversationId: string | null;
+  background?: SubagentItem[];
+  canStopSubagent?: boolean;
   // The Computer paired to this desktop shell, null in a browser, and undefined
   // only while the shell's one-shot read is pending.
   localComputerId?: string | null;
@@ -55,6 +62,34 @@ function statusOf(status: ChatStatus): string {
 // name, kind, status, sharing, and the Workspace the Space names. This machine's
 // Local screen is status-only; another browser may open a read-only viewer.
 export default function ComputerPanel(props: ComputerPanelProps) {
+  const [recent, setRecent] = createSignal<SubagentListItem[]>([]);
+  createEffect(
+    () => props.conversationId,
+    (conversation) => {
+      if (conversation === null) {
+        setRecent([]);
+        return;
+      }
+      let live = true;
+      setRecent([]);
+      void listSubagents(props.commands, conversation)
+        .then((items) => {
+          if (live) setRecent(items.slice(0, 20));
+        })
+        .catch(() => {
+          // The active background projection remains useful when the broader
+          // recent read is unavailable.
+        });
+      return () => {
+        live = false;
+      };
+    },
+  );
+  const subagents = (): SubagentItem[] => {
+    const active = props.background ?? [];
+    const activeIds = new Set(active.map((item) => item.subagent));
+    return [...active, ...recent().filter((item) => !activeIds.has(item.subagent))];
+  };
   const plan = () => planProgress(props.activity?.plan ?? []);
   const step = () => props.activity?.step ?? 0;
   const tool = () => runningTool(props.activity?.actions ?? []);
@@ -297,6 +332,20 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           </div>
         </Show>
       </section>
+
+      <Show when={subagents().length > 0}>
+        <section class="computer__subagents" aria-labelledby="computer-subagents-title">
+          <h3 class="computer__section" id="computer-subagents-title">
+            {t("chat.subagent.title")}
+          </h3>
+          <SubagentList
+            items={subagents()}
+            commands={props.commands}
+            accountId={props.accountId}
+            canStop={props.canStopSubagent === true}
+          />
+        </section>
+      </Show>
     </aside>
   );
 }

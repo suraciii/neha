@@ -532,9 +532,24 @@ export default function Roster(props: RosterProps) {
   // own projection has not caught up yet.
   function stateOf(chat: Chat | null, entry: AttentionEntry | undefined): RowState {
     if (chat === null) return null;
-    if (entry !== undefined || props.statuses[chat.id] === "waiting") return "waiting";
+    const background = chat.background ?? [];
+    if (
+      entry !== undefined ||
+      props.statuses[chat.id] === "waiting" ||
+      background.some((item) => item.status === "waiting")
+    ) {
+      return "waiting";
+    }
     if (props.statuses[chat.id] === "working") return "working";
     return props.unread[chat.id] === true ? "unread" : null;
+  }
+
+  function backgroundLabel(chat: Chat | null): string {
+    const count = chat?.background?.length ?? 0;
+    if (count === 0) return "";
+    return t(count === 1 ? "chat.background.count.one" : "chat.background.count.other", {
+      count,
+    });
   }
 
   // The state a row says, in the User's words.
@@ -1234,7 +1249,13 @@ export default function Roster(props: RosterProps) {
                           </span>
                           <Show
                             when={state() !== null}
-                            fallback={<span class="roster__preview">{preview()}</span>}
+                            fallback={
+                              backgroundLabel(chat()) ? (
+                                <span class="roster__preview">{backgroundLabel(chat())}</span>
+                              ) : (
+                                <span class="roster__preview">{preview()}</span>
+                              )
+                            }
                           >
                             <span class={`roster__state roster__state--${state()}`}>
                               {stateLabel()}

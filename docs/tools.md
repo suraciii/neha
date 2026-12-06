@@ -79,7 +79,22 @@ Research the three options in the background and tell me which one fits. Keep ch
 
 The Bot chooses `subagent_spawn` with a short title and the delegated request. The Subagent works in its own context, writes files to the Bot's shared directory, and returns its answer to the parent Bot. It never posts to the Chat itself: the parent decides what to tell you. A finished Subagent wakes the parent once, and several finishes before the parent's next turn are reported together.
 
-The parent also has `subagent_list` to list the Conversation's Subagents or read one in detail, `subagent_send` to give one a follow-up, and `subagent_stop` to stop one. A follow-up joins the Subagent's next turn; a working Subagent finishes its current Run first, and it reads its earlier answers. Stop on the Chat stops the main Run only; a Subagent keeps running until the parent stops it or it finishes. You can also read or stop one from the shell with `neha subagent list --chat <id>`, `neha subagent show <id>`, and `neha subagent stop <id>`.
+The parent also has `subagent_list` to list the Conversation's Subagents or read one in detail, `subagent_send` to give one a follow-up, and `subagent_stop` to stop one. A follow-up joins the Subagent's next turn; a working Subagent finishes its current Run first, and it reads its earlier answers. Stop on the Chat stops the main Run only; a Subagent keeps running until the parent stops it or it finishes.
+
+In the app, the Chat header keeps a quiet background line while Subagents work. Opening it lists each active Subagent; choosing one opens its read-only detail, and its own Stop ends that Subagent without stopping the main Chat. In a Group, the Thread that owns the work shows the same background list, detail, and Stop.
+
+From a shell, the same Subagents are readable and stoppable:
+
+```bash
+neha subagent list                 # the Primary Bot's Chat
+neha subagent list --bot Scout     # one Bot's Chat, by name or id
+neha subagent list --group Team    # a Group, by name or id
+neha subagent list --chat <chat>   # a Chat or Group by identifier
+neha subagent show <subagent>
+neha subagent stop <subagent>
+```
+
+`list` prints each Subagent's status, Run count, and title; `show` prints its latest Run, when it started, its Plan and step counts, and, for its Acting User, the latest output or failure. Add `--json` to either command to print the Space's answer for a script. `show` names the latest Run, so `neha run show <run>` reads the same work's steps and actions.
 
 A Subagent cannot ask you a question, post a Message, File, or Page, or hand work to another Bot. It acts for you with the same authority as the parent Bot. Its Approvals appear in the Chat and expire as unattended requests. A Bot starts at most 4 Subagents at once, to a depth of one; extra spawns wait in the queue, and each Subagent has a 30-minute and 100-Action limit.
 

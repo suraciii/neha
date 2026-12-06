@@ -1,14 +1,29 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { computerOffersScreen } from "@/shared/api";
+import {
+  type Accessor,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
+import { type Commands, computerOffersScreen, type RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { dateTimeLabel } from "@/shared/lib/format";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import { computerCanControl, localComputerCanWatch } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
+import {
+  readSubagent,
+  type SubagentDetail,
+  type SubagentItem,
+  stopSubagent,
+} from "../../model/runtime";
 import type { GroupAction } from "../GroupActionDialog";
-import { backgroundItem } from "./background";
+import { backgroundItem, backgroundStatus } from "./background";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
 
@@ -20,6 +35,10 @@ type ChatHeaderProps = Pick<
   | "bot"
   | "chat"
   | "group"
+  | "messages"
+  | "commands"
+  | "threadRequest"
+  | "conversationId"
   | "computer"
   | "localComputerId"
   | "busy"
@@ -40,20 +59,310 @@ type ChatHeaderProps = Pick<
   onGroupView: (view: GroupView) => void;
 };
 
+function subagentStatus(status: RunStatus): string {
+  if (status === "queued" || status === "waiting" || status === "running") {
+    return backgroundStatus(status);
+  }
+  if (status === "succeeded") return t("chat.activity.succeeded");
+  if (status === "failed") return t("chat.activity.failed");
+  if (status === "cancelled") return t("chat.stopped");
+  return t("chat.activity.unknown");
+}
+
+function activeSubagent(status: RunStatus): boolean {
+  return status === "queued" || status === "running" || status === "waiting";
+}
+
+function SubagentRow(props: {
+  item: SubagentItem;
+  commands: Commands;
+  accountId: string;
+  canStop: boolean;
+}) {
+  const panelId = createUniqueId();
+  const [expanded, setExpanded] = createSignal(false);
+  const [detail, setDetail] = createSignal<SubagentDetail | null>(null);
+  const [loading, setLoading] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const [stopping, setStopping] = createSignal(false);
+  const [stopFailed, setStopFailed] = createSignal<string | null>(null);
+  let request = 0;
+  const title = () => props.item.title || t("chat.subagent.label");
+
+  async function load() {
+    const current = ++request;
+    setLoading(true);
+    setFailed(false);
+    setDetail(null);
+    try {
+      const answer = await readSubagent(props.commands, props.item.subagent);
+      if (current !== request) return;
+      setDetail(answer);
+    } catch {
+      if (current === request) setFailed(true);
+    } finally {
+      if (current === request) setLoading(false);
+    }
+  }
+
+  createEffect(
+    () =>
+      expanded() ? `${props.item.subagent}/${props.item.run ?? ""}/${props.item.status}` : null,
+    (key) => {
+      if (key !== null) void load();
+    },
+  );
+  onCleanup(() => {
+    request += 1;
+  });
+
+  async function stop() {
+    if (stopping()) return;
+    setStopping(true);
+    setStopFailed(null);
+    try {
+      await stopSubagent(props.commands, props.item.subagent);
+      setExpanded(false);
+    } catch {
+      setStopFailed(t("chat.subagent.stopFailed"));
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  return (
+    <div class="chat__agent" data-subagent={props.item.subagent}>
+      <div class="chat__agent-row">
+        <button
+          class="chat__agent-summary"
+          type="button"
+          aria-expanded={expanded() ? "true" : "false"}
+          aria-controls={panelId}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          <span class="chat__agent-title">{title()}</span>{" "}
+          <span class="chat__agent-status">· {subagentStatus(props.item.status)}</span>
+        </button>
+        <Show when={props.canStop && activeSubagent(props.item.status)}>
+          <button
+            class="chat__agent-stop"
+            type="button"
+            aria-label={t("chat.subagent.stopAria", { title: title() })}
+            disabled={stopping()}
+            onClick={() => void stop()}
+          >
+            {stopping() ? t("chat.subagent.stopping") : t("chat.subagent.stop")}
+          </button>
+        </Show>
+      </div>
+      <Show when={stopFailed()}>
+        <p class="chat__agent-error" role="alert">
+          {stopFailed()}
+        </p>
+      </Show>
+      <Show when={expanded()}>
+        <div class="chat__agent-detail" id={panelId}>
+          <Show when={loading()}>
+            <p class="chat__agent-note" role="status">
+              {t("chat.subagent.loading")}
+            </p>
+          </Show>
+          <Show when={failed()}>
+            <div class="chat__agent-error" role="alert">
+              <p>{t("chat.subagent.loadFailed")}</p>
+              <button class="btn btn--quiet" type="button" onClick={() => void load()}>
+                {t("boot.retry")}
+              </button>
+            </div>
+          </Show>
+          <Show when={detail()}>
+            {(known) => (
+              <>
+                <div class="chat__agent-heading">
+                  <strong>{known().title || t("chat.subagent.label")}</strong>
+                  <span>{subagentStatus(known().status)}</span>
+                </div>
+                <Show when={known().acting === props.accountId}>
+                  <dl class="chat__agent-facts">
+                    <div>
+                      <dt>{t("chat.subagent.run")}</dt>
+                      <dd class="mono">{known().run}</dd>
+                    </div>
+                    <Show when={known().started_at}>
+                      {(started) => (
+                        <div>
+                          <dt>{t("chat.subagent.started")}</dt>
+                          <dd>{dateTimeLabel(started())}</dd>
+                        </div>
+                      )}
+                    </Show>
+                    <div>
+                      <dt>{t("chat.subagent.steps")}</dt>
+                      <dd>{known().steps}</dd>
+                    </div>
+                    <div>
+                      <dt>{t("chat.subagent.plan")}</dt>
+                      <dd>{known().plan}</dd>
+                    </div>
+                  </dl>
+                  <Show when={known().output}>
+                    {(output) => (
+                      <section class="chat__agent-output">
+                        <h4>{t("chat.subagent.output")}</h4>
+                        <p>{output()}</p>
+                      </section>
+                    )}
+                  </Show>
+                  <Show when={known().error}>
+                    {(error) => (
+                      <section class="chat__agent-output chat__agent-output--error">
+                        <h4>{t("chat.subagent.error")}</h4>
+                        <p>{error()}</p>
+                      </section>
+                    )}
+                  </Show>
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+export function SubagentList(props: {
+  items: SubagentItem[];
+  commands: Commands;
+  accountId: string;
+  canStop: boolean;
+}) {
+  return (
+    <div class="chat__agents">
+      <For each={props.items}>
+        {(item) => (
+          <SubagentRow
+            item={item}
+            commands={props.commands}
+            accountId={props.accountId}
+            canStop={props.canStop}
+          />
+        )}
+      </For>
+    </div>
+  );
+}
+
+export function SubagentPanel(props: {
+  items: SubagentItem[];
+  commands: Commands;
+  accountId: string;
+  canStop: boolean;
+  conversationKey: Accessor<string>;
+}) {
+  const panelId = createUniqueId();
+  const [open, setOpen] = createSignal(false);
+  let wrap: HTMLDivElement | undefined;
+  let trigger: HTMLButtonElement | undefined;
+  let conversationKey: string | undefined;
+  const count = () =>
+    t(props.items.length === 1 ? "chat.background.count.one" : "chat.background.count.other", {
+      count: props.items.length,
+    });
+
+  createEffect(
+    () => props.conversationKey(),
+    (key) => {
+      if (conversationKey === undefined) {
+        conversationKey = key;
+        return;
+      }
+      if (key === conversationKey) return;
+      conversationKey = key;
+      setOpen(false);
+    },
+  );
+  createEffect(
+    () => props.items.length,
+    (length) => {
+      if (length === 0) setOpen(false);
+    },
+  );
+  createEffect(
+    () => open(),
+    (shown) => {
+      if (!shown) return;
+      const close = (returnFocus: boolean) => {
+        setOpen(false);
+        if (returnFocus) queueMicrotask(() => trigger?.focus());
+      };
+      const onPointer = (event: PointerEvent) => {
+        if (wrap !== undefined && !wrap.contains(event.target as Node)) close(false);
+      };
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        close(true);
+      };
+      document.addEventListener("pointerdown", onPointer, true);
+      document.addEventListener("keydown", onKey);
+      return () => {
+        document.removeEventListener("pointerdown", onPointer, true);
+        document.removeEventListener("keydown", onKey);
+      };
+    },
+  );
+
+  return (
+    <div class="chat__background-wrap" ref={wrap}>
+      <button
+        class="chat__background"
+        type="button"
+        ref={trigger}
+        aria-expanded={open() ? "true" : "false"}
+        aria-controls={panelId}
+        onClick={() => setOpen((shown) => !shown)}
+      >
+        <span class="chat__background-summary" aria-live="polite">
+          <span class="chat__background-label">{count()}</span>
+          <Show when={props.items.at(-1)}>
+            {(item) => <span class="chat__background-item">{backgroundItem(item())}</span>}
+          </Show>
+        </span>
+      </button>
+      <Show when={open()}>
+        <section class="chat__background-panel" id={panelId} aria-label={t("chat.subagent.title")}>
+          <SubagentList
+            items={props.items}
+            commands={props.commands}
+            accountId={props.accountId}
+            canStop={props.canStop}
+          />
+        </section>
+      </Show>
+    </div>
+  );
+}
+
 // The Chat header: one identity control, Group controls, the waiting pill, and
 // the Run's working, stop, screen, and failed marks.
 export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
   const background = () => props.group?.background ?? props.chat?.background ?? [];
-  const [backgroundOpen, setBackgroundOpen] = createSignal(false);
-  // A panel left open through an empty background must not open by itself for
-  // the next Subagent.
-  createEffect(
-    () => background().length,
-    (length) => {
-      if (length === 0) setBackgroundOpen(false);
-    },
-  );
+  const canStopSubagent = () => {
+    if (props.chat?.owner === props.account.id || props.bot?.owner === props.account.id) {
+      return true;
+    }
+    if (props.messages.some((message) => message.acting === props.account.id)) return true;
+    const groupBots = new Set(
+      (props.group?.members ?? [])
+        .filter((member) => member.member.kind === "bot")
+        .map((member) => member.member.id),
+    );
+    return (props.bots ?? []).some(
+      (bot) => bot.owner === props.account.id && groupBots.has(bot.id),
+    );
+  };
   const [groupMenu, setGroupMenu] = createSignal(false);
   let groupMenuWrap: HTMLDivElement | undefined;
   let groupMenuTrigger: HTMLButtonElement | undefined;
@@ -211,32 +520,15 @@ export default function ChatHeader(props: ChatHeaderProps) {
         </Show>
       </div>
       <Show when={background().length > 0}>
-        <div class="chat__background-wrap" aria-live="polite">
-          <button
-            class="chat__background"
-            type="button"
-            aria-expanded={backgroundOpen() ? "true" : "false"}
-            aria-controls="chat-background-panel"
-            onClick={() => setBackgroundOpen((open) => !open)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") setBackgroundOpen(false);
-            }}
-          >
-            <span class="chat__background-label">
-              {t("chat.background.count", { count: background().length })}
-            </span>
-            <Show when={background().at(-1)}>
-              {(item) => <span class="chat__background-item">{backgroundItem(item())}</span>}
-            </Show>
-          </button>
-          <Show when={backgroundOpen()}>
-            <div class="chat__background-panel" id="chat-background-panel">
-              <For each={background()}>
-                {(item) => <p class="chat__background-row">{backgroundItem(item)}</p>}
-              </For>
-            </div>
-          </Show>
-        </div>
+        <SubagentPanel
+          items={background()}
+          commands={props.commands}
+          accountId={props.account.id}
+          canStop={canStopSubagent()}
+          conversationKey={() =>
+            `${props.conversationId}/${props.chat?.id ?? ""}/${props.group?.id ?? ""}/${props.threadRequest?.thread ?? ""}/${props.threadRequest?.request ?? ""}`
+          }
+        />
       </Show>
       <Show when={props.group}>
         <div class="chat__group-view" role="tablist" aria-label={t("group.view.label")}>

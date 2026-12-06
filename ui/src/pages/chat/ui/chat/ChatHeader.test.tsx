@@ -1,0 +1,243 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Account, Bot, Chat, Commands } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
+import ChatHeader from "./ChatHeader";
+import { createChatIdentity } from "./identity";
+import { createChatStatus } from "./status";
+
+const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
+const bot = {
+  id: "b1",
+  owner: "u1",
+  name: "Scout",
+  picture: null,
+} as unknown as Bot;
+const chat = {
+  id: "h1",
+  owner: "u1",
+  bot: "b1",
+  bot_name: "Scout",
+  bot_picture: null,
+  bot_usable: true,
+  status: "idle",
+  active_run: null,
+  plan: null,
+  background: [
+    { subagent: "s1", title: "Research", status: "running", run: "sub1" },
+    { subagent: "s2", title: "Review", status: "queued", run: "sub2" },
+  ],
+} as Chat;
+
+type HeaderProps = Parameters<typeof ChatHeader>[0];
+
+function element<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = container.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
+}
+
+function header(
+  options: {
+    account?: Account;
+    detailActing?: string;
+    detailError?: string;
+    background?: Chat["background"];
+  } = {},
+) {
+  const command = vi.fn(async (name: string, args?: { subagent?: string }) => {
+    if (name === "subagent_show") {
+      return {
+        subagent: args?.subagent,
+        title: "Research",
+        status: "running",
+        acting: options.detailActing ?? account.id,
+        chat: "h1",
+        run: "sub1",
+        started_at: "2026-01-01T09:30:00.000Z",
+        steps: 4,
+        plan: 2,
+        output: "Found the answer",
+        error: options.detailError ?? null,
+      };
+    }
+    if (name === "subagent_stop") {
+      return { subagent: args?.subagent, status: "cancelled", runs: ["sub1", "sub2"] };
+    }
+    throw new Error(`unexpected command ${name}`);
+  });
+  const commands = { command } as unknown as Commands;
+  const [conversationId, setConversationId] = createSignal("h1");
+  const viewer = options.account ?? account;
+  const shownChat = { ...chat, background: options.background ?? chat.background };
+  const base = {
+    account: viewer,
+    users: [],
+    bots: [bot],
+    bot,
+    chat: shownChat,
+    group: null,
+    computer: null,
+    localComputerId: null,
+    busy: false,
+    canStop: false,
+    stopping: false,
+    screenOpen: false,
+    onStop: vi.fn(),
+    onScreenToggle: vi.fn(),
+    onBack: vi.fn(),
+    onBot: vi.fn(),
+    onJumpToWait: vi.fn(),
+    onOpenMembers: vi.fn(),
+    onGroupAction: vi.fn(),
+    groupView: "stream" as const,
+    onGroupView: vi.fn(),
+    messages: [],
+    commands,
+    threadRequest: null,
+    get conversationId() {
+      return conversationId();
+    },
+    status: "idle" as const,
+    queue: null,
+    waiting: null,
+    waitingRun: null,
+    groupWaitingOn: null,
+    approvals: [],
+    credentials: [],
+    questions: {},
+  };
+  const groupNotifications = {
+    busy: () => false,
+    muted: () => false,
+    toggle: async () => {},
+    errorText: () => null,
+  } as unknown as HeaderProps["groupNotifications"];
+  const Harness = () => {
+    const identity = createChatIdentity(base);
+    const status = createChatStatus(base, identity);
+    return (
+      <ChatHeader
+        {...base}
+        status={status}
+        groupNotifications={groupNotifications}
+        onJumpToWait={base.onJumpToWait}
+        onOpenMembers={base.onOpenMembers}
+        onGroupAction={base.onGroupAction}
+        groupView={base.groupView}
+        onGroupView={base.onGroupView}
+      />
+    );
+  };
+  return { ...render(Harness), command, setConversationId };
+}
+
+afterEach(() => {
+  cleanup();
+  flush(() => setLocale("en-US"));
+});
+
+describe("ChatHeader Subagent panel", () => {
+  it("uses singular and plural counts and keeps live text outside controls", () => {
+    const view = header();
+    expect(view.container.querySelector(".chat__background-label")?.textContent).toBe(
+      "2 Subagents",
+    );
+    const live = view.container.querySelector("[aria-live='polite']");
+    expect(live?.className).toBe("chat__background-summary");
+    expect(live?.querySelector("button")).toBeNull();
+    view.unmount();
+
+    const first = chat.background?.[0];
+    if (!first) throw new Error("no background fixture");
+    const one = header({ background: [first] });
+    expect(one.container.querySelector(".chat__background-label")?.textContent).toBe("1 Subagent");
+
+    flush(() => setLocale("zh-CN"));
+    expect(t("chat.background.count.other", { count: 2 })).toBe("2 个 Subagent");
+    expect(t("approval.subagent", { title: "Research" })).toBe("来自 Subagent Research");
+  });
+
+  it("opens read-only acting details and stops one Subagent independently", async () => {
+    const view = header();
+    expect(view.container.querySelector(".chat__stop")).toBeNull();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".chat__agent-stop")).toHaveLength(2),
+    );
+
+    fireEvent.click(
+      element<HTMLButtonElement>(view.container, "[data-subagent='s1'] .chat__agent-summary"),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__agent-detail")?.textContent).toContain(
+        "Found the answer",
+      ),
+    );
+    const detail = view.container.querySelector(".chat__agent-detail")?.textContent ?? "";
+    expect(detail).toContain("sub1");
+    expect(detail).toContain("Steps4");
+    expect(detail).toContain("Plan entries2");
+    expect(view.command).toHaveBeenCalledWith("subagent_show", { subagent: "s1" });
+
+    fireEvent.click(
+      element<HTMLButtonElement>(view.container, "[data-subagent='s2'] .chat__agent-stop"),
+    );
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s2" }),
+    );
+    expect(view.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+    expect(view.container.querySelector(".chat__stop")).toBeNull();
+  });
+
+  it("shows only a summary and no Stop to a non-acting reader", async () => {
+    const view = header({
+      account: { ...account, id: "u2" },
+      detailActing: "u1",
+    });
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
+    expect(view.container.querySelector(".chat__agent-stop")).toBeNull();
+    fireEvent.click(
+      element<HTMLButtonElement>(view.container, "[data-subagent='s1'] .chat__agent-summary"),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__agent-heading")?.textContent).toContain(
+        "Research",
+      ),
+    );
+    const detail = view.container.querySelector(".chat__agent-detail")?.textContent ?? "";
+    expect(detail).not.toContain("sub1");
+    expect(detail).not.toContain("Found the answer");
+  });
+
+  it("shows the Acting User's failure reason", async () => {
+    const view = header({ detailError: "The tool refused" });
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
+    fireEvent.click(
+      element<HTMLButtonElement>(view.container, "[data-subagent='s1'] .chat__agent-summary"),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__agent-output--error")?.textContent).toContain(
+        "The tool refused",
+      ),
+    );
+  });
+
+  it("closes on outside pointer, Escape, and a Conversation switch", () => {
+    const view = header();
+    const trigger = element<HTMLButtonElement>(view.container, ".chat__background");
+    flush(() => fireEvent.click(trigger));
+    expect(view.container.querySelector(".chat__background-panel")).not.toBeNull();
+    flush(() => fireEvent.pointerDown(document.body));
+    expect(view.container.querySelector(".chat__background-panel")).toBeNull();
+
+    flush(() => fireEvent.click(trigger));
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    expect(view.container.querySelector(".chat__background-panel")).toBeNull();
+
+    flush(() => fireEvent.click(trigger));
+    flush(() => view.setConversationId("h2"));
+    expect(view.container.querySelector(".chat__background-panel")).toBeNull();
+  });
+});

@@ -198,6 +198,14 @@
   border-top: 1px solid var(--line);
 }
 
+.computer__subagents {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+
 .computer__work-title {
   color: var(--ink-4);
   font-size: var(--text-sm);

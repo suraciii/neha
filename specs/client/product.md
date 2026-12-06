@@ -469,7 +469,7 @@ A Chat that is no longer available opens no details panel and offers no screen o
 
 The header shows the Chat's [state](../messaging/product.md#state): working, waiting, or failed. A waiting header names the pending request by its Card kind, including Question. Each waiting Card remains in the stream while its Run waits.
 
-While Subagents work, the header shows one quiet background line: how many work and the latest title and status. It is a read-only status; the detail stays in the parent's answer. An Approval a Subagent asks carries its title, so the reader knows which work asks.
+While Subagents work, the header shows one quiet background line: how many work and the latest title and status. Opening the line lists each active Subagent; an authorized User reads its read-only detail and can stop that one without stopping the main Chat. An Approval a Subagent asks carries its title, so the reader knows which work asks.
 
 A waiting Card's state comes from the Record. After its Space-recorded expiry, the Card shows Approval expired or Question expired and takes no answer. The client keeps no independent expiry timer.
 

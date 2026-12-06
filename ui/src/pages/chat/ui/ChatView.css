@@ -279,16 +279,6 @@
   color: var(--ink);
 }
 
-.thread-view__background {
-  min-width: 0;
-  margin-inline-start: auto;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .thread-view__status {
   flex: none;
   color: var(--ink-4);
@@ -328,6 +318,7 @@
   position: relative;
   display: flex;
   min-width: 0;
+  max-width: 42%;
 }
 
 .chat__background {
@@ -335,7 +326,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  max-width: 42%;
+  max-width: 100%;
   padding: 3px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -353,21 +344,170 @@
   z-index: 30;
   min-width: 180px;
   max-width: 280px;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
   padding: 8px;
-  border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: var(--raised);
   box-shadow: var(--shadow);
 }
 
-.chat__background-row {
-  margin: 0;
-  padding: 3px 4px;
-  font-size: var(--text-sm);
+.chat__background-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat__agents {
+  display: flex;
+  flex-direction: column;
+}
+
+.chat__agent {
+  min-width: 0;
+}
+
+.chat__agent + .chat__agent {
+  border-top: 1px solid var(--line);
+}
+
+.chat__agent-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat__agent-summary {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 4px;
+  border-radius: var(--r-sm);
   color: var(--ink-2);
-  white-space: nowrap;
+  text-align: start;
+}
+
+.chat__agent-summary:hover {
+  background: var(--ink-hover-soft);
+}
+
+.chat__agent-title {
+  max-width: 100%;
   overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 500;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat__agent-status {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.chat__agent-stop {
+  flex: none;
+  min-height: 40px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.chat__agent-stop:hover {
+  background: var(--ink-hover-soft);
+}
+
+.chat__agent-stop:disabled {
+  opacity: 0.6;
+}
+
+.chat__agent-detail {
+  padding: 6px 4px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.chat__agent-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-sm);
+}
+
+.chat__agent-heading strong {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat__agent-heading span {
+  flex: none;
+  color: var(--ink-4);
+}
+
+.chat__agent-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  margin: 8px 0 0;
+  font-size: var(--text-sm);
+}
+
+.chat__agent-facts dt {
+  color: var(--ink-4);
+}
+
+.chat__agent-facts dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+
+.chat__agent-output {
+  margin-top: 8px;
+}
+
+.chat__agent-output h4 {
+  margin: 0 0 4px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.chat__agent-output p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.chat__agent-output--error p {
+  color: var(--danger);
+}
+
+.chat__agent-error,
+.chat__agent-note {
+  margin: 4px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.chat__agent-error {
+  color: var(--danger);
 }
 
 .chat__background-label {
@@ -1424,6 +1564,18 @@
     display: flex;
     max-width: none;
     padding: 2px 7px;
+  }
+
+  .chat__background-wrap {
+    max-width: none;
+  }
+
+  .chat__background-panel {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+    width: 280px;
+    min-width: 0;
+    max-width: calc(100vw - 24px);
   }
 
   .chat__background-item {

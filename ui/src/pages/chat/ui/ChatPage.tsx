@@ -557,6 +557,12 @@ export default function ChatPage(props: ChatPageProps) {
           bot={chat.activeBot}
           computer={chat.activeComputer}
           accountId={account().id}
+          commands={props.commands}
+          conversationId={chat.activeChat?.id ?? null}
+          background={chat.activeChat?.background}
+          canStopSubagent={
+            chat.activeChat?.owner === account().id || chat.activeBot?.owner === account().id
+          }
           localComputerId={localComputerId()}
           status={chatStatus()}
           activity={activity()}

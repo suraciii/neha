@@ -26,6 +26,7 @@ mod local_stop;
 
 mod questions;
 mod standing_work;
+mod subagents;
 
 async fn question_bot() -> (QuestionBot, Script) {
     let directory = tempfile::tempdir().unwrap();
