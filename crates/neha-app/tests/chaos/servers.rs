@@ -10,6 +10,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
+use neha::time::Timestamp;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -19,6 +20,8 @@ pub struct ModelServer {
     pub url: String,
     hold_after: Arc<AtomicUsize>,
     release: Arc<Notify>,
+    requests: Arc<Mutex<HashMap<String, Vec<Timestamp>>>>,
+    responses: Arc<Mutex<HashMap<String, Vec<Timestamp>>>>,
 }
 
 impl ModelServer {
@@ -28,13 +31,24 @@ impl ModelServer {
         let addr = listener.local_addr()?;
         let hold_after = Arc::new(AtomicUsize::new(0));
         let release = Arc::new(Notify::new());
+        let requests = Arc::new(Mutex::new(HashMap::new()));
+        let responses = Arc::new(Mutex::new(HashMap::new()));
         let app = Router::new().route(
             "/v1/chat/completions",
             post({
                 let hold_after = Arc::clone(&hold_after);
                 let release = Arc::clone(&release);
+                let requests = Arc::clone(&requests);
+                let responses = Arc::clone(&responses);
                 move |headers, body| {
-                    completion(headers, body, Arc::clone(&hold_after), Arc::clone(&release))
+                    completion(
+                        headers,
+                        body,
+                        Arc::clone(&hold_after),
+                        Arc::clone(&release),
+                        Arc::clone(&requests),
+                        Arc::clone(&responses),
+                    )
                 }
             }),
         );
@@ -45,6 +59,8 @@ impl ModelServer {
             url: format!("http://{addr}/v1"),
             hold_after,
             release,
+            requests,
+            responses,
         })
     }
 
@@ -58,6 +74,24 @@ impl ModelServer {
         self.hold_after.store(0, Ordering::SeqCst);
         self.release.notify_waiters();
     }
+
+    /// Returns the first request timestamp for one chaos marker.
+    pub fn first_request(&self, marker: &str) -> Option<Timestamp> {
+        self.requests
+            .lock()
+            .unwrap()
+            .get(marker)
+            .and_then(|times| times.first().copied())
+    }
+
+    /// Returns the first response timestamp for one chaos marker.
+    pub fn first_response(&self, marker: &str) -> Option<Timestamp> {
+        self.responses
+            .lock()
+            .unwrap()
+            .get(marker)
+            .and_then(|times| times.first().copied())
+    }
 }
 
 async fn completion(
@@ -65,6 +99,8 @@ async fn completion(
     body: axum::extract::Json<Value>,
     hold_after: Arc<AtomicUsize>,
     release: Arc<Notify>,
+    requests: Arc<Mutex<HashMap<String, Vec<Timestamp>>>>,
+    responses: Arc<Mutex<HashMap<String, Vec<Timestamp>>>>,
 ) -> Response {
     if !headers
         .get("authorization")
@@ -88,6 +124,21 @@ async fn completion(
         .split_once("CHAOS_RUN:")
         .map(|(_, marker)| marker.split_whitespace().next().unwrap_or_default())
         .filter(|marker| !marker.is_empty());
+    // Queue gives every chaos round its own Run. Standing Work may still read
+    // queued chaos Messages from history, but they are not its commands.
+    let marker = marker.filter(|_| {
+        !messages
+            .iter()
+            .any(|message| text_of(&message["content"]).contains("Standing Work instruction:"))
+    });
+    if let Some(marker) = marker {
+        requests
+            .lock()
+            .unwrap()
+            .entry(marker.to_owned())
+            .or_default()
+            .push(Timestamp::now());
+    }
     let completed = marker.map_or(0, |marker| {
         messages
             .iter()
@@ -167,6 +218,14 @@ async fn completion(
         body.push_str(&format!("data: {chunk}\n\n"));
     }
     body.push_str(&format!("data: {finish}\n\ndata: [DONE]\n\n"));
+    if let Some(marker) = marker {
+        responses
+            .lock()
+            .unwrap()
+            .entry(marker.to_owned())
+            .or_default()
+            .push(Timestamp::now());
+    }
     Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "text/event-stream")
@@ -194,6 +253,7 @@ fn text_of(content: &Value) -> String {
 #[derive(Default)]
 struct SupervisorState {
     workers: Mutex<HashMap<String, (String, String)>>,
+    created_at: Mutex<HashMap<String, Timestamp>>,
 }
 
 /// The mock Supervisor that captures the real Worker token from the Space.
@@ -233,6 +293,11 @@ impl SupervisorServer {
     pub fn worker(&self, computer: &str) -> Option<(String, String)> {
         self.state.workers.lock().unwrap().get(computer).cloned()
     }
+
+    /// Returns when the Supervisor token for one Computer was created.
+    pub fn worker_created_at(&self, computer: &str) -> Option<Timestamp> {
+        self.state.created_at.lock().unwrap().get(computer).copied()
+    }
 }
 
 async fn create_worker(
@@ -247,6 +312,11 @@ async fn create_worker(
             computer.to_owned(),
             (token.to_owned(), workspace.to_owned()),
         );
+        state
+            .created_at
+            .lock()
+            .unwrap()
+            .insert(computer.to_owned(), Timestamp::now());
         return StatusCode::NO_CONTENT;
     }
     StatusCode::BAD_REQUEST
@@ -278,4 +348,94 @@ async fn reset_state(
     Path(_computer): Path<String>,
 ) -> axum::Json<Value> {
     axum::Json(json!({"state": "none", "generation": 0}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn standing_work_ignores_a_stale_chaos_marker_and_hold() {
+        let messages = json!([
+            {
+                "role": "system",
+                "content": "Standing Work instruction:\nstanding work"
+            },
+            {"role": "user", "content": "CHAOS_RUN:r3"},
+            {
+                "role": "tool",
+                "tool_call_id": "call-r3-1",
+                "content": "previous step"
+            }
+        ]);
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer test".parse().unwrap());
+        let requests = Arc::new(Mutex::new(HashMap::new()));
+        let responses = Arc::new(Mutex::new(HashMap::new()));
+        let response = tokio::time::timeout(
+            Duration::from_millis(100),
+            completion(
+                headers,
+                axum::extract::Json(messages),
+                Arc::new(AtomicUsize::new(1)),
+                Arc::new(Notify::new()),
+                Arc::clone(&requests),
+                Arc::clone(&responses),
+            ),
+        )
+        .await
+        .expect("Standing Work must not wait for the chaos hold");
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("standing work complete"));
+        assert!(!body.contains("tool_calls"));
+        assert!(!body.contains("r3-step1"));
+        assert!(requests.lock().unwrap().is_empty());
+        assert!(responses.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn standing_work_ignores_an_unseen_queued_chaos_marker() {
+        let model = ModelServer::start().await.unwrap();
+        model.hold_after_step(1);
+        let client = reqwest::Client::new();
+        let url = format!("{}/chat/completions", model.url);
+        let first = client
+            .post(&url)
+            .bearer_auth("test")
+            .json(&json!({
+                "messages": [{"role": "user", "content": "CHAOS_RUN:r3"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(first.text().await.unwrap().contains("r3-step1"));
+
+        let response = tokio::time::timeout(
+            Duration::from_millis(100),
+            client
+                .post(&url)
+                .bearer_auth("test")
+                .json(&json!({
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "Standing Work instruction:\nstanding work"
+                    },
+                        {"role": "user", "content": "CHAOS_RUN:r4"}
+                    ]
+                }))
+                .send(),
+        )
+        .await
+        .expect("Standing Work must not execute a queued chaos command")
+        .unwrap();
+        let body = response.text().await.unwrap();
+        assert!(body.contains("standing work complete"));
+        assert!(!body.contains("tool_calls"));
+        assert!(!body.contains("r4-step1"));
+    }
 }
