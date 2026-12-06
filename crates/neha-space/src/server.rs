@@ -851,7 +851,7 @@ pub mod test_support {
         server.is_closed()
     }
 
-    /// Writes the passivation snapshot and verifies the wakeup index.
+    /// Writes the passivation snapshot, verifies the wakeup index, and releases the lease.
     #[cfg(feature = "postgres")]
     pub async fn prepare_passivation_for_test(server: &SpaceServer) -> Result<(), StoreError> {
         server.store.prepare_passivation().await

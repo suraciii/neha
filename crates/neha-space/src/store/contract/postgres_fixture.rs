@@ -65,9 +65,13 @@ impl ContractFixture for PostgresFixture {
         );
         let store = Arc::new(Store::from_backend(record, None));
         let identity_backend: Arc<dyn IdentityBackendInternal> = Arc::new(
-            PostgresIdentity::open_postgres((*pool).clone(), space_id)
-                .await
-                .unwrap(),
+            PostgresIdentity::open_postgres_fenced(
+                (*pool).clone(),
+                space_id,
+                store.space_lease().expect("the Store holds its lease"),
+            )
+            .await
+            .unwrap(),
         );
         let identity = Arc::new(Identity::from_backend(identity_backend));
         let host_backend: Arc<dyn HostBackendInternal> = Arc::new(

@@ -1307,11 +1307,11 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        let _store = crate::store::postgres::PostgresStore::open((*pool).clone(), space)
+        let store = crate::store::postgres::PostgresStore::open((*pool).clone(), space)
             .await
             .unwrap();
         let identity = Arc::new(
-            PostgresIdentity::open_postgres((*pool).clone(), space)
+            PostgresIdentity::open_postgres_fenced((*pool).clone(), space, store.space_lease())
                 .await
                 .unwrap(),
         );

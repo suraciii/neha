@@ -585,12 +585,16 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        let _store = crate::store::Store::open_postgres((*pool).clone(), space)
+        let store = crate::store::Store::open_postgres((*pool).clone(), space)
             .await
             .unwrap();
-        let identity = Identity::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let identity = Identity::open_postgres_fenced(
+            (*pool).clone(),
+            space,
+            store.space_lease().expect("the Store holds its lease"),
+        )
+        .await
+        .unwrap();
         let (owner, _token) = identity
             .create_owner("Owner", "correct horse battery staple")
             .await
@@ -649,9 +653,13 @@ mod tests {
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
         let store = Store::open_postgres((*pool).clone(), space).await.unwrap();
-        let identity = Identity::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let identity = Identity::open_postgres_fenced(
+            (*pool).clone(),
+            space,
+            store.space_lease().expect("the Store holds its lease"),
+        )
+        .await
+        .unwrap();
         let (_account, token) = identity
             .create_owner("Owner", "correct horse battery staple")
             .await

@@ -17,6 +17,8 @@ use thiserror::Error;
 use crate::home::Home;
 #[cfg(feature = "postgres")]
 use crate::ownership::OwnershipGuard;
+#[cfg(feature = "postgres")]
+use crate::postgres::lease::SpaceLease;
 use crate::schema::SchemaError;
 
 #[cfg(feature = "postgres")]
@@ -243,6 +245,11 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
         None
     }
+    /// Returns the exact lease shared with this Space's Identity backend.
+    #[cfg(feature = "postgres")]
+    fn space_lease(&self) -> Option<SpaceLease> {
+        None
+    }
     fn put_secret(
         &self,
         name: String,
@@ -323,12 +330,16 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         Box::pin(async { Ok(None) })
     }
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Releases backend resources without writing another checkpoint.
+    fn close_without_checkpoint(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.close())
+    }
     /// Releases the writer lease without deleting its monotonic row.
     #[cfg(feature = "test-support")]
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async { Ok(()) })
     }
-    /// Persists a passivation snapshot and verifies the wakeup index.
+    /// Persists passivation state and releases backend resources.
     fn prepare_passivation(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.close())
     }
@@ -472,6 +483,12 @@ impl Store {
     #[cfg(feature = "postgres")]
     pub(crate) fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
         self.backend.cluster_node()
+    }
+
+    /// Returns the exact PostgreSQL lease shared with this Space's Identity backend.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn space_lease(&self) -> Option<SpaceLease> {
+        self.backend.space_lease()
     }
 
     /// Appends the events of one command, or returns the ones it wrote before.
@@ -703,9 +720,15 @@ impl Store {
         self.backend.close().await
     }
 
-    /// Persists the snapshot and wakeup index before local unloading.
+    /// Releases this backend without serializing another checkpoint.
+    pub(crate) async fn close_without_checkpoint(&self) -> Result<(), StoreError> {
+        self.backend.close_without_checkpoint().await
+    }
+
+    /// Persists the snapshot and wakeup index, then releases without another checkpoint.
     pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
-        self.backend.prepare_passivation().await
+        self.backend.prepare_passivation().await?;
+        self.close_without_checkpoint().await
     }
 
     /// Writes a wakeup deadline through the normal fenced transaction path.

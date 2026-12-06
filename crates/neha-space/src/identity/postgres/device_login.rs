@@ -106,17 +106,19 @@ impl PostgresIdentity {
         code: &str,
         command: Id,
     ) -> Result<(), IdentityError> {
-        let denied = space_query(
-            self.space_id,
-            "UPDATE device_logins SET denied_at = ?, command = ? \
-             WHERE code_hash = ? AND owner IS NULL AND denied_at IS NULL AND expires_at > ?",
-        )
-        .bind(now)
-        .bind(command.to_string())
-        .bind(digest(&normalize_code(code)).as_slice())
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
+        let denied = self
+            .execute_write(
+                space_query(
+                    self.space_id,
+                    "UPDATE device_logins SET denied_at = ?, command = ? \
+                     WHERE code_hash = ? AND owner IS NULL AND denied_at IS NULL AND expires_at > ?",
+                )
+                .bind(now)
+                .bind(command.to_string())
+                .bind(digest(&normalize_code(code)).as_slice())
+                .bind(now),
+            )
+            .await?;
         if denied.rows_affected() != 1 {
             return Err(IdentityError::InvalidDeviceCode);
         }

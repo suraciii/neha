@@ -57,10 +57,9 @@ impl SpaceLease {
                          OR space_leases.heartbeat_at < now() - interval '15 seconds')) \
                  OR (space_leases.owner_pod_id IS NOT NULL AND NOT EXISTS ( \
                    SELECT 1 FROM cluster_nodes owner \
-                 WHERE owner.pod_id = space_leases.owner_pod_id \
-                   AND (owner.draining \
-                         OR owner.last_heartbeat >= now() - interval '15 seconds') \
-                )) \
+                  WHERE owner.pod_id = space_leases.owner_pod_id \
+                    AND owner.last_heartbeat >= now() - interval '15 seconds' \
+                 )) \
              RETURNING fencing_token",
         )
         .bind(owner_id)

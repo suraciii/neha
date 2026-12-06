@@ -59,12 +59,11 @@ impl PgSpaceBackend {
             .await?;
             store = Some(opened);
             let opened = store.as_ref().expect("the opened Store is retained");
-            let token = opened
-                .ownership_guard()
-                .expect("a PostgreSQL Store holds a lease")
-                .fencing_token();
+            let lease = opened
+                .space_lease()
+                .expect("a PostgreSQL Store holds a lease");
             let identity =
-                Identity::open_postgres_fenced(self.pool.clone(), space_id, token).await?;
+                Identity::open_postgres_fenced(self.pool.clone(), space_id, lease).await?;
             let account = identity
                 .create_delegated_account(
                     crate::server::DELEGATED_ISSUER,
