@@ -1035,6 +1035,7 @@ pub(crate) fn prepare_recovery(
                 next_step,
                 &reply.consumed_steers,
             )?;
+            append_deliveries(state, next_step, &mut history, &reply.consumed_deliveries)?;
             let resume = Resume {
                 step: next_step,
                 content: reply.content.clone(),

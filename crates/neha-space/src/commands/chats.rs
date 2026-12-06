@@ -345,7 +345,7 @@ async fn end_group_runs(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
-            .chat_active_runs(group)
+            .chat_all_active_runs(group)
             .into_iter()
             .filter(|run| select(run))
             .cloned()
@@ -473,7 +473,7 @@ async fn remove_group_member(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
-            .chat_active_runs(group)
+            .chat_all_active_runs(group)
             .into_iter()
             .filter(|run| match member {
                 GroupMemberRef::User { id } => run.acting == id && !keep_post,
@@ -584,7 +584,7 @@ pub(super) async fn group_delete(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
-            .chat_active_runs(group)
+            .chat_all_active_runs(group)
             .into_iter()
             .cloned()
             .collect::<Vec<_>>()

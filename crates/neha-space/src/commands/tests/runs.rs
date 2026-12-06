@@ -3808,3 +3808,40 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
         "a failed Subagent's reason is data for the parent, not a Chat Message"
     );
 }
+
+#[tokio::test]
+async fn a_spawn_over_the_concurrency_limit_still_records_a_queued_subagent() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    for index in 0..5 {
+        let call = LoopCall {
+            call: format!("spawn-{index}"),
+            tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+            arguments: json!({"title": format!("Task {index}"), "prompt": "Find X"}),
+            ..LoopCall::default()
+        };
+        let request = neha_loop::tools::SubagentCall::Spawn {
+            title: format!("Task {index}"),
+            prompt: "Find X".into(),
+        };
+        let output = recorder.subagent(1, &call, &request).await.unwrap();
+        assert!(
+            output.text.contains("\"status\":\"queued\""),
+            "{}",
+            output.text
+        );
+    }
+    let state = space.state.lock().unwrap();
+    assert_eq!(
+        state
+            .runs
+            .values()
+            .filter(|run| run.subagent.is_some())
+            .count(),
+        5,
+        "the per-Bot limit is enforced when a child starts, so no spawn is lost"
+    );
+}

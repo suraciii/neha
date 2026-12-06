@@ -2142,25 +2142,6 @@ impl RunRecorder<'_> {
                     json!({"subagent": child.subagent, "status": child.status}).to_string(),
                 ));
             }
-            let active = state
-                .runs
-                .values()
-                .filter(|view| {
-                    view.bot == run.bot
-                        && view.subagent.is_some()
-                        && matches!(
-                            view.status,
-                            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                        )
-                })
-                .count();
-            let limit = self.log.standing.limits.max_concurrent_subagents as usize;
-            if active >= limit {
-                return Ok(ToolOutput::full(format!(
-                    "This Bot already has {active} Subagents; the limit is {limit}. \
-                     Stop one or wait for one to finish."
-                )));
-            }
             (
                 run.chat,
                 run.bot,

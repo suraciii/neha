@@ -900,6 +900,27 @@ async fn work(
             if deps.is_closed() || *stop.borrow() {
                 return;
             }
+            if lane != Lane::Main {
+                let at_limit = if let Ok(state) = deps.state.lock() {
+                    let active = state
+                        .runs
+                        .values()
+                        .filter(|run| {
+                            run.bot == bot
+                                && run.subagent.is_some()
+                                && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+                        })
+                        .count();
+                    active >= deps.standing.limits.max_concurrent_subagents as usize
+                } else {
+                    false
+                };
+                if at_limit {
+                    // The lane keeps the Run queued until another Subagent
+                    // finishes and wakes it.
+                    break;
+                }
+            }
             // A child pump that ends a Run -- including one that fails before
             // it starts -- wakes the main pump so the delivery sweep can see
             // the terminal child even when no inline enqueue ran.

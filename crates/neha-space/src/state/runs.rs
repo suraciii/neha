@@ -244,13 +244,12 @@ where
     // the answer or failure the record already holds. A later end with a
     // different status is ignored; the same status is replayed idempotently
     // because old fixtures and recovery replays may write it again.
-    if let Some(current) = optional(state.run(&data.run))?
-        && matches!(
-            current.status,
+    if optional(state.run(&data.run))?.is_some_and(|run| {
+        matches!(
+            run.status,
             RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
         )
-        && current.status != data.status
-    {
+    }) {
         return Ok(());
     }
     state.remove_recovered_run(&data.run);
@@ -1086,6 +1085,28 @@ impl State {
     #[must_use]
     pub fn chat_active_runs(&self, chat: Id) -> Vec<&RunView> {
         StateAccess::chat_active_runs(self, chat)
+    }
+
+    /// Returns every active Run of a Chat, including Subagent Runs.
+    ///
+    /// An administrative end -- removing a Member, deleting a Group, or
+    /// revoking a Grant -- must stop the child work too. The Chat's own view
+    /// keeps using `chat_active_runs`, which follows the main lane only.
+    #[must_use]
+    pub fn chat_all_active_runs(&self, chat: Id) -> Vec<&RunView> {
+        let mut runs: Vec<&RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == chat
+                    && matches!(
+                        run.status,
+                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                    )
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+        runs
     }
 
     /// Returns the runs of a Bot that wait in its queue or work, in the
