@@ -2385,6 +2385,7 @@ mod prompt_tests {
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
+                background: None,
             },
         );
         let acting = message(
@@ -2477,6 +2478,7 @@ mod prompt_tests {
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
+                background: None,
             },
         );
         let mut handoff = message(
@@ -2557,6 +2559,7 @@ mod prompt_tests {
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
+                background: None,
             },
         );
         let reply_id = reply.id;
@@ -2670,6 +2673,7 @@ mod prompt_tests {
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
+                background: None,
             },
         );
         let memory = |id: Id,

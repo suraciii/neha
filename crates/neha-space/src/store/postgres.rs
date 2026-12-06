@@ -2110,6 +2110,7 @@ mod tests {
                 active_run: None,
                 plan: None,
                 waiting: None,
+                background: None,
             },
         );
         let store = crate::store::ProjectedStore::from_state(

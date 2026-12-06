@@ -351,6 +351,7 @@ mod search_tests {
             active_run: None,
             plan: None,
             waiting: None,
+            background: None,
         }
     }
 

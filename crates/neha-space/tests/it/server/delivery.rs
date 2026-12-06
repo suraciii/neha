@@ -172,6 +172,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 active_run: None,
                 plan: None,
                 waiting: None,
+                background: None,
             },
         );
         state.runs.insert(
@@ -389,6 +390,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 active_run: None,
                 plan: None,
                 waiting: None,
+                background: None,
             },
         );
         state.runs.insert(
@@ -608,6 +610,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 active_run: None,
                 plan: None,
                 waiting: None,
+                background: None,
             },
         );
         state.runs.insert(

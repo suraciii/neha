@@ -262,6 +262,7 @@ fn main() {
         neha_space::state::StepView,
         neha_space::state::ThreadReplyView,
         neha_space::state::TaskView,
+        neha_space::state::SubagentView,
         neha_space::state::ThreadSummary,
         neha_space::state::ThreadView,
         neha_space::state::UserView,

@@ -40,6 +40,10 @@ A page whose protocol the Space refuses is terminal: it sends no command, schedu
 
 The Space does not serve its home directory or any file outside the client directory, except a File's bytes from the File store. A client directory that contains the Space home, or sits inside it, is a start error.
 
+## Subagents
+
+Subagent status is a read-only projection: `ChatView.background`, `ThreadSummary.background`, and `ApprovalView.subagent_title` name active child work. No client command starts, steers, or stops a Subagent; the parent Bot is the only actor. A client that does not know the fields ignores them.
+
 ## Notifications
 
 The installed browser client subscribes each device to Web Push only after the User enables notifications there.

@@ -1685,6 +1685,11 @@ pub(super) fn bot_show(
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
         let chat = state
             .chat_with(bot.id, account.id)
+            .map(|chat| {
+                let mut chat = chat.clone();
+                chat.background = Some(state.background_for_chat(chat.id));
+                chat
+            })
             .map(serde_json::to_value)
             .transpose()
             .map_err(json_error)?;

@@ -651,6 +651,7 @@ mod tests {
                 active_run: None,
                 plan: None,
                 waiting: None,
+                background: None,
             }),
             bot: BotView {
                 id: bot,

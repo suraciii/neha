@@ -86,6 +86,7 @@ fn base_state() -> (Mutex<State>, Id, Id, Id) {
             active_run: None,
             plan: None,
             waiting: None,
+            background: None,
         },
     );
     (Mutex::new(state), user, bot, chat)
@@ -1424,6 +1425,7 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         expired: false,
         handoff: false,
         seq: Seq::from_i64(1).unwrap(),
+        subagent_title: None,
     });
     assert_eq!(
         next_wakeup_at(&state, at("2025-01-01T00:00:00Z")),

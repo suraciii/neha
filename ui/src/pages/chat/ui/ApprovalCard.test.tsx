@@ -487,4 +487,9 @@ describe("ApprovalCard", () => {
       "printf \\u{1b}[31mred\\u{1b}[0m\\u{d}next",
     );
   });
+
+  it("names the Subagent that asks", () => {
+    const screen = card({ ...firstUse, subagent_title: "Research" });
+    expect(screen.getByText("From Subagent Research")).toBeTruthy();
+  });
 });
