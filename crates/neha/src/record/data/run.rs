@@ -531,6 +531,24 @@ pub const MAX_PLAN_ENTRIES: usize = 32;
 /// The largest title one plan entry holds, in UTF-8 bytes.
 pub const MAX_PLAN_TITLE_BYTES: usize = 200;
 
+/// The exact answer one Subagent tool call returned.
+///
+/// The parent Run's reply history is pruned when it finishes, so recovery reads
+/// this record instead of inferring the answer from today's projection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SubagentAnswered {
+    /// The parent Run.
+    pub run: Id,
+    /// The step number, starting at one.
+    pub step: u32,
+    /// The call identifier.
+    pub call: String,
+    /// The tool result text the Model read.
+    pub answer: String,
+}
+
 /// The state of one plan entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]

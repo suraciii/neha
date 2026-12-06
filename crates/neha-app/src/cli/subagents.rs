@@ -43,11 +43,12 @@ pub(super) async fn subagents(command: SubagentCommand) -> Result<()> {
         SubagentCommand::Stop { subagent } => {
             let result =
                 crate::client::command(&credential, CommandCall::SubagentStop { subagent }).await?;
-            println!(
-                "Stopped Subagent {} ({}).",
-                crate::cli::id_of(&result, "subagent")?,
-                crate::cli::text_of(&result, "status")?
-            );
+            let status = crate::cli::text_of(&result, "status")?;
+            if status == "cancelled" {
+                println!("Stopped Subagent {subagent}.");
+            } else {
+                println!("Subagent {subagent} is {status}.");
+            }
         }
     }
     Ok(())

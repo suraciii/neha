@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::runs::{ContinuePlan, RecoveryPlan};
 use crate::server::ApiError;
-use crate::state::State;
+use crate::state::{State, StateCollections as _};
 
 /// The read-only MCP catalog query a recovery replay needs.
 ///
@@ -87,6 +87,9 @@ fn replayed_subagent_answer(
     step: u32,
     call: &neha::record::RecordedCall,
 ) -> Result<String, String> {
+    if let Some(answer) = state.subagent_answer(&(run, step, call.call.clone())) {
+        return Ok(answer.clone());
+    }
     if let Some(refusal) = &call.refused {
         return Ok(refusal.clone());
     }
@@ -164,6 +167,12 @@ fn subagent_call_finished(
     step: u32,
     call: &neha::record::RecordedCall,
 ) -> bool {
+    if state
+        .subagent_answer(&(run, step, call.call.clone()))
+        .is_some()
+    {
+        return true;
+    }
     if call.refused.is_some() {
         return true;
     }

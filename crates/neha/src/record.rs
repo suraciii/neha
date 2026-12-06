@@ -46,7 +46,8 @@ mod data {
         MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, PlanEntry, PlanState, RecordedCall,
         RunAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply,
         RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason,
-        RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, TakeoverAnswer,
+        RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered,
+        TakeoverAnswer,
     };
     pub use standing::{
         MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES, MIN_STANDING_INTERVAL_SECONDS,
@@ -77,9 +78,9 @@ pub use data::{
     StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
     StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
     StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-    StandingWorkStopped, StandingWorkUpdate, TakeoverAnswer, TaskCreated, TaskState,
-    TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested,
-    VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
+    StandingWorkStopped, StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated,
+    TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequested, VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -197,6 +198,7 @@ impl EventKind {
             | Self::ActionFinished
             | Self::RunReply
             | Self::RunSteered
+            | Self::SubagentAnswered
             | Self::ApprovalRequested
             | Self::ApprovalDecided
             | Self::RuleAdded
@@ -452,6 +454,8 @@ pub enum EventData {
     RunReply(RunReply),
     /// A User Message joined a working Run.
     RunSteered(RunSteered),
+    /// One Subagent tool call's exact answer.
+    SubagentAnswered(SubagentAnswered),
     /// A run waits for an approval.
     ApprovalRequested(Box<ApprovalRequested>),
     /// The acting User answered an approval.
@@ -732,6 +736,7 @@ impl EventKind {
             Self::ActionFinished => EventData::ActionFinished(decode(data)?),
             Self::RunReply => EventData::RunReply(decode(data)?),
             Self::RunSteered => EventData::RunSteered(decode(data)?),
+            Self::SubagentAnswered => EventData::SubagentAnswered(decode(data)?),
             Self::ApprovalRequested => {
                 EventData::ApprovalRequested(Box::new(decode_approval_requested(data)?))
             }
@@ -1004,6 +1009,7 @@ impl EventKind {
             | Self::ActionStarted
             | Self::ActionFinished
             | Self::RunReply
+            | Self::SubagentAnswered
             | Self::ApprovalRequested
             | Self::QuestionRequested
             | Self::ApprovalExpired

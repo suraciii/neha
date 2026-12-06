@@ -617,6 +617,50 @@ pub(crate) fn compaction_span(
     })
 }
 
+/// Builds the private history a Subagent Run reads.
+///
+/// The child has no Chat history. Its earlier Runs carry the turns it already
+/// worked, in record order; the current Run's input is the last User turn.
+/// Failed or stopped earlier Runs keep a placeholder assistant turn so their
+/// input is not lost.
+#[must_use]
+pub(crate) fn subagent_history(state: &State, current: &crate::state::RunView) -> Vec<LoopMessage> {
+    let mut prior: Vec<&crate::state::RunView> = state
+        .runs
+        .values()
+        .filter(|run| {
+            run.subagent == current.subagent
+                && run.chat == current.chat
+                && run.bot == current.bot
+                && run.acting == current.acting
+                && run.seq < current.seq
+        })
+        .collect();
+    prior.sort_by_key(|run| run.seq);
+    let mut history = Vec::with_capacity(prior.len() * 2 + 1);
+    for run in prior {
+        if let Some(input) = &run.input {
+            history.push(LoopMessage::user(input.clone()));
+        }
+        if let Some(result) = &run.result {
+            history.push(LoopMessage::assistant(result.clone()));
+        } else if matches!(
+            run.status,
+            crate::state::RunStatus::Succeeded
+                | crate::state::RunStatus::Failed
+                | crate::state::RunStatus::Cancelled
+        ) {
+            history.push(LoopMessage::assistant(
+                "(the earlier run ended without a final answer)",
+            ));
+        }
+    }
+    if let Some(input) = &current.input {
+        history.push(LoopMessage::user(input.clone()));
+    }
+    history
+}
+
 pub(crate) fn build_history(
     state: &Mutex<State>,
     pending: &PendingRun,
@@ -625,44 +669,15 @@ pub(crate) fn build_history(
     // A Subagent has no Chat history of its own: its earlier Runs carry the
     // continuation, and the new input is the last User turn.
     if pending.subagent.is_some() {
-        let current = state
-            .runs
-            .get(&pending.run)
-            .map_or(Seq::ZERO, |run| run.seq);
-        let mut prior: Vec<&crate::state::RunView> = state
-            .runs
-            .values()
-            .filter(|run| {
-                run.subagent == pending.subagent
-                    && run.chat == pending.chat.id()
-                    && run.bot == pending.bot.id
-                    && run.acting == pending.acting
-                    && run.seq < current
-            })
-            .collect();
-        prior.sort_by_key(|run| run.seq);
-        let mut history = Vec::with_capacity(prior.len() * 2 + 1);
-        for run in prior {
-            if let Some(input) = &run.input {
-                history.push(LoopMessage::user(input.clone()));
-            }
-            if let Some(result) = &run.result {
-                history.push(LoopMessage::assistant(result.clone()));
-            } else if matches!(
-                run.status,
-                crate::state::RunStatus::Succeeded
-                    | crate::state::RunStatus::Failed
-                    | crate::state::RunStatus::Cancelled
-            ) {
-                history.push(LoopMessage::assistant(
-                    "(the earlier run ended without a final answer)",
-                ));
-            }
+        if let Some(current) = state.runs.get(&pending.run) {
+            return Ok(subagent_history(&state, current));
         }
-        if let Some(input) = &pending.input {
-            history.push(LoopMessage::user(input.clone()));
-        }
-        return Ok(history);
+        return Ok(pending
+            .input
+            .clone()
+            .map(LoopMessage::user)
+            .into_iter()
+            .collect());
     }
     let cutoff = state
         .runs

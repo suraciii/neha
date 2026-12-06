@@ -793,6 +793,16 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
             "calls": [{"call": "plan-call", "tool": "plan", "arguments": {"entries": []}}],
         }),
     );
+    push(
+        EventKind::SubagentAnswered,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": run,
+            "step": 1,
+            "call": "subagent-call",
+            "answer": "queued",
+        }),
+    );
     let action = Id::new();
     push(
         EventKind::ActionStarted,

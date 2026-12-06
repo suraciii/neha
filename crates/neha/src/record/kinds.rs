@@ -174,6 +174,8 @@ event_kinds! {
         RunReply => "neha.run.reply",
         /// A User Message joined the Run that was already working.
         RunSteered => "neha.run.steered",
+        /// One Subagent tool call's exact answer.
+        SubagentAnswered => "neha.subagent.answered",
         /// A run waits for the acting User to allow or deny an action.
         ApprovalRequested => "neha.approval.requested",
         /// The acting User answered an approval.

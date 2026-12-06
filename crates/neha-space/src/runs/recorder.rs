@@ -1414,16 +1414,21 @@ impl Recorder for RunRecorder<'_> {
         call: &LoopCall,
         request: &SubagentCall,
     ) -> Result<ToolOutput, LoopError> {
-        match request {
+        let output = match request {
             SubagentCall::Spawn { title, prompt } => {
-                self.spawn_subagent(step, call, title, prompt).await
+                self.spawn_subagent(step, call, title, prompt).await?
             }
-            SubagentCall::List { subagent } => self.list_subagents(*subagent),
-            SubagentCall::Stop { subagent } => self.stop_subagent(*subagent).await,
+            SubagentCall::List { subagent } => self.list_subagents(*subagent)?,
+            SubagentCall::Stop { subagent } => self.stop_subagent(*subagent).await?,
             SubagentCall::Send { subagent, message } => {
-                self.send_subagent(step, call, *subagent, message).await
+                self.send_subagent(step, call, *subagent, message).await?
             }
-        }
+        };
+        // The exact answer is the call's recorded outcome. Recovery reads it
+        // instead of inferring completion from today's child projection.
+        self.record_subagent_answer(step, &call.call, &output.text)
+            .await?;
+        Ok(output)
     }
 
     async fn vault(&mut self, step: u32, call: &LoopCall) -> Result<VaultAnswer, LoopError> {
@@ -2189,6 +2194,26 @@ impl RunRecorder<'_> {
         ))
     }
 
+    /// Records the exact answer of one Subagent tool call.
+    async fn record_subagent_answer(
+        &mut self,
+        step: u32,
+        call: &str,
+        answer: &str,
+    ) -> Result<(), LoopError> {
+        let data = neha::record::SubagentAnswered {
+            run: self.log.run,
+            step,
+            call: call.to_owned(),
+            answer: answer.to_owned(),
+        };
+        let data =
+            serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        self.log
+            .append(vec![self.log.bot_draft(EventKind::SubagentAnswered, data)])
+            .await
+    }
+
     /// Continues one Subagent with a follow-up request.
     async fn send_subagent(
         &mut self,
@@ -2306,7 +2331,7 @@ impl RunRecorder<'_> {
                     .find(|message| message.id == run.message)
                     .and_then(|message| message.thread_id)
             });
-            let run = state
+            let mut runs: Vec<&crate::state::RunView> = state
                 .runs
                 .values()
                 .filter(|run| {
@@ -2321,8 +2346,19 @@ impl RunRecorder<'_> {
                             .and_then(|message| message.thread_id)
                             == thread
                 })
-                .max_by_key(|run| run.seq)
-                .cloned()
+                .collect();
+            runs.sort_by_key(|run| run.seq);
+            let run = runs
+                .iter()
+                .rev()
+                .find(|run| matches!(run.status, RunStatus::Running | RunStatus::Waiting))
+                .or_else(|| {
+                    runs.iter()
+                        .rev()
+                        .find(|run| run.status == RunStatus::Queued)
+                })
+                .or_else(|| runs.last())
+                .map(|run| (*run).clone())
                 .ok_or_else(|| LoopError::Record("no such Subagent".to_owned()))?;
             if matches!(
                 run.status,
@@ -2334,19 +2370,45 @@ impl RunRecorder<'_> {
             }
             run
         };
-        let draft = EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(run.bot),
-            json!({
-                "run": run.id,
-                "status": RunStatus::Cancelled,
-                "reply": null,
-                "usage": neha::usage::Usage::default(),
-                "error": null,
-            }),
-        )
-        .acting(run.acting);
-        self.log.append(vec![draft]).await?;
+        // The record must not leave a started action without an end.
+        let mut drafts: Vec<EventDraft> = run
+            .actions
+            .iter()
+            .filter(|action| !action.finished)
+            .map(|action| {
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(run.bot),
+                    json!({
+                        "run": run.id,
+                        "step": action.step,
+                        "action": action.id,
+                        "tool": action.tool,
+                        "status": neha::record::ActionStatus::Unknown,
+                        "output": "",
+                        "truncated": false,
+                        "omitted_bytes": 0,
+                        "error": null,
+                    }),
+                )
+                .acting(run.acting)
+            })
+            .collect();
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(run.bot),
+                json!({
+                    "run": run.id,
+                    "status": RunStatus::Cancelled,
+                    "reply": null,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(run.acting),
+        );
+        self.log.append(drafts).await?;
         // The child may have finished between the read above and the append.
         // A repeated end is ignored by the projection, so report the end the
         // record kept instead of claiming the stop won.
