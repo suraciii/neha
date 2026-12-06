@@ -457,10 +457,16 @@
 
 .chat__agent-facts {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 4px 8px;
+  gap: 4px;
   margin: 8px 0 0;
   font-size: var(--text-sm);
+}
+
+.chat__agent-facts > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
 }
 
 .chat__agent-facts dt {
@@ -472,7 +478,7 @@
   margin: 0;
   color: var(--ink-2);
   overflow-wrap: anywhere;
-  text-align: end;
+  text-align: start;
 }
 
 .chat__agent-output {
