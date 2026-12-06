@@ -1527,6 +1527,12 @@ impl Hosting {
                 let Ok(id) = id.parse::<Id>() else {
                     return StatusCode::BAD_REQUEST.into_response();
                 };
+                tracing::info!(
+                    target: "neha::cluster",
+                    event = "cluster.wake.received",
+                    space = %id,
+                    "a Space Pod received an internal wake request"
+                );
                 return match hosting.wake_space_local(id).await {
                     Ok(()) => StatusCode::NO_CONTENT.into_response(),
                     Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,

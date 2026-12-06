@@ -58,6 +58,112 @@ struct Cluster {
     standing: Vec<(Id, Timestamp)>,
 }
 
+#[derive(Debug)]
+struct TakeoverTiming {
+    round: usize,
+    killed_wall: Timestamp,
+    last_heartbeat: Option<Timestamp>,
+    lease_expiry: Option<Timestamp>,
+    next_due: Option<Timestamp>,
+    owner_changed: Option<Duration>,
+    first_command: Option<Duration>,
+    gateway_cold: Option<Duration>,
+    space_wake: Option<Duration>,
+    worker_retries: Vec<u64>,
+    worker_attempt_ms: Vec<u128>,
+}
+
+impl TakeoverTiming {
+    fn new(round: usize, killed_wall: Timestamp) -> Self {
+        Self {
+            round,
+            killed_wall,
+            last_heartbeat: None,
+            lease_expiry: None,
+            next_due: None,
+            owner_changed: None,
+            first_command: None,
+            gateway_cold: None,
+            space_wake: None,
+            worker_retries: Vec::new(),
+            worker_attempt_ms: Vec::new(),
+        }
+    }
+
+    async fn capture_lease(&mut self, cluster: &Cluster) -> Result<()> {
+        let row: Option<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT (EXTRACT(EPOCH FROM n.last_heartbeat) * 1000000)::BIGINT, \
+             (EXTRACT(EPOCH FROM n.last_heartbeat + interval '15 seconds') * 1000000)::BIGINT, \
+             w.next_due_at \
+             FROM space_leases l JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
+             LEFT JOIN space_next_wakeups w ON w.space_id = l.space_id \
+             WHERE l.space_id = $1",
+        )
+        .bind(cluster.space_id.as_uuid())
+        .fetch_optional(&cluster.admin)
+        .await?;
+        if let Some((heartbeat, expiry, next_due)) = row {
+            self.last_heartbeat = heartbeat.and_then(Timestamp::from_microseconds);
+            self.lease_expiry = expiry.and_then(Timestamp::from_microseconds);
+            self.next_due = next_due.and_then(Timestamp::from_microseconds);
+        }
+        Ok(())
+    }
+
+    fn observe_logs(&mut self, cluster: &Cluster) {
+        let space = cluster.space_id.to_string();
+        self.gateway_cold = event_offset(
+            &cluster._gateway.log(),
+            "gateway.wake.cold",
+            Some(&space),
+            self.killed_wall,
+        );
+        self.space_wake = cluster
+            .spaces
+            .iter()
+            .filter_map(|process| {
+                event_offset(
+                    &process.log(),
+                    "cluster.wake.received",
+                    Some(&space),
+                    self.killed_wall,
+                )
+            })
+            .min();
+        self.worker_retries = event_numbers(
+            &cluster._worker.log(),
+            "computer.connect.failed",
+            "retry_ms",
+            self.killed_wall,
+        );
+        self.worker_attempt_ms = event_offsets(
+            &cluster._worker.log(),
+            "computer.connect.failed",
+            self.killed_wall,
+        )
+        .into_iter()
+        .map(|duration| duration.as_millis())
+        .collect();
+    }
+
+    fn print(&self) {
+        println!(
+            "timing,{},kill_us={},heartbeat_us={},lease_expiry_us={},next_due_us={},owner_changed_ms={},gateway_cold_ms={},space_wake_ms={},first_command_ms={},worker_retries={:?},worker_attempt_ms={:?}",
+            self.round,
+            self.killed_wall.as_microseconds(),
+            optional_micros(self.last_heartbeat),
+            optional_micros(self.lease_expiry),
+            optional_micros(self.next_due),
+            optional_millis(self.owner_changed),
+            optional_millis(self.gateway_cold),
+            optional_millis(self.space_wake),
+            optional_millis(self.first_command),
+            self.worker_retries,
+            self.worker_attempt_ms,
+        );
+    }
+}
+
 impl Cluster {
     async fn start() -> Result<Self> {
         let base_url = std::env::var("NEHA_TEST_DATABASE_URL")
@@ -96,7 +202,7 @@ impl Cluster {
         let operator_token = wait_for_operator_token(&host_home)
             .await
             .map_err(|error| anyhow::anyhow!("{error:#}\n{}", host.log()))?;
-        let gateway_env = vec![
+        let mut gateway_env = vec![
             ("NEHA_BIND".to_owned(), "127.0.0.1".to_owned()),
             ("NEHA_DEPLOYMENT_MODE".to_owned(), "cluster".to_owned()),
             ("NEHA_DOMAIN".to_owned(), "localhost".to_owned()),
@@ -115,6 +221,9 @@ impl Cluster {
             ("NEHA_DATABASE_URL".to_owned(), gateway_database_url.clone()),
             ("NEHA_PG_GATEWAY_ROLE".to_owned(), "neha_gateway".to_owned()),
         ];
+        if let Ok(refresh_ms) = std::env::var("NEHA_CHAOS_GATEWAY_REFRESH_MS") {
+            set_env(&mut gateway_env, "NEHA_GATEWAY_REFRESH_MS", refresh_ms);
+        }
         let gateway = Process::start_with_port(
             Path::new(BINARY),
             "gateway",
@@ -381,6 +490,22 @@ impl Cluster {
         self.spaces[index] = process;
         Ok(())
     }
+
+    fn persist_evidence(&self, round: usize) -> Result<()> {
+        let Some(directory) = std::env::var_os("NEHA_CHAOS_EVIDENCE_DIR") else {
+            return Ok(());
+        };
+        let directory = PathBuf::from(directory).join(format!("round-{round:02}"));
+        std::fs::create_dir_all(&directory)?;
+        for entry in std::fs::read_dir(self.root.path())? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().is_some_and(|extension| extension == "log") {
+                std::fs::copy(&path, directory.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -389,8 +514,13 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
     let mut cluster = Cluster::start().await?;
     let mut random = 0x5eed_u64;
     let mut rows = Vec::new();
+    let rounds = std::env::var("NEHA_CHAOS_ROUNDS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|rounds| *rounds > 0)
+        .unwrap_or(10);
     println!("round,rto_ms,rpo,resume,standing_due");
-    for round in 0..10 {
+    for round in 0..rounds {
         let marker = format!("r{round}");
         let mut last_acked = Seq::ZERO;
         let mut acked = Vec::new();
@@ -457,10 +587,22 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
             .position(|process| process.addr == old_addr)
             .context("owner process")?;
         let replacement = cluster.prepare_replacement().await?;
+        let killed_wall = Timestamp::now();
         let killed_at = Instant::now();
         cluster.spaces[index].signal("KILL")?;
         cluster.spaces[index] = replacement;
-        let rto = wait_for_takeover(&cluster, old_owner, killed_at).await?;
+        let mut timing = TakeoverTiming::new(round + 1, killed_wall);
+        timing.capture_lease(&cluster).await?;
+        let rto = wait_for_takeover(&cluster, old_owner, killed_at, &mut timing).await?;
+        timing.first_command = Some(rto);
+        // The harness drains each child's log through a separate thread. Give
+        // that thread a bounded turn before correlating the routing events.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        timing.observe_logs(&cluster);
+        timing.print();
+        if rto > RTO_GATE {
+            cluster.persist_evidence(round + 1)?;
+        }
         // The lease expires 15 s after the last heartbeat; the placement poll
         // adds up to 1 s and activation plus scheduler jitter on a shared CI
         // runner the rest. The first hosted run measured 15.6 s and 16.1 s.
@@ -471,7 +613,8 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
             next.first().context("next event")?.seq > last_acked,
             "the first readable event is after the acknowledged cursor"
         );
-        let history = events_through(&cluster, last_acked).await?;
+        let first_acked = *acked.first().context("acknowledged cursor")?;
+        let history = events_through(&cluster, first_acked, last_acked).await?;
         let acked_count = acked.len();
         let mut missing = 0_i64;
         for seq in acked {
@@ -500,7 +643,7 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
             .client()
             .command(CommandCall::PreferenceList)
             .await?;
-        let due = cluster.standing[round].1;
+        let due = cluster.standing[round % cluster.standing.len()].1;
         println!(
             "{},{},{},step-{},{}",
             round + 1,
@@ -518,8 +661,20 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
     Ok(())
 }
 
-async fn events_through(cluster: &Cluster, target: Seq) -> Result<Vec<neha::record::Event>> {
-    let mut cursor = Seq::ZERO;
+async fn events_through(
+    cluster: &Cluster,
+    first_acked: Seq,
+    target: Seq,
+) -> Result<Vec<neha::record::Event>> {
+    // The Command contract expires a cursor more than 2000 Events behind.
+    // Keep headroom for Events committed after `target` while long probes run.
+    const HISTORY_WINDOW: i64 = 1_000;
+    let mut cursor = Seq::from_i64(target.as_i64().saturating_sub(HISTORY_WINDOW).max(0))
+        .context("history window start")?;
+    assert!(
+        cursor.as_i64() <= first_acked.as_i64(),
+        "the history window must cover every acknowledged cursor: start={cursor}, first={first_acked}"
+    );
     let mut events = Vec::new();
     loop {
         let page = cluster.client().events_after(cursor, 500).await?;
@@ -538,6 +693,7 @@ async fn wait_for_takeover(
     cluster: &Cluster,
     old_owner: Uuid,
     killed_at: Instant,
+    timing: &mut TakeoverTiming,
 ) -> Result<Duration> {
     let result = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -545,6 +701,9 @@ async fn wait_for_takeover(
                 && owner != old_owner
                 && let Some(addr) = cluster.owner_addr(owner).await?
             {
+                if timing.owner_changed.is_none() {
+                    timing.owner_changed = Some(killed_at.elapsed());
+                }
                 let direct = cluster.direct_client(addr);
                 if direct
                     .command_with_id(Id::new(), CommandCall::PreferenceList)
@@ -559,6 +718,9 @@ async fn wait_for_takeover(
     })
     .await;
     if result.is_err() {
+        timing.observe_logs(cluster);
+        timing.print();
+        let _ = cluster.persist_evidence(timing.round);
         let owner = cluster.owner().await?;
         let nodes = sqlx::query_as::<_, (Uuid, String, String, bool, Option<String>)>(
             "SELECT pod_id, pod_addr, last_heartbeat::text, draining, app_version \
@@ -574,11 +736,66 @@ async fn wait_for_takeover(
             .collect::<Vec<_>>()
             .join("\n");
         anyhow::bail!(
-            "takeover deadline\nowner={owner:?}\nnodes={nodes:?}\n{space_logs}\nGATEWAY:\n{}",
-            cluster._gateway.log()
+            "takeover deadline\nowner={owner:?}\nnodes={nodes:?}\n{space_logs}\nGATEWAY:\n{}\nWORKER:\n{}\nHOST:\n{}",
+            cluster._gateway.log(),
+            cluster._worker.log(),
+            cluster._host.log()
         );
     }
     result.context("takeover deadline")?
+}
+
+fn optional_micros(value: Option<Timestamp>) -> String {
+    value
+        .map(|value| value.as_microseconds().to_string())
+        .unwrap_or_else(|| "none".to_owned())
+}
+
+fn optional_millis(value: Option<Duration>) -> String {
+    value
+        .map(|value| value.as_millis().to_string())
+        .unwrap_or_else(|| "none".to_owned())
+}
+
+fn event_offset(log: &str, event: &str, space: Option<&str>, after: Timestamp) -> Option<Duration> {
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|value| value["event"].as_str() == Some(event))
+        .filter(|value| space.is_none_or(|space| value["space"].as_str() == Some(space)))
+        .filter_map(|value| value["timestamp"].as_str()?.parse::<jiff::Timestamp>().ok())
+        .filter_map(|timestamp| {
+            let offset = timestamp.as_microsecond() - after.as_microseconds();
+            u64::try_from(offset).ok().map(Duration::from_micros)
+        })
+        .min()
+}
+
+fn event_numbers(log: &str, event: &str, field: &str, after: Timestamp) -> Vec<u64> {
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|value| value["event"].as_str() == Some(event))
+        .filter_map(|json| {
+            let timestamp = json["timestamp"]
+                .as_str()?
+                .parse::<jiff::Timestamp>()
+                .ok()?;
+            Some((json, timestamp))
+        })
+        .filter(|(_, timestamp)| timestamp.as_microsecond() >= after.as_microseconds())
+        .filter_map(|(json, _)| json[field].as_u64())
+        .collect()
+}
+
+fn event_offsets(log: &str, event: &str, after: Timestamp) -> Vec<Duration> {
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|value| value["event"].as_str() == Some(event))
+        .filter_map(|value| value["timestamp"].as_str()?.parse::<jiff::Timestamp>().ok())
+        .filter_map(|timestamp| {
+            let offset = timestamp.as_microsecond() - after.as_microseconds();
+            u64::try_from(offset).ok().map(Duration::from_micros)
+        })
+        .collect()
 }
 
 async fn wait_for_events_after(cluster: &Cluster, cursor: Seq) -> Result<Vec<neha::record::Event>> {
@@ -1031,12 +1248,19 @@ async fn seed_standing_work(
         .await
         .context("read last_seq for Standing Work seed")?;
     let now = Timestamp::now();
+    let delay_seconds = std::env::var("NEHA_CHAOS_STANDING_DELAY_SECONDS")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .unwrap_or(30);
     let mut standing = Vec::new();
     for index in 0..10 {
         let work = Id::new();
-        let due =
-            Timestamp::from_microseconds(now.as_microseconds() + (30 + index * 20) * 1_000_000)
-                .context("standing due time")?;
+        let index = i64::from(index);
+        let due = Timestamp::from_microseconds(
+            now.as_microseconds() + (delay_seconds + index * 20) * 1_000_000,
+        )
+        .context("standing due time")?;
         let draft = EventDraft::new(
             EventKind::StandingWorkAdded,
             Author::Bot(bot_id),

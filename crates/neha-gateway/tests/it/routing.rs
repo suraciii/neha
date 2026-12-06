@@ -488,6 +488,307 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_connection_failure_refreshes_once_and_retries_only_a_changed_owner() {
+    let new_requests = Arc::new(Mutex::new(Vec::new()));
+    let new_state = Arc::clone(&new_requests);
+    let new = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&new_state);
+        async move {
+            record(&state, request).await;
+            (StatusCode::OK, "new owner")
+        }
+    }))
+    .await;
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead.local_addr().unwrap();
+    drop(dead);
+    let id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(dead_addr, false), node(new.addr, false)],
+        vec![placement(id, Some(dead_addr))],
+    );
+    let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
+    let client = reqwest::Client::new();
+    let reads = directory.reads();
+
+    let response = client
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(directory.reads(), reads + 1, "refresh once per failure");
+    assert!(new_requests.lock().unwrap().is_empty());
+
+    directory.set(snapshot(
+        vec![node(dead_addr, false), node(new.addr, false)],
+        vec![placement(id, Some(new.addr))],
+    ));
+    let response = client
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "new owner");
+    assert_eq!(directory.reads(), reads + 2, "one refresh for each failure");
+    {
+        let requests = new_requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "replay the original request exactly once"
+        );
+        assert_eq!(requests[0].target, "/api/me");
+    }
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_failure_refreshes_to_a_cold_space_and_wakes_once() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let request_state = Arc::clone(&requests);
+    let backend = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&request_state);
+        async move {
+            let recorded = record(&state, request).await;
+            if recorded.target.ends_with("/wake") {
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                (StatusCode::OK, "cold owner").into_response()
+            }
+        }
+    }))
+    .await;
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead.local_addr().unwrap();
+    drop(dead);
+    let id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(dead_addr, false), node(backend.addr, false)],
+        vec![placement(id, Some(dead_addr))],
+    );
+    let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
+    directory.set(snapshot(
+        vec![node(backend.addr, false)],
+        vec![placement(id, None)],
+    ));
+    let reads = directory.reads();
+
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "cold owner");
+    assert_eq!(directory.reads(), reads + 1, "refresh once per failure");
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "one wake and one replayed request");
+        assert_eq!(requests[0].target, format!("/internal/spaces/{id}/wake"));
+        assert_eq!(requests[1].target, "/api/me");
+    }
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_retry_keeps_the_single_421_retry() {
+    let final_requests = Arc::new(Mutex::new(Vec::new()));
+    let final_state = Arc::clone(&final_requests);
+    let final_owner = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&final_state);
+        async move {
+            record(&state, request).await;
+            (StatusCode::OK, "final owner")
+        }
+    }))
+    .await;
+    let final_addr = final_owner.addr.to_string();
+    let middle_requests = Arc::new(Mutex::new(Vec::new()));
+    let middle_state = Arc::clone(&middle_requests);
+    let middle = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&middle_state);
+        let owner = final_addr.clone();
+        async move {
+            record(&state, request).await;
+            misdirected(&owner)
+        }
+    }))
+    .await;
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead.local_addr().unwrap();
+    drop(dead);
+    let id = SPACE.parse().unwrap();
+    let nodes = vec![
+        node(dead_addr, false),
+        node(middle.addr, false),
+        node(final_owner.addr, false),
+    ];
+    let initial = snapshot(nodes.clone(), vec![placement(id, Some(dead_addr))]);
+    let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
+    directory.set(snapshot(nodes, vec![placement(id, Some(middle.addr))]));
+    let reads = directory.reads();
+
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "final owner");
+    assert_eq!(
+        directory.reads(),
+        reads + 1,
+        "the 421 path must not refresh"
+    );
+    assert_eq!(middle_requests.lock().unwrap().len(), 1);
+    assert_eq!(final_requests.lock().unwrap().len(), 1);
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_retry_does_not_replay_a_forged_421_owner() {
+    let final_requests = Arc::new(Mutex::new(Vec::new()));
+    let final_state = Arc::clone(&final_requests);
+    let final_owner = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&final_state);
+        async move {
+            record(&state, request).await;
+            StatusCode::OK
+        }
+    }))
+    .await;
+    let middle = server(Router::new().fallback(|request: Request<Body>| async move {
+        let _ = request;
+        misdirected("127.0.0.1:9")
+    }))
+    .await;
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead.local_addr().unwrap();
+    drop(dead);
+    let id = SPACE.parse().unwrap();
+    let nodes = vec![
+        node(dead_addr, false),
+        node(middle.addr, false),
+        node(final_owner.addr, false),
+    ];
+    let initial = snapshot(nodes.clone(), vec![placement(id, Some(dead_addr))]);
+    let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
+    directory.set(snapshot(nodes, vec![placement(id, Some(middle.addr))]));
+    let reads = directory.reads();
+
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+    assert_eq!(
+        directory.reads(),
+        reads + 1,
+        "the 421 path must not refresh"
+    );
+    assert!(final_requests.lock().unwrap().is_empty());
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_retry_replays_expect_continue_without_a_second_handshake() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let request_state = Arc::clone(&requests);
+    let backend = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&request_state);
+        async move {
+            let recorded = record(&state, request).await;
+            if recorded.headers.contains_key(axum::http::header::EXPECT) {
+                StatusCode::EXPECTATION_FAILED.into_response()
+            } else {
+                (StatusCode::OK, "uploaded").into_response()
+            }
+        }
+    }))
+    .await;
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead.local_addr().unwrap();
+    drop(dead);
+    let id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(dead_addr, false), node(backend.addr, false)],
+        vec![placement(id, Some(dead_addr))],
+    );
+    let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
+    directory.set(snapshot(
+        vec![node(backend.addr, false)],
+        vec![placement(id, Some(backend.addr))],
+    ));
+    let reads = directory.reads();
+    let body = vec![9_u8; 128 * 1024];
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{}/api/upload", gateway.addr))
+        .header("host", "space.neha.example")
+        .header("expect", "100-continue")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "uploaded");
+    assert_eq!(directory.reads(), reads + 1);
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].target, "/api/upload");
+        assert_eq!(requests[0].body, body);
+        assert!(!requests[0].headers.contains_key(axum::http::header::EXPECT));
+    }
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_http_error_does_not_refresh_or_replay() {
+    let requests = Arc::new(Mutex::new(0_u32));
+    let request_state = Arc::clone(&requests);
+    let owner = server(Router::new().fallback(move |_request: Request<Body>| {
+        let state = Arc::clone(&request_state);
+        async move {
+            *state.lock().unwrap() += 1;
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    }))
+    .await;
+    let id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(owner.addr, false)],
+        vec![placement(id, Some(owner.addr))],
+    );
+    let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
+    directory.set(snapshot(Vec::new(), vec![placement(id, None)]));
+    let reads = directory.reads();
+
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        directory.reads(),
+        reads,
+        "an HTTP response is not a dead connection"
+    );
+    assert_eq!(*requests.lock().unwrap(), 1, "do not replay an Owner error");
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn unknown_subdomain_limits_use_the_forwarded_client_address() {
     let (gateway, _directory, _roots) = gateway_with_options(
         vec![],

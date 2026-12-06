@@ -217,6 +217,7 @@ One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in
 5. The Gateway refreshes node membership every 1 to 2 seconds (or via `LISTEN/NOTIFY`) and enforces a 500ms to 1s backend connect timeout so dead nodes fail fast.
 6. A Pod that does not own the requested Space answers `421 Misdirected Request` with `X-Neha-Owner-Addr`. The Gateway MUST validate `X-Neha-Owner-Addr` against active `cluster_nodes` before caching it.
 7. On `421`, the Gateway retries once only for replayable requests (WebSocket upgrades, bodyless requests, or requests using `Expect: 100-continue` before body transmission). Once body streaming has started, the Gateway returns `421` to the caller.
+8. On upstream connection failure before request writes, the Gateway refreshes once and retries replayable requests once: same Owner returns `502`, changed Owner receives it, cold Space uses HRW/single-wake; HTTP responses alone trigger neither. A later valid `421` MAY still retry once, for at most three sends total; neither refresh nor retry repeats.
 
 Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, then send a signed internal control request. Hosts send this request directly to the Owner Pod; the Gateway `/internal/*` entry requires a valid signature from a configured trusted-proxy CIDR (`NEHA_GATEWAY_TRUSTED_PROXIES` or `NEHA_TRUSTED_PROXIES`).
 
