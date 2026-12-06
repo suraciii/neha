@@ -177,6 +177,12 @@ async fn a_finished_run_reaches_its_subscribed_device() {
         state.runs.insert(
             run,
             neha_space::state::RunView {
+                result: None,
+                delivered: false,
+                subagent: None,
+                subagent_title: None,
+                subagent_parent: None,
+                input: None,
                 id: run,
                 chat,
                 bot,
@@ -388,6 +394,12 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
         state.runs.insert(
             run,
             neha_space::state::RunView {
+                result: None,
+                delivered: false,
+                subagent: None,
+                subagent_title: None,
+                subagent_parent: None,
+                input: None,
                 id: run,
                 chat,
                 bot,
@@ -601,6 +613,12 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
         state.runs.insert(
             run,
             neha_space::state::RunView {
+                result: None,
+                delivered: false,
+                subagent: None,
+                subagent_title: None,
+                subagent_parent: None,
+                input: None,
                 id: run,
                 chat,
                 bot,

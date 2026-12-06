@@ -40,6 +40,10 @@ pub struct PendingRun {
     pub acting: Id,
     /// The Message that started the run.
     pub message: Id,
+    /// The Subagent this Run works for, when it is one.
+    pub subagent: Option<Id>,
+    /// The delegated request a Subagent Run reads instead of the Chat history.
+    pub input: Option<String>,
     /// The command to confirm when the run finishes.
     pub command: Id,
     /// Whether this Run settles the command that queued it.
@@ -139,7 +143,10 @@ fn run_deadline_at(
         neha::record::RunOrigin::StandingWork => {
             limits.standing_work_wall_clock.min(limits.run_wall_clock)
         }
-        neha::record::RunOrigin::User | neha::record::RunOrigin::BoardTask => limits.run_wall_clock,
+        neha::record::RunOrigin::Subagent => limits.subagent_wall_clock.min(limits.run_wall_clock),
+        neha::record::RunOrigin::User
+        | neha::record::RunOrigin::BoardTask
+        | neha::record::RunOrigin::SubagentDelivery => limits.run_wall_clock,
     };
     let micros = i64::try_from(limit.as_micros()).ok()?;
     neha::time::Timestamp::from_microseconds(now.as_microseconds().checked_add(micros)?)
@@ -173,7 +180,7 @@ pub(crate) async fn start_run(
     // The Run becomes the Bot's executing Run under the same gate that sees
     // it start, so a send either queues behind the still-queued Run or steers
     // this one, never both.
-    runs.set_active(pending.bot.id, pending.run);
+    runs.set_active_run(pending.bot.id, pending.run, pending.subagent);
     let now = expiry.clock().now();
     let drafts = vec![
         EventDraft::new(
@@ -185,6 +192,7 @@ pub(crate) async fn start_run(
                 "bot": pending.bot.id,
                 "message": pending.message,
                 "command": pending.command,
+                "subagent": pending.subagent,
                 "budget_deadline": run_deadline_at(pending, now, &standing.limits),
             }),
         )
@@ -213,7 +221,7 @@ pub(crate) async fn start_run(
     {
         Ok(_) => {}
         Err(error) => {
-            runs.clear_active(pending.bot.id, pending.run);
+            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Err(error);
         }
     };
@@ -283,6 +291,8 @@ pub async fn resume_pending(
         computer,
         acting: run.acting,
         message: run.message,
+        subagent: run.subagent,
+        input: run.input.clone(),
         command: run.command,
         settles_command: run.settles_command,
         allow_silent: run.allow_silent,
@@ -326,9 +336,9 @@ pub async fn fail_queued_run(
         return Ok(());
     }
     let usage = neha::usage::Usage::default();
-    // A quiet Watcher check posts nothing: its failure is the Run's end and
-    // nothing a User reads in the Chat.
-    let (reply, text) = if run.quiet {
+    // A quiet Watcher check and a Subagent post nothing: their failure is the
+    // Run's end and data for the parent, not a User-facing Message.
+    let (reply, text) = if run.quiet || run.subagent.is_some() {
         (None, None)
     } else {
         let reply = Id::new();
@@ -390,7 +400,12 @@ pub async fn fail_denied_run(
     run: &RunView,
     runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
-    if run.quiet {
+    if run.quiet || run.subagent.is_some() {
+        let error = if run.subagent.is_some() {
+            "You denied the action, so I stopped."
+        } else {
+            "You denied the Watcher action, so the check stopped."
+        };
         let _gate = runs.gate(run.bot).await;
         if !run_is_active(state, run.id)? {
             return Ok(Vec::new());
@@ -403,7 +418,7 @@ pub async fn fail_denied_run(
                 "status": RunStatus::Failed,
                 "reply": null,
                 "usage": neha::usage::Usage::default(),
-                "error": "You denied the Watcher action, so the check stopped.",
+                "error": error,
             }),
         )
         .acting(run.acting);
@@ -481,7 +496,7 @@ pub(crate) async fn fail_run_locked(
     if !run_is_active(state, run.id)? {
         return Ok(Vec::new());
     }
-    let (reply, text) = if run.quiet {
+    let (reply, text) = if run.quiet || run.subagent.is_some() {
         (None, None)
     } else {
         (Some(Id::new()), Some(text.to_owned()))
@@ -625,6 +640,8 @@ mod tests {
         let computer = Id::new();
         let user = Id::new();
         PendingRun {
+            subagent: None,
+            input: None,
             run: Id::new(),
             chat: ConversationView::Chat(ChatView {
                 id: chat,

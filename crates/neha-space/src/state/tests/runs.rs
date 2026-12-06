@@ -513,6 +513,7 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
         state.replies.insert(
             run,
             vec![neha::record::RunReply {
+                consumed_deliveries: Vec::new(),
                 run,
                 step: 1,
                 consumed_steers: Vec::new(),
@@ -2474,6 +2475,7 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
 fn a_run_token_lapses_only_after_an_hour_of_silence() {
     let mut state = State::default();
     let binding = BotToken {
+        subagent: None,
         bot: Id::new(),
         chat: Id::new(),
         run: Id::new(),
@@ -2542,6 +2544,7 @@ fn a_token_is_never_issued_for_an_ended_run() {
         ))
         .unwrap();
     let binding = || BotToken {
+        subagent: None,
         bot,
         chat,
         run,
@@ -2695,4 +2698,178 @@ fn a_started_action_is_unknown_until_it_finishes() {
     let view = state.runs.get(&run).unwrap();
     assert_eq!(view.actions[0].status, ActionStatus::Succeeded);
     assert_eq!(view.actions[0].output, "ok");
+}
+
+#[test]
+fn a_finished_subagent_is_delivered_to_its_parent_once() {
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let (computer, chat) = (Id::new(), Id::new());
+    let (parent, child, subagent) = (Id::new(), Id::new(), Id::new());
+    let message = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot_id, chat, computer);
+    let bot = Author::Bot(bot_id);
+
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": parent,
+                "chat": chat,
+                "bot": bot_id,
+                "command": parent,
+                "message": message,
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": child,
+                "chat": chat,
+                "bot": bot_id,
+                "command": child,
+                "message": message,
+                "origin": "subagent",
+                "subagent": subagent,
+                "subagent_title": "Research",
+                "subagent_parent": parent,
+                "input": "Find X",
+            }),
+            3,
+        ))
+        .unwrap();
+    for (seq, run, subagent_field) in [(4, parent, None), (5, child, Some(subagent))] {
+        let mut data = serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot_id,
+            "command": run,
+            "message": message,
+        });
+        if let Some(subagent) = subagent_field {
+            data["subagent"] = serde_json::json!(subagent);
+        }
+        state
+            .apply(&acted_event(EventKind::RunStarted, bot, owner, data, seq))
+            .unwrap();
+    }
+
+    // A child Run works beside the Chat: it never becomes its Working run.
+    assert_eq!(
+        state
+            .active_runs(bot_id)
+            .iter()
+            .map(|run| run.id)
+            .collect::<Vec<_>>(),
+        [parent]
+    );
+    assert_eq!(
+        state
+            .chat_active_runs(chat)
+            .iter()
+            .map(|run| run.id)
+            .collect::<Vec<_>>(),
+        [parent]
+    );
+
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": child,
+                "step": 1,
+                "content": "X is 42.",
+                "calls": [],
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            bot,
+            owner,
+            serde_json::json!({"run": child, "status": "succeeded"}),
+            7,
+        ))
+        .unwrap();
+
+    let pending = state.unconsumed_deliveries(parent);
+    assert_eq!(
+        pending.iter().map(|run| run.id).collect::<Vec<_>>(),
+        [child]
+    );
+    assert_eq!(
+        state.runs[&child].result.as_deref(),
+        Some("X is 42."),
+        "RunFinished prunes replies but keeps the child result"
+    );
+    assert_eq!(pending[0].result.as_deref(), Some("X is 42."));
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            bot,
+            owner,
+            serde_json::json!({"run": child, "status": "cancelled"}),
+            8,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.runs[&child].status,
+        RunStatus::Succeeded,
+        "a repeated end keeps the first end"
+    );
+    assert!(state.can_finish_run(parent));
+
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": parent,
+                "step": 1,
+                "content": "The child found 42.",
+                "calls": [],
+                "consumed_deliveries": [child],
+            }),
+            8,
+        ))
+        .unwrap();
+    assert!(state.unconsumed_deliveries(parent).is_empty());
+    assert!(state.runs[&child].delivered);
+    assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
+
+    // The finished parent's reply history is pruned; the child keeps both the
+    // result and the fact that it was delivered.
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            bot,
+            owner,
+            serde_json::json!({"run": parent, "status": "succeeded"}),
+            9,
+        ))
+        .unwrap();
+    assert!(state.runs[&child].delivered);
+    assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
+    assert!(state.unconsumed_deliveries(parent).is_empty());
 }

@@ -201,6 +201,8 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
     let bot = state.bots[&bot].clone();
     let chat = state.chats[&chat].clone();
     PendingRun {
+        subagent: None,
+        input: None,
         run: Id::new(),
         chat: crate::state::ConversationView::Chat(chat),
         bot: bot.clone(),
@@ -277,6 +279,7 @@ pub(super) fn vault_runtime<'a>(
         )
     };
     let log = super::super::RunLog {
+        deps: None,
         plane: None,
         store: &space.store,
         state: &space.state,
@@ -463,6 +466,7 @@ pub(super) fn vault_recorder<'a>(
         pending(&state, bot, chat, owner)
     };
     let log = super::super::RunLog {
+        deps: None,
         plane: None,
         store: &space.store,
         state: &space.state,

@@ -2152,6 +2152,10 @@ mod tests {
         let command = Id::new();
         let message = Id::new();
         let queued = neha::record::RunQueued {
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
             run,
             chat,
             bot,
@@ -2467,6 +2471,7 @@ mod tests {
         snapshot_state.replies.insert(
             run,
             vec![neha::record::RunReply {
+                consumed_deliveries: Vec::new(),
                 run,
                 step: 1,
                 consumed_steers: Vec::new(),

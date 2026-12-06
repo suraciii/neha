@@ -157,7 +157,7 @@ pub(crate) async fn compact_history(
     offered: &OfferedTools,
     history: Vec<LoopMessage>,
 ) -> Vec<LoopMessage> {
-    if pending.model.context_limit == 0 {
+    if pending.subagent.is_some() || pending.model.context_limit == 0 {
         return history;
     }
     let Some(threshold) =
@@ -274,7 +274,7 @@ pub(crate) async fn finish_recovered_final(
         return Ok(Finished::Cancelled);
     };
     if current.status != RunStatus::Running {
-        runs.clear_active(run.bot, run.id);
+        runs.clear_active_run(run.bot, run.id, run.subagent);
         return Ok(Finished::Cancelled);
     }
     if succeeded {
@@ -306,10 +306,11 @@ pub(crate) async fn finish_recovered_final(
         .lock()
         .map_err(|_| ApiError::internal("state lock"))?
         .finished_usage(run.id, Some(usage));
-    let silent = succeeded && {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        text.trim().is_empty() && allows_silent(&state, run)
-    };
+    let silent = run.subagent.is_some()
+        || succeeded && {
+            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            text.trim().is_empty() && allows_silent(&state, run)
+        };
     let reply = if silent {
         None
     } else {
@@ -360,7 +361,7 @@ pub(crate) async fn finish_recovered_final(
         request = request.with_confirmation(command, confirmation);
     }
     store.append(request).await.map_err(store_error)?;
-    runs.clear_active(run.bot, run.id);
+    runs.clear_active_run(run.bot, run.id, run.subagent);
     Ok(Finished::Completed(Vec::new()))
 }
 
@@ -434,15 +435,15 @@ pub(crate) async fn finish_completion(
             succeeded,
         } => (text, usage, succeeded),
         RunOutcome::Waiting { .. } => {
-            runs.clear_active(pending.bot.id, pending.run);
+            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Ok(Finished::Waiting);
         }
         RunOutcome::StandingAside { .. } => {
-            runs.clear_active(pending.bot.id, pending.run);
+            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Ok(Finished::Waiting);
         }
         RunOutcome::Cancelled => {
-            runs.clear_active(pending.bot.id, pending.run);
+            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Ok(Finished::Cancelled);
         }
     };
@@ -450,7 +451,7 @@ pub(crate) async fn finish_completion(
     // first leaves this run nothing to write.
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
-        runs.clear_active(pending.bot.id, pending.run);
+        runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
         return Ok(Finished::Cancelled);
     }
     // The same guard as recovery: a successful answer may end the Run only
@@ -469,10 +470,13 @@ pub(crate) async fn finish_completion(
             return Ok(Finished::SteersPending);
         }
     }
-    let silent = succeeded && text.trim().is_empty() && {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        pending.allow_silent || state.run_may_finish_silently(pending.run)
-    };
+    // A Subagent never writes to the Chat: its answer is the parent's data,
+    // and the parent decides what the User sees.
+    let silent = pending.subagent.is_some()
+        || succeeded && text.trim().is_empty() && {
+            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            pending.allow_silent || state.run_may_finish_silently(pending.run)
+        };
     let (drafts, result) = completion_drafts(state, pending, text, usage, succeeded, silent)?;
     let completion = append(
         store,
@@ -484,7 +488,7 @@ pub(crate) async fn finish_completion(
         maybe_settle_legacy_command(pending.settles_command, pending.command, result),
     )
     .await?;
-    runs.clear_active(pending.bot.id, pending.run);
+    runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
 
     Ok(Finished::Completed(completion.events))
 }
@@ -674,6 +678,7 @@ pub(crate) fn bot_environment(
         chat: pending.chat.id(),
         run: pending.run,
         acting: pending.acting,
+        subagent: pending.subagent,
         expires: std::time::Instant::now() + crate::state::BOT_TOKEN_TTL,
     }) else {
         return Ok(Vec::new());
@@ -1780,13 +1785,13 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             Ok(RunOutcome::Waiting { .. }) => {
                 // The approval request is the record's bookmark; the run
                 // finishes after the acting User answers.
-                runs.clear_active(pending.bot.id, pending.run);
+                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Waiting);
             }
             // The stop command already recorded the end; the loop wrote
             // nothing after it.
             Ok(RunOutcome::Cancelled) => {
-                runs.clear_active(pending.bot.id, pending.run);
+                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Cancelled);
             }
             Ok(RunOutcome::StandingAside { reason, skipped }) => {
@@ -1802,7 +1807,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                     )
                     .await?;
                 }
-                runs.clear_active(pending.bot.id, pending.run);
+                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Waiting);
             }
             Ok(RunOutcome::Reply {
@@ -1817,7 +1822,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             // An append the stop overtook reports the same thing as the
             // check.
             Err(LoopError::Cancelled) => {
-                runs.clear_active(pending.bot.id, pending.run);
+                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Cancelled);
             }
             Err(error) => RunOutcome::Reply {

@@ -78,6 +78,17 @@ where
         messages.push(Message::user(steer.text.clone()));
     }
     let consumed_steers: Vec<Id> = steers.into_iter().map(|steer| steer.message).collect();
+    // A finished Subagent is data for the parent Bot, not a Message in the
+    // Chat: it joins the request as a User turn and the reply records which
+    // Subagent Runs it read.
+    let deliveries = recorder.deliveries().await?;
+    for delivery in &deliveries {
+        messages.push(Message::user(delivery.text.clone()));
+    }
+    let consumed_deliveries: Vec<Id> = deliveries
+        .into_iter()
+        .map(|delivery| delivery.run)
+        .collect();
     // The instruction is rebuilt for every request: a record operation between
     // two steps changes what the next one reads.
     if let Some(system) = recorder.instruction().await? {
@@ -171,6 +182,7 @@ where
                 Vec::new(),
                 reply.usage,
                 consumed_steers.clone(),
+                consumed_deliveries.clone(),
                 reply.continuation.clone(),
             )
             .await?;
@@ -198,6 +210,7 @@ where
             calls.iter().map(|call| call.recorded.clone()).collect(),
             reply.usage,
             consumed_steers,
+            consumed_deliveries,
             reply_continuation.clone(),
         )
         .await?;

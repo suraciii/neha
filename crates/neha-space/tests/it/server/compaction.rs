@@ -24,7 +24,7 @@ async fn a_long_chat_compacts_before_the_run() {
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 6_000, 100),
+        provider_add_limits(base, 8_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;

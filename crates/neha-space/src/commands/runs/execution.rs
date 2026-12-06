@@ -180,6 +180,7 @@ pub(crate) async fn finish_quiet_run(
     };
     let log = RunLog {
         plane: Some(plane),
+        deps: Some((*deps).clone()),
         store,
         state,
         events,
@@ -500,7 +501,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let history = build_history(state, &pending)?;
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
-    let offered = offered_tools(
+    let mut offered = offered_tools(
         state,
         local,
         blobs,
@@ -513,9 +514,11 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         Some(pending.chat.id()),
     )
     .await;
+    offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
         plane: Some(plane),
+        deps: Some((*deps).clone()),
         store,
         state,
         events,
@@ -738,6 +741,7 @@ pub(super) async fn finish_run_with(
     };
     let log = RunLog {
         plane: Some(plane),
+        deps: Some((*deps).clone()),
         store,
         state,
         events,
@@ -848,6 +852,37 @@ pub(crate) async fn offered_tools(
         });
     }
     offered
+}
+
+/// Adjusts one Run's tool offer for Subagents.
+///
+/// A parent Run gets the three Subagent tools unless it is a Board Task: a
+/// Task would settle as soon as its Run ends, before the Subagent it started
+/// finished. A Subagent Run gets the ordinary work tools without the ones that
+/// address the User, hold the desktop, or govern the Bot.
+pub(crate) fn offer_subagent_tools(
+    offered: &mut OfferedTools,
+    subagent: Option<Id>,
+    origin: neha::record::RunOrigin,
+) {
+    if subagent.is_some() {
+        offered.tools.retain(|tool| match tool.name.as_str() {
+            neha_loop::tools::ASK_USER
+            | neha_loop::tools::THREAD_REPLY
+            | neha_loop::tools::REQUEST_TAKEOVER
+            | neha_loop::tools::REMEMBER
+            | neha_loop::tools::FORGET
+            | neha_loop::tools::REQUEST_CREDENTIAL
+            | neha_loop::tools::FORGET_CREDENTIAL => false,
+            name => {
+                !neha_loop::tools::is_screen(name)
+                    && !neha_loop::tools::is_standing_work(name)
+                    && !neha_loop::tools::is_space_management(name)
+            }
+        });
+    } else if origin != neha::record::RunOrigin::BoardTask {
+        offered.tools.extend(neha_loop::tools::subagent_specs());
+    }
 }
 
 pub(crate) struct CommandMcp<'a> {

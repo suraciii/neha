@@ -747,6 +747,8 @@ pub mod test_support {
     pub fn set_active_run_for_test(server: &SpaceServer) {
         let id = neha::id::Id::new();
         let run = crate::state::RunView {
+            result: None,
+            delivered: false,
             id,
             chat: neha::id::Id::new(),
             bot: neha::id::Id::new(),
@@ -766,6 +768,10 @@ pub mod test_support {
             session_time_zone: None,
             budget_deadline: None,
             message: neha::id::Id::new(),
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
             seq: neha::seq::Seq::from_i64(1).unwrap(),
             started: None,
             started_at: None,

@@ -323,6 +323,17 @@ pub struct LimitsConfig {
     pub standing_work_auto_pause_failures: u32,
     /// How many automatic Thread handoffs may follow one human Message.
     pub max_thread_handoffs: u32,
+    /// How many Subagents one Bot may run at once.
+    pub max_concurrent_subagents: u32,
+    /// How deep Subagents may nest.
+    pub max_subagent_depth: u32,
+    /// How many finished Subagents may wake their parent without a new User
+    /// Message.
+    pub max_subagent_deliveries: u32,
+    /// The Subagent wall-clock budget, capped by the global Run budget.
+    pub subagent_wall_clock: Duration,
+    /// The Subagent Action budget, capped by the global Run budget.
+    pub subagent_max_actions: u32,
 }
 
 impl Default for LimitsConfig {
@@ -338,6 +349,11 @@ impl Default for LimitsConfig {
             standing_work_max_actions: 200,
             standing_work_auto_pause_failures: 5,
             max_thread_handoffs: 8,
+            max_concurrent_subagents: 4,
+            max_subagent_depth: 1,
+            max_subagent_deliveries: 8,
+            subagent_wall_clock: Duration::from_secs(30 * 60),
+            subagent_max_actions: 100,
         }
     }
 }
@@ -695,6 +711,11 @@ struct LimitsSettings {
     standing_work_max_actions: Option<u32>,
     standing_work_auto_pause_failures: Option<u32>,
     max_thread_handoffs: Option<u32>,
+    max_concurrent_subagents: Option<u32>,
+    max_subagent_depth: Option<u32>,
+    max_subagent_deliveries: Option<u32>,
+    subagent_wall_clock: Option<String>,
+    subagent_max_actions: Option<u32>,
 }
 
 impl LimitsSettings {
@@ -745,6 +766,27 @@ impl LimitsSettings {
         let max_thread_handoffs = self
             .max_thread_handoffs
             .unwrap_or(default.max_thread_handoffs);
+        let max_concurrent_subagents = self
+            .max_concurrent_subagents
+            .unwrap_or(default.max_concurrent_subagents);
+        let max_subagent_depth = self
+            .max_subagent_depth
+            .unwrap_or(default.max_subagent_depth);
+        let max_subagent_deliveries = self
+            .max_subagent_deliveries
+            .unwrap_or(default.max_subagent_deliveries);
+        let subagent_wall_clock = match self.subagent_wall_clock {
+            Some(text) => parse_unattended_expiry(&text).ok_or_else(|| {
+                ConfigError::Invalid(
+                    "limits.subagent_wall_clock must be a duration from 1 minute to 30 days"
+                        .to_owned(),
+                )
+            })?,
+            None => default.subagent_wall_clock,
+        };
+        let subagent_max_actions = self
+            .subagent_max_actions
+            .unwrap_or(default.subagent_max_actions);
         for (key, value, max) in [
             ("run_max_actions", run_max_actions, 100_000),
             ("standing_work_per_bot", standing_work_per_bot, 1_000),
@@ -761,6 +803,10 @@ impl LimitsSettings {
                 1_000,
             ),
             ("max_thread_handoffs", max_thread_handoffs, 32),
+            ("max_concurrent_subagents", max_concurrent_subagents, 64),
+            ("max_subagent_depth", max_subagent_depth, 8),
+            ("max_subagent_deliveries", max_subagent_deliveries, 64),
+            ("subagent_max_actions", subagent_max_actions, 100_000),
         ] {
             if value == 0 || value > max {
                 return Err(ConfigError::Invalid(format!(
@@ -780,6 +826,11 @@ impl LimitsSettings {
             standing_work_max_actions,
             standing_work_auto_pause_failures,
             max_thread_handoffs,
+            max_concurrent_subagents,
+            max_subagent_depth,
+            max_subagent_deliveries,
+            subagent_wall_clock,
+            subagent_max_actions,
         })
     }
 }

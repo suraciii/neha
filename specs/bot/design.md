@@ -430,9 +430,33 @@ An approval covers one action of one run, and Neha checks it again when the acti
 
 A lasting rule from a User does not cover an action the Computer's owner requires asking for.
 
+## Subagents
+
+A Subagent is a Run whose `origin` is `subagent` and whose `neha.run.queued` names a `subagent`, `subagent_title`, `subagent_parent`, and the delegated `input`. It carries the parent's Chat, anchor Message, Bot, and Acting User; it has no separate Chat, Message, or Memory. `neha.run.started` repeats the `subagent`.
+
+The parent's Subagent tool call records the child's `neha.run.queued` in the same append as its answer. The child Run identifier is derived from the parent Run, step, and call, so a replay of that call finds the existing child instead of spawning another. No creation event or parallel history table exists.
+
+A Subagent Run reads only its `input`. The prompt builder returns that text as its history and writes a Subagent instruction that reports to the parent. It omits the Handoff and Page instructions and keeps only `neha file get` from the File guidance.
+
+The child's completion is silent: it writes no reply Message. Its final text stays in `neha.run.reply` and the parent's delivery data.
+
+The queue has one main lane per Bot and one lane per Subagent. `active_run`, `ChatRuns`, `ChatView.active_run`, `ChatView.plan`, `admission::queue_position`, and Board scheduling follow the main lane only.
+
+A child Run writes under the Bot's gate but has its own lane marker; the main Stop never targets it. The Bot's `active_runs` used for Roster and Board also excludes it.
+
+The parent's `Recorder::deliveries` returns every finished child Run that no main Run has read, taken from the projection. `neha.run.reply.consumed_deliveries` records the child Run identifiers the request read.
+
+When no main Run is working the Conversation, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
+
+The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `thread_reply`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `forget_credential`, the Standing Work tools, and the Space management tools. It keeps `list_memories`, `list_vault`, `plan`, `skill`, and `run_skill_script`.
+
+A Subagent's `BotToken` carries its identifier. The token MAY `GET /api/bot/files/{id}`; `POST /api/bot/messages`, `POST /api/bot/files`, `POST /api/bot/pages`, and `POST /api/bot/pages/{page}` answer `403`. The parent therefore remains the only writer to the Chat's Messages, Files, and Pages.
+
+`[limits].max_concurrent_subagents`, `max_subagent_depth`, `max_subagent_deliveries`, `subagent_wall_clock`, and `subagent_max_actions` bound the lanes. A Subagent Run uses the stricter of the global and Subagent limits. A finished Subagent's Push is suppressed; the parent's later reply is the Notification.
+
 ## Runs
 
-A Bot executes one run at a time.
+A Bot executes one main Run at a time. A Subagent Run executes in its own lane beside it.
 
 A Message sent while its Run works joins it as a steer, unless the User's mode or the send's override is `queue`; a Message sent while the Run waits queues. Either way the Message MUST NOT stop an existing Run. Runs start in the order the Space recorded them.
 

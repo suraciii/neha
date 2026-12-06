@@ -829,6 +829,7 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
     let issued = |run, chat, expires| {
         let mut state = running.test_fields().state.lock().unwrap();
         state.issue_bot_token(neha_space::state::BotToken {
+            subagent: None,
             bot,
             chat,
             run,
@@ -964,6 +965,7 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
     let bot_token = {
         let mut state = running.test_fields().state.lock().unwrap();
         state.issue_bot_token(neha_space::state::BotToken {
+            subagent: None,
             bot,
             chat,
             run: Id::new(),
@@ -1062,6 +1064,7 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
     let bot_token = {
         let mut state = running.test_fields().state.lock().unwrap();
         state.issue_bot_token(neha_space::state::BotToken {
+            subagent: None,
             bot,
             chat,
             run,
@@ -1386,4 +1389,72 @@ fn an_upload_to_a_store_that_is_down_answers_unavailable() {
         socket.close(None).await.unwrap();
         running.shutdown().await;
     });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_run_token_can_read_files_but_never_writes_to_the_chat() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let acting = {
+        let state = running.test_fields().state.lock().unwrap();
+        state.bots[&bot].owner
+    };
+    let token = {
+        let mut state = running.test_fields().state.lock().unwrap();
+        state.issue_bot_token(neha_space::state::BotToken {
+            subagent: Some(Id::new()),
+            bot,
+            chat,
+            run: Id::new(),
+            acting,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        })
+    };
+    let client = reqwest::Client::new();
+
+    // The File read stays available: the token reaches the route and the
+    // unknown File is a plain 404, not a refusal.
+    let download = client
+        .get(format!("{}/api/bot/files/{}", running.url(), Id::new()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let message = client
+        .post(format!("{}/api/bot/messages", running.url()))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"chat": chat, "text": "not allowed"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(message.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let upload = client
+        .post(format!("{}/api/bot/files", running.url()))
+        .query(&[("name", "leak.txt"), ("media_type", "text/plain")])
+        .bearer_auth(&token)
+        .body("not allowed")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let page = client
+        .post(format!("{}/api/bot/pages", running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", "Leak".to_owned()),
+        ])
+        .bearer_auth(&token)
+        .body("<p>not allowed</p>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::FORBIDDEN);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }

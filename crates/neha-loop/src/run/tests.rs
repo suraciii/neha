@@ -408,6 +408,7 @@ struct TestRecorder {
     pictures: Vec<Option<Picture>>,
     memories: Vec<(u32, tools::MemoryCall)>,
     plans: Vec<(u32, tools::PlanCall)>,
+    subagents: Vec<(u32, tools::SubagentCall)>,
     /// The Vault calls the loop asked about, in order.
     vaults: Vec<(u32, String, String)>,
     /// The answers `vault` returns in order; an answer once it runs out.
@@ -506,6 +507,7 @@ impl Recorder for TestRecorder {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn reply(
         &mut self,
         step: u32,
@@ -513,6 +515,7 @@ impl Recorder for TestRecorder {
         calls: Vec<RecordedCall>,
         usage: Usage,
         _steers: Vec<Id>,
+        _deliveries: Vec<Id>,
         _continuation: Option<Continuation>,
     ) -> Result<(), LoopError> {
         self.record("reply")?;
@@ -612,6 +615,20 @@ impl Recorder for TestRecorder {
         self.plans.push((step, request.clone()));
 
         Ok(ToolOutput::full(tools::plan_output(&request.entries)))
+    }
+
+    async fn subagent(
+        &mut self,
+        step: u32,
+        _call: &RecordedCall,
+        request: &tools::SubagentCall,
+    ) -> Result<ToolOutput, LoopError> {
+        self.record("subagent")?;
+        self.subagents.push((step, request.clone()));
+
+        Ok(ToolOutput::full(
+            "{\"subagent\":\"00000000-0000-0000-0000-000000000000\",\"status\":\"queued\"}",
+        ))
     }
 
     async fn vault(&mut self, step: u32, call: &RecordedCall) -> Result<VaultAnswer, LoopError> {

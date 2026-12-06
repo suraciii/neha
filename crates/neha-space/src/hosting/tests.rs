@@ -792,6 +792,12 @@ async fn assert_space_session_revoked(socket: &mut SpaceSocket) {
 
 fn running_run(bot: Id, run_id: Id) -> crate::state::RunView {
     crate::state::RunView {
+        result: None,
+        delivered: false,
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
         id: run_id,
         chat: Id::new(),
         bot,
@@ -1627,6 +1633,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .lock()
             .unwrap()
             .issue_bot_token(crate::state::BotToken {
+                subagent: None,
                 bot: bot_id,
                 chat: chat_id,
                 run: Id::new(),

@@ -32,6 +32,13 @@ where
     }
     if let Some(message) = optional(state.message(&data.message))?
         && let Some(handoff) = &message.handoff
+        // A child Run and a delivery Run anchor to the Handoff Message for
+        // their Thread, but they are not the Handoff's target: they carry
+        // their own command and never join the Handoff chain.
+        && !matches!(
+            data.origin,
+            neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery
+        )
         && (data.command != handoff.command
             || !message.runs.contains(&data.run)
             || message.acting != event.acting
@@ -76,6 +83,12 @@ where
             standing_instruction: data.standing_instruction,
             session_time_zone: data.session_time_zone,
             message: data.message,
+            subagent: data.subagent,
+            subagent_title: data.subagent_title,
+            subagent_parent: data.subagent_parent,
+            input: data.input,
+            result: None,
+            delivered: false,
             seq: event.seq,
             started: None,
             started_at: None,
@@ -140,6 +153,12 @@ where
                 standing_instruction: None,
                 session_time_zone: None,
                 message: data.message,
+                subagent: data.subagent,
+                subagent_title: None,
+                subagent_parent: None,
+                input: None,
+                result: None,
+                delivered: false,
                 seq: event.seq,
                 started: Some(event.seq),
                 started_at: Some(event.at),
@@ -221,6 +240,18 @@ pub(super) fn apply_finished<S>(
 where
     S: StateAccess,
 {
+    // A Run ends once: a stop that raced the run's own end must not replace
+    // the answer or failure the record already holds. A later end with a
+    // different status is ignored; the same status is replayed idempotently
+    // because old fixtures and recovery replays may write it again.
+    if optional(state.run(&data.run))?.is_some_and(|run| {
+        matches!(
+            run.status,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+        )
+    }) {
+        return Ok(());
+    }
     state.remove_recovered_run(&data.run);
     state.remove_final_recovered_run(&data.run);
     // A token lives only while its run does.
@@ -488,6 +519,24 @@ pub(super) fn apply_reply<S: StateAccess>(
         state.remove_observation_required(&data.run);
     }
     state.insert_reply_seq((data.run, data.step), event.seq);
+    // A Subagent's last content is its result even after RunFinished removes
+    // the reply history. A main reply marks each delivered child, so the
+    // consumption ledger survives that same removal.
+    let (is_subagent, content) = match optional(state.run(&data.run))? {
+        Some(run) => (run.subagent.is_some(), data.content.clone()),
+        None => (false, None),
+    };
+    if is_subagent
+        && let Some(content) = content
+        && let Some(run) = optional(state.run_mut(&data.run))?
+    {
+        run.result = Some(content);
+    }
+    for child in &data.consumed_deliveries {
+        if let Some(run) = optional(state.run_mut(child))? {
+            run.delivered = true;
+        }
+    }
     if state.record_run_reply_usage(data.run, data.step, data.usage) {
         state.refresh_run_usage(data.run, event.seq)?;
     }
@@ -953,7 +1002,80 @@ impl State {
     /// writing its end.
     #[must_use]
     pub fn can_finish_run(&self, run: Id) -> bool {
+        // A finished Subagent does not hold its parent open: the independent
+        // delivery Run reports it if the parent finishes first.
         self.unconsumed_steers(run).is_empty()
+    }
+
+    /// Returns every finished Subagent Run of one Bot that no reply has read.
+    ///
+    /// The queue reconciles these into delivery Runs after a crash, after a
+    /// parent finishes without reading them, and when a second child finishes
+    /// while the first delivery waits.
+    #[must_use]
+    pub fn unconsumed_subagent_runs(&self, bot: Id) -> Vec<RunView> {
+        let mut runs: Vec<RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot
+                    && run.subagent.is_some()
+                    && matches!(
+                        run.status,
+                        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                    )
+                    && !run.delivered
+            })
+            .cloned()
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+        runs
+    }
+
+    /// Returns the finished Subagent Runs this Run has not read yet.
+    ///
+    /// A Subagent Run consumes nothing: its own answer is data for its parent.
+    /// A parent Run sees every finished Subagent that acted for the same
+    /// Conversation and User and that no main Run's reply has read.
+    #[must_use]
+    pub fn unconsumed_deliveries(&self, run: Id) -> Vec<RunView> {
+        let Some(view) = self.runs.get(&run) else {
+            return Vec::new();
+        };
+        if view.subagent.is_some() {
+            return Vec::new();
+        }
+        // A Group Thread is its own Conversation: a Subagent spawned in one
+        // Thread is never delivered to a Run in another.
+        let thread = self
+            .messages
+            .iter()
+            .find(|message| message.id == view.message)
+            .and_then(|message| message.thread_id);
+        let mut deliveries: Vec<RunView> = self
+            .runs
+            .values()
+            .filter(|child| {
+                child.subagent.is_some()
+                    && child.bot == view.bot
+                    && child.chat == view.chat
+                    && child.acting == view.acting
+                    && self
+                        .messages
+                        .iter()
+                        .find(|message| message.id == child.message)
+                        .and_then(|message| message.thread_id)
+                        == thread
+                    && matches!(
+                        child.status,
+                        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                    )
+                    && !child.delivered
+            })
+            .cloned()
+            .collect();
+        deliveries.sort_by_key(|child| child.seq);
+        deliveries
     }
 
     /// Returns the runs of a Chat that still hold it: queued, running, or
@@ -965,6 +1087,28 @@ impl State {
         StateAccess::chat_active_runs(self, chat)
     }
 
+    /// Returns every active Run of a Chat, including Subagent Runs.
+    ///
+    /// An administrative end -- removing a Member, deleting a Group, or
+    /// revoking a Grant -- must stop the child work too. The Chat's own view
+    /// keeps using `chat_active_runs`, which follows the main lane only.
+    #[must_use]
+    pub fn chat_all_active_runs(&self, chat: Id) -> Vec<&RunView> {
+        let mut runs: Vec<&RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == chat
+                    && matches!(
+                        run.status,
+                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                    )
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+        runs
+    }
+
     /// Returns the runs of a Bot that wait in its queue or work, in the
     /// record's order. A run waiting for an approval is not active: it does
     /// not hold the queue.
@@ -974,7 +1118,9 @@ impl State {
             .runs
             .values()
             .filter(|run| {
-                run.bot == bot && matches!(run.status, RunStatus::Queued | RunStatus::Running)
+                run.bot == bot
+                    && run.subagent.is_none()
+                    && matches!(run.status, RunStatus::Queued | RunStatus::Running)
             })
             .collect();
         runs.sort_by_key(|run| run.seq);
@@ -1267,9 +1413,16 @@ impl State {
     /// Returns a run of one Bot that waits on a denied approval.
     #[must_use]
     pub fn denied_run(&self, bot: Id) -> Option<&RunView> {
+        self.denied_run_in(bot, |_| true)
+    }
+
+    /// Returns the earliest Run of one Bot whose approval was denied and that
+    /// the caller's lane accepts.
+    #[must_use]
+    pub fn denied_run_in(&self, bot: Id, keep: impl Fn(&RunView) -> bool) -> Option<&RunView> {
         self.runs
             .values()
-            .filter(|run| run.bot == bot && run.status == RunStatus::Waiting)
+            .filter(|run| run.bot == bot && run.status == RunStatus::Waiting && keep(run))
             .filter(|run| {
                 self.latest_approval(run.id)
                     .is_some_and(|approval| approval.decided == Some(false))

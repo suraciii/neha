@@ -1202,6 +1202,30 @@ quiet: boolean,
  */
 message: string, 
 /**
+ * The Subagent this Run works for, when it is one.
+ */
+subagent?: string | null, 
+/**
+ * The title the parent Bot gave the Subagent.
+ */
+subagent_title?: string | null, 
+/**
+ * The delegated input this Run's Model reads.
+ *
+ * It is serialized so a snapshot restore keeps a Subagent's request; the
+ * acting User may already read the parent's tool call that names it.
+ */
+input?: string | null, 
+/**
+ * The last answer a Subagent Run produced, kept after its reply history
+ * is pruned so the parent can still read it.
+ */
+result?: string | null, 
+/**
+ * Whether a main Run has read this Subagent Run's result.
+ */
+delivered: boolean, 
+/**
  * The cursor of the event that queued it.
  */
 seq: string, 

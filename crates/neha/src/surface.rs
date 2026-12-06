@@ -20,7 +20,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 21;
+pub const PROTOCOL_VERSION: u16 = 22;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -33,6 +33,9 @@ pub const COMPACTION_CAPABILITY: &str = "compaction";
 
 /// The capability a caller names to receive the plan event kind.
 pub const PLAN_CAPABILITY: &str = "plan";
+
+/// The capability a caller names to receive Subagent event kinds and fields.
+pub const SUBAGENT_CAPABILITY: &str = "subagent";
 
 /// The capability a caller names to receive a package install's report.
 pub const PACKAGE_REPORT_CAPABILITY: &str = "package_report";

@@ -40,6 +40,7 @@ mod skills;
 mod space_management;
 mod standing_work;
 mod startup;
+mod subagents;
 mod subscriptions;
 mod tools;
 mod vault;

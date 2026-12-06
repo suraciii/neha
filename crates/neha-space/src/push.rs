@@ -1110,6 +1110,11 @@ fn finished(event: &Event, state: &State) -> Option<Notice> {
     if run.quiet {
         return None;
     }
+    // A Subagent's finish is the parent's data, not a User-facing event: the
+    // parent's later reply is what reaches the Notification.
+    if run.subagent.is_some() {
+        return None;
+    }
     let kind = match data.status {
         RunStatus::Succeeded => "finished",
         RunStatus::Failed => "failed",

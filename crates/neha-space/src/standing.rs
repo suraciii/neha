@@ -852,6 +852,10 @@ impl<'a> StandingOps<'a> {
             standing_manual: manual,
             standing_instruction: Some(instruction),
             session_time_zone: Some(work.time_zone.clone()),
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
         };
         Ok(EventDraft::new(
             EventKind::RunQueued,
@@ -1106,6 +1110,10 @@ impl<'a> StandingOps<'a> {
             standing_manual: manual,
             standing_instruction: Some(instruction),
             session_time_zone: Some(work.time_zone.clone()),
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
         };
         Ok(EventDraft::new(
             EventKind::RunQueued,

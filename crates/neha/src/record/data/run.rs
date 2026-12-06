@@ -42,6 +42,10 @@ pub enum RunOrigin {
     StandingWork,
     /// A Board scheduled it for a Task.
     BoardTask,
+    /// A Bot spawned it as a Subagent's own Run.
+    Subagent,
+    /// The Space started it to deliver finished Subagent work to the parent.
+    SubagentDelivery,
 }
 
 /// The data of `neha.run.queued`.
@@ -95,6 +99,19 @@ pub struct RunQueued {
     /// The creating session's IANA time zone, when the run came from a User.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_time_zone: Option<String>,
+    /// The Subagent this Run works for, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<Id>,
+    /// The title the parent Bot gave the Subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_title: Option<String>,
+    /// The parent Run that spawned the Subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_parent: Option<Id>,
+    /// The text this Run's Model reads as its request. A Subagent Run carries
+    /// it here because no User Message names the delegated work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
 }
 
 /// The default for record fields written before command snapshots existed.
@@ -120,6 +137,9 @@ pub struct RunStarted {
     /// The wall-clock deadline chosen for this run's origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_deadline: Option<Timestamp>,
+    /// The Subagent this Run works for, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<Id>,
 }
 
 /// How a Bot's action ended.
@@ -482,6 +502,12 @@ pub struct RunReply {
     /// written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<u64>,
+    /// The finished Subagent Runs this reply read as delivery data.
+    ///
+    /// A reply recorded before Subagents existed has none. The projection uses
+    /// the list to keep a finished Subagent from being delivered twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_deliveries: Vec<Id>,
 }
 
 /// The data of `neha.run.steered`.

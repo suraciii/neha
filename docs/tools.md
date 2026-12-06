@@ -69,6 +69,20 @@ target/debug/neha chat send --follow "List the workspace, then write a summary."
 
 The final reply still prints on standard output; progress prints on standard error.
 
+## Background work with Subagents
+
+A Bot can put a long task in the background as a **Subagent** while the Chat stays responsive. Ask for it in the Chat, for example:
+
+```text
+Research the three options in the background and tell me which one fits. Keep chatting with me while it runs.
+```
+
+The Bot chooses `subagent_spawn` with a short title and the delegated request. The Subagent works in its own context, writes files to the Bot's shared directory, and returns its answer to the parent Bot. It never posts to the Chat itself: the parent decides what to tell you. A finished Subagent wakes the parent once, and several finishes before the parent's next turn are reported together.
+
+The parent also has `subagent_list` to list the Conversation's Subagents or read one in detail, and `subagent_stop` to stop one. Stop on the Chat stops the main Run only; a Subagent keeps running until the parent stops it or it finishes.
+
+A Subagent cannot ask you a question, post a Message, File, or Page, or hand work to another Bot. It acts for you with the same authority as the parent Bot. Its Approvals appear in the Chat and expire as unattended requests. A Bot runs at most 4 Subagents at once, to a depth of one; each has a 30-minute and 100-Action limit.
+
 ## Limits
 
 The runtime enforces these limits, and an action that breaks one returns an error to the Model instead of failing the whole run:

@@ -291,6 +291,7 @@ pub(crate) trait StateAccess: StateCollections {
             .runs()
             .filter(|run| {
                 run.chat == chat
+                    && run.subagent.is_none()
                     && matches!(
                         run.status,
                         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
@@ -382,6 +383,11 @@ pub(crate) trait StateAccess: StateCollections {
             return Ok(());
         };
         if view.quiet {
+            return Ok(());
+        }
+        // A Subagent Run works beside the Conversation, not in it: its status
+        // never sets the Chat's Working state or its Stop target.
+        if view.subagent.is_some() {
             return Ok(());
         }
         let (chat, seq, status) = (view.chat, view.seq, view.status);

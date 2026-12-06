@@ -45,6 +45,12 @@ const MAX_WAIT_MS: u64 = MAX_WAIT.as_millis() as u64;
 /// The most characters one `type` tool call types.
 const MAX_TYPE_CHARS: usize = 2000;
 
+/// The largest title a Subagent may have.
+pub const MAX_SUBAGENT_TITLE_BYTES: usize = 120;
+
+/// The largest first request a Subagent may start with.
+pub const MAX_SUBAGENT_PROMPT_BYTES: usize = 32 * 1024;
+
 /// The longest a `key` tool call's chord may be, in bytes.
 const MAX_KEY_CHARS: usize = 64;
 
@@ -60,6 +66,14 @@ pub const LIST_FILES: &str = "list_files";
 pub const SKILL: &str = "skill";
 /// The tool that hands work to another Bot in the same Thread.
 pub const THREAD_REPLY: &str = "thread_reply";
+/// The tool that spawns a background Subagent.
+pub const SUBAGENT_SPAWN: &str = "subagent_spawn";
+/// The tool that lists the Conversation's Subagents.
+pub const SUBAGENT_LIST: &str = "subagent_list";
+/// The tool that stops one Subagent.
+pub const SUBAGENT_STOP: &str = "subagent_stop";
+/// Every Subagent tool.
+pub const SUBAGENT_NAMES: &[&str] = &[SUBAGENT_SPAWN, SUBAGENT_LIST, SUBAGENT_STOP];
 /// The Board tool that creates a Task.
 pub const TASK_CREATE: &str = "task_create";
 /// The Board tool that lists Tasks.
@@ -283,6 +297,12 @@ pub fn is_takeover(name: &str) -> bool {
 #[must_use]
 pub fn is_question(name: &str) -> bool {
     name == ASK_USER
+}
+
+/// Returns whether a tool manages the Conversation's Subagents.
+#[must_use]
+pub fn is_subagent(name: &str) -> bool {
+    SUBAGENT_NAMES.contains(&name)
 }
 
 /// Returns whether a tool operates on Standing Work.
@@ -759,6 +779,76 @@ fn standing_work_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// Returns the tools a parent Run uses to manage its Subagents.
+///
+/// A Subagent Run never offers these: its work is delegated, and it has no
+/// Conversation of its own to manage.
+#[must_use]
+pub fn subagent_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: SUBAGENT_SPAWN.to_owned(),
+            description: "Start a background Subagent on a long task. It works in its own \
+                          isolated context while this Conversation stays responsive. It cannot \
+                          talk to the User; its final answer comes back to you. Tell it exactly \
+                          what to do and what to write to the shared workspace."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_SUBAGENT_TITLE_BYTES,
+                        "description": "A short title the User sees."
+                    },
+                    "prompt": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_SUBAGENT_PROMPT_BYTES,
+                        "description": "The delegated work, including the result to report and where to write files."
+                    }
+                },
+                "required": ["title", "prompt"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: SUBAGENT_LIST.to_owned(),
+            description: "List this Conversation's Subagents, or read one in detail when you \
+                          name it. Use it to check progress or recover a full result."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "subagent": {
+                        "type": "string",
+                        "description": "One Subagent to read."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: SUBAGENT_STOP.to_owned(),
+            description:
+                "Stop one Subagent. Its current Run ends; nothing else in the Conversation stops."
+                    .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "subagent": {
+                        "type": "string",
+                        "description": "The Subagent to stop."
+                    }
+                },
+                "required": ["subagent"],
+                "additionalProperties": false
+            }),
+        },
+    ]
+}
+
 /// Returns the screen tools, which a run offers when its Bot may work its
 /// screen.
 ///
@@ -982,6 +1072,8 @@ pub enum Call {
     Memory(MemoryCall),
     /// A record operation on the run's plan.
     Plan(PlanCall),
+    /// A record operation on the Conversation's Subagents.
+    Subagent(SubagentCall),
     /// An operation on the Vault the Space keeps.
     Vault(VaultCall),
     /// A Question the acting User answers.
@@ -1010,6 +1102,28 @@ pub enum VaultCall {
     Forget {
         /// The entry's name.
         name: String,
+    },
+}
+
+/// What one Subagent tool call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubagentCall {
+    /// Spawn a background Subagent with its first request.
+    Spawn {
+        /// The title the parent gives it.
+        title: String,
+        /// The work it starts with.
+        prompt: String,
+    },
+    /// List the Conversation's Subagents, or read one in detail.
+    List {
+        /// One Subagent to read, when the call names it.
+        subagent: Option<Id>,
+    },
+    /// Stop one Subagent.
+    Stop {
+        /// The Subagent to stop.
+        subagent: Id,
     },
 }
 
@@ -1232,6 +1346,29 @@ struct ThreadReplyArguments {
     text: String,
 }
 
+/// Parses the arguments of a `subagent_spawn` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentSpawnArguments {
+    title: String,
+    prompt: String,
+}
+
+/// Parses the arguments of a `subagent_list` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentListArguments {
+    #[serde(default)]
+    subagent: Option<Id>,
+}
+
+/// Parses the arguments of a `subagent_stop` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentStopArguments {
+    subagent: Id,
+}
+
 /// Parses the arguments of a `task_create` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1430,6 +1567,45 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             Ok(Call::Space(SpaceCall::Mcp {
                 name: name.to_owned(),
                 arguments,
+            }))
+        }
+        SUBAGENT_SPAWN => {
+            let arguments: SubagentSpawnArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let title = arguments.title.trim().to_owned();
+            if title.is_empty() {
+                return Err("subagent_spawn needs a title".to_owned());
+            }
+            if title.len() > MAX_SUBAGENT_TITLE_BYTES {
+                return Err(format!(
+                    "a Subagent title is at most {MAX_SUBAGENT_TITLE_BYTES} bytes"
+                ));
+            }
+            if arguments.prompt.trim().is_empty() {
+                return Err("subagent_spawn needs a prompt".to_owned());
+            }
+            if arguments.prompt.len() > MAX_SUBAGENT_PROMPT_BYTES {
+                return Err(format!(
+                    "a Subagent prompt is at most {MAX_SUBAGENT_PROMPT_BYTES} bytes"
+                ));
+            }
+            Ok(Call::Subagent(SubagentCall::Spawn {
+                title,
+                prompt: arguments.prompt,
+            }))
+        }
+        SUBAGENT_LIST => {
+            let arguments: SubagentListArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Subagent(SubagentCall::List {
+                subagent: arguments.subagent,
+            }))
+        }
+        SUBAGENT_STOP => {
+            let arguments: SubagentStopArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Subagent(SubagentCall::Stop {
+                subagent: arguments.subagent,
             }))
         }
         REMEMBER => Ok(Call::Memory(remember(arguments)?)),

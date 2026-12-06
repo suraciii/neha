@@ -2531,6 +2531,7 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
     let server = Id::new();
     let arguments = json!({"query": "x"});
     let reply = neha::record::RunReply {
+        consumed_deliveries: Vec::new(),
         run: Id::new(),
         step: 1,
         consumed_steers: Vec::new(),
@@ -2612,6 +2613,7 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
     // of a plan write that never existed.
     let server = Id::new();
     let reply = neha::record::RunReply {
+        consumed_deliveries: Vec::new(),
         run: Id::new(),
         step: 1,
         consumed_steers: Vec::new(),
@@ -2683,6 +2685,7 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
             refused: None,
         };
     let reply = neha::record::RunReply {
+        consumed_deliveries: Vec::new(),
         run,
         step: 1,
         consumed_steers: Vec::new(),
@@ -2766,6 +2769,7 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
     // started for it. The replay consumes that action and answers with the
     // recorded failure, so the step's results still line up.
     let reply = neha::record::RunReply {
+        consumed_deliveries: Vec::new(),
         run: Id::new(),
         step: 1,
         consumed_steers: Vec::new(),
@@ -3572,6 +3576,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         }
     }
     let log = super::super::RunLog {
+        deps: None,
         plane: None,
         store: &space.store,
         state: &space.state,
@@ -3665,4 +3670,178 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
     let state = space.state.lock().unwrap();
     let view = state.runs.get(&run).unwrap();
     assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
+}
+
+#[tokio::test]
+async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let call = LoopCall {
+        call: "spawn-1".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Research", "prompt": "Find X"}),
+        ..LoopCall::default()
+    };
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), vec![call.clone()]);
+    let request = neha_loop::tools::SubagentCall::Spawn {
+        title: "Research".into(),
+        prompt: "Find X".into(),
+    };
+
+    let output = recorder.subagent(1, &call, &request).await.unwrap();
+    assert!(output.text.contains("\"status\":\"queued\""));
+    // The same parent call replays the child it already created.
+    let output = recorder.subagent(1, &call, &request).await.unwrap();
+    assert!(output.text.contains("\"status\":\"queued\""));
+
+    let state = space.state.lock().unwrap();
+    let children: Vec<_> = state
+        .runs
+        .values()
+        .filter(|run| run.subagent.is_some())
+        .collect();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].chat, chat);
+    assert_eq!(children[0].origin, neha::record::RunOrigin::Subagent);
+    assert_eq!(children[0].subagent_title.as_deref(), Some("Research"));
+    assert_eq!(children[0].subagent_parent, Some(run));
+    assert_eq!(children[0].input.as_deref(), Some("Find X"));
+}
+
+#[tokio::test]
+async fn a_subagent_history_is_its_delegated_input_only() {
+    let (space, owner, bot, chat, _run) = vault_recorder_space().await;
+    let mut request = {
+        let state = space.state.lock().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    request.subagent = Some(Id::new());
+    request.input = Some("Find X".into());
+
+    let history = crate::runs::build_history(&space.state, &request).unwrap();
+    assert_eq!(history.len(), 1, "a Subagent reads no Chat history");
+    assert_eq!(history[0].content.as_deref(), Some("Find X"));
+}
+
+#[tokio::test]
+async fn a_subagent_prompt_reports_to_its_parent_not_the_user() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let subagent = Id::new();
+    let mut request = {
+        let mut state = space.state.lock().unwrap();
+        state.runs.get_mut(&run).unwrap().subagent = Some(subagent);
+        pending(&state, bot, chat, owner)
+    };
+    request.run = run;
+    request.subagent = Some(subagent);
+    request.input = Some("Find X".into());
+
+    let prompt = crate::runs::system_prompt(&space.state, &request);
+    assert!(prompt.contains("Subagent"));
+    assert!(prompt.contains("parent Bot"));
+    assert!(!prompt.contains("answer the User's Message"));
+    assert!(prompt.contains("cannot post Messages or Pages"));
+}
+
+#[tokio::test]
+async fn a_failed_subagent_does_not_write_to_the_chat() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let parent_message = {
+        let state = space.state.lock().unwrap();
+        state.runs[&run].message
+    };
+    let child = Id::new();
+    let subagent = Id::new();
+    space
+        .record(
+            Id::new(),
+            "subagent-child",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": child,
+                        "message": parent_message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Research",
+                        "subagent_parent": run,
+                        "input": "Find X",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let child_view = {
+        let state = space.state.lock().unwrap();
+        state.runs[&child].clone()
+    };
+
+    crate::runs::fail_queued_run(
+        &space.store,
+        &space.state,
+        &space.events,
+        &space.fanout,
+        &child_view,
+        "the Machine is offline",
+        &space.runs,
+    )
+    .await
+    .unwrap();
+
+    let state = space.state.lock().unwrap();
+    assert_eq!(state.runs[&child].status, RunStatus::Failed);
+    assert!(
+        state
+            .messages
+            .iter()
+            .all(|message| message.run != Some(child)),
+        "a failed Subagent's reason is data for the parent, not a Chat Message"
+    );
+}
+
+#[tokio::test]
+async fn a_spawn_over_the_concurrency_limit_still_records_a_queued_subagent() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    for index in 0..5 {
+        let call = LoopCall {
+            call: format!("spawn-{index}"),
+            tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+            arguments: json!({"title": format!("Task {index}"), "prompt": "Find X"}),
+            ..LoopCall::default()
+        };
+        let request = neha_loop::tools::SubagentCall::Spawn {
+            title: format!("Task {index}"),
+            prompt: "Find X".into(),
+        };
+        let output = recorder.subagent(1, &call, &request).await.unwrap();
+        assert!(
+            output.text.contains("\"status\":\"queued\""),
+            "{}",
+            output.text
+        );
+    }
+    let state = space.state.lock().unwrap();
+    assert_eq!(
+        state
+            .runs
+            .values()
+            .filter(|run| run.subagent.is_some())
+            .count(),
+        5,
+        "the per-Bot limit is enforced when a child starts, so no spawn is lost"
+    );
 }

@@ -93,6 +93,12 @@ fn base_state() -> (Mutex<State>, Id, Id, Id) {
 
 fn run_view(work: Id, bot: Id, chat: Id, user: Id, status: RunStatus) -> crate::state::RunView {
     crate::state::RunView {
+        result: None,
+        delivered: false,
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
         id: Id::new(),
         chat,
         bot,
@@ -1214,7 +1220,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
     let mut history = Vec::new();
     let mut runs = Vec::new();
     for index in 0..5 {
-        let run = run_view(work.work, bot, chat, user, RunStatus::Failed);
+        let run = run_view(work.work, bot, chat, user, RunStatus::Running);
         state.lock().unwrap().runs.insert(run.id, run.clone());
         history.push(firing(
             work.work,
@@ -1270,7 +1276,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
     second_history.reverse();
     let mut second_runs = Vec::new();
     for index in 0..5 {
-        let run = run_view(work.work, bot, chat, user, RunStatus::Failed);
+        let run = run_view(work.work, bot, chat, user, RunStatus::Running);
         state.lock().unwrap().runs.insert(run.id, run.clone());
         second_history.push(firing(
             work.work,

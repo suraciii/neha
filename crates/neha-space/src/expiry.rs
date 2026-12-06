@@ -719,7 +719,9 @@ async fn fail_stale_runs(server: &SpaceServer) {
         match result {
             Ok(events) => {
                 crate::server::publish(server, &events);
-                server.runs.clear_active(current.bot, current.id);
+                server
+                    .runs
+                    .clear_active_run(current.bot, current.id, current.subagent);
                 server.runs.enqueue_deps(&server.run_deps(), current.bot);
             }
             Err(error) => tracing::warn!(
@@ -891,6 +893,12 @@ mod tests {
         let clock = Arc::new(ManualClock::default());
         let expiry = Expiry::with_clock(clock.clone(), Duration::from_secs(60));
         let run = RunView {
+            result: None,
+            delivered: false,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
             id: Id::new(),
             chat: Id::new(),
             bot: Id::new(),
@@ -940,6 +948,12 @@ mod tests {
 
     fn running_run(now: Timestamp) -> RunView {
         RunView {
+            result: None,
+            delivered: false,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
             id: Id::new(),
             chat: Id::new(),
             bot: Id::new(),
