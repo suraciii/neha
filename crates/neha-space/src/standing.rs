@@ -26,7 +26,9 @@ use crate::config::LimitsConfig;
 use crate::expiry::Expiry;
 use crate::server::{ApiError, FanoutRouter, SpaceServer};
 use crate::state::{RunStatus, StandingWorkView, State};
-use crate::store::{AppendRequest, AppendResult, ProjectedStore, Store, StoreError};
+#[cfg(any(test, feature = "test-support"))]
+use crate::store::Store;
+use crate::store::{AppendRequest, AppendResult, ProjectedStore, StoreError};
 
 /// The append seam Standing Operations use in production and focused tests.
 pub(crate) trait StandingAppend: Send + Sync {
@@ -37,6 +39,7 @@ pub(crate) trait StandingAppend: Send + Sync {
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl StandingAppend for Store {
     fn append_for_standing(
         &self,
@@ -1507,7 +1510,11 @@ fn next_backoff(current: Duration) -> Duration {
 
 /// Runs the startup scan and then the record-driven deadline watcher.
 pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
+    if server.is_closed() {
+        return Ok(tokio::spawn(async {}));
+    }
     let mut events = server.events.subscribe();
+    let mut stopping = server.subscribe_stopping();
     {
         let _decision = server.standing.lock.lock().await;
         let ops = server.standing_ops();
@@ -1519,12 +1526,19 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
     Ok(tokio::spawn(async move {
         let mut backoff = Duration::ZERO;
         loop {
+            if server.is_closed() {
+                return;
+            }
             let now = server.expiry.clock().now();
             let next = next_wake(&server, now);
             let clock = server.expiry.clock();
             tokio::select! {
+                _ = stopping.recv() => return,
                 result = events.recv() => match result {
                     Ok(event) => {
+                        if server.is_closed() {
+                            return;
+                        }
                         if let Err(error) = on_event(&server, &event).await {
                             backoff = next_backoff(backoff);
                             tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot process Standing Work");
@@ -1550,7 +1564,13 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                         std::future::pending::<()>().await;
                     }
                 } => {
+                    if server.is_closed() {
+                        return;
+                    }
                     let _decision = server.standing.lock.lock().await;
+                    if server.is_closed() {
+                        return;
+                    }
                     if let Err(error) = tick(&server, &server.standing_ops()).await {
                         backoff = next_backoff(backoff);
                         tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot fire Standing Work");
@@ -1567,6 +1587,9 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
 
 async fn on_event(server: &Arc<SpaceServer>, event: &Event) -> Result<(), String> {
     let _decision = server.standing.lock.lock().await;
+    if server.is_closed() {
+        return Ok(());
+    }
     let ops = server.standing_ops();
     if event.kind == EventKind::RunFinished {
         let finished: RunFinished =
@@ -1596,6 +1619,9 @@ async fn on_event(server: &Arc<SpaceServer>, event: &Event) -> Result<(), String
 }
 
 async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), String> {
+    if server.is_closed() {
+        return Ok(());
+    }
     ops.scan_stale().await.map_err(|error| error.to_string())?;
     let work_ids: Vec<Id> = server
         .state
@@ -1606,6 +1632,9 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
         .copied()
         .collect();
     for work in work_ids {
+        if server.is_closed() {
+            return Ok(());
+        }
         ops.maybe_auto_pause(work)
             .await
             .map_err(|error| error.to_string())?;
@@ -1621,6 +1650,9 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
             .collect()
     };
     for (work, at) in due {
+        if server.is_closed() {
+            return Ok(());
+        }
         let command = fire_command(work, at);
         ops.fire(work, at, false, command, None, None)
             .await
@@ -1648,6 +1680,9 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
             .collect()
     };
     for check in checks {
+        if server.is_closed() {
+            return Ok(());
+        }
         ops.complete_check(check)
             .await
             .map_err(|error| error.to_string())?;

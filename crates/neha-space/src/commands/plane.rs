@@ -1,6 +1,7 @@
 //! The shared command authority used by client commands and Bot tools.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
@@ -144,6 +145,7 @@ impl DepartureImpact {
 pub struct CommandPlane {
     pub(crate) store: Arc<ProjectedStore>,
     pub(crate) state: Arc<Mutex<State>>,
+    pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
     pub(crate) local: Option<LocalSandboxRoot>,
     pub(crate) blobs: Arc<Blobs>,
@@ -182,6 +184,11 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
+    /// Returns whether the owning Space has stopped accepting work.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Publishes recorded events to internal consumers and live connections.
     pub(crate) fn publish(&self, events: &[neha::record::Event]) {
         self.store.publish_recorded(events);

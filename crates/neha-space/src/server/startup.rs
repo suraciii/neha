@@ -215,19 +215,26 @@ async fn replay_record(
     worker_backed: bool,
     space_id: Option<&str>,
 ) -> Result<Option<Invite>, ServerError> {
-    let mut state = store
-        .shared_state()
-        .lock()
-        .map_err(|_| {
+    let recorded = {
+        let shared = store.shared_state();
+        let mut state = shared.lock().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
-        })?
-        .clone();
-    state.reconcile_board_tasks();
-    reconcile_identity(identity, &state).await?;
-    migrate_legacy_hosted_workspaces(home, &mut state, worker_backed, space_id)?;
-    *store.shared_state().lock().map_err(|_| {
-        ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
-    })? = state;
+        })?;
+        state.reconcile_board_tasks();
+        state
+            .users
+            .iter()
+            .map(|(id, user)| (*id, user.role))
+            .collect()
+    };
+    reconcile_identity(identity, &recorded).await?;
+    {
+        let shared = store.shared_state();
+        let mut state = shared.lock().map_err(|_| {
+            ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+        })?;
+        migrate_legacy_hosted_workspaces(home, &mut state, worker_backed, space_id)?;
+    }
     flush_invitation_notices(store, identity).await?;
     let invite = if delegated || identity.has_accounts().await? {
         None
@@ -679,11 +686,14 @@ impl SpaceServer {
         };
         let closed = Arc::new(AtomicBool::new(false));
         let (stopping, _) = broadcast::channel(1);
+        let runs = Arc::new(RunQueue::new());
         store.set_fatal_handler(Arc::new({
             let closed = Arc::clone(&closed);
             let stopping = stopping.clone();
+            let runs = Arc::clone(&runs);
             move || {
                 closed.store(true, Ordering::SeqCst);
+                runs.stop();
                 let _ = stopping.send(());
             }
         }));
@@ -752,6 +762,7 @@ impl SpaceServer {
                 config: space_config.clone(),
                 local,
                 store: Arc::clone(&store),
+                closed: Arc::clone(&closed),
                 identity,
                 blobs: Arc::new(blobs),
                 authenticators,
@@ -780,7 +791,7 @@ impl SpaceServer {
                 library: tokio::sync::Mutex::new(()),
                 mcp_tools: crate::commands::McpToolsCache::default(),
                 roles: tokio::sync::Mutex::new(()),
-                runs: Arc::new(RunQueue::new()),
+                runs,
                 expiry: crate::expiry::Expiry::with_clock(
                     clock,
                     space_config.limits.unattended_expiry,
@@ -855,6 +866,11 @@ impl SpaceServer {
     /// Returns whether the Space has stopped accepting work.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Subscribes to the synchronous fatal/normal-close signal.
+    pub(crate) fn subscribe_stopping(&self) -> broadcast::Receiver<()> {
+        self.stopping.subscribe()
     }
 
     /// Returns the shared Pod membership for PostgreSQL Spaces.
@@ -987,6 +1003,7 @@ impl SpaceServer {
     /// and the home lock lives as long as the last one.
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.runs.stop();
         let _ = self.stopping.send(());
     }
 
@@ -1868,12 +1885,10 @@ async fn diagnostics(
 /// The record decides every role, so the stored roles are brought in step
 /// here too. A record whose User has no account cannot sign in and is refused
 /// rather than served broken.
-async fn reconcile_identity(identity: &Identity, state: &SpaceState) -> Result<(), ServerError> {
-    let recorded: std::collections::HashMap<Id, neha::role::Role> = state
-        .users
-        .iter()
-        .map(|(id, user)| (*id, user.role))
-        .collect();
+async fn reconcile_identity(
+    identity: &Identity,
+    recorded: &std::collections::HashMap<Id, neha::role::Role>,
+) -> Result<(), ServerError> {
     let accounts = identity.account_ids().await?;
     for claim in identity.invitation_claims().await? {
         if recorded.contains_key(&claim) {
@@ -2238,6 +2253,23 @@ async fn fail_interrupted(
 #[cfg(test)]
 mod projected_store_tests {
     use super::*;
+
+    #[test]
+    fn startup_reconciliation_does_not_clone_the_full_state() {
+        let source = include_str!("startup.rs");
+        let start = source
+            .find("async fn replay_record(")
+            .expect("replay function");
+        let end = source[start..]
+            .find("/// Opens the services a start needs")
+            .map(|offset| start + offset)
+            .expect("end of replay function");
+        assert!(
+            !source[start..end].contains(".clone()"),
+            "{}",
+            &source[start..end]
+        );
+    }
 
     #[tokio::test]
     async fn the_command_plane_and_projected_store_share_one_state() {

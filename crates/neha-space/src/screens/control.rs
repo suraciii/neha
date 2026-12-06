@@ -995,12 +995,11 @@ pub(crate) struct ControlResume<'a> {
 /// look at the screen the Bot went to. The Bot's current assignment is the
 /// fallback for a record that pinned no Computer.
 ///
-/// From the control check through the broadcast the settlement holds the
-/// screen's guard: a release or claim that races the run's wait is ordered
-/// before or after it, so two of them can never append two resumes for one
-/// wait. A projection that refuses an event is reported and the broadcast
-/// still goes out, as every screen record does; an append that fails wakes
-/// nothing.
+/// From the control check through the commit the settlement holds the screen's
+/// guard: a release or claim that races the run's wait is ordered before or
+/// after it, so two of them can never append two resumes for one wait. The
+/// projected store publishes only after a successful commit; an append that
+/// fails wakes nothing.
 pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option<Vec<Id>> {
     let (bot, computer) = {
         let state = resume.state.lock().ok()?;

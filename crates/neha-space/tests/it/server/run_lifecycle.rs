@@ -3,6 +3,80 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_fatal_post_commit_append_stops_the_runtime_before_the_next_action() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool("shell", json!({"command": "printf ran > fatal-marker.txt"})),
+        text("must not be requested"),
+    ])
+    .await;
+    let (bot, chat, computer) = tool_bot(&mut socket, base).await;
+    let workspace = hosted_workspace(&running, computer, bot);
+    let marker = workspace.join("fatal-marker.txt");
+    let run = run_of(&submit(&mut socket, chat, "run the action", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, run, "running").await;
+
+    neha_space::test_support::server::fail_next_append_after_apply_for_test(&running);
+    let failure = running
+        .command_context()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "fatal:append".to_owned(),
+            vec![EventDraft::new(
+                EventKind::InvitationChanged,
+                Author::User(Id::new()),
+                json!({}),
+            )],
+        ))
+        .await;
+    assert!(
+        matches!(failure, Err(neha_space::StoreError::FatalProjection(_))),
+        "{failure:?}"
+    );
+    running.wait_closed().await;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        neha_space::test_support::server::join_run_pumps_for_test(&running).await;
+        running.join_background_tasks_for_test().await;
+    })
+    .await
+    .expect("fatal close aborts the active pump and background tasks");
+    assert!(!neha_space::test_support::server::run_is_active_for_test(
+        &running, run
+    ));
+    assert_eq!(running.background_tasks_running_for_test(), 0);
+
+    gates[0].open();
+    let rejected = running
+        .command_context()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "after-fatal".to_owned(),
+            vec![EventDraft::new(
+                EventKind::InvitationChanged,
+                Author::User(Id::new()),
+                json!({}),
+            )],
+        ))
+        .await;
+    assert!(matches!(rejected, Err(neha_space::StoreError::Closed)));
+    assert!(
+        !marker.exists(),
+        "the aborted pump must not execute its action"
+    );
+    assert_eq!(recorded.lock().unwrap().len(), 1);
+
+    let _ = socket.close(None).await;
+    running.shutdown().await;
+    assert!(!marker.exists());
+    provider_task.abort();
+    drop(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stop_ends_a_working_run_and_records_the_stopped_end() {
     let (dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

@@ -1113,6 +1113,28 @@ impl PostgresStore {
         self.close_without_checkpoint_locked().await
     }
 
+    /// Writes a periodic snapshot and wakeup index in an independent transaction.
+    pub(crate) async fn write_snapshot(
+        &self,
+        state: &State,
+        seq: Seq,
+        next_wakeup_at: Option<Timestamp>,
+    ) -> Result<(), StoreError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let (mut transaction, _) = self.begin_write().await?;
+        write_snapshot(&mut transaction, self.space_id, seq, state).await?;
+        cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup_at).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
     async fn close_without_checkpoint_locked(&self) -> Result<(), StoreError> {
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
@@ -1703,6 +1725,15 @@ impl RecordBackend for PostgresStore {
         next_wakeup_at: Option<Timestamp>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(self.close_projected(state, seq, next_wakeup_at))
+    }
+
+    fn write_snapshot<'a>(
+        &'a self,
+        state: &'a State,
+        seq: Seq,
+        next_wakeup_at: Option<Timestamp>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(self.write_snapshot(state, seq, next_wakeup_at))
     }
 
     #[cfg(feature = "test-support")]

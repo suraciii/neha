@@ -76,6 +76,12 @@ pub(crate) struct RedactingRuntime<'a> {
 }
 
 impl RedactingRuntime<'_> {
+    /// Returns whether the owning Space has stopped accepting work.
+    fn is_closed(&self) -> bool {
+        self.deps.is_some_and(|deps| deps.is_closed())
+            || self.plane.as_ref().is_some_and(|plane| plane.is_closed())
+    }
+
     /// Returns this run's redaction rule for one action's Vault values.
     pub(crate) fn scrubbed<'b>(&'b self, values: &'b [String]) -> Scrubbed<'b> {
         Scrubbed {
@@ -517,6 +523,9 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
         action: neha_computer::Action,
     ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
         async move {
+            if self.is_closed() {
+                return neha_computer::ActionResult::failed("the Space is closed");
+            }
             // The last word on a screen input belongs to the screen's guard: a
             // handoff that landed after the loop's generation check means the
             // action must not run, so it fails here instead of reaching the
@@ -548,6 +557,9 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
                     neha_computer::SCREEN_CHANGED_WHILE_READY,
                 );
             }
+            if self.is_closed() {
+                return neha_computer::ActionResult::failed("the Space is closed");
+            }
             // One selection decides the environment, the audit, and the
             // scrubber of this action: the Vault may have changed since the
             // one before it.
@@ -555,6 +567,9 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
                 Ok(selection) => selection,
                 Err(error) => return neha_computer::ActionResult::failed(error),
             };
+            if self.is_closed() {
+                return neha_computer::ActionResult::failed("the Space is closed");
+            }
             self.inner.set_env(selection.environment.clone());
             // A refused call never reaches here, so the audit marks only the
             // actions that actually run.
@@ -562,6 +577,9 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
                 return neha_computer::ActionResult::failed(format!(
                     "the Vault's use could not be recorded: {error}"
                 ));
+            }
+            if self.is_closed() {
+                return neha_computer::ActionResult::failed("the Space is closed");
             }
             let result = self.inner.execute_screen(action, screen_generation).await;
 

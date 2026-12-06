@@ -1714,6 +1714,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     let provider_id = pending.provider.id.to_string();
     let budget = || match log.budget_exceeded() {
         Some(budget) => Err(budget.message()),
+        None if log.is_closed() => Err("the Space is closed".to_owned()),
         None => Ok(()),
     };
     let space_model = SpaceModel::new(

@@ -22,6 +22,8 @@ use crate::state::{State, WakeupState};
 
 use super::{AppendRequest, AppendResult, PlannedAppend, Store, StoreError};
 
+const SNAPSHOT_EVENTS: i64 = 5_000;
+
 #[derive(Clone)]
 struct CommitPublisher {
     internal: tokio::sync::broadcast::Sender<Event>,
@@ -41,10 +43,12 @@ struct ProjectedStoreInner {
     state: Arc<Mutex<State>>,
     cache: Arc<Mutex<ProjectionCache>>,
     publisher: RwLock<Option<CommitPublisher>>,
-    fatal_handler: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    fatal_handlers: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     in_flight: Mutex<Vec<JoinHandle<()>>>,
     published_seq: Mutex<Seq>,
     closed: AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    fail_after_apply: AtomicBool,
 }
 
 /// The only production append path and the sole owner of the live State.
@@ -81,10 +85,12 @@ impl ProjectedStore {
                 })),
                 state: Arc::new(Mutex::new(state)),
                 publisher: RwLock::new(None),
-                fatal_handler: Mutex::new(None),
+                fatal_handlers: Mutex::new(Vec::new()),
                 in_flight: Mutex::new(Vec::new()),
                 published_seq: Mutex::new(seq),
                 closed: AtomicBool::new(false),
+                #[cfg(any(test, feature = "test-support"))]
+                fail_after_apply: AtomicBool::new(false),
             }),
         });
         #[cfg(any(test, feature = "test-support"))]
@@ -129,8 +135,23 @@ impl ProjectedStore {
 
     /// Installs the synchronous fatal-close hook for this Space.
     pub(crate) fn set_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
-        let mut fatal = self.inner.fatal_handler.lock().expect("fatal handler");
-        *fatal = Some(handler);
+        let mut fatal = self.inner.fatal_handlers.lock().expect("fatal handlers");
+        *fatal = vec![handler];
+    }
+
+    /// Injects a post-COMMIT projection failure after the State was applied.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn fail_after_apply_for_test(&self) {
+        self.inner.fail_after_apply.store(true, Ordering::SeqCst);
+    }
+
+    /// Adds a synchronous fatal-close hook without replacing the server signal.
+    pub(crate) fn add_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        self.inner
+            .fatal_handlers
+            .lock()
+            .expect("fatal handlers")
+            .push(handler);
     }
 
     /// Starts one owned commit task and returns its result to the caller.
@@ -211,6 +232,12 @@ impl ProjectedStore {
         for task in tasks {
             let _ = task.await;
         }
+    }
+
+    /// Closes admission without waiting, for drain/admission race tests.
+    #[cfg(test)]
+    fn close_gate_for_test(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
     }
 
     /// Writes the final snapshot and wakeup index, then releases the record.
@@ -329,6 +356,11 @@ impl ProjectedStoreInner {
         };
 
         let seq = result.events.last().map_or(Seq::ZERO, |event| event.seq);
+        let previous_seq = self
+            .cache
+            .lock()
+            .map_err(|_| StoreError::FatalProjection("the projection cache is locked".to_owned()))?
+            .seq;
         let applied = (|| {
             let mut state = self
                 .state
@@ -343,13 +375,50 @@ impl ProjectedStoreInner {
                     other => StoreError::FatalProjection(other.to_string()),
                 })?;
             cache.seq = seq;
-            Ok::<(), StoreError>(())
+            let snapshot = (seq.as_i64() / SNAPSHOT_EVENTS
+                > previous_seq.as_i64() / SNAPSHOT_EVENTS)
+                .then(|| cache.wakeup.next_wakeup_at(Timestamp::now()));
+            Ok::<_, StoreError>(snapshot)
         })();
-        if let Err(error) = applied {
-            self.fail_fatal(&error.to_string());
-            return Err(error);
+        let snapshot = match applied {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                self.fail_fatal(&error.to_string());
+                return Err(error);
+            }
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fail_after_apply.swap(false, Ordering::SeqCst) {
+            self.fail_fatal("injected post-COMMIT projection failure");
+            return Err(StoreError::FatalProjection(
+                "injected post-COMMIT projection failure".to_owned(),
+            ));
         }
         self.publish_recorded(&result.events);
+        if let Some(next_wakeup_at) = snapshot {
+            let snapshot =
+                self.state.lock().map(|state| state.clone()).map_err(|_| {
+                    StoreError::FatalProjection("the Space state is locked".to_owned())
+                });
+            if let Err(error) = match snapshot {
+                Ok(state) => {
+                    self.record
+                        .write_snapshot(&state, seq, next_wakeup_at)
+                        .await
+                }
+                Err(_) => Err(StoreError::FatalProjection(
+                    "the Space state is locked".to_owned(),
+                )),
+            } {
+                tracing::warn!(
+                    target: "neha::store",
+                    event = "snapshot.failed",
+                    seq = seq.as_i64(),
+                    error = %error,
+                    "the periodic snapshot did not commit; replay remains authoritative"
+                );
+            }
+        }
         Ok(result)
     }
 
@@ -364,8 +433,8 @@ impl ProjectedStoreInner {
             reason,
             "the committed projection is unavailable; this Space must restart"
         );
-        let handler = self.fatal_handler.lock().expect("fatal handler").clone();
-        if let Some(handler) = handler {
+        let handlers = self.fatal_handlers.lock().expect("fatal handlers").clone();
+        for handler in handlers {
             handler();
         }
     }
@@ -395,7 +464,7 @@ mod tests {
     use crate::server::FanoutRouter;
     use crate::state::{BotView, ChatView, UserView};
     use crate::store::Projection;
-    use crate::store::Store;
+    use crate::store::{ContinuationWrite, Store, VaultValueWrite};
 
     async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
         let directory = tempdir().unwrap();
@@ -411,6 +480,60 @@ mod tests {
             Author::User(user),
             json!({"display_name": name, "is_admin": false}),
         )
+    }
+
+    fn standing_base() -> (State, Id, Id, Id, Id) {
+        let user = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let mut state = State::default();
+        state.users.insert(
+            user,
+            UserView {
+                id: user,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+        state.bots.insert(
+            bot,
+            BotView {
+                id: bot,
+                owner: user,
+                access: neha::record::BotAccess::OwnerOnly,
+                manage_bots: false,
+                name: "Scout".to_owned(),
+                computer: Id::new(),
+                chat,
+                created: Timestamp::UNIX_EPOCH,
+                full_access: false,
+                grants: Vec::new(),
+                thinking: None,
+                model: None,
+                model_name: None,
+                skills: Vec::new(),
+                mcps: Vec::new(),
+                picture: None,
+                response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
+                instructions: None,
+            },
+        );
+        state.chats.insert(
+            chat,
+            ChatView {
+                id: chat,
+                owner: user,
+                bot,
+                status: crate::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+            },
+        );
+        (state, user, bot, chat, work)
     }
 
     fn publisher(projected: &ProjectedStore) -> tokio::sync::broadcast::Receiver<Event> {
@@ -543,6 +666,124 @@ mod tests {
         projected.checkpoint().await.unwrap();
     }
 
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn postgres_periodic_snapshot_restores_the_shared_state() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let recovered = Id::new();
+        projected
+            .shared_state()
+            .lock()
+            .unwrap()
+            .resume_notes
+            .insert(recovered, "snapshot-marker".to_owned());
+        let user = Id::new();
+        let mut drafts = (0..4_999)
+            .map(|_| EventDraft::new(EventKind::InvitationChanged, Author::User(user), json!({})))
+            .collect::<Vec<_>>();
+        drafts.push(joined(user, "Ada"));
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "snapshot:boundary".to_owned(),
+                drafts,
+            ))
+            .await
+            .unwrap();
+        let snapshot_seq: i64 =
+            crate::postgres::space_query_scalar(space, "SELECT seq FROM space_snapshots")
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(snapshot_seq, 5_000);
+
+        drop(projected);
+        Arc::try_unwrap(record)
+            .unwrap_or_else(|_| panic!("the record is still shared"))
+            .close()
+            .await
+            .unwrap();
+        let reopened = ProjectedStore::open(Arc::new(
+            Store::open_postgres((*pool).clone(), space).await.unwrap(),
+        ))
+        .await
+        .unwrap();
+        let shared = reopened.shared_state();
+        {
+            let state = shared.lock().unwrap();
+            assert_eq!(state.resume_note(recovered), Some("snapshot-marker"));
+            assert!(state.users.contains_key(&user));
+        }
+        reopened.checkpoint().await.unwrap();
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let (base, user, bot, chat, work) = standing_base();
+        let projected = ProjectedStore::from_state(record, base, Seq::ZERO).unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
+        let added = StandingWorkAdded {
+            work,
+            bot,
+            conversation: chat,
+            creator: user,
+            name: "daily".to_owned(),
+            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+                at: Some(due),
+                ..Default::default()
+            }),
+            prompt: "do the work".to_owned(),
+            time_zone: "UTC".to_owned(),
+        };
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "standing:add".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::StandingWorkAdded,
+                            Author::Bot(bot),
+                            serde_json::to_value(added).unwrap(),
+                        )
+                        .acting(user),
+                    ],
+                )
+                .with_at(now),
+            )
+            .await
+            .unwrap();
+        projected.prepare_passivation().await.unwrap();
+
+        let next_due: i64 = crate::postgres::space_query_scalar(
+            space,
+            "SELECT next_due_at FROM space_next_wakeups",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(next_due, due.as_microseconds());
+        let (state, seq) = crate::store::postgres::load_projection(&pool, space)
+            .await
+            .unwrap();
+        assert_eq!(seq, Seq::from_i64(1).unwrap());
+        assert_eq!(state.standing_work[&work].next_due, Some(due));
+    }
+
     #[tokio::test]
     async fn precommit_refusal_and_rollback_leave_the_record_and_projection_unchanged() {
         let (_directory, record, projected) = sqlite_store().await;
@@ -640,6 +881,149 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn drain_rejects_an_admitted_append_still_waiting_for_the_write_lock() {
+        let (_directory, record, projected) = sqlite_store().await;
+        let write_lock = projected.inner.write_lock.lock().await;
+        let pending = projected.append(AppendRequest::new(
+            Id::new(),
+            "join:queued".to_owned(),
+            vec![joined(Id::new(), "Ada")],
+        ));
+        projected.close_gate_for_test();
+        drop(write_lock);
+        projected.drain().await;
+
+        assert!(matches!(pending.await, Err(StoreError::Closed)));
+        assert_eq!(record.last_seq().await.unwrap(), Seq::ZERO);
+        assert_eq!(projected.seq(), Seq::ZERO);
+    }
+
+    #[tokio::test]
+    async fn rollback_leaves_confirmations_continuations_and_vault_values_untouched() {
+        let (_directory, record, projected) = sqlite_store().await;
+        let first = Id::new();
+        let confirmed = Id::new();
+        projected
+            .append(
+                AppendRequest::new(
+                    confirmed,
+                    "join:first".to_owned(),
+                    vec![joined(first, "Ada")],
+                )
+                .with_result(json!({"version": 1})),
+            )
+            .await
+            .unwrap();
+        let run = Id::new();
+        let entry = Id::new();
+        let request = AppendRequest::new(
+            Id::new(),
+            "rollback:all".to_owned(),
+            vec![joined(Id::new(), "Grace")],
+        )
+        .with_confirmation(confirmed, json!({"version": 2}))
+        .with_continuation(ContinuationWrite {
+            run,
+            step: 3,
+            continuation: Some(neha_loop::Continuation {
+                protocol: "openai".to_owned(),
+                provider: "provider".to_owned(),
+                model: "model".to_owned(),
+                state: json!({"step": 3}),
+            }),
+        })
+        .with_vault_writes(vec![VaultValueWrite::Upsert {
+            entry,
+            owner: first,
+            sealed: Id::new(),
+            ciphertext: vec![1, 2, 3],
+        }]);
+        record.refuse_next_append_before_commit_for_test("rollback:all");
+
+        assert!(projected.append(request).await.is_err());
+        assert_eq!(
+            record.command(confirmed).await.unwrap().unwrap().result,
+            Some(json!({"version": 1}))
+        );
+        assert!(record.continuation(run, 3).await.unwrap().is_none());
+        assert!(record.vault_values_for(&[entry]).await.unwrap().is_empty());
+        assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
+        assert_eq!(
+            projected.shared_state().lock().unwrap().user_order,
+            vec![first]
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_fixture_wakeup_is_rebuilt_before_the_next_plan() {
+        let directory = tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let record = Arc::new(Store::open(&home).await.unwrap());
+        let (base, user, bot, chat, work) = standing_base();
+        let projected = ProjectedStore::from_state(Arc::clone(&record), base, Seq::ZERO).unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
+        let added = StandingWorkAdded {
+            work,
+            bot,
+            conversation: chat,
+            creator: user,
+            name: "daily".to_owned(),
+            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+                at: Some(due),
+                ..Default::default()
+            }),
+            prompt: "do the work".to_owned(),
+            time_zone: "UTC".to_owned(),
+        };
+        let appended = record
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "fixture:standing".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::StandingWorkAdded,
+                            Author::Bot(bot),
+                            serde_json::to_value(added).unwrap(),
+                        )
+                        .acting(user),
+                    ],
+                )
+                .with_at(now),
+            )
+            .await
+            .unwrap();
+        for event in &appended.events {
+            projected
+                .shared_state()
+                .lock()
+                .unwrap()
+                .apply(event)
+                .unwrap();
+        }
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "join:after-fixture".to_owned(),
+                    vec![joined(Id::new(), "Grace")],
+                )
+                .with_at(now),
+            )
+            .await
+            .unwrap();
+
+        let shared = projected.shared_state();
+        let state = shared.lock().unwrap();
+        assert_eq!(
+            projected.wakeup().next_wakeup_at(now),
+            crate::standing::next_wakeup_at(&state, now)
+        );
+        assert_eq!(projected.wakeup().next_wakeup_at(now), Some(due));
+    }
+
     #[test]
     fn append_sources_do_not_clone_the_full_state() {
         let projected = include_str!("projected.rs");
@@ -649,7 +1033,14 @@ mod tests {
             .map(|offset| start + offset)
             .expect("fatal boundary");
         let commit = &projected[start..end];
-        assert!(!commit.contains("state.clone()"), "{commit}");
+        assert_eq!(commit.matches("state.clone()").count(), 1, "{commit}");
+        assert!(
+            commit
+                .find("state.clone()")
+                .expect("periodic snapshot clone")
+                > commit.find("SNAPSHOT_EVENTS").expect("snapshot boundary"),
+            "{commit}"
+        );
         assert!(!commit.contains("State::clone"), "{commit}");
 
         let postgres = include_str!("postgres.rs");

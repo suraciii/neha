@@ -363,6 +363,15 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(self.close())
     }
+    /// Writes a periodic snapshot without holding the event transaction open.
+    fn write_snapshot<'a>(
+        &'a self,
+        _state: &'a State,
+        _seq: Seq,
+        _next_wakeup_at: Option<neha::time::Timestamp>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Releases the writer lease without deleting its monotonic row.
     #[cfg(feature = "test-support")]
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
@@ -775,6 +784,18 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.backend
             .close_projected(state, seq, next_wakeup_at)
+            .await
+    }
+
+    /// Writes a periodic snapshot and wakeup index in an independent transaction.
+    pub(crate) async fn write_snapshot(
+        &self,
+        state: &State,
+        seq: Seq,
+        next_wakeup_at: Option<neha::time::Timestamp>,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .write_snapshot(state, seq, next_wakeup_at)
             .await
     }
 
