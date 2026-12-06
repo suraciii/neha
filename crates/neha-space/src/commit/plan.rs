@@ -52,18 +52,52 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(base, expected_seq, events, wakeup, now, false)
+    }
+
+    /// Validates a replay batch whose first authority event may follow skipped
+    /// presentation records. Events inside the batch remain contiguous.
+    pub(crate) fn build_replay(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+    ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(base, expected_seq, events, wakeup, now, true)
+    }
+
+    fn build_inner(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+        allow_skipped_prefix: bool,
+    ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
         }
         let mut expected = expected_seq.next();
         let mut previous = expected_seq;
-        for event in &events {
+        for (index, event) in events.iter().enumerate() {
             let required = match expected {
                 Some(expected) => expected,
                 None => {
                     return Err(CommitPlanError::SequenceOverflow { after: previous });
                 }
             };
+            if allow_skipped_prefix && index == 0 {
+                if event.seq < required {
+                    return Err(CommitPlanError::NonContiguous {
+                        expected: required,
+                        actual: event.seq,
+                    });
+                }
+                previous = event.seq;
+                expected = event.seq.next();
+                continue;
+            }
             if event.seq != required {
                 return Err(CommitPlanError::NonContiguous {
                     expected: required,
@@ -92,12 +126,23 @@ impl CommitPlan {
         }
         let next_wakeup_at = next_wakeup.next_wakeup_at(now);
         let state_delta = overlay.into_delta();
-        let entity_mutations =
+        let mut entity_mutations =
             EntityMaterializer::mutations(&state_delta, base).map_err(|error| {
                 CommitPlanError::Entity {
                     message: error.to_string(),
                 }
             })?;
+        if expected_seq == Seq::ZERO
+            && !entity_mutations
+                .iter()
+                .any(|mutation| mutation.kind == crate::entities::EntityKindName::SpaceSettings)
+        {
+            entity_mutations.push(EntityMaterializer::initial_settings(base).map_err(|error| {
+                CommitPlanError::Entity {
+                    message: error.to_string(),
+                }
+            })?);
+        }
         let projection_mutations = ProjectionPlanner::mutations(base, &state_delta, &events)
             .map_err(|error| CommitPlanError::Projection {
                 message: error.to_string(),
@@ -437,5 +482,37 @@ mod tests {
         assert!(matches!(error, CommitPlanError::Entity { .. }));
         assert_eq!(direct.mcps.len(), 2);
         assert_eq!(base, State::default());
+    }
+
+    #[test]
+    fn replay_build_allows_only_a_skipped_prefix() {
+        let base = State::default();
+        let wakeup = WakeupState::from_state(&base).unwrap();
+        let user = Id::new();
+        let other = Id::new();
+        let events = vec![joined(user, 3), joined(other, 5)];
+        let error =
+            CommitPlan::build_replay(&base, Seq::ZERO, events, &wakeup, Timestamp::UNIX_EPOCH)
+                .unwrap_err();
+        assert_eq!(
+            error,
+            CommitPlanError::NonContiguous {
+                expected: Seq::from_i64(4).unwrap(),
+                actual: Seq::from_i64(5).unwrap(),
+            }
+        );
+        let plan = CommitPlan::build_replay(
+            &base,
+            Seq::ZERO,
+            vec![joined(user, 3)],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let mut applied = base;
+        let mut applied_wakeup = wakeup;
+        plan.apply(Seq::ZERO, &mut applied, &mut applied_wakeup)
+            .unwrap();
+        assert!(applied.users.contains_key(&user));
     }
 }

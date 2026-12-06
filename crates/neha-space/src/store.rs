@@ -22,6 +22,7 @@ use crate::home::Home;
 use crate::ownership::OwnershipGuard;
 #[cfg(feature = "postgres")]
 use crate::postgres::lease::SpaceLease;
+use crate::projection::ProjectionMetadata;
 use crate::schema::SchemaError;
 use crate::state::State;
 
@@ -314,6 +315,8 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         planner: AppendPlanner,
     ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>>;
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>>;
+    fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>>;
+    fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
@@ -570,6 +573,17 @@ impl Store {
     /// Returns the cursor of the last recorded event.
     pub async fn last_seq(&self) -> Result<Seq, StoreError> {
         self.backend.last_seq().await
+    }
+
+    /// Reads the trust markers and required entity DTOs in one snapshot.
+    pub(crate) async fn projection_metadata(&self) -> Result<ProjectionMetadata, StoreError> {
+        self.backend.projection_metadata().await
+    }
+
+    /// Rebuilds entities and all projection tables from seq0 under the
+    /// backend's normal writer fence.
+    pub(crate) async fn rebuild_projections(&self) -> Result<(State, Seq), StoreError> {
+        self.backend.rebuild_projections().await
     }
 
     /// Replays the whole record into a projection.
@@ -889,6 +903,8 @@ impl StoreError {
     }
 }
 
+#[cfg(test)]
+mod projection_recovery;
 #[cfg(test)]
 mod tests;
 

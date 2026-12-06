@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::commit::CommitPlan;
+use crate::projection::ProjectionTrust;
 use crate::server::FanoutRouter;
 use crate::state::{State, WakeupState};
 
@@ -57,11 +58,34 @@ pub struct ProjectedStore {
 }
 
 impl ProjectedStore {
-    /// Opens a record, replays it once, and adopts the replayed projection.
+    /// Opens a record, certifies its rebuildable read models, and adopts the
+    /// legacy replayed State. Untrusted caches are rebuilt from seq0 before
+    /// this store admits any append.
     pub async fn open(record: Arc<Store>) -> Result<Arc<Self>, StoreError> {
-        let mut state = State::default();
-        let seq = record.replay(&mut state).await?;
-        Self::from_state(record, state, seq)
+        let metadata = record.projection_metadata().await?;
+        match metadata.trust() {
+            ProjectionTrust::Fresh => Self::from_state(record, State::default(), Seq::ZERO),
+            ProjectionTrust::Trusted => {
+                let mut state = State::default();
+                let seq = record.replay(&mut state).await?;
+                if seq != metadata.last_seq {
+                    return Err(StoreError::Corrupt(
+                        "the certified projection cursor does not match record replay".to_owned(),
+                    ));
+                }
+                Self::from_state(record, state, seq)
+            }
+            ProjectionTrust::Rebuild(reason) => {
+                tracing::warn!(
+                    target: "neha::startup",
+                    event = "projection.rebuild",
+                    reason,
+                    "the projection trust markers failed; rebuilding from seq0"
+                );
+                let (state, seq) = record.rebuild_projections().await?;
+                Self::from_state(record, state, seq)
+            }
+        }
     }
 
     /// Adopts an already replayed State and its cursor.
@@ -1029,8 +1053,26 @@ mod tests {
             vec![user]
         );
         assert_eq!(events.recv().await.unwrap().seq, appended.events[0].seq);
+        let marker: Option<String> = crate::postgres::space_raw_query_scalar(
+            space,
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(marker.as_deref(), Some("1"));
         let repeated = projected.append(request).await.unwrap();
         assert!(repeated.existing);
+        let marker_after_retry: Option<String> = crate::postgres::space_raw_query_scalar(
+            space,
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(marker_after_retry.as_deref(), Some("1"));
         projected.publish_recorded(&repeated.events);
         assert_eq!(
             projected.shared_state().lock().unwrap().user_order,
@@ -1063,6 +1105,15 @@ mod tests {
                 .is_err()
         );
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
+        let marker_after_rollback: Option<String> = crate::postgres::space_raw_query_scalar(
+            space,
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(marker_after_rollback.as_deref(), Some("1"));
         assert_eq!(projected.wakeup(), before_wakeup);
         assert_eq!(
             serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
@@ -1709,51 +1760,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn raw_fixture_append_advances_the_cursor_without_applying_twice() {
-        let (_directory, record, projected) = sqlite_store().await;
-        let first = Id::new();
-        let appended = record
-            .append(AppendRequest::new(
-                Id::new(),
-                "fixture:first".to_owned(),
-                vec![joined(first, "Ada")],
-            ))
-            .await
-            .unwrap();
-        assert!(
-            !projected
-                .shared_state()
-                .lock()
-                .unwrap()
-                .users
-                .contains_key(&first)
-        );
-        for event in &appended.events {
-            projected
-                .shared_state()
-                .lock()
-                .unwrap()
-                .apply(event)
-                .unwrap();
-        }
-
-        let second = Id::new();
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "join:second".to_owned(),
-                vec![joined(second, "Grace")],
-            ))
-            .await
-            .unwrap();
-        assert_eq!(projected.seq(), Seq::from_i64(2).unwrap());
-        assert_eq!(
-            projected.shared_state().lock().unwrap().user_order,
-            vec![first, second]
-        );
-    }
-
-    #[tokio::test]
     async fn drain_rejects_an_admitted_append_still_waiting_for_the_write_lock() {
         let (_directory, record, projected) = sqlite_store().await;
         let write_lock = projected.inner.write_lock.lock().await;
@@ -1825,75 +1831,6 @@ mod tests {
             projected.shared_state().lock().unwrap().user_order,
             vec![first]
         );
-    }
-
-    #[tokio::test]
-    async fn raw_fixture_wakeup_is_rebuilt_before_the_next_plan() {
-        let directory = tempdir().unwrap();
-        let home = Home::open(directory.path()).unwrap();
-        let record = Arc::new(Store::open(&home).await.unwrap());
-        let (base, user, bot, chat, work) = standing_base();
-        let projected = ProjectedStore::from_state(Arc::clone(&record), base, Seq::ZERO).unwrap();
-        let now = Timestamp::UNIX_EPOCH;
-        let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
-        let added = StandingWorkAdded {
-            work,
-            bot,
-            conversation: chat,
-            creator: user,
-            name: "daily".to_owned(),
-            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
-                at: Some(due),
-                ..Default::default()
-            }),
-            prompt: "do the work".to_owned(),
-            time_zone: "UTC".to_owned(),
-        };
-        let appended = record
-            .append(
-                AppendRequest::new(
-                    Id::new(),
-                    "fixture:standing".to_owned(),
-                    vec![
-                        EventDraft::new(
-                            EventKind::StandingWorkAdded,
-                            Author::Bot(bot),
-                            serde_json::to_value(added).unwrap(),
-                        )
-                        .acting(user),
-                    ],
-                )
-                .with_at(now),
-            )
-            .await
-            .unwrap();
-        for event in &appended.events {
-            projected
-                .shared_state()
-                .lock()
-                .unwrap()
-                .apply(event)
-                .unwrap();
-        }
-        projected
-            .append(
-                AppendRequest::new(
-                    Id::new(),
-                    "join:after-fixture".to_owned(),
-                    vec![joined(Id::new(), "Grace")],
-                )
-                .with_at(now),
-            )
-            .await
-            .unwrap();
-
-        let shared = projected.shared_state();
-        let state = shared.lock().unwrap();
-        assert_eq!(
-            projected.wakeup().next_wakeup_at(now),
-            crate::standing::next_wakeup_at(&state, now)
-        );
-        assert_eq!(projected.wakeup().next_wakeup_at(now), Some(due));
     }
 
     #[test]

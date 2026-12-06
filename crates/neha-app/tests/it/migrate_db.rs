@@ -699,7 +699,7 @@ async fn a_version_thirty_six_source_migrates_with_empty_v37_tables() {
     let migrated = migrate(&target, &seed.root, false, false, &[]);
     assert_success(&migrated);
     let report = stdout(&migrated);
-    assert!(report.contains("space_entities: 0 -> 0"), "{report}");
+    assert!(report.contains("space_entities: 0 -> 2"), "{report}");
     assert!(report.contains("proj_messages: 0 -> 0"), "{report}");
     for table in V37_TABLES {
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -709,8 +709,16 @@ async fn a_version_thirty_six_source_migrates_with_empty_v37_tables() {
         .fetch_one(&target.admin)
         .await
         .unwrap();
-        assert_eq!(count, 0, "v36 source populated {table}");
+        let expected = if table == "space_entities" { 2 } else { 0 };
+        assert_eq!(count, expected, "v36 target rebuild populated {table}");
     }
+    let marker: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(marker, "1");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
@@ -744,7 +752,8 @@ async fn a_version_thirty_six_source_requires_empty_projection_tables() {
         .fetch_one(&target.admin)
         .await
         .unwrap();
-        assert_eq!(count, 0, "empty v36 source populated {table}");
+        let expected = if table == "space_entities" { 2 } else { 0 };
+        assert_eq!(count, expected, "v36 target rebuild populated {table}");
     }
     target.cleanup().await;
 

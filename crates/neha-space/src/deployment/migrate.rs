@@ -2083,6 +2083,11 @@ async fn migrate_space(
         .bind(source.max_seq.as_i64())
         .execute(&mut *transaction)
         .await?;
+    if source.schema_version < SCHEMA_VERSION {
+        // A v36 source has no certified v37 cache. Rebuild the target from
+        // its copied authority events instead of copying empty shadow rows.
+        postgres_store::rebuild_projections_in_transaction(&mut transaction, source.id).await?;
+    }
     let counts =
         verify_space_in_transaction(source, plans, &key_plan, true, &mut transaction).await?;
     transaction.commit().await?;
@@ -2185,6 +2190,28 @@ async fn verify_space_in_transaction(
     require(state == source.state, || {
         format!("Space {} projection differs after replay", source.id)
     })?;
+    if source.schema_version < SCHEMA_VERSION {
+        let expected_marker = source.max_seq.as_i64().to_string();
+        let marker: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*source.id.as_uuid())
+        .fetch_optional(&mut *connection)
+        .await?;
+        require(marker.as_deref() == Some(expected_marker.as_str()), || {
+            "the rebuilt target projection_seq does not match max(seq)".to_owned()
+        })?;
+        let manifest: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*source.id.as_uuid())
+        .fetch_optional(&mut *connection)
+        .await?;
+        require(
+            manifest.as_deref() == Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+            || "the rebuilt target has no supported hot-state manifest".to_owned(),
+        )?;
+    }
     let pg_now_micros: i64 =
         sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
             .fetch_one(&mut *connection)
@@ -2215,6 +2242,8 @@ async fn verify_space_in_transaction(
             source.counts[&plan.source]
         };
         let target = count_target_space(connection, &plan.target, source.id).await?;
+        let rebuilt_v37 =
+            source.schema_version < SCHEMA_VERSION && V37_TABLES.contains(&plan.target.as_str());
         let expected = if plan.target == "space_master_keys" {
             match &key_plan.transfer {
                 KeyTransfer::Copy { .. } => source_count,
@@ -2223,6 +2252,8 @@ async fn verify_space_in_transaction(
             }
         } else if plan.target == "space_next_wakeups" {
             i64::from(next_wakeup.is_some())
+        } else if rebuilt_v37 || (source.schema_version < SCHEMA_VERSION && plan.target == "meta") {
+            target
         } else {
             source_count
         };
@@ -2232,7 +2263,9 @@ async fn verify_space_in_transaction(
                 source.id, plan.target
             )
         })?;
-        let (source_checksum, target_checksum) = if V37_TABLES.contains(&plan.target.as_str()) {
+        let (source_checksum, target_checksum) = if V37_TABLES.contains(&plan.target.as_str())
+            && !rebuilt_v37
+        {
             let (source_checksum, target_checksum) = if plan.synthetic {
                 let empty = empty_v37_checksum(plan);
                 (empty.clone(), empty)
