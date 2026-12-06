@@ -621,7 +621,19 @@ run: string, } } | { "name": "run_stop", "args": {
 /**
  * The run.
  */
-run: string, } } | { "name": "approval_list", "args": { 
+run: string, } } | { "name": "subagent_list", "args": { 
+/**
+ * The Chat or Group.
+ */
+chat: string, } } | { "name": "subagent_show", "args": { 
+/**
+ * The Subagent.
+ */
+subagent: string, } } | { "name": "subagent_stop", "args": { 
+/**
+ * The Subagent.
+ */
+subagent: string, } } | { "name": "approval_list", "args": { 
 /**
  * Only this Chat's approvals, when named.
  */
@@ -2238,4 +2250,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 22;
+export const PROTOCOL_VERSION = 23;

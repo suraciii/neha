@@ -1414,13 +1414,36 @@ impl Recorder for RunRecorder<'_> {
         call: &LoopCall,
         request: &SubagentCall,
     ) -> Result<ToolOutput, LoopError> {
-        match request {
+        let output = match request {
             SubagentCall::Spawn { title, prompt } => {
-                self.spawn_subagent(step, call, title, prompt).await
+                self.spawn_subagent(step, call, title, prompt).await?
             }
-            SubagentCall::List { subagent } => self.list_subagents(*subagent),
-            SubagentCall::Stop { subagent } => self.stop_subagent(*subagent).await,
+            SubagentCall::List { subagent } => self.list_subagents(*subagent)?,
+            SubagentCall::Stop { subagent } => self.stop_subagent(step, call, *subagent).await?,
+            SubagentCall::Send { subagent, message } => {
+                self.send_subagent(step, call, *subagent, message).await?
+            }
+        };
+        // A Spawn/Send/Stop effect records its answer in the same append as
+        // the effect. A list, refusal, or legacy replay has no effect, so the
+        // answer is recorded here; recovery then reads the exact text.
+        let recorded = self
+            .log
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state
+                    .subagent_answers
+                    .get(&(self.log.run, step, call.call.clone()))
+                    .cloned()
+            })
+            .is_some();
+        if !recorded {
+            self.record_subagent_answer(step, &call.call, &output.text)
+                .await?;
         }
+        Ok(output)
     }
 
     async fn vault(&mut self, step: u32, call: &LoopCall) -> Result<VaultAnswer, LoopError> {
@@ -2174,16 +2197,143 @@ impl RunRecorder<'_> {
         };
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
         self.log
-            .append(vec![self.log.bot_draft(EventKind::RunQueued, data)])
+            .append(vec![
+                self.log.bot_draft(EventKind::RunQueued, data),
+                self.subagent_answer_draft(step, &call.call, &answer)?,
+            ])
             .await?;
         if let Some(deps) = &self.log.deps {
             deps.runs.enqueue_deps(deps, self.log.bot);
         }
 
-        Ok(ToolOutput::full(
-            json!({"subagent": subagent, "status": "queued"}).to_string(),
-        ))
+        Ok(ToolOutput::full(answer))
+    }
+
+    /// Builds the event that records one Subagent call's exact answer.
+    fn subagent_answer_draft(
+        &self,
+        step: u32,
+        call: &str,
+        answer: &str,
+    ) -> Result<EventDraft, LoopError> {
+        let data = neha::record::SubagentAnswered {
+            run: self.log.run,
+            step,
+            call: call.to_owned(),
+            answer: answer.to_owned(),
+        };
+        let data =
+            serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        Ok(self.log.bot_draft(EventKind::SubagentAnswered, data))
+    }
+
+    /// Records the exact answer of one Subagent tool call.
+    async fn record_subagent_answer(
+        &mut self,
+        step: u32,
+        call: &str,
+        answer: &str,
+    ) -> Result<(), LoopError> {
+        let data = neha::record::SubagentAnswered {
+            run: self.log.run,
+            step,
+            call: call.to_owned(),
+            answer: answer.to_owned(),
+        };
+        let data =
+            serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        self.log
+            .append(vec![self.log.bot_draft(EventKind::SubagentAnswered, data)])
+            .await
+    }
+
+    /// Continues one Subagent with a follow-up request.
+    async fn send_subagent(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        subagent: Id,
+        message: &str,
+    ) -> Result<ToolOutput, LoopError> {
+        let parent = self.log.run;
+        let child_run = subagent_run_id(parent, step, &call.call);
+        let (chat, bot, anchor, title, session_time_zone) = {
+            let state = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&parent)
+                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+            if run.subagent.is_some() {
+                return Ok(ToolOutput::full(
+                    "A Subagent cannot send to another Subagent.".to_owned(),
+                ));
+            }
+            if let Some(existing) = state.runs.get(&child_run) {
+                return Ok(ToolOutput::full(
+                    json!({"subagent": subagent, "status": existing.status}).to_string(),
+                ));
+            }
+            let Some(latest) =
+                subagent_latest_run(&state, run.bot, run.chat, run.acting, parent, subagent)
+            else {
+                return Ok(ToolOutput::full(
+                    "No such Subagent belongs to this Conversation.".to_owned(),
+                ));
+            };
+            (
+                run.chat,
+                run.bot,
+                latest.message,
+                latest
+                    .subagent_title
+                    .clone()
+                    .unwrap_or_else(|| "Subagent".to_owned()),
+                latest.session_time_zone.clone(),
+            )
+        };
+        let data = neha::record::RunQueued {
+            run: child_run,
+            chat,
+            bot,
+            command: child_run,
+            message: anchor,
+            settles_command: false,
+            allow_silent: true,
+            origin: neha::record::RunOrigin::Subagent,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone,
+            subagent: Some(subagent),
+            subagent_title: Some(title),
+            subagent_parent: Some(parent),
+            input: Some(message.to_owned()),
+        };
+        let data =
+            serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
+        self.log
+            .append(vec![
+                self.log.bot_draft(EventKind::RunQueued, data),
+                self.subagent_answer_draft(step, &call.call, &answer)?,
+            ])
+            .await?;
+        if let Some(deps) = &self.log.deps {
+            deps.runs.enqueue_deps(deps, self.log.bot);
+        }
+
+        Ok(ToolOutput::full(answer))
     }
 
     /// Lists the Conversation's Subagents, or reads one in detail.
@@ -2204,7 +2354,12 @@ impl RunRecorder<'_> {
     }
 
     /// Stops one Subagent's latest Run.
-    async fn stop_subagent(&mut self, subagent: Id) -> Result<ToolOutput, LoopError> {
+    async fn stop_subagent(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        subagent: Id,
+    ) -> Result<ToolOutput, LoopError> {
         let run = {
             let state = self
                 .log
@@ -2218,7 +2373,7 @@ impl RunRecorder<'_> {
                     .find(|message| message.id == run.message)
                     .and_then(|message| message.thread_id)
             });
-            let run = state
+            let mut runs: Vec<&crate::state::RunView> = state
                 .runs
                 .values()
                 .filter(|run| {
@@ -2233,8 +2388,19 @@ impl RunRecorder<'_> {
                             .and_then(|message| message.thread_id)
                             == thread
                 })
-                .max_by_key(|run| run.seq)
-                .cloned()
+                .collect();
+            runs.sort_by_key(|run| run.seq);
+            let run = runs
+                .iter()
+                .rev()
+                .find(|run| matches!(run.status, RunStatus::Running | RunStatus::Waiting))
+                .or_else(|| {
+                    runs.iter()
+                        .rev()
+                        .find(|run| run.status == RunStatus::Queued)
+                })
+                .or_else(|| runs.last())
+                .map(|run| (*run).clone())
                 .ok_or_else(|| LoopError::Record("no such Subagent".to_owned()))?;
             if matches!(
                 run.status,
@@ -2246,32 +2412,52 @@ impl RunRecorder<'_> {
             }
             run
         };
-        let draft = EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(run.bot),
-            json!({
-                "run": run.id,
-                "status": RunStatus::Cancelled,
-                "reply": null,
-                "usage": neha::usage::Usage::default(),
-                "error": null,
-            }),
-        )
-        .acting(run.acting);
-        self.log.append(vec![draft]).await?;
-        // The child may have finished between the read above and the append.
-        // A repeated end is ignored by the projection, so report the end the
-        // record kept instead of claiming the stop won.
-        let status = self
-            .log
-            .state
-            .lock()
-            .ok()
-            .and_then(|state| state.runs.get(&run.id).map(|run| run.status))
-            .unwrap_or(RunStatus::Cancelled);
-        Ok(ToolOutput::full(
-            json!({"subagent": subagent, "status": status}).to_string(),
-        ))
+        // The record must not leave a started action without an end.
+        let mut drafts: Vec<EventDraft> = run
+            .actions
+            .iter()
+            .filter(|action| !action.finished)
+            .map(|action| {
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(run.bot),
+                    json!({
+                        "run": run.id,
+                        "step": action.step,
+                        "action": action.id,
+                        "tool": action.tool,
+                        "status": neha::record::ActionStatus::Unknown,
+                        "output": "",
+                        "truncated": false,
+                        "omitted_bytes": 0,
+                        "error": null,
+                    }),
+                )
+                .acting(run.acting)
+            })
+            .collect();
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(run.bot),
+                json!({
+                    "run": run.id,
+                    "status": RunStatus::Cancelled,
+                    "reply": null,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(run.acting),
+        );
+        let answer = json!({"subagent": subagent, "status": RunStatus::Cancelled}).to_string();
+        drafts.push(self.subagent_answer_draft(step, &call.call, &answer)?);
+        self.log.append(drafts).await?;
+        // The live answer and the recorded answer are the same text. If the
+        // child reached its own end before this stop, the projection keeps
+        // that end and the delivery carries its result; the stop itself
+        // reports the end it asked for.
+        Ok(ToolOutput::full(answer))
     }
 }
 

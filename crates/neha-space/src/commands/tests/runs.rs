@@ -3845,3 +3845,125 @@ async fn a_spawn_over_the_concurrency_limit_still_records_a_queued_subagent() {
         "the per-Bot limit is enforced when a child starts, so no spawn is lost"
     );
 }
+
+#[tokio::test]
+async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
+    let spawn = LoopCall {
+        call: "spawn".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Research", "prompt": "Find X"}),
+        ..LoopCall::default()
+    };
+    recorder
+        .subagent(
+            1,
+            &spawn,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Research".into(),
+                prompt: "Find X".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let (subagent, first) = {
+        let state = space.state.lock().unwrap();
+        let first = state
+            .runs
+            .values()
+            .find(|run| run.subagent.is_some())
+            .cloned()
+            .unwrap();
+        (first.subagent.unwrap(), first.id)
+    };
+
+    let send = LoopCall {
+        call: "send".into(),
+        tool: neha_loop::tools::SUBAGENT_SEND.into(),
+        arguments: json!({"subagent": subagent, "message": "Now explain it."}),
+        ..LoopCall::default()
+    };
+    recorder
+        .subagent(
+            2,
+            &send,
+            &neha_loop::tools::SubagentCall::Send {
+                subagent,
+                message: "Now explain it.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    // The same parent call replays without creating a third turn.
+    recorder
+        .subagent(
+            2,
+            &send,
+            &neha_loop::tools::SubagentCall::Send {
+                subagent,
+                message: "Now explain it.".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let second = {
+        let mut state = space.state.lock().unwrap();
+        let runs: Vec<_> = state
+            .runs
+            .values()
+            .filter(|run| run.subagent == Some(subagent))
+            .cloned()
+            .collect();
+        assert_eq!(runs.len(), 2, "one spawn and one send");
+        let first = state.runs.get_mut(&first).unwrap();
+        first.status = RunStatus::Succeeded;
+        first.result = Some("X is 42.".to_owned());
+        runs.into_iter()
+            .max_by_key(|run| run.seq)
+            .expect("the second turn")
+            .id
+    };
+
+    let mut request = {
+        let state = space.state.lock().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    request.run = second;
+    request.subagent = Some(subagent);
+    request.input = Some("Now explain it.".into());
+    let history = crate::runs::build_history(&space.state, &request).unwrap();
+    let contents: Vec<_> = history
+        .iter()
+        .map(|message| message.content.as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(contents, ["Find X", "X is 42.", "Now explain it."]);
+    struct NoMcp;
+    impl crate::runs::RecordedToolNames for NoMcp {
+        fn model_name(&self, _: Id, _: &str) -> Option<&str> {
+            None
+        }
+    }
+    let view = {
+        let state = space.state.lock().unwrap();
+        state.runs[&second].clone()
+    };
+    let recovered = {
+        let state = space.state.lock().unwrap();
+        crate::commands::runs::recovery::recovery_input(&state, &view, &NoMcp)
+    };
+    let recovered: Vec<_> = recovered
+        .history
+        .iter()
+        .map(|message| message.content.as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        recovered,
+        ["Find X", "X is 42.", "Now explain it."],
+        "recovery reads the same private history as the first turn"
+    );
+}

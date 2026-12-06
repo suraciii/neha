@@ -418,6 +418,7 @@ pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet
         | EventKind::ActionFinished
         | EventKind::RunReply
         | EventKind::RunSteered
+        | EventKind::SubagentAnswered
         | EventKind::ApprovalRequested
         | EventKind::ApprovalDecided
         | EventKind::ApprovalExpired

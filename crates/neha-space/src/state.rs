@@ -1802,6 +1802,9 @@ pub struct State {
     /// a replay rebuilds the same input the Model read. `RunFinished` drops
     /// the entry because a finished Run never resumes.
     pub(crate) run_steers: HashMap<Id, Vec<Id>>,
+    /// The exact answer of each Subagent tool call, by parent Run, step, and
+    /// call. It survives the parent's reply history so recovery can replay it.
+    pub(crate) subagent_answers: HashMap<(Id, u32, String), String>,
     /// The approvals in the order the record asked them.
     pub approvals: Vec<ApprovalView>,
     /// The lasting rules in the order the record added them.
@@ -2220,6 +2223,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::ActionFinished(data) => runs::apply_action_finished(state, event, data)?,
             EventData::RunReply(data) => runs::apply_reply(state, event, data)?,
             EventData::RunSteered(data) => runs::apply_steered(state, event, data)?,
+            EventData::SubagentAnswered(data) => runs::apply_subagent_answered(state, data)?,
             EventData::ApprovalRequested(data) => approvals::apply_requested(state, event, data)?,
             EventData::ApprovalDecided(data) => approvals::apply_decided(state, event, data)?,
             EventData::ApprovalExpired(data) => approvals::apply_expired(state, event, data)?,

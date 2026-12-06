@@ -466,6 +466,18 @@ where
     Ok(())
 }
 
+/// Projects the exact answer of one Subagent tool call.
+pub(super) fn apply_subagent_answered<S>(
+    state: &mut S,
+    data: neha::record::SubagentAnswered,
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    state.insert_subagent_answer((data.run, data.step, data.call), data.answer);
+    Ok(())
+}
+
 /// Projects one `RunReply` event into its Run and Conversation state.
 pub(super) fn apply_reply<S: StateAccess>(
     state: &mut S,

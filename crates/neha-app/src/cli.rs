@@ -35,6 +35,7 @@ mod skill;
 mod space;
 mod spaces;
 mod standing_work;
+mod subagents;
 mod vault;
 
 // Command modules keep using the CLI module's existing `super::` imports.
@@ -225,6 +226,11 @@ enum Top {
         #[command(subcommand)]
         command: run::RunCommand,
     },
+    /// List, show, or stop Subagents.
+    Subagent {
+        #[command(subcommand)]
+        command: subagents::SubagentCommand,
+    },
     /// Answer approval requests and manage approval rules.
     Approval {
         #[command(subcommand)]
@@ -338,6 +344,7 @@ async fn run_command(cli: Cli) -> Result<()> {
         Top::Page { command } => pages::run(command).await,
         Top::Search(command) => search::run(command).await,
         Top::Run { command } => run::run(command).await,
+        Top::Subagent { command } => subagents::subagents(command).await,
         Top::Approval { command } => approvals::approval(command).await,
         Top::Question { command } => approvals::question(command).await,
         Top::StandingWork { command } => standing_work::standing_work(command).await,

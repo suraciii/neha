@@ -44,6 +44,12 @@ fn draft(kind: EventKind) -> EventDraft {
         EventKind::InvitationChanged => {
             EventDraft::new(kind, Author::User(user), serde_json::json!({}))
         }
+        EventKind::SubagentAnswered => EventDraft::new(
+            kind,
+            Author::Bot(Id::new()),
+            serde_json::json!({"run": Id::new(), "step": 1, "call": "call", "answer": "answer"}),
+        )
+        .acting(Id::new()),
         EventKind::SpaceUpdated => EventDraft::new(
             kind,
             Author::User(user),

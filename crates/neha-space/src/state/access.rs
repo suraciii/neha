@@ -480,6 +480,7 @@ pub(crate) trait StateAccess: StateCollections {
         self.remove_run_steer(&run);
         self.retain_vault_answers(|(run_id, _, _), _| *run_id != run);
         self.retain_memory_answers(|(run_id, _, _), _| *run_id != run);
+        self.retain_subagent_answers(|(run_id, _, _), _| *run_id != run);
     }
 
     /// Returns the canonical screen key for a Computer and Bot.
@@ -1113,6 +1114,9 @@ define_state_access! {
     };
     map run_steers : RunSteers, Id => Vec<Id> {
         get run_steer; entry run_steer_entry; remove remove_run_steer;
+    };
+    map subagent_answers : SubagentAnswers, (Id, u32, String) => String {
+        get subagent_answer; insert insert_subagent_answer; retain retain_subagent_answers;
     };
     map standing_work : StandingWork, Id => StandingWorkView {
         get standing_work_item; mut standing_work_item_mut;

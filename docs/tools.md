@@ -79,9 +79,9 @@ Research the three options in the background and tell me which one fits. Keep ch
 
 The Bot chooses `subagent_spawn` with a short title and the delegated request. The Subagent works in its own context, writes files to the Bot's shared directory, and returns its answer to the parent Bot. It never posts to the Chat itself: the parent decides what to tell you. A finished Subagent wakes the parent once, and several finishes before the parent's next turn are reported together.
 
-The parent also has `subagent_list` to list the Conversation's Subagents or read one in detail, and `subagent_stop` to stop one. Stop on the Chat stops the main Run only; a Subagent keeps running until the parent stops it or it finishes.
+The parent also has `subagent_list` to list the Conversation's Subagents or read one in detail, `subagent_send` to give one a follow-up, and `subagent_stop` to stop one. A follow-up joins the Subagent's next turn; a working Subagent finishes its current Run first, and it reads its earlier answers. Stop on the Chat stops the main Run only; a Subagent keeps running until the parent stops it or it finishes. You can also read or stop one from the shell with `neha subagent list --chat <id>`, `neha subagent show <id>`, and `neha subagent stop <id>`.
 
-A Subagent cannot ask you a question, post a Message, File, or Page, or hand work to another Bot. It acts for you with the same authority as the parent Bot. Its Approvals appear in the Chat and expire as unattended requests. A Bot runs at most 4 Subagents at once, to a depth of one; each has a 30-minute and 100-Action limit.
+A Subagent cannot ask you a question, post a Message, File, or Page, or hand work to another Bot. It acts for you with the same authority as the parent Bot. Its Approvals appear in the Chat and expire as unattended requests. A Bot starts at most 4 Subagents at once, to a depth of one; extra spawns wait in the queue, and each Subagent has a 30-minute and 100-Action limit.
 
 ## Limits
 

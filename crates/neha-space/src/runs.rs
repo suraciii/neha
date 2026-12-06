@@ -41,7 +41,7 @@ pub(crate) use lifecycle::{fail_resume, fail_run, fail_run_locked, known_usage, 
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
 pub(crate) use prompt::prompt_for;
-pub(crate) use prompt::{build_history, history_messages_for_run};
+pub(crate) use prompt::{build_history, history_messages_for_run, subagent_history};
 #[cfg(test)]
 pub(crate) use prompt::{
     compaction_span, history_messages, memory_prompt, memory_prompt_for, model_message,
@@ -1711,6 +1711,17 @@ fn next_queued(
     links: &crate::computer_link::ComputerLinks,
     lane: Lane,
 ) -> Option<RunView> {
+    if let Lane::Subagent(subagent) = lane
+        && state.runs.values().any(|run| {
+            run.bot == bot
+                && run.subagent == Some(subagent)
+                && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+        })
+    {
+        // The follow-up waits for its own Subagent's earlier Run to end; the
+        // child never works two turns at once.
+        return None;
+    }
     let run = state
         .runs
         .values()

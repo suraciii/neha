@@ -20,7 +20,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 22;
+pub const PROTOCOL_VERSION: u16 = 23;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -702,6 +702,21 @@ pub enum CommandCall {
     RunStop {
         /// The run.
         run: Id,
+    },
+    /// Lists the Subagents in one Conversation.
+    SubagentList {
+        /// The Chat or Group.
+        chat: Id,
+    },
+    /// Shows one Subagent in detail.
+    SubagentShow {
+        /// The Subagent.
+        subagent: Id,
+    },
+    /// Stops one Subagent's active Run.
+    SubagentStop {
+        /// The Subagent.
+        subagent: Id,
     },
     /// Lists the approvals the caller can answer.
     ApprovalList {

@@ -260,13 +260,15 @@ A Subagent acts for the same Bot and Acting User and inherits their authority. I
 
 A Subagent works in an isolated context: it reads no Chat history and only the delegated request.
 
+The parent Bot MAY continue a Subagent with `subagent_send`. The follow-up joins the Subagent's next turn; a working Subagent finishes its current Run first. The Subagent reads its earlier answers, so a follow-up continues the same work without handing it the Chat.
+
 It MAY read a File the Conversation holds. It cannot post a Message, File, or Page, hand work to another Bot, ask the User, take over the screen, write Memory or Standing Work, manage Bots, or use the screen tools. It writes deliverables to the shared Workspace and names their paths in its answer.
 
 A Subagent's answer is returned to the parent Bot, never posted to the Chat. A finished Subagent wakes the parent once.
 
 When several finish before the parent's next turn, the parent reads them together. The parent decides what, if anything, the User sees. The Subagent's Run is an [Unattended Run](../../CONTEXT.md), so its Approval expires after the unattended-request period.
 
-A Bot MAY run up to 4 Subagents at once. A Subagent MUST NOT spawn another.
+A Bot MAY run up to 4 Subagents at once. A spawn over the limit waits in the queue. A Subagent MUST NOT spawn another.
 
 A Subagent Run has a 30-minute wall-clock limit and a 100-Action limit, whichever is stricter than the Space's global Run limits. A Conversation MAY wake its parent automatically up to 8 times between two User Messages; after that, a finished Subagent waits for the User's next Message.
 
