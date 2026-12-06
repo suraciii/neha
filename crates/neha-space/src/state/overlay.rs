@@ -989,8 +989,9 @@ impl IdOf<super::access::VaultEntries> for super::VaultView {
     }
 }
 
-/// Materializes an overlay into an independent State for replay/tests.
+/// Materializes an overlay into an independent State for tests.
 impl OverlayState<'_> {
+    #[cfg(test)]
     pub(crate) fn materialize(&self) -> State {
         let mut state = self.base.clone();
         self.apply_to(&mut state);

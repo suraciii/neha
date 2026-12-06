@@ -1450,7 +1450,7 @@ pub(crate) fn next_unhandled(state: &State, work: &StandingWorkView) -> Option<T
     None
 }
 
-const STALE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+pub(crate) const STALE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
 fn is_stale(now: Timestamp, scheduled_at: Timestamp) -> bool {
     now.as_microseconds()
@@ -1667,7 +1667,7 @@ fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
 }
 
 /// Returns the earliest durable wakeup represented by one projection.
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", test))]
 pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
     let mut next = state
         .standing_work

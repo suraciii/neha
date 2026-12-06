@@ -813,6 +813,7 @@ macro_rules! define_state_access {
                 }
             }
 
+            #[allow(dead_code)]
             pub(super) fn apply_to(&self, state: &mut State) {
                 $(state.$field = self.$field.materialize(&self.base.$field);)*
                 $(state.$hfield = self.$hfield.materialize(&self.base.$hfield);)*
