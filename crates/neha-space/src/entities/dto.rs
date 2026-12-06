@@ -129,6 +129,7 @@ fn empty_run_reply() -> RunReply {
         calls: Vec::new(),
         usage: None,
         decision: None,
+        consumed_deliveries: Vec::new(),
     }
 }
 
@@ -535,6 +536,18 @@ pub(crate) struct ActiveRunDto {
     pub(crate) budget_deadline: Option<Timestamp>,
     #[serde(default)]
     pub(crate) message: Id,
+    #[serde(default)]
+    pub(crate) subagent: Option<Id>,
+    #[serde(default)]
+    pub(crate) subagent_title: Option<String>,
+    #[serde(default)]
+    pub(crate) subagent_parent: Option<Id>,
+    #[serde(default)]
+    pub(crate) input: Option<String>,
+    #[serde(default)]
+    pub(crate) result: Option<String>,
+    #[serde(default)]
+    pub(crate) delivered: bool,
     #[serde(default = "seq_zero")]
     pub(crate) seq: Seq,
     #[serde(default)]
@@ -603,6 +616,12 @@ impl From<&RunView> for ActiveRunDto {
             session_time_zone: source.session_time_zone.clone(),
             budget_deadline: source.budget_deadline,
             message: source.message,
+            subagent: source.subagent,
+            subagent_title: source.subagent_title.clone(),
+            subagent_parent: source.subagent_parent,
+            input: source.input.clone(),
+            result: source.result.clone(),
+            delivered: source.delivered,
             seq: source.seq,
             started: source.started,
             started_at: source.started_at,
@@ -1103,7 +1122,7 @@ pub(crate) enum EntityPayload {
     Board(BoardDto),
     Task(TaskDto),
     PageAcl(PageAclDto),
-    ActiveRun(ActiveRunDto),
+    ActiveRun(Box<ActiveRunDto>),
     RunStep(StepDto),
     RunAction(ActionDto),
     RunReply(RunReplyDto),

@@ -1133,7 +1133,11 @@ fn collect_runs(
         );
         dto.handoff_observed =
             set_contains(&state.handoff_observed, &delta.handoff_observed.changes, id);
-        output.upsert(&EntityPayload::ActiveRun(dto), id.to_string(), seq)?;
+        output.upsert(
+            &EntityPayload::ActiveRun(Box::new(dto)),
+            id.to_string(),
+            seq,
+        )?;
         for step in &run.steps {
             let id = tuple_json(&[
                 serde_json::to_value(run.id).expect("id serializes"),

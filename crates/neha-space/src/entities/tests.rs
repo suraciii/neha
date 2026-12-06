@@ -111,6 +111,12 @@ fn run(id: Id) -> RunView {
         session_time_zone: Some("UTC".to_owned()),
         budget_deadline: Some(Timestamp::UNIX_EPOCH),
         message: Id::new(),
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
+        result: None,
+        delivered: false,
         seq: seq(1),
         started: Some(seq(2)),
         started_at: Some(Timestamp::UNIX_EPOCH),
@@ -246,7 +252,7 @@ fn find<'a>(mutations: &'a [EntityMutation], kind: EntityKindName, id: &str) -> 
 }
 
 #[test]
-fn entity_dto_preserves_all_23_wire_skips_and_rejects_bad_identity() {
+fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
     let run = run(Id::new());
     let step = StepDto {
         run: run.id,
@@ -280,7 +286,7 @@ fn entity_dto_preserves_all_23_wire_skips_and_rejects_bad_identity() {
         (
             EntityKindName::ActiveRun,
             run.id.to_string(),
-            EntityPayload::ActiveRun(active),
+            EntityPayload::ActiveRun(Box::new(active)),
         ),
         (
             EntityKindName::Approval,
@@ -342,6 +348,7 @@ fn entity_dto_preserves_all_23_wire_skips_and_rejects_bad_identity() {
         "cwd_writable",
         "computer",
         "access",
+        "subagent_parent",
     ] {
         assert!(
             run_wire.get(field).is_none(),
@@ -365,13 +372,75 @@ fn entity_dto_preserves_all_23_wire_skips_and_rejects_bad_identity() {
         assert!(work_entity.get(field).is_some());
         checked += 1;
     }
-    assert_eq!(checked, 23);
+    assert_eq!(checked, 24);
 
     let id = Id::new();
     let payload = EntityPayload::User(UserDto::from(&user(id)));
     assert!(payload.encode(&Id::new().to_string()).is_err());
     let encoded = payload.encode(&id.to_string()).unwrap();
     assert!(EntityPayload::decode(EntityKindName::User, &id.to_string(), 2, &encoded).is_err());
+}
+
+#[test]
+fn subagent_run_and_consumed_delivery_state_round_trip_through_materialization() {
+    let mut run = run(Id::new());
+    run.origin = RunOrigin::Subagent;
+    run.subagent = Some(Id::new());
+    run.subagent_title = Some("Research".to_owned());
+    run.subagent_parent = Some(Id::new());
+    run.input = Some("Find the answer".to_owned());
+    run.result = Some("The answer".to_owned());
+    run.delivered = true;
+    let delivery = Id::new();
+    let reply = RunReply {
+        run: run.id,
+        step: 1,
+        consumed_steers: Vec::new(),
+        content: Some("done".to_owned()),
+        calls: Vec::new(),
+        usage: None,
+        decision: None,
+        consumed_deliveries: vec![delivery],
+    };
+    let base = State::default();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.begin_event(seq(10));
+    overlay.insert_run(run.id, run.clone());
+    overlay.reply_entry(run.id).push(reply);
+    overlay.commit_event();
+    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base).unwrap();
+
+    let active = find(&mutations, EntityKindName::ActiveRun, &run.id.to_string());
+    let EntityChange::Upsert { data_json, .. } = &active.change else {
+        panic!("active run must upsert");
+    };
+    let EntityPayload::ActiveRun(decoded) = EntityPayload::decode(
+        EntityKindName::ActiveRun,
+        &run.id.to_string(),
+        active.dto_version,
+        data_json,
+    )
+    .unwrap() else {
+        panic!("wrong active payload");
+    };
+    assert_eq!(decoded.subagent, run.subagent);
+    assert_eq!(decoded.subagent_title, run.subagent_title);
+    assert_eq!(decoded.subagent_parent, run.subagent_parent);
+    assert_eq!(decoded.input, run.input);
+    assert_eq!(decoded.result, run.result);
+    assert!(decoded.delivered);
+
+    let id = tuple_json(&[json!(run.id), json!(0)]);
+    let row = find(&mutations, EntityKindName::RunReply, &id);
+    let EntityChange::Upsert { data_json, .. } = &row.change else {
+        panic!("run reply must upsert");
+    };
+    let EntityPayload::RunReply(decoded) =
+        EntityPayload::decode(EntityKindName::RunReply, &id, row.dto_version, data_json).unwrap()
+    else {
+        panic!("wrong reply payload");
+    };
+    assert_eq!(decoded.reply.consumed_deliveries, vec![delivery]);
 }
 
 #[test]
@@ -658,7 +727,6 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         json!({"page":server}),
         &server.to_string()
     );
-    roundtrip!(ActiveRun, ActiveRunDto, json!({"id":run}), &run.to_string());
     roundtrip!(
         RunStep,
         StepDto,
@@ -804,6 +872,16 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         json!({"work":server}),
         &server.to_string()
     );
+
+    let active: ActiveRunDto = serde_json::from_value(json!({"id":run})).unwrap();
+    let active = EntityPayload::ActiveRun(Box::new(active));
+    let id = run.to_string();
+    let encoded = active.encode(&id).unwrap();
+    assert_eq!(
+        EntityPayload::decode(EntityKindName::ActiveRun, &id, 1, &encoded).unwrap(),
+        active
+    );
+    assert!(active.encode("not-an-entity-identity").is_err());
 }
 
 #[test]
@@ -926,6 +1004,7 @@ fn batched_and_incremental_entity_rows_match_across_deletes_and_run_cascades() {
             calls: Vec::new(),
             usage: None,
             decision: None,
+            consumed_deliveries: Vec::new(),
         }],
     );
     base.run_steers.insert(run.id, vec![Id::new()]);
@@ -1010,6 +1089,7 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
         calls: Vec::new(),
         usage: None,
         decision: None,
+        consumed_deliveries: Vec::new(),
     });
     overlay.insert_vault_answer((run.id, 1, "call-1".to_owned()), "secret".to_owned());
     overlay.insert_reply_seq((run.id, 1), seq(8));

@@ -1418,28 +1418,48 @@ mod tests {
             .await
             .unwrap();
         let upper = format!("[\"{run}\"-");
-        let mut plan = String::new();
-        for _ in 0..5 {
-            let plan_rows = crate::postgres::space_raw_query(
-                space,
-                &format!(
-                    "EXPLAIN (FORMAT TEXT) {}",
-                    crate::entities::RUN_CHILDREN_DELETE_SQL
-                ),
-            )
-            .bind(*space.as_uuid())
-            .bind("run_step")
-            .bind(&prefix)
-            .bind(&upper)
-            .fetch_all(&mut *transaction)
+        let prepare_sql = format!(
+            "PREPARE entity_child_delete_test(uuid, text, text, text) AS {}",
+            crate::entities::RUN_CHILDREN_DELETE_SQL
+        );
+        crate::postgres::space_raw_query(space, &prepare_sql)
+            .execute(&mut *transaction)
             .await
             .unwrap();
-            plan = plan_rows
-                .iter()
-                .map(|row| row.get::<String, _>("QUERY PLAN"))
-                .collect::<Vec<_>>()
-                .join("\n");
+        let literal = |text: &str| format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"));
+        let execute_sql = format!(
+            "EXECUTE entity_child_delete_test({}, {}, {}, {})",
+            literal(space.as_uuid().to_string().as_str()),
+            literal("run_step"),
+            literal(&prefix),
+            literal(&upper)
+        );
+        crate::postgres::space_raw_query(space, "SAVEPOINT entity_plan_probe")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        for _ in 0..5 {
+            crate::postgres::space_raw_query(space, &execute_sql)
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
         }
+        crate::postgres::space_raw_query(space, "ROLLBACK TO SAVEPOINT entity_plan_probe")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let plan_rows = crate::postgres::space_raw_query(
+            space,
+            &format!("EXPLAIN (FORMAT TEXT) {execute_sql}"),
+        )
+        .fetch_all(&mut *transaction)
+        .await
+        .unwrap();
+        let plan = plan_rows
+            .iter()
+            .map(|row| row.get::<String, _>("QUERY PLAN"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(plan.contains("space_entities_entity_c"), "{plan}");
         let index_cond = plan
             .lines()
