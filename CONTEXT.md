@@ -258,6 +258,10 @@ _Avoid_: turn, job, execution
 A Run that no User's Message started, including a Run started by a Bot's Message or another non-User source.
 _Avoid_: background Run, headless Run
 
+**Subagent**:
+An ephemeral child session a Bot spawns inside a Chat or Group Thread to carry out delegated work concurrently in an isolated context and return its result to the parent Bot. A Subagent has no identity of its own, no separate Chat or Memory, and does not appear in the roster.
+_Avoid_: background task, helper bot, child bot, sub-run
+
 **Acting User**:
 The User a Run acts for and whose authority it holds. In a Chat, that User answers its Approvals and Questions; in a Group, any User with Post or Manage can answer. A Page the Bot authors in the Run belongs to them.
 _Avoid_: requester, initiator

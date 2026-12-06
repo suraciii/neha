@@ -180,7 +180,7 @@ pub(crate) async fn start_run(
     // The Run becomes the Bot's executing Run under the same gate that sees
     // it start, so a send either queues behind the still-queued Run or steers
     // this one, never both.
-    runs.set_active(pending.bot.id, pending.run);
+    runs.set_active_run(pending.bot.id, pending.run, pending.subagent);
     let now = expiry.clock().now();
     let drafts = vec![
         EventDraft::new(
@@ -192,6 +192,7 @@ pub(crate) async fn start_run(
                 "bot": pending.bot.id,
                 "message": pending.message,
                 "command": pending.command,
+                "subagent": pending.subagent,
                 "budget_deadline": run_deadline_at(pending, now, &standing.limits),
             }),
         )
@@ -220,7 +221,7 @@ pub(crate) async fn start_run(
     {
         Ok(_) => {}
         Err(error) => {
-            runs.clear_active(pending.bot.id, pending.run);
+            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Err(error);
         }
     };

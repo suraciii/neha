@@ -514,6 +514,7 @@ impl Recorder for TestRecorder {
         calls: Vec<RecordedCall>,
         usage: Usage,
         _steers: Vec<Id>,
+        _deliveries: Vec<Id>,
         _continuation: Option<Continuation>,
     ) -> Result<(), LoopError> {
         self.record("reply")?;

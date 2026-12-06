@@ -279,6 +279,7 @@ pub(super) fn vault_runtime<'a>(
         )
     };
     let log = super::super::RunLog {
+        deps: None,
         plane: None,
         store: &space.store,
         state: &space.state,
@@ -465,6 +466,7 @@ pub(super) fn vault_recorder<'a>(
         pending(&state, bot, chat, owner)
     };
     let log = super::super::RunLog {
+        deps: None,
         plane: None,
         store: &space.store,
         state: &space.state,

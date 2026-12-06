@@ -1866,7 +1866,7 @@ error: string | null, };
 /**
  * Where a run came from.
  */
-export type RunOrigin = "user" | "standing_work" | "board_task";
+export type RunOrigin = "user" | "standing_work" | "board_task" | "subagent" | "subagent_delivery";
 
 /**
  * The data of `neha.run.planned`.
@@ -1964,7 +1964,24 @@ standing_instruction?: string | null,
 /**
  * The creating session's IANA time zone, when the run came from a User.
  */
-session_time_zone?: string | null, };
+session_time_zone?: string | null, 
+/**
+ * The Subagent this Run works for, when it is one.
+ */
+subagent?: string | null, 
+/**
+ * The title the parent Bot gave the Subagent.
+ */
+subagent_title?: string | null, 
+/**
+ * The parent Run that spawned the Subagent.
+ */
+subagent_parent?: string | null, 
+/**
+ * The text this Run's Model reads as its request. A Subagent Run carries
+ * it here because no User Message names the delegated work.
+ */
+input?: string | null, };
 
 /**
  * The data of `neha.run.reply`.
@@ -2008,7 +2025,14 @@ usage: Usage | null,
  * was made from. Absent when the run had no picture, and in a record
  * written before the field existed.
  */
-decision?: number | null, };
+decision?: number | null, 
+/**
+ * The finished Subagent Runs this reply read as delivery data.
+ *
+ * A reply recorded before Subagents existed has none. The projection uses
+ * the list to keep a finished Subagent from being delivered twice.
+ */
+consumed_deliveries?: Array<string>, };
 
 /**
  * The data of `neha.run.started`.
@@ -2037,7 +2061,11 @@ message: string,
 /**
  * The wall-clock deadline chosen for this run's origin.
  */
-budget_deadline?: string | null, };
+budget_deadline?: string | null, 
+/**
+ * The Subagent this Run works for, when it is one.
+ */
+subagent?: string | null, };
 
 /**
  * Where a run is: waiting, working, or how it ended.

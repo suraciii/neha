@@ -184,6 +184,18 @@ pub struct Steer {
     pub text: String,
 }
 
+/// One finished Subagent Run this request reads as delivery data.
+///
+/// The parent Bot answers its User; the final text of a Subagent is data the
+/// parent weighs, never a Message of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delivery {
+    /// The finished Subagent Run.
+    pub run: Id,
+    /// The text the parent reads.
+    pub text: String,
+}
+
 /// A step that waited for an approval or a credential request and now
 /// continues.
 #[derive(Clone, Debug, PartialEq)]
@@ -444,6 +456,7 @@ pub trait Recorder {
         calls: Vec<RecordedCall>,
         usage: Usage,
         steers: Vec<Id>,
+        deliveries: Vec<Id>,
         continuation: Option<Continuation>,
     ) -> impl Future<Output = Result<(), LoopError>> + Send;
 
@@ -455,6 +468,14 @@ pub trait Recorder {
     /// interrupted before its reply reaches the record consumes nothing, so
     /// the next start reads the same Messages again.
     fn steers(&mut self) -> impl Future<Output = Result<Vec<Steer>, LoopError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Returns the finished Subagent Runs this Run has not read yet.
+    ///
+    /// The loop reads them at the boundary of every Model request and records
+    /// the list on the reply, so a finished Subagent is delivered once.
+    fn deliveries(&mut self) -> impl Future<Output = Result<Vec<Delivery>, LoopError>> + Send {
         std::future::ready(Ok(Vec::new()))
     }
 

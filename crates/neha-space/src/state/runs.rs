@@ -961,7 +961,46 @@ impl State {
     /// writing its end.
     #[must_use]
     pub fn can_finish_run(&self, run: Id) -> bool {
-        self.unconsumed_steers(run).is_empty()
+        self.unconsumed_steers(run).is_empty() && self.unconsumed_deliveries(run).is_empty()
+    }
+
+    /// Returns the finished Subagent Runs this Run has not read yet.
+    ///
+    /// A Subagent Run consumes nothing: its own answer is data for its parent.
+    /// A parent Run sees every finished Subagent that acted for the same
+    /// Conversation and User and that no main Run's reply has read.
+    #[must_use]
+    pub fn unconsumed_deliveries(&self, run: Id) -> Vec<RunView> {
+        let Some(view) = self.runs.get(&run) else {
+            return Vec::new();
+        };
+        if view.subagent.is_some() {
+            return Vec::new();
+        }
+        let consumed: std::collections::HashSet<Id> = self
+            .replies
+            .values()
+            .flatten()
+            .flat_map(|reply| reply.consumed_deliveries.iter().copied())
+            .collect();
+        let mut deliveries: Vec<RunView> = self
+            .runs
+            .values()
+            .filter(|child| {
+                child.subagent.is_some()
+                    && child.bot == view.bot
+                    && child.chat == view.chat
+                    && child.acting == view.acting
+                    && matches!(
+                        child.status,
+                        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                    )
+                    && !consumed.contains(&child.id)
+            })
+            .cloned()
+            .collect();
+        deliveries.sort_by_key(|child| child.seq);
+        deliveries
     }
 
     /// Returns the runs of a Chat that still hold it: queued, running, or
@@ -982,7 +1021,9 @@ impl State {
             .runs
             .values()
             .filter(|run| {
-                run.bot == bot && matches!(run.status, RunStatus::Queued | RunStatus::Running)
+                run.bot == bot
+                    && run.subagent.is_none()
+                    && matches!(run.status, RunStatus::Queued | RunStatus::Running)
             })
             .collect();
         runs.sort_by_key(|run| run.seq);

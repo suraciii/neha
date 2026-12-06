@@ -719,7 +719,9 @@ async fn fail_stale_runs(server: &SpaceServer) {
         match result {
             Ok(events) => {
                 crate::server::publish(server, &events);
-                server.runs.clear_active(current.bot, current.id);
+                server
+                    .runs
+                    .clear_active_run(current.bot, current.id, current.subagent);
                 server.runs.enqueue_deps(&server.run_deps(), current.bot);
             }
             Err(error) => tracing::warn!(

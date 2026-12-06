@@ -2699,3 +2699,141 @@ fn a_started_action_is_unknown_until_it_finishes() {
     assert_eq!(view.actions[0].status, ActionStatus::Succeeded);
     assert_eq!(view.actions[0].output, "ok");
 }
+
+#[test]
+fn a_finished_subagent_is_delivered_to_its_parent_once() {
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let (computer, chat) = (Id::new(), Id::new());
+    let (parent, child, subagent) = (Id::new(), Id::new(), Id::new());
+    let message = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot_id, chat, computer);
+    let bot = Author::Bot(bot_id);
+
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": parent,
+                "chat": chat,
+                "bot": bot_id,
+                "command": parent,
+                "message": message,
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": child,
+                "chat": chat,
+                "bot": bot_id,
+                "command": child,
+                "message": message,
+                "origin": "subagent",
+                "subagent": subagent,
+                "subagent_title": "Research",
+                "subagent_parent": parent,
+                "input": "Find X",
+            }),
+            3,
+        ))
+        .unwrap();
+    for (seq, run, subagent_field) in [(4, parent, None), (5, child, Some(subagent))] {
+        let mut data = serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot_id,
+            "command": run,
+            "message": message,
+        });
+        if let Some(subagent) = subagent_field {
+            data["subagent"] = serde_json::json!(subagent);
+        }
+        state
+            .apply(&acted_event(EventKind::RunStarted, bot, owner, data, seq))
+            .unwrap();
+    }
+
+    // A child Run works beside the Chat: it never becomes its Working run.
+    assert_eq!(
+        state
+            .active_runs(bot_id)
+            .iter()
+            .map(|run| run.id)
+            .collect::<Vec<_>>(),
+        [parent]
+    );
+    assert_eq!(
+        state
+            .chat_active_runs(chat)
+            .iter()
+            .map(|run| run.id)
+            .collect::<Vec<_>>(),
+        [parent]
+    );
+
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": child,
+                "step": 1,
+                "content": "X is 42.",
+                "calls": [],
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            bot,
+            owner,
+            serde_json::json!({"run": child, "status": "succeeded"}),
+            7,
+        ))
+        .unwrap();
+
+    let pending = state.unconsumed_deliveries(parent);
+    assert_eq!(
+        pending.iter().map(|run| run.id).collect::<Vec<_>>(),
+        [child]
+    );
+    assert!(!state.can_finish_run(parent));
+
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": parent,
+                "step": 1,
+                "content": "The child found 42.",
+                "calls": [],
+                "consumed_deliveries": [child],
+            }),
+            8,
+        ))
+        .unwrap();
+    assert!(state.unconsumed_deliveries(parent).is_empty());
+    assert!(state.can_finish_run(parent));
+}

@@ -3576,6 +3576,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         }
     }
     let log = super::super::RunLog {
+        deps: None,
         plane: None,
         store: &space.store,
         state: &space.state,
@@ -3669,4 +3670,77 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
     let state = space.state.lock().unwrap();
     let view = state.runs.get(&run).unwrap();
     assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
+}
+
+#[tokio::test]
+async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let call = LoopCall {
+        call: "spawn-1".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Research", "prompt": "Find X"}),
+        ..LoopCall::default()
+    };
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), vec![call.clone()]);
+    let request = neha_loop::tools::SubagentCall::Spawn {
+        title: "Research".into(),
+        prompt: "Find X".into(),
+    };
+
+    let output = recorder.subagent(1, &call, &request).await.unwrap();
+    assert!(output.text.contains("\"status\":\"queued\""));
+    // The same parent call replays the child it already created.
+    let output = recorder.subagent(1, &call, &request).await.unwrap();
+    assert!(output.text.contains("\"status\":\"queued\""));
+
+    let state = space.state.lock().unwrap();
+    let children: Vec<_> = state
+        .runs
+        .values()
+        .filter(|run| run.subagent.is_some())
+        .collect();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].chat, chat);
+    assert_eq!(children[0].origin, neha::record::RunOrigin::Subagent);
+    assert_eq!(children[0].subagent_title.as_deref(), Some("Research"));
+    assert_eq!(children[0].subagent_parent, Some(run));
+    assert_eq!(children[0].input.as_deref(), Some("Find X"));
+}
+
+#[tokio::test]
+async fn a_subagent_history_is_its_delegated_input_only() {
+    let (space, owner, bot, chat, _run) = vault_recorder_space().await;
+    let mut request = {
+        let state = space.state.lock().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    request.subagent = Some(Id::new());
+    request.input = Some("Find X".into());
+
+    let history = crate::runs::build_history(&space.state, &request).unwrap();
+    assert_eq!(history.len(), 1, "a Subagent reads no Chat history");
+    assert_eq!(history[0].content.as_deref(), Some("Find X"));
+}
+
+#[tokio::test]
+async fn a_subagent_prompt_reports_to_its_parent_not_the_user() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let subagent = Id::new();
+    let mut request = {
+        let mut state = space.state.lock().unwrap();
+        state.runs.get_mut(&run).unwrap().subagent = Some(subagent);
+        pending(&state, bot, chat, owner)
+    };
+    request.run = run;
+    request.subagent = Some(subagent);
+    request.input = Some("Find X".into());
+
+    let prompt = crate::runs::system_prompt(&space.state, &request);
+    assert!(prompt.contains("Subagent"));
+    assert!(prompt.contains("parent Bot"));
+    assert!(!prompt.contains("answer the User's Message"));
+    assert!(prompt.contains("cannot post Messages or Pages"));
 }

@@ -115,6 +115,11 @@ Every Run has a wall-clock limit and an Action limit. The Space's `[limits]` con
 | Actions | Every Run | 2,000 |
 | Wall-clock time | Standing Work Run | 1 hour |
 | Actions | Standing Work Run | 200 |
+| Concurrent Subagent Runs per Bot | Subagent | 4 |
+| Wall-clock time | Subagent Run | 30 minutes |
+| Actions | Subagent Run | 100 |
+| Nested Subagents | Subagent | 1 |
+| Automatic Subagent wake-ups | Each User Message | 8 |
 | Consecutive automatic Handoffs | Each Group Thread | 8 |
 
 At either per-Run limit, the Run stops before its next Action. The source Conversation states which limit applied, the observed value, and the configured limit. Other Runs continue.
@@ -128,6 +133,8 @@ At the Standing Work concurrency or hourly limit, the Firing is `skipped` with t
 An Admin can pause all Standing Work in [Settings → General](../client/product.md#general). While the pause applies, due Firings are `skipped` with the pause as the reason. Resuming schedules future Firings from the resume time and starts no missed Firings in a burst.
 
 [Bot](../bot/product.md#standing-work) owns the Firing outcomes and the per-Standing-Work protections.
+
+A Subagent Run uses the stricter of the global Run limit and its own. The Operator sets the Subagent limits through `[limits].max_concurrent_subagents`, `[limits].max_subagent_depth`, `[limits].max_subagent_deliveries`, `[limits].subagent_wall_clock`, and `[limits].subagent_max_actions`. [Bot](../bot/product.md#subagents) owns when a Bot spawns one.
 
 Neha shows Provider-reported [Usage](../../CONTEXT.md) as token counts. It stores no Model price table and estimates no amount.
 

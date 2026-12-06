@@ -1202,6 +1202,14 @@ quiet: boolean,
  */
 message: string, 
 /**
+ * The Subagent this Run works for, when it is one.
+ */
+subagent?: string | null, 
+/**
+ * The title the parent Bot gave the Subagent.
+ */
+subagent_title?: string | null, 
+/**
  * The cursor of the event that queued it.
  */
 seq: string, 
