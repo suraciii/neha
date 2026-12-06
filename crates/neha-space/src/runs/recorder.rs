@@ -2277,30 +2277,19 @@ impl RunRecorder<'_> {
             }),
         )
         .acting(run.acting);
-        if let Err(error) = self.log.append(vec![draft]).await {
-            // The child may have finished between the read above and the
-            // append. The record refuses a second end; the stop then reports
-            // the end that won instead of failing the parent's call.
-            let status = self
-                .log
-                .state
-                .lock()
-                .ok()
-                .and_then(|state| state.runs.get(&run.id).map(|run| run.status));
-            if let Some(status) = status
-                && matches!(
-                    status,
-                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-                )
-            {
-                return Ok(ToolOutput::full(
-                    json!({"subagent": subagent, "status": status}).to_string(),
-                ));
-            }
-            return Err(error);
-        }
+        self.log.append(vec![draft]).await?;
+        // The child may have finished between the read above and the append.
+        // A repeated end is ignored by the projection, so report the end the
+        // record kept instead of claiming the stop won.
+        let status = self
+            .log
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.runs.get(&run.id).map(|run| run.status))
+            .unwrap_or(RunStatus::Cancelled);
         Ok(ToolOutput::full(
-            json!({"subagent": subagent, "status": "cancelled"}).to_string(),
+            json!({"subagent": subagent, "status": status}).to_string(),
         ))
     }
 }

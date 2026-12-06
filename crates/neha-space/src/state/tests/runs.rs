@@ -2823,17 +2823,19 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         "RunFinished prunes replies but keeps the child result"
     );
     assert_eq!(pending[0].result.as_deref(), Some("X is 42."));
-    assert!(
-        state
-            .apply(&acted_event(
-                EventKind::RunFinished,
-                bot,
-                owner,
-                serde_json::json!({"run": child, "status": "cancelled"}),
-                8,
-            ))
-            .is_err(),
-        "a finished Run cannot be ended a second time"
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            bot,
+            owner,
+            serde_json::json!({"run": child, "status": "cancelled"}),
+            8,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.runs[&child].status,
+        RunStatus::Succeeded,
+        "a repeated end keeps the first end"
     );
     assert!(state.can_finish_run(parent));
 

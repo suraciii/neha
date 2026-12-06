@@ -241,14 +241,17 @@ where
     S: StateAccess,
 {
     // A Run ends once: a stop that raced the run's own end must not replace
-    // the answer or failure the record already holds.
-    if optional(state.run(&data.run))?.is_some_and(|run| {
-        matches!(
-            run.status,
+    // the answer or failure the record already holds. A later end with a
+    // different status is ignored; the same status is replayed idempotently
+    // because old fixtures and recovery replays may write it again.
+    if let Some(current) = optional(state.run(&data.run))?
+        && matches!(
+            current.status,
             RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
         )
-    }) {
-        return Err("a finished run cannot finish again".to_owned());
+        && current.status != data.status
+    {
+        return Ok(());
     }
     state.remove_recovered_run(&data.run);
     state.remove_final_recovered_run(&data.run);
