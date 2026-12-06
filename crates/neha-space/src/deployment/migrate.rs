@@ -28,15 +28,17 @@ use sqlx::{Arguments as _, Connection, Row, SqliteConnection};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::commit::CommitPlan;
 use crate::home::{DATABASE_FILE, Home, HomeLock, HomeLockError};
 use crate::hosting::store::{
     DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION,
 };
 use crate::kek::{self, EnvKek, FileKek, KekProvider};
 use crate::postgres::{self, PostgresError};
+use crate::projection::ProjectionTrust;
 use crate::schema::{SCHEMA_VERSION, V37_TABLES};
 use crate::secrets::{self, SecretsError};
-use crate::state::State;
+use crate::state::{State, WakeupState};
 use crate::store::{Projection, StoreError, postgres as postgres_store, sqlite};
 
 const SPACE_SOURCE_TABLES: [&str; 19] = [
@@ -320,9 +322,7 @@ async fn migrate_locked(
                 }
             }
             for space in &source.spaces {
-                let space_plans =
-                    build_space_plans(&mut transaction, space.schema_version == SCHEMA_VERSION)
-                        .await?;
+                let space_plans = build_space_plans(&mut transaction, space.can_copy_v37()).await?;
                 for plan in &space_plans {
                     validate_source_plan(plan, &space.columns)?;
                 }
@@ -374,11 +374,8 @@ async fn migrate_locked(
             .await?;
         }
         for space in &source.spaces {
-            let space_plans = build_space_plans(
-                &mut owner_connection,
-                space.schema_version == SCHEMA_VERSION,
-            )
-            .await?;
+            let space_plans =
+                build_space_plans(&mut owner_connection, space.can_copy_v37()).await?;
             for plan in &space_plans {
                 validate_source_plan(plan, &space.columns)?;
             }
@@ -518,6 +515,13 @@ struct SourceSpace {
     counts: BTreeMap<String, i64>,
     columns: BTreeMap<String, BTreeSet<String>>,
     state: State,
+    rebuild_projections: bool,
+}
+
+impl SourceSpace {
+    fn can_copy_v37(&self) -> bool {
+        self.schema_version == SCHEMA_VERSION && !self.rebuild_projections
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -807,6 +811,18 @@ impl SourceSpace {
                 max_seq.as_i64()
             )
         })?;
+        let rebuild_projections = if schema_version == SCHEMA_VERSION {
+            let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
+                .await
+                .map_err(|error| {
+                    invalid(format!(
+                        "cannot read source projection trust metadata: {error}"
+                    ))
+                })?;
+            matches!(metadata.trust(), ProjectionTrust::Rebuild(_))
+        } else {
+            true
+        };
         Ok(Self {
             root: root.to_path_buf(),
             id,
@@ -815,6 +831,7 @@ impl SourceSpace {
             counts,
             columns,
             state,
+            rebuild_projections,
         })
     }
 }
@@ -898,8 +915,9 @@ async fn replay_sqlite(
 ) -> Result<Seq, MigrationError> {
     let mut cursor = Seq::ZERO;
     loop {
-        let page = sqlite::read_events_from(connection, cursor, 1_024).await?;
-        for event in &page.events {
+        let page = sqlite::read_raw_events_from(connection, cursor, 1_024).await?;
+        let events = page.clone().into_events(cursor)?;
+        for event in &events {
             projection.apply(event).map_err(|reason| {
                 invalid(format!(
                     "cannot replay source event {}: {reason}",
@@ -922,8 +940,9 @@ async fn replay_postgres(
 ) -> Result<Seq, MigrationError> {
     let mut cursor = Seq::ZERO;
     loop {
-        let page = postgres_store::read_events_from(connection, space, cursor, 1_024).await?;
-        for event in &page.events {
+        let page = postgres_store::read_raw_events_from(connection, space, cursor, 1_024).await?;
+        let events = page.clone().into_events(cursor)?;
+        for event in &events {
             projection.apply(event).map_err(|reason| {
                 invalid(format!(
                     "cannot replay target event {} for Space {space}: {reason}",
@@ -960,6 +979,62 @@ struct TableVerification {
     target_count: i64,
     source_checksum: Option<String>,
     target_checksum: Option<String>,
+}
+
+/// Replays source events through the normal mutation pipeline into an isolated
+/// SQLite read model. Migration verification compares that source-derived
+/// oracle with the PostgreSQL target instead of comparing the target to itself.
+async fn projection_oracle(
+    source: &mut SqliteConnection,
+    last: Seq,
+) -> Result<SqliteConnection, MigrationError> {
+    let mut oracle = SqliteConnection::connect("sqlite::memory:").await?;
+    crate::schema::migrate(&mut oracle).await?;
+    let mut state = State::default();
+    let mut wakeup =
+        WakeupState::from_state(&state).map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    let mut cursor = Seq::ZERO;
+    let mut applied_seq = Seq::ZERO;
+    while cursor < last {
+        let page = sqlite::read_raw_events_from(source, cursor, 256).await?;
+        if page.next <= cursor {
+            return Err(invalid("source projection replay made no progress"));
+        }
+        let events = page.clone().into_events(cursor)?;
+        cursor = page.next;
+        if events.is_empty() {
+            continue;
+        }
+        let next = events.last().expect("nonempty event page").seq;
+        let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let mut transaction = oracle.begin().await?;
+        crate::entities::write_sqlite_entities(&mut transaction, plan.entity_mutations()).await?;
+        crate::projection::write_sqlite_projections(&mut transaction, plan.projection_mutations())
+            .await?;
+        transaction.commit().await?;
+        plan.apply(applied_seq, &mut state, &mut wakeup)
+            .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
+        applied_seq = next;
+    }
+    let mut transaction = oracle.begin().await?;
+    if last == Seq::ZERO {
+        let settings = crate::entities::EntityMaterializer::initial_settings(&state)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        crate::entities::write_sqlite_entities(&mut transaction, &[settings]).await?;
+    }
+    crate::projection::write_sqlite_marker(&mut transaction, last).await?;
+    transaction.commit().await?;
+    let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
+        .fetch_one(&mut oracle)
+        .await?;
+    let fts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages_fts")
+        .fetch_one(&mut oracle)
+        .await?;
+    require(messages == fts, || {
+        format!("source projection oracle FTS rows {fts} do not match messages {messages}")
+    })?;
+    Ok(oracle)
 }
 
 fn v37_primary_key(table: &str) -> &'static [&'static str] {
@@ -2083,9 +2158,9 @@ async fn migrate_space(
         .bind(source.max_seq.as_i64())
         .execute(&mut *transaction)
         .await?;
-    if source.schema_version < SCHEMA_VERSION {
-        // A v36 source has no certified v37 cache. Rebuild the target from
-        // its copied authority events instead of copying empty shadow rows.
+    if source.rebuild_projections {
+        // A v36 source or an untrusted v37 source has no certified cache.
+        // Rebuild from copied authority events instead of copying shadow rows.
         postgres_store::rebuild_projections_in_transaction(&mut transaction, source.id).await?;
     }
     let counts =
@@ -2190,7 +2265,7 @@ async fn verify_space_in_transaction(
     require(state == source.state, || {
         format!("Space {} projection differs after replay", source.id)
     })?;
-    if source.schema_version < SCHEMA_VERSION {
+    if source.rebuild_projections {
         let expected_marker = source.max_seq.as_i64().to_string();
         let marker: Option<String> = sqlx::query_scalar(
             "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
@@ -2234,6 +2309,11 @@ async fn verify_space_in_transaction(
         }
     }
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
+    let mut oracle = if source.rebuild_projections {
+        Some(projection_oracle(&mut source_connection, source.max_seq).await?)
+    } else {
+        None
+    };
     let mut counts = Vec::new();
     for plan in plans {
         let source_count = if plan.synthetic {
@@ -2242,8 +2322,7 @@ async fn verify_space_in_transaction(
             source.counts[&plan.source]
         };
         let target = count_target_space(connection, &plan.target, source.id).await?;
-        let rebuilt_v37 =
-            source.schema_version < SCHEMA_VERSION && V37_TABLES.contains(&plan.target.as_str());
+        let rebuilt_v37 = source.rebuild_projections && V37_TABLES.contains(&plan.target.as_str());
         let expected = if plan.target == "space_master_keys" {
             match &key_plan.transfer {
                 KeyTransfer::Copy { .. } => source_count,
@@ -2252,7 +2331,7 @@ async fn verify_space_in_transaction(
             }
         } else if plan.target == "space_next_wakeups" {
             i64::from(next_wakeup.is_some())
-        } else if rebuilt_v37 || (source.schema_version < SCHEMA_VERSION && plan.target == "meta") {
+        } else if rebuilt_v37 || (source.rebuild_projections && plan.target == "meta") {
             target
         } else {
             source_count
@@ -2263,10 +2342,18 @@ async fn verify_space_in_transaction(
                 source.id, plan.target
             )
         })?;
-        let (source_checksum, target_checksum) = if V37_TABLES.contains(&plan.target.as_str())
-            && !rebuilt_v37
-        {
-            let (source_checksum, target_checksum) = if plan.synthetic {
+        let (source_checksum, target_checksum) = if V37_TABLES.contains(&plan.target.as_str()) {
+            let (source_checksum, target_checksum) = if rebuilt_v37 {
+                (
+                    sqlite_v37_checksum(
+                        oracle.as_mut().expect("rebuilt projection oracle"),
+                        plan,
+                        CHECKSUM_BATCH_ROWS,
+                    )
+                    .await?,
+                    postgres_v37_checksum(connection, plan, source.id, CHECKSUM_BATCH_ROWS).await?,
+                )
+            } else if plan.synthetic {
                 let empty = empty_v37_checksum(plan);
                 (empty.clone(), empty)
             } else {

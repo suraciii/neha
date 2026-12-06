@@ -39,8 +39,8 @@ pub(crate) struct ProjectionMetadata {
     pub(crate) projection_seq: Option<String>,
     pub(crate) manifest_version: Option<String>,
     pub(crate) max_authority_kind_version: Option<String>,
-    pub(crate) entities: Vec<StoredEntityRow>,
-    pub(crate) has_projection_rows: bool,
+    pub(crate) entities: Option<Vec<StoredEntityRow>>,
+    pub(crate) has_projection_rows: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,53 +53,79 @@ pub(crate) enum ProjectionTrust {
 
 impl ProjectionMetadata {
     pub(crate) fn trust(&self) -> ProjectionTrust {
-        if self.last_seq == Seq::ZERO
+        let fresh_candidate = self.last_seq == Seq::ZERO
+            && self.projection_seq.is_none()
+            && self.manifest_version.is_none()
+            && self.max_authority_kind_version.is_none();
+        if fresh_candidate {
+            return if self.entities.as_ref().is_some_and(Vec::is_empty)
+                && self.has_projection_rows == Some(false)
+            {
+                ProjectionTrust::Fresh
+            } else {
+                ProjectionTrust::Rebuild(
+                    "a seq0 Space has cache rows but no trust marker".to_owned(),
+                )
+            };
+        }
+        if let Some(reason) = self.marker_failure() {
+            return ProjectionTrust::Rebuild(reason);
+        }
+        let Some(entities) = &self.entities else {
+            return ProjectionTrust::Rebuild("required entity DTO rows were not loaded".to_owned());
+        };
+        if let Err(reason) = validate_entities(entities, self.last_seq) {
+            return ProjectionTrust::Rebuild(reason);
+        }
+        ProjectionTrust::Trusted
+    }
+
+    /// Marker checks are cheap and authoritative. A failed marker sends the
+    /// Space straight to rebuild without decoding every entity or probing all
+    /// thirteen projection tables.
+    pub(crate) fn needs_cache_validation(&self) -> bool {
+        self.is_fresh_candidate() || self.marker_failure().is_none()
+    }
+
+    pub(crate) fn needs_projection_presence(&self) -> bool {
+        self.is_fresh_candidate()
+    }
+
+    fn is_fresh_candidate(&self) -> bool {
+        self.last_seq == Seq::ZERO
             && self.projection_seq.is_none()
             && self.manifest_version.is_none()
             && self.max_authority_kind_version.is_none()
-            && self.entities.is_empty()
-            && !self.has_projection_rows
-        {
-            return ProjectionTrust::Fresh;
-        }
+    }
+
+    fn marker_failure(&self) -> Option<String> {
         let Some(marker) = self.projection_seq.as_deref() else {
-            return ProjectionTrust::Rebuild("projection_seq is missing".to_owned());
+            return Some("projection_seq is missing".to_owned());
         };
-        let projection_seq = parse_seq(marker).ok_or_else(|| {
-            ProjectionTrust::Rebuild("projection_seq is not a valid cursor".to_owned())
-        });
-        let projection_seq = match projection_seq {
-            Ok(seq) => seq,
-            Err(trust) => return trust,
+        let Some(projection_seq) = parse_seq(marker) else {
+            return Some("projection_seq is not a valid cursor".to_owned());
         };
         if projection_seq != self.last_seq {
-            return ProjectionTrust::Rebuild(format!(
+            return Some(format!(
                 "projection_seq {projection_seq:?} does not match last_seq {:?}",
                 self.last_seq
             ));
         }
         if self.manifest_version.as_deref() != Some(HOT_STATE_MANIFEST_VERSION) {
-            return ProjectionTrust::Rebuild(
-                "hot_state_manifest_version is missing or unsupported".to_owned(),
-            );
+            return Some("hot_state_manifest_version is missing or unsupported".to_owned());
         }
         let Some(authority) = self.max_authority_kind_version.as_deref() else {
-            return ProjectionTrust::Rebuild("max_authority_kind_version is missing".to_owned());
+            return Some("max_authority_kind_version is missing".to_owned());
         };
         let Ok(authority) = authority.parse::<i64>() else {
-            return ProjectionTrust::Rebuild(
-                "max_authority_kind_version is not a number".to_owned(),
-            );
+            return Some("max_authority_kind_version is not a number".to_owned());
         };
         if authority < 0 || authority > schema::build_schema_version() {
-            return ProjectionTrust::Rebuild(
+            return Some(
                 "max_authority_kind_version is outside this build's supported range".to_owned(),
             );
         }
-        if let Err(reason) = validate_entities(&self.entities, self.last_seq) {
-            return ProjectionTrust::Rebuild(reason);
-        }
-        ProjectionTrust::Trusted
+        None
     }
 }
 
@@ -230,5 +256,24 @@ mod tests {
         assert!(validate_append_marker(Some("0"), Seq::from_i64(1).unwrap()).is_err());
         assert!(validate_append_marker(Some("2"), Seq::from_i64(1).unwrap()).is_err());
         assert!(validate_append_marker(Some("broken"), Seq::from_i64(1).unwrap()).is_err());
+    }
+
+    #[test]
+    fn bad_markers_rebuild_without_loading_required_cache_rows() {
+        for marker in [None, Some("0"), Some("2"), Some("broken")] {
+            let metadata = ProjectionMetadata {
+                last_seq: Seq::from_i64(1).unwrap(),
+                projection_seq: marker.map(str::to_owned),
+                manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
+                max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
+                entities: None,
+                has_projection_rows: None,
+            };
+            assert!(!metadata.needs_cache_validation(), "{marker:?}");
+            assert!(
+                matches!(metadata.trust(), ProjectionTrust::Rebuild(_)),
+                "{marker:?}"
+            );
+        }
     }
 }

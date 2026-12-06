@@ -35,8 +35,8 @@ use crate::state::{State, WakeupState};
 
 use super::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, PlannedAppend,
-    Projection, ReadBackend, RecordBackend, StoreError, StoredPushSubscription, StoredSecret,
-    StoredVaultValue, VaultValueWrite,
+    Projection, RawEvent, RawEventPage, ReadBackend, RecordBackend, StoreError,
+    StoredPushSubscription, StoredSecret, StoredVaultValue, VaultValueWrite,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
@@ -63,6 +63,10 @@ pub(crate) struct PostgresStore {
     refused_appends_before_commit: std::sync::Mutex<Vec<String>>,
     #[cfg(feature = "test-support")]
     refused_push_saves: AtomicU32,
+    /// Raw fixtures bypass the production marker gate unless a test explicitly
+    /// enforces it. Production builds have no such bypass.
+    #[cfg(feature = "test-support")]
+    marker_guard_bypass: AtomicBool,
 }
 
 /// A reader that survives the writer and never releases its lease.
@@ -140,6 +144,8 @@ impl PostgresStore {
                 refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
                 #[cfg(feature = "test-support")]
                 refused_push_saves: AtomicU32::new(0),
+                #[cfg(feature = "test-support")]
+                marker_guard_bypass: AtomicBool::new(true),
             })
         }
         .await;
@@ -515,6 +521,12 @@ impl PostgresStore {
             .push(prefix.into());
     }
 
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub fn enforce_projection_marker_guard_for_test(&self) {
+        self.marker_guard_bypass.store(false, Ordering::SeqCst);
+    }
+
     /// Appends one command atomically.
     pub async fn append(&self, request: AppendRequest) -> Result<AppendResult, StoreError> {
         Ok(self.append_inner(request, None).await?.result)
@@ -607,8 +619,17 @@ impl PostgresStore {
 
         let expected_seq =
             Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
-        #[cfg(not(feature = "test-support"))]
-        if planner.is_some() {
+        let enforce_marker = {
+            #[cfg(not(feature = "test-support"))]
+            {
+                true
+            }
+            #[cfg(feature = "test-support")]
+            {
+                !self.marker_guard_bypass.load(Ordering::SeqCst)
+            }
+        };
+        if planner.is_some() && enforce_marker {
             let marker: Option<String> = space_raw_query_scalar(
                 self.space_id,
                 "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
@@ -617,7 +638,7 @@ impl PostgresStore {
             .fetch_optional(&mut *transaction)
             .await?;
             crate::projection::validate_append_marker(marker.as_deref(), expected_seq)
-                .map_err(StoreError::ProjectionRejected)?;
+                .map_err(|_| StoreError::Closed)?;
         }
         let at = request.at.unwrap_or_else(Timestamp::now);
         let drafts = request.events;
@@ -867,49 +888,57 @@ impl PostgresStore {
                 _ => unreachable!("marker query returned an unknown key"),
             }
         }
-        let entity_rows = space_raw_query(
-            self.space_id,
-            "SELECT kind, entity_id, dto_version, data_json, updated_seq FROM space_entities \
-             WHERE space_id = $1 ORDER BY kind, entity_id",
-        )
-        .bind(*self.space_id.as_uuid())
-        .fetch_all(&mut *transaction)
-        .await?;
-        let entities = entity_rows
-            .into_iter()
-            .map(|row| {
-                Ok(StoredEntityRow {
-                    kind: row.try_get("kind")?,
-                    entity_id: row.try_get("entity_id")?,
-                    dto_version: i64::from(row.try_get::<i32, _>("dto_version")?),
-                    data_json: row.try_get("data_json")?,
-                    updated_seq: row.try_get("updated_seq")?,
-                })
-            })
-            .collect::<Result<Vec<_>, sqlx::Error>>()?;
-        let mut has_projection_rows = false;
-        for table in crate::projection::ProjectionTable::ALL {
-            let exists: bool = space_raw_query_scalar(
-                self.space_id,
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM {} WHERE space_id = $1)",
-                    table.name()
-                ),
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_one(&mut *transaction)
-            .await?;
-            has_projection_rows |= exists;
-        }
-        transaction.commit().await?;
-        Ok(ProjectionMetadata {
+        let mut metadata = ProjectionMetadata {
             last_seq,
             projection_seq,
             manifest_version,
             max_authority_kind_version,
-            entities,
-            has_projection_rows,
-        })
+            entities: None,
+            has_projection_rows: None,
+        };
+        if metadata.needs_cache_validation() {
+            let entity_rows = space_raw_query(
+                self.space_id,
+                "SELECT kind, entity_id, dto_version, data_json, updated_seq FROM space_entities \
+                 WHERE space_id = $1 ORDER BY kind, entity_id",
+            )
+            .bind(*self.space_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            metadata.entities = Some(
+                entity_rows
+                    .into_iter()
+                    .map(|row| {
+                        Ok(StoredEntityRow {
+                            kind: row.try_get("kind")?,
+                            entity_id: row.try_get("entity_id")?,
+                            dto_version: i64::from(row.try_get::<i32, _>("dto_version")?),
+                            data_json: row.try_get("data_json")?,
+                            updated_seq: row.try_get("updated_seq")?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, sqlx::Error>>()?,
+            );
+        }
+        if metadata.needs_projection_presence() {
+            let mut has_projection_rows = false;
+            for table in crate::projection::ProjectionTable::ALL {
+                let exists: bool = space_raw_query_scalar(
+                    self.space_id,
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM {} WHERE space_id = $1)",
+                        table.name()
+                    ),
+                )
+                .bind(*self.space_id.as_uuid())
+                .fetch_one(&mut *transaction)
+                .await?;
+                has_projection_rows |= exists;
+            }
+            metadata.has_projection_rows = Some(has_projection_rows);
+        }
+        transaction.commit().await?;
+        Ok(metadata)
     }
 
     /// Rebuilds every read model from seq0 while holding the normal writer
@@ -931,27 +960,25 @@ impl PostgresStore {
             let page = {
                 let mut connection = self.pool.acquire().await?;
                 let mut transaction = connection.begin().await?;
-                let page =
-                    read_events_from(&mut transaction, self.space_id, cursor, PAGE_SIZE).await?;
+                let page = read_raw_events_from(&mut transaction, self.space_id, cursor, PAGE_SIZE)
+                    .await?;
                 transaction.commit().await?;
                 page
             };
             if page.next <= cursor {
                 return Err(corrupt("projection replay made no progress"));
             }
+            let events = page.clone().into_events(cursor)?;
             cursor = page.next;
-            if page.events.is_empty() {
+            if events.is_empty() {
                 continue;
             }
-            let next = page.events.last().expect("nonempty event page").seq;
-            let plan = CommitPlan::build_replay(
-                &state,
-                applied_seq,
-                page.events,
-                &wakeup,
-                Timestamp::now(),
-            )
-            .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
+            let next = events.last().expect("nonempty event page").seq;
+            let plan =
+                CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
+                    .map_err(|error| {
+                        StoreError::Corrupt(format!("projection replay failed: {error}"))
+                    })?;
             let (mut transaction, _) = self.begin_write().await?;
             crate::entities::write_postgres_entities(
                 &mut transaction,
@@ -1618,6 +1645,25 @@ pub(crate) async fn read_events_from(
     cursor: Seq,
     limit: usize,
 ) -> Result<EventPage, StoreError> {
+    let page = read_raw_events_from(connection, space_id, cursor, limit).await?;
+    Ok(EventPage {
+        events: page
+            .events
+            .into_iter()
+            .filter_map(|raw| raw.event)
+            .collect(),
+        next: page.next,
+    })
+}
+
+/// Reads every physical record row, retaining unknown presentation kinds as
+/// `None` so rebuild can validate sequence continuity before skipping them.
+pub(crate) async fn read_raw_events_from(
+    connection: &mut PgConnection,
+    space_id: Id,
+    cursor: Seq,
+    limit: usize,
+) -> Result<RawEventPage, StoreError> {
     let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
     let rows = space_query(
         space_id,
@@ -1631,12 +1677,11 @@ pub(crate) async fn read_events_from(
     let mut next = cursor;
     for row in &rows {
         let seq = Seq::from_i64(row.try_get("seq")?).ok_or_else(|| corrupt("negative seq"))?;
-        if let Some(event) = decode_event(row)? {
-            events.push(event);
-        }
+        let event = decode_event(row)?;
+        events.push(RawEvent { seq, event });
         next = seq;
     }
-    Ok(EventPage { events, next })
+    Ok(RawEventPage { events, next })
 }
 
 /// Rebuilds the target read models inside the offline migration's single
@@ -1660,23 +1705,18 @@ pub(crate) async fn rebuild_projections_in_transaction(
     let mut cursor = Seq::ZERO;
     let mut applied_seq = Seq::ZERO;
     while cursor < last {
-        let page = read_events_from(transaction, space_id, cursor, PAGE_SIZE).await?;
+        let page = read_raw_events_from(transaction, space_id, cursor, PAGE_SIZE).await?;
         if page.next <= cursor {
             return Err(corrupt("projection replay made no progress"));
         }
+        let events = page.clone().into_events(cursor)?;
         cursor = page.next;
-        if page.events.is_empty() {
+        if events.is_empty() {
             continue;
         }
-        let next = page.events.last().expect("nonempty event page").seq;
-        let plan = CommitPlan::build_replay(
-            &state,
-            applied_seq,
-            page.events,
-            &wakeup,
-            Timestamp::now(),
-        )
-        .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
+        let next = events.last().expect("nonempty event page").seq;
+        let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
+            .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
         crate::entities::write_postgres_entities(transaction, space_id, plan.entity_mutations())
             .await?;
         crate::projection::write_postgres_projections(
@@ -1964,6 +2004,10 @@ impl RecordBackend for PostgresStore {
     #[cfg(feature = "test-support")]
     fn refuse_next_append_before_commit_for_test(&self, prefix: String) {
         self.refuse_next_append_before_commit_for_test(prefix)
+    }
+    #[cfg(feature = "test-support")]
+    fn enforce_projection_marker_guard_for_test(&self) {
+        self.enforce_projection_marker_guard_for_test()
     }
 
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
