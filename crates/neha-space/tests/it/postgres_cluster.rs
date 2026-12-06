@@ -268,6 +268,14 @@ async fn append(server: &SpaceServer, fingerprint: &str) -> Result<(), StoreErro
         .map(|_| ())
 }
 
+async fn device_login_code(server: &SpaceServer) -> String {
+    server_test::identity(server)
+        .begin_device_login("test", "cli", &[1; 32], &[2; 32])
+        .await
+        .unwrap()
+        .code
+}
+
 async fn row(admin: &PgPool, sql: &str, space: Id) -> PgRow {
     sqlx::query(AssertSqlSafe(sql.to_owned()))
         .bind(space.as_uuid())
@@ -300,6 +308,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
         .unwrap();
     append(first, "before-takeover").await.unwrap();
     let first_token = server_test::fencing_token_for_test(first);
+    let device_code = device_login_code(first).await;
     let pod = server_test::pod_id_for_test(first).unwrap();
     let counts = (
         fixture.count("events").await,
@@ -421,6 +430,12 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
         Err(neha_space::IdentityError::Fenced)
     ));
     assert!(matches!(
+        server_test::identity(first)
+            .deny_device_login(&device_code, Id::new())
+            .await,
+        Err(neha_space::IdentityError::Fenced)
+    ));
+    assert!(matches!(
         server_test::put_secret_for_test(first, "provider:stale".to_owned(), b"stale".to_vec())
             .await,
         Err(StoreError::AlreadyOwned)
@@ -458,7 +473,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_draining_pod_is_not_preempted_until_it_releases() {
+async fn a_draining_pod_is_not_preempted_until_it_expires() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
@@ -467,23 +482,46 @@ async fn a_draining_pod_is_not_preempted_until_it_releases() {
     let before = server_test::fencing_token_for_test(first);
     server_test::drain_for_test(first).await.unwrap();
     server_test::stop_heartbeat_for_test(first);
-    pg_test::expire_pod_for_test(&fixture.pool, pod)
-        .await
-        .unwrap();
     assert!(matches!(
         fixture.try_second().await,
         Err(neha_space::ServerError::Store(StoreError::AlreadyOwned))
     ));
 
-    server_test::release_for_test(first).await.unwrap();
-    let released = pg_test::lease_for_test(&fixture.pool, fixture.space)
+    pg_test::expire_pod_for_test(&fixture.pool, pod)
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(released.0, None);
-    assert!(released.2, "the released lease keeps its monotonic row");
     let second = fixture.second().await;
     assert!(server_test::fencing_token_for_test(&second) > before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_login_denial_fails_closed_after_the_watchdog_fences_the_owner() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let code = device_login_code(&fixture.first).await;
+    server_test::expire_watchdog_for_test(&fixture.first);
+    assert!(matches!(
+        server_test::identity(&fixture.first)
+            .deny_device_login(&code, Id::new())
+            .await,
+        Err(neha_space::IdentityError::Fenced)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_login_denial_fails_closed_after_the_owner_releases_the_lease() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let code = device_login_code(&fixture.first).await;
+    server_test::release_for_test(&fixture.first).await.unwrap();
+    assert!(matches!(
+        server_test::identity(&fixture.first)
+            .deny_device_login(&code, Id::new())
+            .await,
+        Err(neha_space::IdentityError::Fenced)
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,4 +1,4 @@
-//! The Hosting claim path takes over an expired Owner but not a draining one.
+//! The Hosting claim path keeps a live draining Owner and takes over an expired one.
 
 #![cfg(feature = "postgres")]
 
@@ -80,12 +80,12 @@ impl Node {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hosting_takes_over_an_expired_owner_and_refuses_a_draining_owner() {
+async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
     if std::env::var_os("NEHA_TEST_S3_CREDENTIALS").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "postgres_hosting_takeover::hosting_takes_over_an_expired_owner_and_refuses_a_draining_owner",
+                "postgres_hosting_takeover::hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one",
                 "--nocapture",
             ])
             .env("NEHA_TEST_S3_CREDENTIALS", "1")
@@ -270,7 +270,7 @@ async fn hosting_takes_over_an_expired_owner_and_refuses_a_draining_owner() {
 
     server_test::simulate_crash_for_test(&second_server);
     sqlx::query(
-        "UPDATE cluster_nodes SET draining = true, last_heartbeat = now() - interval '16 seconds' \
+        "UPDATE cluster_nodes SET draining = true \
          WHERE pod_id = $1",
     )
     .bind(second_owner)
@@ -279,13 +279,32 @@ async fn hosting_takes_over_an_expired_owner_and_refuses_a_draining_owner() {
     .unwrap();
     assert!(
         third.running.open_runtime_for_test("home").await.is_err(),
-        "a draining Owner is not preempted"
+        "a draining Owner with a fresh heartbeat is not preempted"
     );
     let token_after_refusal = pg_test::fencing_token_for_test(&pool, space).await.unwrap();
     assert_eq!(
         token_after_refusal, second_token,
         "a refused acquire does not advance the fencing token"
     );
+
+    sqlx::query(
+        "UPDATE cluster_nodes SET last_heartbeat = now() - interval '16 seconds' WHERE pod_id = $1",
+    )
+    .bind(second_owner)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let third_server = third
+        .running
+        .open_runtime_for_test("home")
+        .await
+        .expect("an expired draining Owner is preempted");
+    let third_token = pg_test::fencing_token_for_test(&pool, space).await.unwrap();
+    assert!(
+        third_token > second_token,
+        "taking over an expired draining Owner advances the fencing token"
+    );
+    drop(third_server);
 
     drop(second_server);
     second.running.shutdown().await;

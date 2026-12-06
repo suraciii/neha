@@ -535,27 +535,15 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// Opens the Identity tables in the process-wide PostgreSQL pool.
-    #[cfg(feature = "postgres")]
-    #[cfg(test)]
-    pub(crate) async fn open_postgres(
-        pool: sqlx::PgPool,
-        space_id: Id,
-    ) -> Result<Self, IdentityError> {
-        let backend: Arc<dyn IdentityBackendInternal> =
-            Arc::new(postgres::PostgresIdentity::open_postgres(pool, space_id).await?);
-        Ok(Self::from_backend(backend))
-    }
-
-    /// Opens Identity access with the Record's acquired fencing token.
+    /// Opens Identity access with the Record's exact writer lease.
     #[cfg(feature = "postgres")]
     pub(crate) async fn open_postgres_fenced(
         pool: sqlx::PgPool,
         space_id: Id,
-        fencing_token: u64,
+        lease: crate::postgres::lease::SpaceLease,
     ) -> Result<Self, IdentityError> {
         let backend: Arc<dyn IdentityBackendInternal> = Arc::new(
-            postgres::PostgresIdentity::open_postgres_fenced(pool, space_id, fencing_token).await?,
+            postgres::PostgresIdentity::open_postgres_fenced(pool, space_id, lease).await?,
         );
         Ok(Self::from_backend(backend))
     }

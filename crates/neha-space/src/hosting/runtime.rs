@@ -791,6 +791,16 @@ impl Hosting {
             .await;
         match result {
             Ok(runtime) => {
+                #[cfg(feature = "postgres")]
+                if self
+                    .cluster_node
+                    .as_ref()
+                    .is_some_and(|node| node.is_fenced())
+                {
+                    self.opening.lock().await.remove(&space.id);
+                    Self::abort_runtime(runtime).await;
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
                 let mut spaces = self.spaces.lock().await;
                 let current = self
                     .store
@@ -805,6 +815,17 @@ impl Hosting {
                     Self::abort_runtime(runtime).await;
                     return Err(StatusCode::NOT_FOUND);
                 }
+                #[cfg(feature = "postgres")]
+                if self
+                    .cluster_node
+                    .as_ref()
+                    .is_some_and(|node| node.is_fenced())
+                {
+                    drop(spaces);
+                    self.opening.lock().await.remove(&space.id);
+                    Self::abort_runtime(runtime).await;
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
                 spaces.insert(space.id, Arc::clone(runtime));
                 Ok(Arc::clone(runtime))
             }
@@ -818,6 +839,14 @@ impl Hosting {
                     error = %error,
                     "a Space could not be opened"
                 );
+                #[cfg(feature = "postgres")]
+                if self
+                    .cluster_node
+                    .as_ref()
+                    .is_some_and(|node| node.is_fenced())
+                {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
                 #[cfg(feature = "postgres")]
                 let status = if self.proxy.deployment().is_cluster() {
                     if matches!(
@@ -874,6 +903,7 @@ impl Hosting {
             return Ok(());
         };
         if node.is_fenced() {
+            self.opening.lock().await.clear();
             let spaces = self.spaces.lock().await.keys().copied().collect::<Vec<_>>();
             for id in &spaces {
                 if let Some(runtime) = self.spaces.lock().await.get(id) {
@@ -972,8 +1002,9 @@ impl Hosting {
             let _ = Self::park_workers(&runtime).await;
             if prepare_passivation {
                 runtime.server.store.prepare_passivation().await?;
+            } else {
+                runtime.server.store.checkpoint().await?;
             }
-            runtime.server.store.checkpoint().await?;
         }
         self.spaces.lock().await.remove(&id);
         drop(runtime);
@@ -1388,5 +1419,68 @@ mod tests {
             assert_eq!(lease.0, None);
             assert!(lease.2);
         }
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL opening-fence test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        let mut hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let node =
+            crate::postgres::cluster::ClusterNode::start(control, "127.0.0.1:7337".to_owned())
+                .await
+                .unwrap();
+        Arc::get_mut(&mut hosting)
+            .expect("the test Hosting is not shared yet")
+            .cluster_node = Some(Arc::clone(&node));
+
+        let space = Id::new();
+        let cell = Arc::new(tokio::sync::OnceCell::new());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let waiting = started.notified();
+        let opening = tokio::spawn({
+            let cell = Arc::clone(&cell);
+            let started = Arc::clone(&started);
+            async move {
+                let _ = cell
+                    .get_or_init(|| async {
+                        started.notify_one();
+                        std::future::pending::<Result<Arc<SpaceRuntime>, String>>().await
+                    })
+                    .await;
+            }
+        });
+        waiting.await;
+        hosting.opening.lock().await.insert(space, cell);
+        node.expire_watchdog_for_test();
+
+        tokio::time::timeout(Duration::from_secs(1), hosting.cluster_round(false))
+            .await
+            .expect("fencing must not wait for an in-flight OnceCell")
+            .unwrap();
+        assert!(
+            !hosting.opening.lock().await.contains_key(&space),
+            "fencing forgets the in-flight opening"
+        );
+        opening.abort();
     }
 }

@@ -171,6 +171,11 @@ impl PostgresStore {
         self.lease.node().clone()
     }
 
+    /// Returns the exact lease shared with this Space's Identity backend.
+    pub fn space_lease(&self) -> SpaceLease {
+        self.lease.clone()
+    }
+
     async fn begin_write(
         &self,
     ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, i64), StoreError> {
@@ -1108,15 +1113,38 @@ impl PostgresStore {
         }
         transaction.commit().await?;
         drop(projection);
+        self.close_without_checkpoint_locked().await
+    }
+
+    /// Releases only this Space's lease without writing a snapshot.
+    pub async fn close_without_checkpoint(&self) -> Result<(), StoreError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        self.close_without_checkpoint_locked().await
+    }
+
+    async fn close_without_checkpoint_locked(&self) -> Result<(), StoreError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.lease.release().await?;
         self.closed.store(true, Ordering::SeqCst);
         Ok(())
     }
 
-    /// Writes the final snapshot and wakeup deadline without releasing ownership.
+    /// Writes the final snapshot and wakeup deadline, then releases ownership.
     pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let projection = self.projection.lock().await;
         if !projection.valid {
             return Err(corrupt(
@@ -1134,7 +1162,8 @@ impl PostgresStore {
         let next = crate::standing::next_wakeup_at(&projection.state, Timestamp::now());
         cluster::write_next_wakeup(&mut transaction, self.space_id, next).await?;
         transaction.commit().await?;
-        Ok(())
+        drop(projection);
+        self.close_without_checkpoint_locked().await
     }
 }
 
@@ -1143,6 +1172,11 @@ async fn initialize_metadata(
     space_id: Id,
     lease: &SpaceLease,
 ) -> Result<String, StoreError> {
+    let _permit = space_semaphore(space_id)
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     let mut transaction = pool.begin().await?;
     lease.assert_owner(&mut transaction).await?;
     space_query(
@@ -1273,7 +1307,7 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
         let owner: Option<uuid::Uuid> = row.try_get("owner_pod_id")?;
         if let Some(owner) = owner {
             let live: Option<bool> = sqlx::query_scalar(
-                "SELECT NOT draining AND last_heartbeat >= now() - interval '15 seconds' \
+                "SELECT last_heartbeat >= now() - interval '15 seconds' \
                  FROM cluster_nodes WHERE pod_id = $1",
             )
             .bind(owner)
@@ -1422,6 +1456,11 @@ async fn read_events(
     cursor: Seq,
     limit: usize,
 ) -> Result<EventPage, StoreError> {
+    let _permit = space_semaphore(space_id)
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     let mut connection = pool.acquire().await?;
     let mut transaction = connection.begin().await?;
     let page = read_events_from(&mut transaction, space_id, cursor, limit).await?;
@@ -1557,6 +1596,10 @@ impl RecordBackend for PostgresStore {
 
     fn cluster_node(&self) -> Option<Arc<ClusterNode>> {
         Some(self.cluster_node())
+    }
+
+    fn space_lease(&self) -> Option<SpaceLease> {
+        Some(self.space_lease())
     }
 
     fn put_secret(
@@ -1719,6 +1762,10 @@ impl RecordBackend for PostgresStore {
         Box::pin(self.close())
     }
 
+    fn close_without_checkpoint(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.close_without_checkpoint())
+    }
+
     #[cfg(feature = "test-support")]
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.lease.release())
@@ -1840,6 +1887,120 @@ mod tests {
             }
             cursor = page.next;
         }
+    }
+
+    #[tokio::test]
+    async fn event_reads_wait_for_the_space_fairness_permit() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL read fairness test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let semaphore = space_semaphore(space);
+        let held = semaphore
+            .clone()
+            .acquire_many_owned(semaphore.available_permits() as u32)
+            .await
+            .unwrap();
+        let mut reading = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move { store.events_from(Seq::ZERO, 1).await }
+        });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut reading)
+                .await
+                .is_err(),
+            "an event read must not bypass the per-Space semaphore"
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(2), reading)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn passivation_writes_one_snapshot_and_releases_the_lease() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL passivation test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, schema) = test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE snapshot_write_count (space_id UUID PRIMARY KEY, writes BIGINT NOT NULL)",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION count_snapshot_write() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER AS $$ \
+             BEGIN \
+               INSERT INTO snapshot_write_count (space_id, writes) VALUES (NEW.space_id, 1) \
+               ON CONFLICT (space_id) DO UPDATE SET writes = snapshot_write_count.writes + 1; \
+               RETURN NEW; \
+             END $$",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER count_snapshot_write AFTER INSERT OR UPDATE ON space_snapshots \
+             FOR EACH ROW EXECUTE FUNCTION count_snapshot_write()",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        append_events(&store, 1).await;
+        store.prepare_passivation().await.unwrap();
+        store.close().await.unwrap();
+
+        let writes: i64 =
+            sqlx::query_scalar("SELECT writes FROM snapshot_write_count WHERE space_id = $1")
+                .bind(space.as_uuid())
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            writes, 1,
+            "passivation must not serialize a second snapshot"
+        );
+        let lease = crate::postgres::cluster::lease_for_test(&pool, space)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(lease.0.is_none(), "passivation releases the writer lease");
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn purge_refuses_a_live_draining_owner_and_accepts_an_expired_one() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL draining purge test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        store.lease.node().drain().await.unwrap();
+        assert!(matches!(
+            purge(&pool, space).await,
+            Err(StoreError::AlreadyOwned)
+        ));
+
+        stop_heartbeat_for_test(&store.lease);
+        expire_lease_for_test(&pool, space).await.unwrap();
+        purge(&pool, space).await.unwrap();
     }
 
     #[tokio::test]
@@ -2764,10 +2925,14 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let identity = crate::identity::Identity::open_postgres_fenced(
+            (*pool).clone(),
+            space,
+            store.space_lease(),
+        )
+        .await
+        .unwrap();
         let (first, second) = tokio::join!(
             identity.create_owner("First", "correct horse battery staple"),
             identity.create_owner("Second", "correct horse battery staple")
@@ -2795,10 +2960,14 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let identity = crate::identity::Identity::open_postgres_fenced(
+            (*pool).clone(),
+            space,
+            store.space_lease(),
+        )
+        .await
+        .unwrap();
         let (account, token) = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             identity.create_owner("Owner", "correct horse battery staple"),
@@ -2830,10 +2999,14 @@ mod tests {
             .await
             .unwrap();
         let space = Id::new();
-        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let identity = crate::identity::Identity::open_postgres_fenced(
+            (*pool).clone(),
+            space,
+            store.space_lease(),
+        )
+        .await
+        .unwrap();
         assert!(
             identity
                 .create_owner("Owner", "correct horse battery staple")
@@ -2889,10 +3062,14 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let identity = crate::identity::Identity::open_postgres_fenced(
+            (*pool).clone(),
+            space,
+            store.space_lease(),
+        )
+        .await
+        .unwrap();
         let start = |index: usize| {
             let identity = &identity;
             async move {
@@ -2930,10 +3107,14 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        let _store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let identity = crate::identity::Identity::open_postgres_fenced(
+            (*pool).clone(),
+            space,
+            store.space_lease(),
+        )
+        .await
+        .unwrap();
         let start = |index: u8| {
             let identity = &identity;
             async move {
@@ -3034,9 +3215,13 @@ mod tests {
                 .await
                 .unwrap();
         let sealed_master_key = store.master_key().await.unwrap().unwrap();
-        let identity = crate::identity::Identity::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let identity = crate::identity::Identity::open_postgres_fenced(
+            (*pool).clone(),
+            space,
+            store.space_lease().expect("the Store holds its lease"),
+        )
+        .await
+        .unwrap();
         let (account, _token) = identity
             .create_owner("Benchmark", "correct horse battery staple")
             .await

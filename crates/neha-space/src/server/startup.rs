@@ -636,7 +636,9 @@ impl SpaceServer {
                 let identity = Identity::open_postgres_fenced(
                     (*pools.business).clone(),
                     space_id,
-                    ownership.fencing_token(),
+                    store
+                        .space_lease()
+                        .expect("a PostgreSQL Store holds its lease"),
                 )
                 .await?;
                 (store, identity, ownership)

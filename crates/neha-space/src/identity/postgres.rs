@@ -12,7 +12,9 @@ use sqlx::{PgPool, Row};
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::passkey::PasskeyView;
+use crate::postgres::lease::SpaceLease;
 use crate::postgres::{PgQuery, space_query, space_query_scalar};
+use crate::store::StoreError;
 
 use super::{
     Account, AuthenticatorSeed, DEVICE_BYTES, IdentityBackend, IdentityBackendInternal,
@@ -44,34 +46,20 @@ use account::account_from_row;
 pub(crate) struct PostgresIdentity {
     pool: PgPool,
     space_id: Id,
-    fencing_token: Option<i64>,
+    lease: Option<SpaceLease>,
 }
 
 impl PostgresIdentity {
-    /// Opens the Identity tables in the process-wide PostgreSQL pool.
-    #[cfg(test)]
-    pub async fn open_postgres(pool: PgPool, space_id: Id) -> Result<Self, IdentityError> {
-        let fencing_token: i64 =
-            space_query_scalar(space_id, "SELECT fencing_token FROM space_leases")
-                .fetch_one(&pool)
-                .await?;
-        Ok(Self {
-            pool,
-            space_id,
-            fencing_token: Some(fencing_token),
-        })
-    }
-
-    /// Opens Identity access with the exact token acquired by this Space.
+    /// Opens Identity access with the exact lease acquired by this Space.
     pub async fn open_postgres_fenced(
         pool: PgPool,
         space_id: Id,
-        fencing_token: u64,
+        lease: SpaceLease,
     ) -> Result<Self, IdentityError> {
         Ok(Self {
             pool,
             space_id,
-            fencing_token: Some(i64::try_from(fencing_token).map_err(|_| IdentityError::Corrupt)?),
+            lease: Some(lease),
         })
     }
 
@@ -80,7 +68,7 @@ impl PostgresIdentity {
         Self {
             pool,
             space_id,
-            fencing_token: None,
+            lease: None,
         }
     }
 
@@ -93,23 +81,20 @@ impl PostgresIdentity {
         ),
         IdentityError,
     > {
+        if let Some(lease) = &self.lease {
+            lease.assert_live().map_err(identity_lease_error)?;
+        }
         let permit = crate::postgres::space_semaphore(self.space_id)
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| IdentityError::Corrupt)?;
         let mut transaction = self.pool.begin().await?;
-        let token = self.fencing_token.ok_or(IdentityError::Fenced)?;
-        let owned: Option<i64> = space_query_scalar(
-            self.space_id,
-            "SELECT 1 FROM space_leases WHERE fencing_token = ? FOR SHARE",
-        )
-        .bind(token)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if owned.is_none() {
-            return Err(IdentityError::Fenced);
-        }
+        let lease = self.lease.as_ref().ok_or(IdentityError::Fenced)?;
+        lease
+            .assert_owner(&mut transaction)
+            .await
+            .map_err(identity_lease_error)?;
         Ok((permit, transaction))
     }
 
@@ -435,6 +420,14 @@ impl PostgresIdentity {
         .await?;
         transaction.commit().await?;
         Ok(answer)
+    }
+}
+
+fn identity_lease_error(error: StoreError) -> IdentityError {
+    match error {
+        StoreError::AlreadyOwned => IdentityError::Fenced,
+        StoreError::Database(error) => IdentityError::Database(error),
+        _ => IdentityError::Corrupt,
     }
 }
 
