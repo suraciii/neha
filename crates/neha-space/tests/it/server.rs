@@ -1126,9 +1126,8 @@ async fn add_joined_member(running: &Running, name: &str) -> (Id, String) {
         .create_invited(id, name, "correct horse battery")
         .await
         .unwrap();
-    let appended = fields
-        .store
-        .append(AppendRequest::new(
+    running
+        .append_for_test(AppendRequest::new(
             Id::new(),
             format!("join:{id}"),
             vec![EventDraft::new(
@@ -1139,12 +1138,6 @@ async fn add_joined_member(running: &Running, name: &str) -> (Id, String) {
         ))
         .await
         .unwrap();
-    {
-        let mut state = fields.state.lock().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
 
     (id, token)
 }
@@ -3665,11 +3658,9 @@ async fn corrupt_named_generation(running: &Running, entry: Id) {
 /// Old records name no generation and have no imported SQLite row after the
 /// upgrade, so they are deliberately unreadable until the User replaces them.
 async fn seed_legacy_vault_entry(running: &Running, owner: Id, name: &str) -> Id {
-    let fields = running.test_fields();
     let entry = Id::new();
-    let appended = fields
-        .store
-        .append(
+    running
+        .append_for_test(
             AppendRequest::new(
                 Id::new(),
                 format!("legacy-vault:{entry}"),
@@ -3696,12 +3687,6 @@ async fn seed_legacy_vault_entry(running: &Running, owner: Id, name: &str) -> Id
         )
         .await
         .unwrap();
-    {
-        let mut state = fields.state.lock().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
 
     entry
 }
@@ -4082,10 +4067,8 @@ async fn seed_rule_with(running: &Running, bot: Id, tool: &str, effect: neha::re
         *state.users.keys().next().expect("the Space has an Admin")
     };
     let rule = Id::new();
-    let appended = running
-        .test_fields()
-        .store
-        .append(AppendRequest::new(
+    running
+        .append_for_test(AppendRequest::new(
             Id::new(),
             "seed-rule",
             vec![
@@ -4110,10 +4093,6 @@ async fn seed_rule_with(running: &Running, bot: Id, tool: &str, effect: neha::re
         ))
         .await
         .unwrap();
-    let mut state = running.test_fields().state.lock().unwrap();
-    for event in &appended.events {
-        state.apply(event).unwrap();
-    }
 }
 
 // ---- Event visibility, machine-scoped first use, and the approval fence ----

@@ -1443,9 +1443,8 @@ async fn every_admin_sees_a_package_and_a_demoted_admin_stops_seeing_it() {
 
     // A second Admin joins and the Owner promotes it.
     let (grace, grace_token) = add_joined_member(&running, "Grace").await;
-    let promoted = fields
-        .store
-        .append(AppendRequest::new(
+    let promoted = running
+        .append_for_test(AppendRequest::new(
             Id::new(),
             format!("promote:{grace}"),
             vec![EventDraft::new(
@@ -1456,12 +1455,6 @@ async fn every_admin_sees_a_package_and_a_demoted_admin_stops_seeing_it() {
         ))
         .await
         .unwrap();
-    {
-        let mut state = fields.state.lock().unwrap();
-        for event in &promoted.events {
-            state.apply(event).unwrap();
-        }
-    }
     test_support::broadcast(&running, &promoted.events);
     let mut grace_socket = open_socket_with(
         &running,
@@ -1474,9 +1467,8 @@ async fn every_admin_sees_a_package_and_a_demoted_admin_stops_seeing_it() {
 
     // The Owner writes the events a package command writes.
     let plugin = Id::new();
-    let appended = fields
-        .store
-        .append(AppendRequest::new(
+    let appended = running
+        .append_for_test(AppendRequest::new(
             Id::new(),
             "package-events".to_owned(),
             vec![
@@ -1523,9 +1515,8 @@ async fn every_admin_sees_a_package_and_a_demoted_admin_stops_seeing_it() {
 
     // Demoting the second Admin takes those events out of its catch-up: the
     // role it holds now decides, not the role it held when they were written.
-    let demoted = fields
-        .store
-        .append(AppendRequest::new(
+    let demoted = running
+        .append_for_test(AppendRequest::new(
             Id::new(),
             format!("demote:{grace}"),
             vec![EventDraft::new(
@@ -1536,12 +1527,6 @@ async fn every_admin_sees_a_package_and_a_demoted_admin_stops_seeing_it() {
         ))
         .await
         .unwrap();
-    {
-        let mut state = fields.state.lock().unwrap();
-        for event in &demoted.events {
-            state.apply(event).unwrap();
-        }
-    }
     test_support::broadcast(&running, &demoted.events);
     let _ = live_events(&mut grace_socket).await;
     let mut grace_after = open_socket(&running, &grace_token).await;

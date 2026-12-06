@@ -676,6 +676,15 @@ pub mod test_support {
         &server.store
     }
 
+    /// Appends through the production projection, State, wakeup, and publish path.
+    #[cfg(feature = "test-support")]
+    pub async fn append_for_test(
+        server: &SpaceServer,
+        request: crate::store::AppendRequest,
+    ) -> Result<crate::store::AppendResult, crate::store::StoreError> {
+        server.plane.store.append(request).await
+    }
+
     /// Returns the runtime's Identity tables.
     pub fn identity(server: &SpaceServer) -> &Identity {
         &server.identity

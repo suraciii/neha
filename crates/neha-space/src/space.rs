@@ -260,4 +260,13 @@ impl Running {
     pub fn command_context(&self) -> crate::commands::CommandContext<'_> {
         self.server.command_context()
     }
+
+    /// Appends through the production projection, State, wakeup, and publish path.
+    #[cfg(feature = "test-support")]
+    pub async fn append_for_test(
+        &self,
+        request: crate::store::AppendRequest,
+    ) -> Result<crate::store::AppendResult, crate::store::StoreError> {
+        self.server.plane.store.append(request).await
+    }
 }

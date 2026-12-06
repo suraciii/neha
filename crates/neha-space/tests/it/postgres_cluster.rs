@@ -282,10 +282,12 @@ fn event() -> EventDraft {
 }
 
 async fn append(server: &SpaceServer, fingerprint: &str) -> Result<(), StoreError> {
-    server_test::store(server)
-        .append(AppendRequest::new(Id::new(), fingerprint, vec![event()]))
-        .await
-        .map(|_| ())
+    server_test::append_for_test(
+        server,
+        AppendRequest::new(Id::new(), fingerprint, vec![event()]),
+    )
+    .await
+    .map(|_| ())
 }
 
 async fn device_login_code(server: &SpaceServer) -> String {
@@ -314,8 +316,9 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
         .create_owner("Owner", "correct horse battery staple")
         .await
         .unwrap();
-    server_test::store(first)
-        .append(AppendRequest::new(
+    server_test::append_for_test(
+        first,
+        AppendRequest::new(
             Id::new(),
             "owner-record",
             vec![EventDraft::new(
@@ -323,9 +326,10 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
                 Author::User(owner.id),
                 serde_json::json!({"display_name": "Owner", "is_admin": true}),
             )],
-        ))
-        .await
-        .unwrap();
+        ),
+    )
+    .await
+    .unwrap();
     append(first, "before-takeover").await.unwrap();
     let first_token = server_test::fencing_token_for_test(first);
     let device_code = device_login_code(first).await;
@@ -833,10 +837,12 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
         )
         .acting(owner.id),
     ] {
-        server_test::store(&first)
-            .append(AppendRequest::new(Id::new(), "cold-wake-setup", vec![draft]).with_at(due))
-            .await
-            .unwrap();
+        server_test::append_for_test(
+            &first,
+            AppendRequest::new(Id::new(), "cold-wake-setup", vec![draft]).with_at(due),
+        )
+        .await
+        .unwrap();
     }
     assert!(!server_test::passivation_due_for_test(
         &first,

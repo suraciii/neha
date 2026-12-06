@@ -1498,18 +1498,10 @@ async fn a_submit_over_the_vault_limit_is_refused_and_leaves_the_run_waiting() {
             .acting(acting)
         })
         .collect();
-    let fields = running.test_fields();
-    let appended = fields
-        .store
-        .append(AppendRequest::new(Id::new(), "seed-vault-limit", drafts))
+    running
+        .append_for_test(AppendRequest::new(Id::new(), "seed-vault-limit", drafts))
         .await
         .unwrap();
-    {
-        let mut state = fields.state.lock().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
 
     // The save is refused before anything is sealed or written; the card stays
     // pending and the run still waits.

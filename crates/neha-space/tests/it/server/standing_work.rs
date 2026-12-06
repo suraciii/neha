@@ -1375,23 +1375,14 @@ async fn startup_backfill_records_a_cancelled_check_whose_firing_was_lost() {
         json!({"run": run, "status": "cancelled", "error": "check cancelled"}),
     )
     .acting(fixture.state().runs[&run].acting);
-    let appended = fixture
+    fixture
         .running
-        .test_fields()
-        .store
-        .append(
+        .append_for_test(
             neha_space::AppendRequest::new(Id::new(), "cancel-gap".to_owned(), vec![draft])
                 .with_at(fixture.clock.now()),
         )
         .await
         .unwrap();
-    for event in &appended.events {
-        neha_space::store::Projection::apply(
-            &mut *fixture.running.test_fields().state.lock().unwrap(),
-            event,
-        )
-        .unwrap();
-    }
     let fixture = fixture.restart_after(Duration::ZERO).await;
     fixture
         .wait_for("the backfilled check", || {

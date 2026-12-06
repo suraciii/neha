@@ -395,11 +395,10 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
     let chat_b = Id::new();
     let leaving_bot = Id::new();
     let leaving_chat = Id::new();
-    {
-        let fields = running.test_fields();
-        neha_space::commands::test_support::append(
-            fields.store,
-            fields.state,
+    running
+        .append_for_test(neha_space::AppendRequest::new(
+            Id::new(),
+            "screen-local-fixture".to_owned(),
             vec![
                 neha::record::EventDraft::new(
                     EventKind::BotCreated,
@@ -434,10 +433,9 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
                     json!({"chat": leaving_chat, "owner": member.id, "bot": leaving_bot}),
                 ),
             ],
-        )
+        ))
         .await
         .unwrap();
-    }
     let mut device = local_daemon(&running, &machine, computer, true, true).await;
     wait_online(&mut member_socket, computer).await;
     command(
