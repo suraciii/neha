@@ -15,6 +15,7 @@ use neha::record::{
     Author, EventDraft, EventKind, StandingOutcome, StandingSchedule, StandingTrigger,
     StandingWorkAdded, StandingWorkFired,
 };
+use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_space::hosting::{HOST_SCHEMA_VERSION, HostStore};
 use neha_space::identity::Identity;
@@ -146,6 +147,188 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
         password_hash,
         master_key,
     }
+}
+
+async fn append_rich_migration_corpus(seed: &Seed) -> i64 {
+    let home = Home::open(&seed.root).unwrap();
+    let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
+        .await
+        .unwrap();
+    let owner = seed.account;
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let file = Id::new();
+    let root = Id::new();
+    let run = Id::new();
+    let action = Id::new();
+    let approval = Id::new();
+    let question = Id::new();
+    let card_message = Id::new();
+    let page = Id::new();
+    let group = Id::new();
+    let group_root = Id::new();
+    let group_message = Id::new();
+    let task = Id::new();
+    let work = Id::new();
+    let scheduled = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let run_data = json!({
+        "run":run,"chat":chat,"bot":bot,"command":Id::new(),"message":root,
+    });
+    let work_data = StandingWorkAdded {
+        work,
+        bot,
+        conversation: chat,
+        creator: owner,
+        name: "migration-standing".to_owned(),
+        trigger: StandingTrigger::Schedule(StandingSchedule {
+            at: Some(scheduled),
+            ..StandingSchedule::default()
+        }),
+        prompt: "do the standing work".to_owned(),
+        time_zone: "UTC".to_owned(),
+    };
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/migration"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat":chat,"owner":owner,"bot":bot}),
+        ),
+        EventDraft::new(
+            EventKind::FileAdded,
+            Author::User(owner),
+            json!({"file":file,"chat":chat,"name":"Grüße.csv","media_type":"text/csv","size":7,"sha256":"a".repeat(64)}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message":root,"chat":chat,"text":"Grüße Σ 中文 %_\\"}),
+        ),
+        EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone()).acting(owner),
+        EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data.clone()).acting(owner),
+        EventDraft::new(
+            EventKind::RunAccess,
+            Author::Bot(bot),
+            json!({"run":run,"full_access":false,"grants":[],"cwd_writable":false}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({"run":run,"step":1,"content":"Working","calls":[{"call":"call-1","tool":"shell","arguments":{"command":"true"}}],"usage":{"uncached_input":3,"cache_read":4,"cache_write":5,"output":6,"reasoning":7}}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({"run":run,"step":1,"tool_calls":1}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({"run":run,"step":1,"action":action,"tool":"shell","arguments":{"command":"true"}}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            json!({"run":run,"step":1,"action":action,"tool":"shell","status":"succeeded","output":"ok","shell":{"exit_code":0,"stdout_sha256":"b".repeat(64),"stdout":"ok","stdout_truncated":false,"stdout_complete":true}}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            json!({
+                "approval":approval,"run":run,"bot":bot,"computer":computer,
+                "chat":chat,"acting":owner,"action":action,"index":0,"step":1,
+                "call":"call-1","tool":"shell","arguments":{"command":"true"},
+                "summary":"shell: true","reason":"first_use_local","lasting_scope":null,
+                "cautions":["not_undoable"],"handoff":true,
+            }),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::ApprovalDecided,
+            Author::User(owner),
+            json!({"approval":approval,"run":run,"allow":true,"lasting":false,"user":owner}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            json!({"message":card_message,"chat":chat,"text":"Continue?","run":run,"card":{"kind":"question","question":question,"input":{"text":"Continue?"}}}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::QuestionRequested,
+            Author::Bot(bot),
+            json!({"question":question,"message":card_message,"run":run,"chat":chat,"bot":bot,"acting":owner,"step":1,"index":0,"call":"call-1","input":{"text":"Continue?"},"expires_at":null}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::PageCreated,
+            Author::Bot(bot),
+            json!({"page":page,"owner":owner,"bot":bot,"source_chat":chat,"title":"Report"}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::PageSaved,
+            Author::Bot(bot),
+            json!({"page":page,"version":1,"media_type":"text/html","size":5,"sha256":"c".repeat(64)}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::ChatCompacted,
+            Author::Bot(bot),
+            json!({"chat":chat,"bot":bot,"up_to_seq":Seq::from_i64(6).unwrap(),"summary":"Summary"}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group":group,"owner":owner,"name":"Migration"}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message":group_root,"chat":group,"text":"Group root"}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            json!({"message":group_message,"chat":group,"text":"Bot activity","reply_to":group_root}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({"task":task,"group":group,"root_message":group_root,"owner":owner,"state":"ready"}),
+        ),
+        EventDraft::new(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            serde_json::to_value(work_data).unwrap(),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::StandingWorkFired,
+            Author::Bot(bot),
+            json!({"work":work,"scheduled_at":scheduled,"outcome":{"kind":"started","run":run}}),
+        ).acting(owner),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({"run":run,"status":"succeeded","error":null,"usage":null,"reply":null}),
+        ).acting(owner),
+    ];
+    let appended = store
+        .append(neha_space::AppendRequest::new(
+            Id::new(),
+            "migration:rich".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let last = appended.events.last().unwrap().seq.as_i64();
+    store.close().await.unwrap();
+    last
 }
 
 async fn open_sqlite(path: &Path) -> SqliteConnection {
@@ -699,7 +882,7 @@ async fn a_version_thirty_six_source_migrates_with_empty_v37_tables() {
     let migrated = migrate(&target, &seed.root, false, false, &[]);
     assert_success(&migrated);
     let report = stdout(&migrated);
-    assert!(report.contains("space_entities: 0 -> 0"), "{report}");
+    assert!(report.contains("space_entities: 0 -> 2"), "{report}");
     assert!(report.contains("proj_messages: 0 -> 0"), "{report}");
     for table in V37_TABLES {
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -709,9 +892,79 @@ async fn a_version_thirty_six_source_migrates_with_empty_v37_tables() {
         .fetch_one(&target.admin)
         .await
         .unwrap();
-        assert_eq!(count, 0, "v36 source populated {table}");
+        let expected = if table == "space_entities" { 2 } else { 0 };
+        assert_eq!(count, expected, "v36 target rebuild populated {table}");
     }
+    let marker: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(marker, "1");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
+    target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_thirty_six_rich_source_rebuilds_all_projection_tables() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+    let last = append_rich_migration_corpus(&seed).await;
+    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+    let mut source = open_sqlite(&database).await;
+    sqlx::query("DROP TABLE proj_messages_fts")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    for table in V37_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut source)
+            .await
+            .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 36")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '36' WHERE key = 'min_reader_version'")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    source.close().await.unwrap();
+
+    let migrated = migrate(&target, &seed.root, false, false, &[]);
+    assert_success(&migrated);
+    let report = stdout(&migrated);
+    for table in V37_TABLES {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
+        )))
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert!(count > 0, "rich v36 rebuild left {table} empty");
+        assert!(
+            report.contains(&format!("{table}: 0 -> {count}")),
+            "{table} missing from rebuild report: {report}"
+        );
+    }
+    assert!(
+        report.matches("checksum:").count() >= V37_TABLES.len(),
+        "{report}"
+    );
+    let marker: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(marker, last.to_string());
     target.cleanup().await;
 }
 
@@ -744,7 +997,8 @@ async fn a_version_thirty_six_source_requires_empty_projection_tables() {
         .fetch_one(&target.admin)
         .await
         .unwrap();
-        assert_eq!(count, 0, "empty v36 source populated {table}");
+        let expected = if table == "space_entities" { 2 } else { 0 };
+        assert_eq!(count, expected, "v36 target rebuild populated {table}");
     }
     target.cleanup().await;
 
@@ -895,23 +1149,38 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
     let mut source = open_sqlite(&database).await;
+    let mut tampered_id = Id::new();
     for index in 0..1_001 {
-        let entity_id = match index {
-            0 => "é-user-000".to_owned(),
-            1 => "Z-user-001".to_owned(),
-            2 => "a-user-002".to_owned(),
-            _ => format!("user-{index:03}"),
-        };
+        let entity_id = Id::new();
+        if index == 1 {
+            tampered_id = entity_id;
+        }
         sqlx::query(
             "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
              VALUES ('user', ?, 1, ?, 1)",
         )
-        .bind(entity_id)
-        .bind(format!("{{\"index\":{index}}}"))
+        .bind(entity_id.to_string())
+        .bind(json!({"entity":"user","id":entity_id}).to_string())
         .execute(&mut source)
         .await
         .unwrap();
     }
+    sqlx::query(
+        "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         VALUES ('space_settings', 'singleton', 1, '{\"entity\":\"space_settings\"}', 1)",
+    )
+    .execute(&mut source)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '1'), \
+         ('max_authority_kind_version', '36') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&mut source)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO proj_messages \
          (message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, \
@@ -944,7 +1213,7 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     let migrated = migrate(&target, &seed.root, false, false, &[]);
     assert_success(&migrated);
     let report = stdout(&migrated);
-    assert!(report.contains("space_entities: 1001 -> 1001"), "{report}");
+    assert!(report.contains("space_entities: 1002 -> 1002"), "{report}");
     assert!(report.contains("proj_messages: 1 -> 1"), "{report}");
     assert!(report.contains("proj_files: 1 -> 1"), "{report}");
     assert!(report.matches("checksum:").count() >= 3, "{report}");
@@ -954,7 +1223,7 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-    assert_eq!(entities, 1_001);
+    assert_eq!(entities, 1_002);
     let message: String = sqlx::query_scalar(
         "SELECT text FROM proj_messages WHERE space_id = $1 AND message_id = 'message-1'",
     )
@@ -972,9 +1241,10 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
 
     sqlx::query(
         "UPDATE space_entities SET data_json = '{\"tampered\":true}' \
-         WHERE space_id = $1 AND entity_id = 'Z-user-001'",
+         WHERE space_id = $1 AND entity_id = $2",
     )
     .bind(*seed.space.as_uuid())
+    .bind(tampered_id.to_string())
     .execute(&target.admin)
     .await
     .unwrap();
@@ -985,14 +1255,13 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
         "{}",
         stderr(&refused)
     );
-    sqlx::query(
-        "UPDATE space_entities SET data_json = '{\"index\":1}' \
-         WHERE space_id = $1 AND entity_id = 'Z-user-001'",
-    )
-    .bind(*seed.space.as_uuid())
-    .execute(&target.admin)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE space_entities SET data_json = $3 WHERE space_id = $1 AND entity_id = $2")
+        .bind(*seed.space.as_uuid())
+        .bind(tampered_id.to_string())
+        .bind(json!({"entity":"user","id":tampered_id}).to_string())
+        .execute(&target.admin)
+        .await
+        .unwrap();
 
     sqlx::query("UPDATE proj_messages SET text = 'Tampered' WHERE space_id = $1")
         .bind(*seed.space.as_uuid())
@@ -1013,6 +1282,89 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
         .unwrap();
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn untrusted_v37_sources_rebuild_instead_of_copying_cache() {
+    for case in ["missing", "stale", "ahead", "bad_dto"] {
+        let Some(target) = PgTarget::new().await else {
+            eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let sentinel = Id::new();
+        let mut source = open_sqlite(&database).await;
+        let payload = if case == "bad_dto" {
+            "{".to_owned()
+        } else {
+            json!({"entity":"user","id":sentinel}).to_string()
+        };
+        sqlx::query(
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ('user', ?, 1, ?, 1)",
+        )
+        .bind(sentinel.to_string())
+        .bind(payload)
+        .execute(&mut source)
+        .await
+        .unwrap();
+        let marker = match case {
+            "missing" => None,
+            "stale" => Some("0"),
+            "ahead" => Some("99"),
+            "bad_dto" => Some("1"),
+            _ => unreachable!(),
+        };
+        if let Some(marker) = marker {
+            sqlx::query(
+                "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(marker)
+            .execute(&mut source)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES \
+             ('hot_state_manifest_version', '1'), ('max_authority_kind_version', '36') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+
+        let migrated = migrate(&target, &seed.root, false, false, &[]);
+        assert_success(&migrated);
+        let sentinel_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities WHERE space_id = $1 AND entity_id = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(sentinel.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(sentinel_rows, 0, "{case} copied an untrusted cache row");
+        let entities: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(entities, 2, "{case} did not rebuild the authoritative user");
+        let marker: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(marker, "1", "{case}");
+        target.cleanup().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

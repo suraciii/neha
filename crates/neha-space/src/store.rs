@@ -22,6 +22,7 @@ use crate::home::Home;
 use crate::ownership::OwnershipGuard;
 #[cfg(feature = "postgres")]
 use crate::postgres::lease::SpaceLease;
+use crate::projection::ProjectionMetadata;
 use crate::schema::SchemaError;
 use crate::state::State;
 
@@ -243,6 +244,74 @@ pub struct EventPage {
     pub next: Seq,
 }
 
+/// One physical record row. Unknown presentation kinds decode to `None` but
+/// retain their sequence so recovery can still prove the record is contiguous.
+#[derive(Clone, Debug)]
+pub(crate) struct RawEvent {
+    pub(crate) seq: Seq,
+    pub(crate) event: Option<Event>,
+}
+
+/// A page that includes physical rows skipped by the normal event reader.
+#[derive(Clone, Debug)]
+pub(crate) struct RawEventPage {
+    pub(crate) events: Vec<RawEvent>,
+    pub(crate) next: Seq,
+}
+
+impl RawEventPage {
+    /// Validates physical sequence continuity and returns only events this
+    /// build can decode. A missing authority row is therefore indistinguishable
+    /// from a corrupt record gap and is rejected before projection replay.
+    pub(crate) fn into_events(self, cursor: Seq) -> Result<Vec<Event>, StoreError> {
+        let mut expected = Some(cursor.next().ok_or_else(|| {
+            StoreError::Corrupt("the record sequence space is exhausted".to_owned())
+        })?);
+        let mut events = Vec::new();
+        let mut last = None;
+        for raw in self.events {
+            let required = expected.ok_or_else(|| {
+                StoreError::Corrupt("the record sequence space is exhausted".to_owned())
+            })?;
+            if raw.seq != required {
+                return Err(StoreError::Corrupt(format!(
+                    "the record has a sequence gap after {required:?}: found {}",
+                    raw.seq
+                )));
+            }
+            last = Some(raw.seq);
+            expected = raw.seq.next();
+            if let Some(event) = raw.event {
+                events.push(event);
+            }
+        }
+        if let Some(last) = last
+            && self.next != last
+        {
+            return Err(StoreError::Corrupt(
+                "the record page cursor does not match its last physical row".to_owned(),
+            ));
+        }
+        Ok(events)
+    }
+
+    /// Validates a bounded replay page. Rows beyond the authoritative cursor
+    /// are rejected before their events can reach State or projection writers.
+    pub(crate) fn into_events_until(
+        self,
+        cursor: Seq,
+        last: Seq,
+    ) -> Result<Vec<Event>, StoreError> {
+        if self.next > last {
+            return Err(StoreError::Corrupt(format!(
+                "the record contains events beyond last_seq {last:?}: found {}",
+                self.next
+            )));
+        }
+        self.into_events(cursor)
+    }
+}
+
 pub(crate) trait ReadBackend: Send + Sync {
     fn events_from(
         &self,
@@ -314,7 +383,15 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         planner: AppendPlanner,
     ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>>;
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>>;
+    fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>>;
+    fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
     fn replay<'a>(
+        &'a self,
+        projection: &'a mut dyn Projection,
+    ) -> BoxFuture<'a, Result<Seq, StoreError>>;
+    /// Replays a leased record with the strict physical-continuity proof used
+    /// by startup. Cold readers use `replay` and its best-effort snapshot.
+    fn replay_trusted<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>>;
@@ -347,6 +424,9 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn invalidate_restored_credentials(&self) -> BoxFuture<'_, Result<(), StoreError>>;
     #[cfg(feature = "test-support")]
     fn refuse_next_append_before_commit_for_test(&self, prefix: String);
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    fn enforce_projection_marker_guard_for_test(&self) {}
     #[allow(dead_code)]
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Returns the backend's durable byte gauge, when it has one.
@@ -572,9 +652,28 @@ impl Store {
         self.backend.last_seq().await
     }
 
+    /// Reads the trust markers and required entity DTOs in one snapshot.
+    pub(crate) async fn projection_metadata(&self) -> Result<ProjectionMetadata, StoreError> {
+        self.backend.projection_metadata().await
+    }
+
+    /// Rebuilds entities and all projection tables from seq0 under the
+    /// backend's normal writer fence.
+    pub(crate) async fn rebuild_projections(&self) -> Result<(State, Seq), StoreError> {
+        self.backend.rebuild_projections().await
+    }
+
     /// Replays the whole record into a projection.
     pub async fn replay(&self, projection: &mut impl Projection) -> Result<Seq, StoreError> {
         self.backend.replay(projection).await
+    }
+
+    /// Replays a leased record with startup's strict continuity checks.
+    pub(crate) async fn replay_trusted(
+        &self,
+        projection: &mut impl Projection,
+    ) -> Result<Seq, StoreError> {
+        self.backend.replay_trusted(projection).await
     }
 
     /// Returns a recorded command, if the record holds it.
@@ -824,6 +923,14 @@ impl Store {
     pub(crate) fn simulate_crash_for_test(&self) {
         self.backend.simulate_crash_for_test();
     }
+
+    /// Makes the next planned append use the production marker gate even in a
+    /// test-support build, whose raw fixtures otherwise bypass that gate.
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub(crate) fn enforce_projection_marker_guard_for_test(&self) {
+        self.backend.enforce_projection_marker_guard_for_test();
+    }
 }
 
 /// The record cannot be read or written.
@@ -889,6 +996,8 @@ impl StoreError {
     }
 }
 
+#[cfg(test)]
+mod projection_recovery;
 #[cfg(test)]
 mod tests;
 

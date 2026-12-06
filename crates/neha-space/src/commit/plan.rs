@@ -52,26 +52,64 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(base, expected_seq, events, wakeup, now, false)
+    }
+
+    /// Validates a replay batch after unknown presentation records were
+    /// skipped. Authority sequences only need to be strictly increasing. The
+    /// caller must separately prove physical record continuity so every gap is
+    /// a skipped presentation row, not a missing authority event.
+    pub(crate) fn build_replay(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+    ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(base, expected_seq, events, wakeup, now, true)
+    }
+
+    fn build_inner(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+        replay: bool,
+    ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
         }
-        let mut expected = expected_seq.next();
-        let mut previous = expected_seq;
-        for event in &events {
-            let required = match expected {
-                Some(expected) => expected,
-                None => {
-                    return Err(CommitPlanError::SequenceOverflow { after: previous });
+        if replay {
+            let mut previous = expected_seq;
+            for event in &events {
+                if event.seq <= previous {
+                    return Err(CommitPlanError::NonContiguous {
+                        expected: previous.next().unwrap_or(previous),
+                        actual: event.seq,
+                    });
                 }
-            };
-            if event.seq != required {
-                return Err(CommitPlanError::NonContiguous {
-                    expected: required,
-                    actual: event.seq,
-                });
+                previous = event.seq;
             }
-            previous = event.seq;
-            expected = event.seq.next();
+        } else {
+            let mut expected = expected_seq.next();
+            let mut previous = expected_seq;
+            for event in &events {
+                let required = match expected {
+                    Some(expected) => expected,
+                    None => {
+                        return Err(CommitPlanError::SequenceOverflow { after: previous });
+                    }
+                };
+                if event.seq != required {
+                    return Err(CommitPlanError::NonContiguous {
+                        expected: required,
+                        actual: event.seq,
+                    });
+                }
+                previous = event.seq;
+                expected = event.seq.next();
+            }
         }
 
         let mut overlay = OverlayState::new(base, ReadSet::all());
@@ -92,12 +130,23 @@ impl CommitPlan {
         }
         let next_wakeup_at = next_wakeup.next_wakeup_at(now);
         let state_delta = overlay.into_delta();
-        let entity_mutations =
+        let mut entity_mutations =
             EntityMaterializer::mutations(&state_delta, base).map_err(|error| {
                 CommitPlanError::Entity {
                     message: error.to_string(),
                 }
             })?;
+        if expected_seq == Seq::ZERO
+            && !entity_mutations
+                .iter()
+                .any(|mutation| mutation.kind == crate::entities::EntityKindName::SpaceSettings)
+        {
+            entity_mutations.push(EntityMaterializer::initial_settings(base).map_err(|error| {
+                CommitPlanError::Entity {
+                    message: error.to_string(),
+                }
+            })?);
+        }
         let projection_mutations = ProjectionPlanner::mutations(base, &state_delta, &events)
             .map_err(|error| CommitPlanError::Projection {
                 message: error.to_string(),
@@ -437,5 +486,37 @@ mod tests {
         assert!(matches!(error, CommitPlanError::Entity { .. }));
         assert_eq!(direct.mcps.len(), 2);
         assert_eq!(base, State::default());
+    }
+
+    #[test]
+    fn replay_build_allows_presentation_gaps_but_requires_increasing_sequences() {
+        let base = State::default();
+        let wakeup = WakeupState::from_state(&base).unwrap();
+        let user = Id::new();
+        let other = Id::new();
+        let plan = CommitPlan::build_replay(
+            &base,
+            Seq::ZERO,
+            vec![joined(user, 3), joined(other, 5), joined(Id::new(), 8)],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let mut applied = base.clone();
+        let mut applied_wakeup = wakeup.clone();
+        plan.apply(Seq::ZERO, &mut applied, &mut applied_wakeup)
+            .unwrap();
+        assert!(applied.users.contains_key(&user));
+        assert!(applied.users.contains_key(&other));
+
+        for events in [
+            vec![joined(user, 3), joined(other, 3)],
+            vec![joined(user, 3), joined(other, 2)],
+        ] {
+            assert!(matches!(
+                CommitPlan::build_replay(&base, Seq::ZERO, events, &wakeup, Timestamp::UNIX_EPOCH,),
+                Err(CommitPlanError::NonContiguous { .. })
+            ));
+        }
     }
 }

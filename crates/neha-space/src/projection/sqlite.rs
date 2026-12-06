@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use neha::id::Id;
+use neha::seq::Seq;
 use sqlx::Row;
 use sqlx::SqliteConnection;
 use sqlx::sqlite::{Sqlite, SqliteArguments};
@@ -12,6 +13,53 @@ use crate::store::StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 999;
+
+pub(crate) async fn write_sqlite_marker(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+    seq: Seq,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES \
+         ('projection_seq', ?), ('hot_state_manifest_version', ?), \
+         ('max_authority_kind_version', ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(seq.as_i64().to_string())
+    .bind(HOT_STATE_MANIFEST_VERSION)
+    .bind(MAX_AUTHORITY_KIND_VERSION.to_string())
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn invalidate_sqlite_marker(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM meta WHERE key IN ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')")
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn reset_sqlite_projections(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+) -> Result<(), StoreError> {
+    // The invalidation is committed before any rebuild batch. Once this
+    // transaction commits, no previous or partially rebuilt cache is trusted.
+    invalidate_sqlite_marker(transaction).await?;
+    sqlx::query("DELETE FROM proj_messages_fts")
+        .execute(&mut **transaction)
+        .await?;
+    sqlx::query("DELETE FROM space_entities")
+        .execute(&mut **transaction)
+        .await?;
+    for table in ProjectionTable::ALL {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {}", table.name())))
+            .execute(&mut **transaction)
+            .await?;
+    }
+    Ok(())
+}
 
 pub(crate) async fn write_projections(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,

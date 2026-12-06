@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use neha::id::Id;
+use neha::seq::Seq;
 use sqlx::Row;
 use sqlx::postgres::PgConnection;
 
@@ -12,6 +13,70 @@ use crate::store::StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 65_535;
+
+pub(crate) async fn write_postgres_marker(
+    transaction: &mut PgConnection,
+    space_id: Id,
+    seq: Seq,
+) -> Result<(), StoreError> {
+    space_raw_query(
+        space_id,
+        "INSERT INTO meta (space_id, key, value) VALUES \
+         ($1, 'projection_seq', $2), ($1, 'hot_state_manifest_version', $3), \
+         ($1, 'max_authority_kind_version', $4) \
+         ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(seq.as_i64().to_string())
+    .bind(HOT_STATE_MANIFEST_VERSION)
+    .bind(MAX_AUTHORITY_KIND_VERSION.to_string())
+    .execute(&mut *transaction)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn invalidate_postgres_marker(
+    transaction: &mut PgConnection,
+    space_id: Id,
+) -> Result<(), StoreError> {
+    space_raw_query(
+        space_id,
+        "DELETE FROM meta WHERE space_id = $1 AND key = ANY($2)",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(MARKER_KEYS.to_vec())
+    .execute(&mut *transaction)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn reset_postgres_projections(
+    transaction: &mut PgConnection,
+    space_id: Id,
+) -> Result<(), StoreError> {
+    invalidate_postgres_marker(transaction, space_id).await?;
+    space_raw_query(space_id, "DELETE FROM space_entities WHERE space_id = $1")
+        .bind(*space_id.as_uuid())
+        .execute(&mut *transaction)
+        .await?;
+    space_raw_query(
+        space_id,
+        "DELETE FROM space_next_wakeups WHERE space_id = $1",
+    )
+    .bind(*space_id.as_uuid())
+    .execute(&mut *transaction)
+    .await?;
+    for table in ProjectionTable::ALL {
+        space_raw_query(
+            space_id,
+            &format!("DELETE FROM {} WHERE space_id = $1", table.name()),
+        )
+        .bind(*space_id.as_uuid())
+        .execute(&mut *transaction)
+        .await?;
+    }
+    Ok(())
+}
 
 pub(crate) async fn write_projections(
     transaction: &mut PgConnection,

@@ -37,6 +37,33 @@ pub(crate) enum EntityMaterializeError {
 pub(crate) struct EntityMaterializer;
 
 impl EntityMaterializer {
+    /// The required singleton row for a Space whose first event does not
+    /// otherwise touch settings. Normal first appends and empty rebuilds use
+    /// the same DTO encoder as every other entity mutation.
+    pub(crate) fn initial_settings(
+        state: &State,
+    ) -> Result<EntityMutation, EntityMaterializeError> {
+        let payload = EntityPayload::SpaceSettings(SpaceSettingsDto {
+            singleton: (),
+            default_thinking: state.default_thinking,
+            welcome_bot_setting: state.welcome_bot_setting,
+            standing_work_paused: state.standing_work_paused,
+            desktop_quotas: state.desktop_quotas,
+            user_order: state.user_order.clone(),
+            computer_order: state.computer_order.clone(),
+            group_order: state.group_order.clone(),
+        });
+        Ok(EntityMutation {
+            kind: EntityKindName::SpaceSettings,
+            entity_id: "singleton".to_owned(),
+            dto_version: ENTITY_DTO_VERSION,
+            change: EntityChange::Upsert {
+                data_json: payload.encode("singleton")?,
+                updated_seq: Seq::ZERO,
+            },
+        })
+    }
+
     pub(crate) fn mutations(
         delta: &StateDelta,
         state: &State,

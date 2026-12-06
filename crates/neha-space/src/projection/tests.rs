@@ -414,15 +414,27 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
             .fetch_optional(&pool)
             .await
             .unwrap();
-    assert_eq!(marker, None, "PR-2c2.2 must not write a trust marker");
+    assert_eq!(marker.as_deref(), Some("21"));
     let manifest: Option<String> =
         sqlx::query_scalar("SELECT value FROM meta WHERE key = 'hot_state_manifest_version'")
             .fetch_optional(&pool)
             .await
             .unwrap();
-    assert_eq!(manifest, None, "PR-2c2.2 must not write a manifest marker");
+    assert_eq!(manifest.as_deref(), Some(HOT_STATE_MANIFEST_VERSION));
+    let authority: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'max_authority_kind_version'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(authority.as_deref(), Some("36"));
 
     assert!(projected.append(request).await.unwrap().existing);
+    let marker_after_retry: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(marker_after_retry.as_deref(), Some("21"));
     assert_eq!(count(&pool, "proj_messages").await, 2);
     assert_eq!(count(&pool, "proj_messages_fts").await, 2);
 
@@ -451,6 +463,12 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     );
     assert!(projected.append(failing.clone()).await.is_err());
     assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(21).unwrap());
+    let marker_after_rollback: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(marker_after_rollback.as_deref(), Some("21"));
     assert_eq!(projected.wakeup(), before_wakeup);
     assert_eq!(&*projected.shared_state().lock().unwrap(), &before_state);
     for (table, before) in before_counts {
@@ -468,6 +486,12 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     assert_eq!(count(&pool, "proj_messages_fts").await, 2);
     let retried = projected.append(failing).await.unwrap();
     assert_eq!(retried.events[0].seq, Seq::from_i64(22).unwrap());
+    let marker_after_retry: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(marker_after_retry.as_deref(), Some("22"));
     assert_eq!(count(&pool, "proj_messages").await, 3);
     assert_eq!(count(&pool, "proj_messages_fts").await, 3);
     projected

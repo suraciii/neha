@@ -21,15 +21,18 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::commit::CommitPlan;
 use crate::home::Home;
+use crate::projection::{ProjectionMetadata, StoredEntityRow};
 use crate::schema;
+use crate::state::{State, WakeupState};
 
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, PlannedAppend,
-    Projection, ReadBackend, RecordBackend, StoreError, StoredPushSubscription, StoredSecret,
-    StoredVaultValue, VaultValueWrite,
+    Projection, RawEvent, RawEventPage, ReadBackend, RecordBackend, StoreError,
+    StoredPushSubscription, StoredSecret, StoredVaultValue, VaultValueWrite,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
@@ -82,7 +85,11 @@ enum WriteRequest {
         request: Box<AppendRequest>,
         planner: Option<AppendPlanner>,
         refuse_before_commit: bool,
+        enforce_marker: bool,
         reply: oneshot::Sender<Result<PlannedAppend, StoreError>>,
+    },
+    RebuildProjections {
+        reply: oneshot::Sender<Result<(State, Seq), StoreError>>,
     },
     RecordCommand {
         command: Id,
@@ -124,6 +131,10 @@ pub(crate) struct SqliteStore {
     refused_appends_before_commit: std::sync::Mutex<Vec<String>>,
     #[cfg(feature = "test-support")]
     refused_push_saves: AtomicBool,
+    /// Raw fixtures bypass the production marker gate unless a test explicitly
+    /// enforces it. Production builds have no such bypass.
+    #[cfg(feature = "test-support")]
+    marker_guard_bypass: AtomicBool,
 }
 
 pub(crate) struct SqliteReader {
@@ -188,6 +199,8 @@ impl SqliteStore {
             refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
             #[cfg(feature = "test-support")]
             refused_push_saves: AtomicBool::new(false),
+            #[cfg(feature = "test-support")]
+            marker_guard_bypass: AtomicBool::new(true),
         })
     }
 
@@ -427,6 +440,23 @@ impl SqliteStore {
             .push(prefix.into());
     }
 
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub fn enforce_projection_marker_guard_for_test(&self) {
+        self.marker_guard_bypass.store(false, Ordering::SeqCst);
+    }
+
+    fn marker_enforced(&self) -> bool {
+        #[cfg(not(feature = "test-support"))]
+        {
+            true
+        }
+        #[cfg(feature = "test-support")]
+        {
+            !self.marker_guard_bypass.load(Ordering::SeqCst)
+        }
+    }
+
     /// Appends the events of one command, or returns the ones it wrote before.
     pub async fn append(&self, request: AppendRequest) -> Result<AppendResult, StoreError> {
         Ok(self.append_inner(request, None).await?.result)
@@ -475,6 +505,7 @@ impl SqliteStore {
                 request: Box::new(request),
                 planner,
                 refuse_before_commit,
+                enforce_marker: self.marker_enforced(),
                 reply,
             })
             .await
@@ -502,19 +533,167 @@ impl SqliteStore {
             .ok_or_else(|| corrupt("last_seq is not a cursor"))
     }
 
-    /// Replays the whole record into a projection.
+    /// Reads markers and required DTO rows from one SQLite snapshot.
+    pub async fn projection_metadata(&self) -> Result<ProjectionMetadata, StoreError> {
+        let mut transaction = self.reader.begin().await?;
+        let metadata = Self::read_projection_metadata(&mut transaction).await?;
+        transaction.commit().await?;
+        Ok(metadata)
+    }
+
+    /// Reads the cursor and trust markers first, loading required DTOs only
+    /// when the marker is usable. Bad markers take the cheap rebuild path.
+    pub(crate) async fn read_projection_metadata(
+        connection: &mut SqliteConnection,
+    ) -> Result<ProjectionMetadata, StoreError> {
+        let last_text: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
+            .fetch_one(&mut *connection)
+            .await?;
+        let last_seq = last_text
+            .parse::<i64>()
+            .ok()
+            .and_then(Seq::from_i64)
+            .ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+        let (event_count, min_seq, max_seq): (i64, i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM events",
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        if event_count != last_seq.as_i64()
+            || max_seq != last_seq.as_i64()
+            || (last_seq.as_i64() > 0 && min_seq != 1)
+            || (last_seq == Seq::ZERO && event_count != 0)
+        {
+            return Err(corrupt(format!(
+                "events shape (count {event_count}, min {min_seq}, max {max_seq}) \
+             does not match last_seq {}",
+                last_seq.as_i64()
+            )));
+        }
+        let rows = sqlx::query(
+            "SELECT key, value FROM meta WHERE key IN \
+             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut projection_seq = None;
+        let mut manifest_version = None;
+        let mut max_authority_kind_version = None;
+        for row in rows {
+            let key: String = row.try_get("key")?;
+            let value: String = row.try_get("value")?;
+            match key.as_str() {
+                "projection_seq" => projection_seq = Some(value),
+                "hot_state_manifest_version" => manifest_version = Some(value),
+                "max_authority_kind_version" => max_authority_kind_version = Some(value),
+                _ => unreachable!("marker query returned an unknown key"),
+            }
+        }
+        let mut metadata = ProjectionMetadata {
+            last_seq,
+            projection_seq,
+            manifest_version,
+            max_authority_kind_version,
+            entities: None,
+            has_projection_rows: None,
+        };
+        if metadata.needs_cache_validation() {
+            let entity_rows = sqlx::query(
+                "SELECT kind, entity_id, dto_version, data_json, updated_seq FROM space_entities \
+                 ORDER BY kind, entity_id",
+            )
+            .fetch_all(&mut *connection)
+            .await?;
+            metadata.entities = Some(
+                entity_rows
+                    .into_iter()
+                    .map(|row| {
+                        Ok(StoredEntityRow {
+                            kind: row.try_get("kind")?,
+                            entity_id: row.try_get("entity_id")?,
+                            dto_version: row.try_get("dto_version")?,
+                            data_json: row.try_get("data_json")?,
+                            updated_seq: row.try_get("updated_seq")?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, sqlx::Error>>()?,
+            );
+        }
+        if metadata.needs_projection_presence() {
+            let mut has_projection_rows = false;
+            for table in crate::projection::ProjectionTable::ALL {
+                let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT EXISTS(SELECT 1 FROM {})",
+                    table.name()
+                )))
+                .fetch_one(&mut *connection)
+                .await?;
+                has_projection_rows |= exists;
+            }
+            let fts_exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM proj_messages_fts)")
+                    .fetch_one(&mut *connection)
+                    .await?;
+            metadata.has_projection_rows = Some(has_projection_rows || fts_exists);
+        }
+        Ok(metadata)
+    }
+
+    /// Rebuilds the read models through the sole SQLite writer task.
+    pub async fn rebuild_projections(&self) -> Result<(State, Seq), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::RebuildProjections { reply })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Replays a cold record from one consistent SQLite read snapshot. This is
+    /// deliberately best-effort: a concurrent append may commit after the
+    /// snapshot and is simply observed on the next read.
     pub async fn replay(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
+        let mut connection = self.reader.acquire().await?;
+        let mut transaction = connection.begin().await?;
         let mut cursor = Seq::ZERO;
         loop {
-            let page = self.events_from(cursor, PAGE_SIZE).await?;
+            let page = read_events_from(&mut transaction, cursor, PAGE_SIZE).await?;
             for event in &page.events {
                 projection.apply(event).map_err(StoreError::Corrupt)?;
             }
             if page.next <= cursor {
-                return Ok(cursor);
+                break;
             }
             cursor = page.next;
         }
+        transaction.commit().await?;
+        Ok(cursor)
+    }
+
+    /// Replays a leased record with startup's strict cursor and physical
+    /// continuity checks.
+    pub async fn replay_trusted(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
+        let last = self.last_seq().await?;
+        let mut cursor = Seq::ZERO;
+        while cursor < last {
+            let mut connection = self.reader.acquire().await?;
+            let page = read_raw_events_from(&mut connection, cursor, PAGE_SIZE).await?;
+            if page.next <= cursor {
+                return Err(corrupt("record replay made no progress"));
+            }
+            let RawEventPage { events: raw, next } = page;
+            let events = RawEventPage { events: raw, next }.into_events_until(cursor, last)?;
+            for event in &events {
+                projection.apply(event).map_err(StoreError::Corrupt)?;
+            }
+            cursor = next;
+        }
+        if cursor != last {
+            return Err(corrupt(format!(
+                "record replay ended at {cursor:?}, expected last_seq {last:?}"
+            )));
+        }
+        Ok(last)
     }
 
     /// Returns a recorded command, if the record holds it.
@@ -1063,6 +1242,79 @@ async fn set_min_reader_version(
     Ok(())
 }
 
+async fn rebuild_projections(
+    connection: &mut SqliteConnection,
+) -> Result<(State, Seq), StoreError> {
+    // This commit is the recovery boundary: every later failure leaves the
+    // marker absent, so the next open starts again from seq0.
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    crate::projection::reset_sqlite_projections(&mut transaction).await?;
+    transaction.commit().await.map_err(|error| {
+        StoreError::CommitUnknown(format!("SQLite rebuild reset failed: {error}"))
+    })?;
+
+    let last_text: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
+        .fetch_one(&mut *connection)
+        .await?;
+    let last = last_text
+        .parse::<i64>()
+        .ok()
+        .and_then(Seq::from_i64)
+        .ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+    let mut state = State::default();
+    let mut wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
+    let mut cursor = Seq::ZERO;
+    let mut applied_seq = Seq::ZERO;
+    while cursor < last {
+        let page = read_raw_events_from(connection, cursor, PAGE_SIZE).await?;
+        if page.next <= cursor {
+            return Err(corrupt("projection replay made no progress"));
+        }
+        let RawEventPage { events: raw, next } = page;
+        let events = RawEventPage { events: raw, next }.into_events_until(cursor, last)?;
+        cursor = next;
+        if events.is_empty() {
+            continue;
+        }
+        let next = events.last().expect("nonempty event page").seq;
+        let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
+            .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
+        let mut transaction = connection
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        crate::entities::write_sqlite_entities(&mut transaction, plan.entity_mutations()).await?;
+        crate::projection::write_sqlite_projections(&mut transaction, plan.projection_mutations())
+            .await?;
+        transaction.commit().await.map_err(|error| {
+            StoreError::CommitUnknown(format!("SQLite rebuild batch failed: {error}"))
+        })?;
+        plan.apply(applied_seq, &mut state, &mut wakeup)
+            .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
+        applied_seq = next;
+    }
+    if cursor != last {
+        return Err(corrupt(format!(
+            "projection replay ended at {cursor:?}, expected last_seq {last:?}"
+        )));
+    }
+
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    if last == Seq::ZERO {
+        let settings = crate::entities::EntityMaterializer::initial_settings(&state)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        crate::entities::write_sqlite_entities(&mut transaction, &[settings]).await?;
+    }
+    crate::projection::write_sqlite_marker(&mut transaction, last).await?;
+    transaction.commit().await.map_err(|error| {
+        StoreError::CommitUnknown(format!("SQLite rebuild marker failed: {error}"))
+    })?;
+    Ok((state, last))
+}
+
 fn spawn_writer(
     connection: SqliteConnection,
 ) -> (mpsc::Sender<WriteRequest>, tokio::task::JoinHandle<()>) {
@@ -1133,11 +1385,22 @@ fn spawn_writer(
                     request,
                     planner,
                     refuse_before_commit,
+                    enforce_marker,
                     reply,
                 } => {
                     let _ = reply.send(
-                        append(&mut connection, *request, planner, refuse_before_commit).await,
+                        append(
+                            &mut connection,
+                            *request,
+                            planner,
+                            refuse_before_commit,
+                            enforce_marker,
+                        )
+                        .await,
                     );
+                }
+                WriteRequest::RebuildProjections { reply } => {
+                    let _ = reply.send(rebuild_projections(&mut connection).await);
                 }
                 WriteRequest::RecordCommand {
                     command,
@@ -1308,6 +1571,7 @@ async fn append(
     request: AppendRequest,
     planner: Option<AppendPlanner>,
     refuse_before_commit: bool,
+    enforce_marker: bool,
 ) -> Result<PlannedAppend, StoreError> {
     if request.events.is_empty() {
         return Err(StoreError::EmptyCommand);
@@ -1370,6 +1634,14 @@ async fn append(
         .parse()
         .map_err(|_| corrupt("last_seq is not a number"))?;
     let expected_seq = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+    if planner.is_some() && enforce_marker {
+        let marker: Option<String> =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
+                .fetch_optional(&mut *transaction)
+                .await?;
+        crate::projection::validate_append_marker(marker.as_deref(), expected_seq)
+            .map_err(|_| StoreError::Closed)?;
+    }
     let at = request.at.unwrap_or_else(Timestamp::now);
     let drafts = request.events;
     let mut events = Vec::with_capacity(drafts.len());
@@ -1517,6 +1789,16 @@ async fn append(
         crate::entities::write_sqlite_entities(&mut transaction, plan.entity_mutations()).await?;
         crate::projection::write_sqlite_projections(&mut transaction, plan.projection_mutations())
             .await?;
+        crate::projection::write_sqlite_marker(
+            &mut transaction,
+            events.last().expect("nonempty append").seq,
+        )
+        .await?;
+    } else {
+        // Raw record appends remain available to fixtures, but they cannot
+        // leave a trustworthy marker over events the projection writer did
+        // not see. The next planned append refuses until startup rebuilds.
+        crate::projection::invalidate_sqlite_marker(&mut transaction).await?;
     }
     if refuse_before_commit {
         return Err(StoreError::Corrupt(
@@ -1606,6 +1888,24 @@ pub(crate) async fn read_events_from(
     cursor: Seq,
     limit: usize,
 ) -> Result<EventPage, StoreError> {
+    let page = read_raw_events_from(connection, cursor, limit).await?;
+    Ok(EventPage {
+        events: page
+            .events
+            .into_iter()
+            .filter_map(|raw| raw.event)
+            .collect(),
+        next: page.next,
+    })
+}
+
+/// Reads every physical record row, retaining unknown presentation kinds as
+/// `None` so rebuild can validate sequence continuity before skipping them.
+pub(crate) async fn read_raw_events_from(
+    connection: &mut SqliteConnection,
+    cursor: Seq,
+    limit: usize,
+) -> Result<RawEventPage, StoreError> {
     let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{EVENTS} WHERE seq > ? ORDER BY seq LIMIT ?"
@@ -1619,13 +1919,12 @@ pub(crate) async fn read_events_from(
     let mut next = cursor;
     for row in &rows {
         let seq = Seq::from_i64(row.try_get("seq")?).ok_or_else(|| corrupt("negative seq"))?;
-        if let Some(event) = decode_event(row)? {
-            events.push(event);
-        }
+        let event = decode_event(row)?;
+        events.push(RawEvent { seq, event });
         next = seq;
     }
 
-    Ok(EventPage { events, next })
+    Ok(RawEventPage { events, next })
 }
 
 fn decode_event(row: &sqlx::sqlite::SqliteRow) -> Result<Option<Event>, StoreError> {
@@ -1656,12 +1955,12 @@ fn decode_event(row: &sqlx::sqlite::SqliteRow) -> Result<Option<Event>, StoreErr
             EventDataError::Version(_) => StoreError::UpgradeRequired {
                 kind: kind.as_str().to_owned(),
             },
-            error => corrupt(&error.to_string()),
+            error => corrupt(error.to_string()),
         })?;
     kind.validate_author(author, acting)
-        .map_err(|error| corrupt(&error.to_string()))?;
+        .map_err(|error| corrupt(error.to_string()))?;
     kind.decode(&data)
-        .map_err(|error| corrupt(&error.to_string()))?;
+        .map_err(|error| corrupt(error.to_string()))?;
 
     Ok(Some(Event {
         seq,
@@ -1680,8 +1979,8 @@ fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
         .transpose()
 }
 
-fn corrupt(reason: &str) -> StoreError {
-    StoreError::Corrupt(reason.to_owned())
+fn corrupt(reason: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(reason.into())
 }
 
 impl RecordBackend for SqliteStore {
@@ -1773,11 +2072,23 @@ impl RecordBackend for SqliteStore {
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>> {
         Box::pin(self.last_seq())
     }
+    fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
+        Box::pin(self.projection_metadata())
+    }
+    fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
+        Box::pin(self.rebuild_projections())
+    }
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>> {
         Box::pin(self.replay(projection))
+    }
+    fn replay_trusted<'a>(
+        &'a self,
+        projection: &'a mut dyn Projection,
+    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
+        Box::pin(self.replay_trusted(projection))
     }
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(self.command(command))
@@ -1823,6 +2134,10 @@ impl RecordBackend for SqliteStore {
     #[cfg(feature = "test-support")]
     fn refuse_next_append_before_commit_for_test(&self, prefix: String) {
         self.refuse_next_append_before_commit_for_test(prefix)
+    }
+    #[cfg(feature = "test-support")]
+    fn enforce_projection_marker_guard_for_test(&self) {
+        self.enforce_projection_marker_guard_for_test()
     }
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.set_min_reader_version(version))
