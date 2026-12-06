@@ -2197,16 +2197,18 @@ impl RunRecorder<'_> {
         };
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
         self.log
-            .append(vec![self.log.bot_draft(EventKind::RunQueued, data)])
+            .append(vec![
+                self.log.bot_draft(EventKind::RunQueued, data),
+                self.subagent_answer_draft(step, &call.call, &answer)?,
+            ])
             .await?;
         if let Some(deps) = &self.log.deps {
             deps.runs.enqueue_deps(deps, self.log.bot);
         }
 
-        Ok(ToolOutput::full(
-            json!({"subagent": subagent, "status": "queued"}).to_string(),
-        ))
+        Ok(ToolOutput::full(answer))
     }
 
     /// Builds the event that records one Subagent call's exact answer.
@@ -2451,17 +2453,10 @@ impl RunRecorder<'_> {
         let answer = json!({"subagent": subagent, "status": RunStatus::Cancelled}).to_string();
         drafts.push(self.subagent_answer_draft(step, &call.call, &answer)?);
         self.log.append(drafts).await?;
-        // The child may have finished between the read above and the append.
-        // A repeated end is ignored by the projection, so report the end the
-        // record kept instead of claiming the stop won.
-        let status = self
-            .log
-            .state
-            .lock()
-            .ok()
-            .and_then(|state| state.runs.get(&run.id).map(|run| run.status))
-            .unwrap_or(RunStatus::Cancelled);
-        let answer = json!({"subagent": subagent, "status": status}).to_string();
+        // The live answer and the recorded answer are the same text. If the
+        // child reached its own end before this stop, the projection keeps
+        // that end and the delivery carries its result; the stop itself
+        // reports the end it asked for.
         Ok(ToolOutput::full(answer))
     }
 }
