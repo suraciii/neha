@@ -1,4 +1,5 @@
-import { waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
 import { openChat, useView } from "@/test/view";
@@ -54,6 +55,14 @@ describe("Subagent background", () => {
       },
     });
     await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>(".chat__background")!),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__background-panel")?.textContent).toContain(
+        "Research · Working",
+      ),
+    );
 
     space.handlers?.onEvent?.({
       seq: "12",
