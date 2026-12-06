@@ -869,7 +869,7 @@ impl State {
         self.remember_owner(placement, &current, owner);
         let retry_body = match &replay {
             Replay::Empty => Some(Body::empty()),
-            Replay::Continue(shared) if !shared.started.load(Ordering::SeqCst) => Some(Body::new(
+            Replay::Continue(shared) if shared.can_retry_after_421() => Some(Body::new(
                 ReplayBody::new(Arc::clone(shared), Arc::new(AtomicBool::new(false))),
             )),
             Replay::Continue(_) | Replay::Never => None,
@@ -993,6 +993,7 @@ impl State {
             hyper::ext::on_informational(&mut request, move |response| {
                 if response.status() == StatusCode::CONTINUE {
                     gate.allowed.store(true, Ordering::SeqCst);
+                    gate.upstream_continued.store(true, Ordering::SeqCst);
                     gate.notify.notify_one();
                 }
             });
@@ -1243,6 +1244,7 @@ impl Replay {
                 size_hint,
                 gate: Arc::new(ContinueGate {
                     allowed: AtomicBool::new(false),
+                    upstream_continued: AtomicBool::new(false),
                     notify: Arc::new(tokio::sync::Notify::new()),
                 }),
             }));
@@ -1285,7 +1287,14 @@ struct SharedBody {
 
 struct ContinueGate {
     allowed: AtomicBool,
+    upstream_continued: AtomicBool,
     notify: Arc<tokio::sync::Notify>,
+}
+
+impl SharedBody {
+    fn can_retry_after_421(&self) -> bool {
+        !self.started.load(Ordering::SeqCst) && !self.gate.upstream_continued.load(Ordering::SeqCst)
+    }
 }
 
 struct ReplayBody {
@@ -1633,5 +1642,24 @@ mod tests {
         assert!(frame.is_none());
         assert!(replay.is_end_stream());
         assert!(!shared.started.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn upstream_continue_disables_421_retry_but_a_gateway_open_gate_does_not() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(axum::http::header::EXPECT, "100-continue".parse().unwrap());
+        let mut body = Body::from(vec![1_u8, 2, 3]);
+        let Replay::Continue(shared) = Replay::new(&headers, &mut body) else {
+            panic!("the Expect header selects the replayable body");
+        };
+
+        assert!(shared.can_retry_after_421());
+        shared.gate.allowed.store(true, Ordering::SeqCst);
+        assert!(
+            shared.can_retry_after_421(),
+            "the connect-retry path opens the gate without an upstream 100 Continue"
+        );
+        shared.gate.upstream_continued.store(true, Ordering::SeqCst);
+        assert!(!shared.can_retry_after_421());
     }
 }

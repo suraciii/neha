@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -318,6 +319,82 @@ async fn expect_continue_retry_does_not_require_a_second_backend_handshake() {
             .get(axum::http::header::EXPECT)
             .is_none()
     );
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_100_continue_then_421_is_not_replayed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let new_requests = Arc::new(AtomicUsize::new(0));
+    let new_state = Arc::clone(&new_requests);
+    let new = server(Router::new().fallback(move |_request: Request<Body>| {
+        let state = Arc::clone(&new_state);
+        async move {
+            state.fetch_add(1, Ordering::SeqCst);
+            StatusCode::OK
+        }
+    }))
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old_addr = listener.local_addr().unwrap();
+    let old_requests = Arc::new(AtomicUsize::new(0));
+    let old_state = Arc::clone(&old_requests);
+    let new_addr = new.addr.to_string();
+    let old_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        old_state.fetch_add(1, Ordering::SeqCst);
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !request.ends_with(b"\r\n\r\n") {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "the Gateway sends a request head");
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let response = format!(
+            "HTTP/1.1 100 Continue\r\n\r\n\
+             HTTP/1.1 421 Misdirected Request\r\n\
+             X-Neha-Owner-Addr: {new_addr}\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        socket.shutdown().await.unwrap();
+        let _ = socket.read(&mut [0_u8; 1]).await;
+    });
+    let snapshot = snapshot(
+        vec![node(old_addr, false), node(new.addr, false)],
+        vec![placement(SPACE.parse().unwrap(), Some(old_addr))],
+    );
+    let (gateway, _directory, _roots) = gateway(Vec::new(), snapshot).await;
+    let mut client = tokio::net::TcpStream::connect(gateway.addr).await.unwrap();
+    client
+        .write_all(
+            b"POST /api/upload HTTP/1.1\r\n\
+              Host: space.neha.example\r\n\
+              Expect: 100-continue\r\n\
+              Content-Length: 128\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.unwrap();
+        String::from_utf8(response).unwrap()
+    })
+    .await
+    .expect("the Gateway answers the original 421");
+    assert!(response.starts_with("HTTP/1.1 421"), "{response}");
+    assert_eq!(old_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        new_requests.load(Ordering::SeqCst),
+        0,
+        "an upstream 100 Continue closes the replay window"
+    );
+    tokio::time::timeout(Duration::from_secs(5), old_task)
+        .await
+        .expect("the original backend finishes")
+        .unwrap();
     gateway.shutdown().await;
 }
 

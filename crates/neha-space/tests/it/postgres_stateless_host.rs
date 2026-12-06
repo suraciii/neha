@@ -710,6 +710,35 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
     .unwrap();
     let bot_id = bot["bot"]["id"].as_str().unwrap().parse::<Id>().unwrap();
     let chat_id = bot["chat"]["id"].as_str().unwrap().parse::<Id>().unwrap();
+    let remote_impact = second
+        .client
+        .get(format!(
+            "{}/api/host/spaces/{space_id}/leave-impact",
+            second.base
+        ))
+        .header("host", DOMAIN)
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(remote_impact.status(), HttpStatus::OK, "{remote_impact:?}");
+    let remote_impact = remote_impact.json::<Value>().await.unwrap();
+    assert_eq!(remote_impact["owned_bots"], json!(1));
+    assert!(
+        second
+            .running
+            .space_server_for_test(space_id.parse().unwrap())
+            .is_none()
+    );
+    let remote_lease = pg_test::lease_for_test(&pool, space_id.parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        remote_lease.0,
+        server_test::pod_id_for_test(&server),
+        "the impact preview must not move the lease"
+    );
     let run = Id::new();
     neha_space::commands::test_support::append(
         server_test::store(&server),
@@ -1106,6 +1135,57 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         .await;
     assert_eq!(accepted.status(), HttpStatus::OK, "{accepted:?}");
     let handoff = accepted.json::<Value>().await.unwrap();
+
+    let registration_invitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let registration_token = token(registration_invitation["url"].as_str().unwrap());
+    assert_eq!(
+        host.root_post(
+            "/api/host/space-invitations/verify",
+            None,
+            json!({"token": registration_token, "email": "new-member@example.com"}),
+        )
+        .await
+        .status(),
+        HttpStatus::OK
+    );
+    let registered = host
+        .root_post(
+            "/api/host/space-invitations/register",
+            None,
+            json!({
+                "token": registration_token,
+                "email": "new-member@example.com",
+                "display_name": "New Member",
+                "password": "correct horse battery",
+                "code": mail.last_code(),
+            }),
+        )
+        .await;
+    assert_eq!(registered.status(), HttpStatus::OK, "{registered:?}");
+    let registered = registered.json::<Value>().await.unwrap();
+    assert!(host.running.space_server_for_test(space_id).is_none());
+    let new_member_space_cookie =
+        exchange_handoff(&space, &address, registered["url"].as_str().unwrap()).await;
+    assert!(space.running.space_server_for_test(space_id).is_some());
+    let new_member_logout = space
+        .client
+        .post(format!("{}/api/logout/space", space.base))
+        .header("host", format!("{address}.{DOMAIN}"))
+        .header("cookie", &new_member_space_cookie)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(new_member_logout.status(), HttpStatus::OK);
 
     let impact_path = format!("/api/host/spaces/{space_id}/leave-impact");
     let cold_impact = host

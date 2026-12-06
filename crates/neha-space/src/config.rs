@@ -168,26 +168,33 @@ pub fn validate_startup_config_with_resources(
     }
     match deployment {
         DeploymentMode::Local => {}
-        DeploymentMode::Standalone => validate_kek(deployment)?,
+        DeploymentMode::Standalone => {
+            validate_kek(deployment)?;
+            if space_resources {
+                validate_workers_values(
+                    deployment,
+                    std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok().as_deref(),
+                    std::env::var("NEHA_WORKERS_DISABLED").ok().as_deref(),
+                )?;
+            }
+        }
         DeploymentMode::Cluster => {
             if space_resources {
                 validate_cluster_storage(storage)?;
-                validate_cluster_workers()?;
+                validate_workers_values(
+                    deployment,
+                    std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok().as_deref(),
+                    std::env::var("NEHA_WORKERS_DISABLED").ok().as_deref(),
+                )?;
             }
         }
     }
     Ok(())
 }
 
-/// Requires Cluster Workers to be explicitly enabled or explicitly disabled.
-fn validate_cluster_workers() -> Result<(), ConfigError> {
-    validate_cluster_workers_values(
-        std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok().as_deref(),
-        std::env::var("NEHA_WORKERS_DISABLED").ok().as_deref(),
-    )
-}
-
-fn validate_cluster_workers_values(
+/// Validates Worker settings, requiring an explicit mode only in Cluster.
+fn validate_workers_values(
+    deployment: DeploymentMode,
     supervisor: Option<&str>,
     disabled_value: Option<&str>,
 ) -> Result<(), ConfigError> {
@@ -208,7 +215,7 @@ fn validate_cluster_workers_values(
                 .to_owned(),
         ));
     }
-    if supervisor.is_none() && !disabled {
+    if deployment.is_cluster() && supervisor.is_none() && !disabled {
         return Err(ConfigError::Invalid(
             "a Cluster deployment requires NEHA_WORKER_SUPERVISOR_URL or NEHA_WORKERS_DISABLED=true"
                 .to_owned(),

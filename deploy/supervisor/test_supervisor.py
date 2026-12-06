@@ -789,6 +789,19 @@ class DeleteSpaceWorkersTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def post(self, path: str) -> int:
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_address[1], timeout=5
+        )
+        headers = {"Authorization": "Bearer test"}
+        try:
+            connection.request("POST", path, headers=headers)
+            response = connection.getresponse()
+            response.read()
+            return response.status
+        finally:
+            connection.close()
+
     def test_batch_delete_filters_labels_and_removes_every_worker(self) -> None:
         calls: list[tuple[str, str]] = []
 
@@ -878,7 +891,9 @@ class DeleteSpaceWorkersTests(unittest.TestCase):
         supervisor.begin_reset(other_computer, other_space)
         try:
             with mock.patch.object(supervisor, "docker", return_value=[]):
-                self.assertEqual(self.delete(f"/v1/spaces/{self.space}/workers"), 204)
+                self.assertEqual(
+                    self.delete(f"/v1/spaces/{self.space}/workers?keep_data=false"), 204
+                )
             self.assertEqual(
                 supervisor.reset_snapshot(computer, self.space), ("none", 0)
             )
@@ -889,6 +904,53 @@ class DeleteSpaceWorkersTests(unittest.TestCase):
         finally:
             supervisor.forget_reset_state(computer, self.space)
             supervisor.forget_reset_state(other_computer, other_space)
+
+    def test_batch_delete_keep_data_preserves_reset_state(self) -> None:
+        computer = "01a22191-0000-7000-8000-000000000000"
+        try:
+            for query in ("", "?keep_data=true"):
+                with self.subTest(query=query):
+                    generation = supervisor.begin_reset(computer, self.space)
+                    supervisor.finish_reset(computer, generation, "failed", self.space)
+
+                    def fake_docker(
+                        method: str, path: str, payload: dict | None = None
+                    ) -> dict | None:
+                        if method == "GET":
+                            return [{"Id": "worker"}]
+                        return None
+
+                    with mock.patch.object(
+                        supervisor, "docker", side_effect=fake_docker
+                    ) as docker:
+                        self.assertEqual(
+                            self.delete(f"/v1/spaces/{self.space}/workers{query}"), 204
+                        )
+                    self.assertEqual(
+                        [call.args[:2] for call in docker.call_args_list],
+                        [
+                            ("GET", docker.call_args_list[0].args[1]),
+                            ("POST", "/containers/worker/stop"),
+                            ("DELETE", "/containers/worker?force=1"),
+                        ],
+                    )
+                    self.assertEqual(
+                        supervisor.reset_snapshot(computer, self.space),
+                        ("failed", generation),
+                    )
+                    with (
+                        mock.patch.object(supervisor, "worker_id", return_value="worker"),
+                        mock.patch.object(supervisor, "docker") as start_docker,
+                    ):
+                        self.assertEqual(
+                            self.post(
+                                f"/v1/workers/{computer}/start?space_id={self.space}"
+                            ),
+                            409,
+                        )
+                    start_docker.assert_not_called()
+        finally:
+            supervisor.forget_reset_state(computer, self.space)
 
     def test_batch_delete_rejects_blank_and_repeated_keep_data(self) -> None:
         with mock.patch.object(supervisor, "docker") as docker:

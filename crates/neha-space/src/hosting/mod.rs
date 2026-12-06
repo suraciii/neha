@@ -1446,14 +1446,16 @@ impl Hosting {
             )
             .await?;
         let result = async {
-            let runtime = self.space(&space.address).await.map_err(|status| {
-                if status == StatusCode::NOT_FOUND {
-                    HostingError::NotFound("no such Space")
-                } else {
-                    HostingError::Unavailable("the Space could not be opened".to_owned())
-                }
-            })?;
-            let _ = runtime;
+            if !self.proxy.deployment().is_cluster() {
+                let runtime = self.space(&space.address).await.map_err(|status| {
+                    if status == StatusCode::NOT_FOUND {
+                        HostingError::NotFound("no such Space")
+                    } else {
+                        HostingError::Unavailable("the Space could not be opened".to_owned())
+                    }
+                })?;
+                let _ = runtime;
+            }
             self.enter_space_named(&account, &session, space_id, local_name)
                 .await
         }

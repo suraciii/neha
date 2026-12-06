@@ -775,6 +775,11 @@ impl Store {
         self.backend.close().await
     }
 
+    /// Closes the backend without writing a caller-owned projection snapshot.
+    pub(crate) async fn close_without_checkpoint(&self) -> Result<(), StoreError> {
+        self.backend.close().await
+    }
+
     /// Writes a final snapshot for the caller-owned projection and closes.
     pub(crate) async fn close_projected(
         &self,

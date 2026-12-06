@@ -1138,7 +1138,15 @@ impl Hosting {
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
         for id in closed {
-            self.unload_runtime(id, true, false).await?;
+            if let Err(error) = self.unload_runtime(id, true, false).await {
+                tracing::warn!(
+                    target: "neha::cluster",
+                    event = "cluster.unload_space_failed",
+                    space = %id,
+                    error = %error,
+                    "a closed Space could not finish its unload checkpoint"
+                );
+            }
         }
         if self.proxy.deployment().is_cluster() && !node.is_draining() {
             let idle_window = std::env::var("NEHA_PASSIVATION_IDLE_SECONDS")
@@ -1156,7 +1164,15 @@ impl Hosting {
                 .map(|(id, _)| *id)
                 .collect::<Vec<_>>();
             for id in idle {
-                self.unload_runtime(id, true, true).await?;
+                if let Err(error) = self.unload_runtime(id, true, true).await {
+                    tracing::warn!(
+                        target: "neha::cluster",
+                        event = "cluster.passivate_space_failed",
+                        space = %id,
+                        error = %error,
+                        "an idle Space could not finish its passivation checkpoint"
+                    );
+                }
             }
         }
         if scan_wakeups {
@@ -1203,16 +1219,19 @@ impl Hosting {
         for task in &runtime.tasks {
             task.abort();
         }
-        if release {
+        let checkpoint_result = if release {
             let _ = Self::park_workers(&runtime).await;
             if prepare_passivation {
-                runtime.server.store.prepare_passivation().await?;
+                runtime.server.store.prepare_passivation().await
             } else {
-                runtime.server.store.checkpoint().await?;
+                runtime.server.store.checkpoint().await
             }
-        }
+        } else {
+            Ok(())
+        };
         self.spaces.lock().await.remove(&id);
         drop(runtime);
+        checkpoint_result?;
         Ok(())
     }
 
@@ -1726,6 +1745,8 @@ mod tests {
     use super::DrainPolicy;
     use super::*;
     use crate::config::Storage;
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    use crate::{AppendRequest, StoreError};
     use std::time::Duration;
 
     #[cfg(feature = "test-support")]
@@ -1912,5 +1933,220 @@ mod tests {
             "fencing forgets the in-flight opening"
         );
         opening.abort();
+    }
+
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    async fn open_postgres_runtime(
+        root: std::path::PathBuf,
+        pool: Arc<sqlx::postgres::PgPool>,
+        space: Id,
+    ) -> Arc<SpaceServer> {
+        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+        Arc::new(
+            SpaceServer::open_postgres_for_test(
+                Home::open(root).unwrap(),
+                (*pool).clone(),
+                control,
+                space,
+            )
+            .await
+            .unwrap(),
+        )
+    }
+
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    async fn postgres_hosting()
+    -> Option<(tempfile::TempDir, Arc<Hosting>, Arc<sqlx::postgres::PgPool>)> {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL Hosting test: NEHA_TEST_DATABASE_URL is not set");
+            return None;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        Some((directory, hosting, pool))
+    }
+
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    fn invitation_event() -> neha::record::EventDraft {
+        neha::record::EventDraft::new(
+            neha::record::EventKind::InvitationChanged,
+            neha::record::Author::User(Id::new()),
+            serde_json::json!({}),
+        )
+    }
+
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fatal_projection_unloads_only_the_failed_space_and_releases_its_lease() {
+        let Some((directory, mut hosting, pool)) = postgres_hosting().await else {
+            return;
+        };
+        let failed = Id::new();
+        let healthy = Id::new();
+        let failed_server =
+            open_postgres_runtime(directory.path().join("failed"), Arc::clone(&pool), failed).await;
+        let healthy_server =
+            open_postgres_runtime(directory.path().join("healthy"), Arc::clone(&pool), healthy)
+                .await;
+        Arc::get_mut(&mut hosting)
+            .expect("the test Hosting is not shared yet")
+            .cluster_node = failed_server.cluster_node();
+        let healthy_before = crate::postgres::cluster::lease_for_test(&pool, healthy)
+            .await
+            .unwrap()
+            .unwrap();
+        hosting.spaces.lock().await.insert(
+            failed,
+            Arc::new(SpaceRuntime {
+                server: Arc::clone(&failed_server),
+                router: Router::new(),
+                tasks: Vec::new(),
+            }),
+        );
+        hosting.spaces.lock().await.insert(
+            healthy,
+            Arc::new(SpaceRuntime {
+                server: Arc::clone(&healthy_server),
+                router: Router::new(),
+                tasks: Vec::new(),
+            }),
+        );
+
+        failed_server.store.fail_after_apply_for_test();
+        let error = crate::server::test_support::append_for_test(
+            &failed_server,
+            AppendRequest::new(
+                Id::new(),
+                "fatal-projection".to_owned(),
+                vec![invitation_event()],
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, StoreError::FatalProjection(_)));
+        assert!(failed_server.is_closed());
+
+        hosting.cluster_round(true).await.unwrap();
+
+        assert!(!hosting.spaces.lock().await.contains_key(&failed));
+        assert!(hosting.spaces.lock().await.contains_key(&healthy));
+        let failed_lease = crate::postgres::cluster::lease_for_test(&pool, failed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(failed_lease.0, None);
+        assert_eq!(
+            crate::postgres::cluster::lease_for_test(&pool, healthy)
+                .await
+                .unwrap()
+                .unwrap(),
+            healthy_before
+        );
+        crate::server::test_support::append_for_test(
+            &healthy_server,
+            AppendRequest::new(
+                Id::new(),
+                "healthy-after-fatal".to_owned(),
+                vec![invitation_event()],
+            ),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lost_lease_unload_preserves_the_new_owners_lease_and_fencing_token() {
+        let Some((directory, mut hosting, pool)) = postgres_hosting().await else {
+            return;
+        };
+        let space = Id::new();
+        let old_server =
+            open_postgres_runtime(directory.path().join("old-owner"), Arc::clone(&pool), space)
+                .await;
+        Arc::get_mut(&mut hosting)
+            .expect("the test Hosting is not shared yet")
+            .cluster_node = old_server.cluster_node();
+        hosting.spaces.lock().await.insert(
+            space,
+            Arc::new(SpaceRuntime {
+                server: Arc::clone(&old_server),
+                router: Router::new(),
+                tasks: Vec::new(),
+            }),
+        );
+
+        let bumped = crate::postgres::cluster::bump_fencing_token(&pool, space)
+            .await
+            .unwrap();
+        let new_root = directory.path().join("new-owner");
+        std::fs::create_dir_all(new_root.join("secrets")).unwrap();
+        std::fs::copy(
+            directory.path().join("old-owner/secrets/master.key"),
+            new_root.join("secrets/master.key"),
+        )
+        .unwrap();
+        let new_server = open_postgres_runtime(new_root, Arc::clone(&pool), space).await;
+        let new_token = crate::postgres::cluster::fencing_token_for_test(&pool, space)
+            .await
+            .unwrap();
+        assert!(new_token > bumped);
+        let new_lease = crate::postgres::cluster::lease_for_test(&pool, space)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            new_lease.0,
+            crate::server::test_support::pod_id_for_test(&new_server)
+        );
+
+        let error = crate::server::test_support::append_for_test(
+            &old_server,
+            AppendRequest::new(
+                Id::new(),
+                "stale-owner".to_owned(),
+                vec![invitation_event()],
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, StoreError::AlreadyOwned));
+        assert!(old_server.ownership.assert_live().is_err());
+        assert!(!old_server.cluster_node().unwrap().is_fenced());
+
+        hosting.cluster_round(false).await.unwrap();
+
+        assert!(!hosting.spaces.lock().await.contains_key(&space));
+        assert_eq!(
+            crate::postgres::cluster::lease_for_test(&pool, space)
+                .await
+                .unwrap()
+                .unwrap(),
+            new_lease
+        );
+        crate::server::test_support::append_for_test(
+            &new_server,
+            AppendRequest::new(
+                Id::new(),
+                "new-owner-after-unload".to_owned(),
+                vec![invitation_event()],
+            ),
+        )
+        .await
+        .unwrap();
     }
 }
