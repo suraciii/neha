@@ -469,11 +469,28 @@ where
 /// Projects the exact answer of one Subagent tool call.
 pub(super) fn apply_subagent_answered<S>(
     state: &mut S,
+    event: &Event,
     data: neha::record::SubagentAnswered,
 ) -> Result<(), String>
 where
     S: StateAccess,
 {
+    let run = required(
+        state.run(&data.run),
+        "a Subagent answer must belong to a started run",
+    )?;
+    if run.subagent.is_some() {
+        return Err("only a parent Run answers a Subagent call".to_owned());
+    }
+    if event.author != Author::Bot(run.bot) || event.acting != Some(run.acting) {
+        return Err("a Subagent answer is written by the answering Bot".to_owned());
+    }
+    if !matches!(
+        run.status,
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+    ) {
+        return Err("a finished Run cannot answer a Subagent call".to_owned());
+    }
     state.insert_subagent_answer((data.run, data.step, data.call), data.answer);
     Ok(())
 }
@@ -485,7 +502,8 @@ pub(super) fn apply_reply<S: StateAccess>(
     data: RunReply,
 ) -> Result<(), String> {
     let run = required(state.run(&data.run), "a reply must belong to a started run")?;
-    let pair = run.computer.map(|computer| (computer, run.bot));
+    let (run_bot, run_chat, run_acting) = (run.bot, run.chat, run.acting);
+    let pair = run.computer.map(|computer| (computer, run_bot));
     // A reply consumes exactly the steered Messages the request read. The
     // record's own list decides the input a replay rebuilds, so a list that
     // names a Message the Run never steered, or a Message an earlier reply
@@ -539,12 +557,26 @@ pub(super) fn apply_reply<S: StateAccess>(
         None => (false, None),
     };
     if is_subagent
+        && data.calls.is_empty()
         && let Some(content) = content
         && let Some(run) = optional(state.run_mut(&data.run))?
     {
         run.result = Some(content);
     }
     for child in &data.consumed_deliveries {
+        let child_run = required(state.run(child), "a delivery must name an existing Run")?;
+        if child_run.subagent.is_none()
+            || child_run.bot != run_bot
+            || child_run.chat != run_chat
+            || child_run.acting != run_acting
+            || !matches!(
+                child_run.status,
+                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+            )
+            || child_run.delivered
+        {
+            return Err("a reply consumes one terminal Subagent of its Conversation".to_owned());
+        }
         if let Some(run) = optional(state.run_mut(child))? {
             run.delivered = true;
         }

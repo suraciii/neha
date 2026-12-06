@@ -398,7 +398,9 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, \
          usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, \
          steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, \
-         waiting_json TEXT, PRIMARY KEY (run_id))",
+         waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, \
+         input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, \
+         PRIMARY KEY (run_id))",
     "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(bot_id, started_at)",
     "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
       ON proj_runs(standing_work_id, seq DESC)",
@@ -488,6 +490,16 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          tokenize = 'trigram case_sensitive 1')",
 ];
 
+/// Additive columns applied to an already expanded schema 37 database.
+const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
+    "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN subagent_title TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN subagent_parent TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN input TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN result TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0",
+];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -554,8 +566,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         });
     }
     if version == SCHEMA_VERSION {
+        let mut transaction = connection.begin().await?;
+        ensure_v37_columns(&mut transaction).await?;
         if stored_min_reader_version.is_none() {
-            let mut transaction = connection.begin().await?;
             sqlx::query(
                 "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
                  ON CONFLICT(key) DO NOTHING",
@@ -563,8 +576,8 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             .bind(SCHEMA_VERSION.to_string())
             .execute(&mut *transaction)
             .await?;
-            transaction.commit().await?;
         }
+        transaction.commit().await?;
         return Ok(());
     }
 
@@ -633,6 +646,7 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             .await?;
     }
 
+    ensure_v37_columns(&mut transaction).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
     )))
@@ -651,6 +665,43 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
     }
     transaction.commit().await?;
 
+    Ok(())
+}
+
+/// Schema 37 remains in its additive expand phase. Keep existing SQLite
+/// databases aligned with the current projection row without advancing the
+/// physical version that N-1 readers already understand.
+async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    // A restored or partially-created database may predate the projection
+    // table; it has no Subagent columns to add yet.
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let mut columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
+            .fetch_all(&mut *connection)
+            .await?;
+    columns.sort();
+    for (column, statement) in [
+        ("subagent", V37_RUN_COLUMN_STATEMENTS[0]),
+        ("subagent_title", V37_RUN_COLUMN_STATEMENTS[1]),
+        ("subagent_parent", V37_RUN_COLUMN_STATEMENTS[2]),
+        ("input", V37_RUN_COLUMN_STATEMENTS[3]),
+        ("result", V37_RUN_COLUMN_STATEMENTS[4]),
+        ("delivered", V37_RUN_COLUMN_STATEMENTS[5]),
+    ] {
+        if columns
+            .binary_search_by(|known| known.as_str().cmp(column))
+            .is_err()
+        {
+            sqlx::query(statement).execute(&mut *connection).await?;
+        }
+    }
     Ok(())
 }
 

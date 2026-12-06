@@ -734,6 +734,9 @@ fn approval_audience_data(
             "conversation": conversation,
             "bot": field("bot"),
             "computer": field("computer"),
+            // The Subagent whose Run asks, so a member who cannot read the
+            // acting User's private Card still names the source.
+            "subagent_title": field("subagent_title"),
             "action": field("action"),
             "tool": field("tool"),
             "arguments": field("arguments"),
@@ -1940,6 +1943,45 @@ mod tests {
     }
 
     #[test]
+    fn a_group_audience_approval_names_the_subagent_that_asked() {
+        // The reader is a Group member who is not the acting User: the bounded
+        // Card names the Subagent whose Run asks, so the member can place the
+        // source inside the Thread without the acting User's private details.
+        let account = reader();
+        let group = Id::new();
+        let acting = Id::new();
+        let mut view = view();
+        view.known_groups.insert(group);
+        view.readable_groups.insert(group);
+        view.posting_groups.insert(group);
+        let mut event = event(
+            EventKind::ApprovalRequested,
+            Author::Bot(Id::new()),
+            json!({
+                "approval": Id::new(),
+                "run": Id::new(),
+                "bot": Id::new(),
+                "computer": Id::new(),
+                "chat": group,
+                "acting": acting,
+                "action": Id::new(),
+                "tool": "shell",
+                "summary": "list the folder",
+                "reason": "first_use_local",
+                "cautions": [],
+                "subagent_title": "Research",
+            }),
+        );
+        event.acting = Some(acting);
+        let shown = event_for_account(account, event, &view, &HashSet::new())
+            .expect("a Group member reads the audience Approval");
+        assert_eq!(shown.data["subagent_title"], json!("Research"));
+        assert_eq!(shown.data["conversation"], json!(group));
+        // The private action details stay out of the member's copy.
+        assert!(shown.data.get("chat").is_none());
+    }
+
+    #[test]
     fn an_old_board_deletion_reaches_its_author_and_admins() {
         // A record from before the deletion carried its audience names no
         // owner: only the Admin and the User who deleted it learn of it.
@@ -2445,7 +2487,6 @@ mod tests {
             neha::surface::PRIMARY_BOT_CAPABILITY,
             neha::surface::EXPIRY_CAPABILITY,
             neha::surface::STANDING_WORK_CAPABILITY,
-            neha::surface::SUBAGENT_CAPABILITY,
             neha::surface::THINKING_CAPABILITY,
             neha::surface::BOT_PICTURE_CAPABILITY,
             neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,

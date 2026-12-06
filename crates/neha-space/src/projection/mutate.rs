@@ -420,6 +420,12 @@ fn run_row(
         )?,
         plan_json: text(&run.plan)?,
         waiting_json: optional_text(&run.waiting)?,
+        subagent: id(run.subagent),
+        subagent_title: run.subagent_title.clone(),
+        subagent_parent: id(run.subagent_parent),
+        input: run.input.clone(),
+        result: run.result.clone(),
+        delivered: i64::from(run.delivered),
     })
 }
 

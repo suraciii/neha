@@ -1,8 +1,9 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
+import type { EventKind } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { openChat, useView } from "@/test/view";
+import { element, openChat, useView, type View } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -11,50 +12,79 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
+// One event from a Bot, as the record would send it.
+function emit(kind: EventKind, seq: number, data: Record<string, unknown>) {
+  space.handlers?.onEvent?.({
+    seq: String(seq),
+    kind,
+    version: 1,
+    at: `2026-01-01T00:00:${String(seq).padStart(2, "0")}.000Z`,
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    data,
+  });
+}
+
+// What a Chat at rest shows. A background Subagent must leave all of it alone.
+function expectIdle(view: View) {
+  expect(view.container.querySelector(".chat__stop")).toBeNull();
+  expect(view.container.querySelector(".chat__state")).toBeNull();
+  expect(view.container.querySelector(".activity")).toBeNull();
+  expect(view.container.querySelector(".composer__queue")).toBeNull();
+  expect(view.container.querySelector(".composer__pending")).toBeNull();
+}
+
 // A live Subagent Run changes the Chat header without a roster read.
 describe("Subagent background", () => {
   it("adds a working Subagent and removes it when the Run ends", async () => {
     const view = await openChat();
     const chat = space.chat.id;
-    space.handlers?.onEvent?.({
-      seq: "10",
-      kind: "neha.run.queued",
-      version: 1,
-      at: "2026-01-01T00:00:10.000Z",
-      author: { kind: "bot", id: "b1" },
-      acting: "u1",
-      data: {
-        run: "sub1",
-        chat,
-        bot: "b1",
-        command: "sub1",
-        message: "m1",
-        origin: "subagent",
-        subagent: "s1",
-        subagent_title: "Research",
-        subagent_parent: "r1",
-        input: "Find X",
-      },
+    expectIdle(view);
+    emit("neha.run.queued", 10, {
+      run: "sub1",
+      chat,
+      bot: "b1",
+      command: "sub1",
+      message: "m1",
+      origin: "subagent",
+      subagent: "s1",
+      subagent_title: "Research",
+      subagent_parent: "r1",
+      input: "Find X",
     });
     await waitFor(() => expect(view.container.textContent).toContain("Research · Queued"));
+    expectIdle(view);
 
-    space.handlers?.onEvent?.({
-      seq: "11",
-      kind: "neha.run.started",
-      version: 1,
-      at: "2026-01-01T00:00:11.000Z",
-      author: { kind: "bot", id: "b1" },
-      acting: "u1",
-      data: {
-        run: "sub1",
-        chat,
-        bot: "b1",
-        command: "sub1",
-        message: "m1",
-        subagent: "s1",
-      },
+    emit("neha.run.started", 11, {
+      run: "sub1",
+      chat,
+      bot: "b1",
+      command: "sub1",
+      message: "m1",
+      subagent: "s1",
+    });
+    // A started event names no title: the page keeps the queued event's one.
+    await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
+    expectIdle(view);
+
+    // A second turn queues behind the working one. The line keeps the Run it
+    // names and its state: waiting outranks running, and running outranks a
+    // newer queued turn.
+    emit("neha.run.queued", 13, {
+      run: "sub1b",
+      chat,
+      bot: "b1",
+      command: "sub1b",
+      message: "m1",
+      origin: "subagent",
+      subagent: "s1",
+      subagent_title: "Research",
+      subagent_parent: "r1",
+      input: "Find X again",
     });
     await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
+    expect(view.container.textContent).not.toContain("Research · Queued");
+    expectIdle(view);
     flush(() =>
       fireEvent.click(view.container.querySelector<HTMLButtonElement>(".chat__background")!),
     );
@@ -64,15 +94,113 @@ describe("Subagent background", () => {
       ),
     );
 
-    space.handlers?.onEvent?.({
-      seq: "12",
-      kind: "neha.run.finished",
-      version: 1,
-      at: "2026-01-01T00:00:12.000Z",
-      author: { kind: "bot", id: "b1" },
-      acting: "u1",
-      data: { run: "sub1", status: "succeeded" },
-    });
+    emit("neha.run.finished", 12, { run: "sub1", status: "succeeded" });
     await waitFor(() => expect(view.container.textContent).not.toContain("Research · Working"));
+    expectIdle(view);
+  });
+
+  it("keeps an idle Chat idle through a Subagent's approval wait and failed end", async () => {
+    const view = await openChat();
+    const chat = space.chat.id;
+    expectIdle(view);
+
+    emit("neha.run.queued", 20, {
+      run: "sub2",
+      chat,
+      bot: "b1",
+      command: "sub2",
+      message: "m1",
+      origin: "subagent",
+      subagent: "s2",
+      subagent_title: "Research",
+      subagent_parent: "r1",
+      input: "Find Y",
+    });
+    emit("neha.run.started", 21, {
+      run: "sub2",
+      chat,
+      bot: "b1",
+      command: "sub2",
+      message: "m1",
+      subagent: "s2",
+    });
+    await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
+    expectIdle(view);
+
+    // The child asks to run a tool. Its Card is the one thing a Subagent may
+    // add to the stream; the Chat itself stays idle and offers no Stop.
+    emit("neha.approval.requested", 22, {
+      approval: "a-sub",
+      run: "sub2",
+      bot: "b1",
+      computer: "p1",
+      chat,
+      acting: "u1",
+      action: "act-sub",
+      index: 0,
+      step: 1,
+      call: "call-sub",
+      tool: "shell",
+      arguments: { command: "ls" },
+      summary: "shell: ls",
+      reason: "first_use_local",
+    });
+    await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
+    await waitFor(() => expect(view.container.textContent).toContain("Research · Waiting"));
+    expectIdle(view);
+
+    emit("neha.approval.decided", 23, {
+      approval: "a-sub",
+      run: "sub2",
+      allow: true,
+      lasting: false,
+      user: "u1",
+      rule: null,
+    });
+    await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
+    expectIdle(view);
+
+    // The child fails. Nothing of its failure reaches the Chat: no failed
+    // header mark, no failed Activity card, no Composer notice.
+    emit("neha.run.finished", 24, { run: "sub2", status: "failed", error: "the tool refused" });
+    await waitFor(() => expect(view.container.textContent).not.toContain("Research · Working"));
+    expectIdle(view);
+  });
+
+  it("keeps a reloaded Chat idle with an active Subagent and clears it on the end", async () => {
+    // A Snapshot names a Subagent already working when the page loads.
+    space.chats = [
+      {
+        ...space.chats[0]!,
+        background: [
+          { subagent: "s3", title: "Reloaded Research", status: "running", run: "sub3" },
+        ],
+      },
+    ];
+    const view = await openChat();
+    await waitFor(() => expect(view.container.textContent).toContain("Reloaded Research"));
+    expectIdle(view);
+
+    // A started event names no title: the page keeps the one the snapshot
+    // carried instead of falling back to a bare "Subagent".
+    emit("neha.run.started", 31, {
+      run: "sub3",
+      chat: space.chat.id,
+      bot: "b1",
+      command: "sub3",
+      message: "m1",
+      subagent: "s3",
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__background-item")?.textContent).toBe(
+        "Reloaded Research · Working",
+      ),
+    );
+    expectIdle(view);
+
+    emit("neha.run.finished", 30, { run: "sub3", status: "succeeded" });
+    await waitFor(() => expect(view.container.textContent).not.toContain("Reloaded Research"));
+    expectIdle(view);
+    expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
   });
 });

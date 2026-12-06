@@ -967,6 +967,25 @@ fn collect_run_children(
             output,
         )?;
     }
+    for ((run, step, call), change) in &delta.subagent_answers.changes {
+        if !is_active_run(state, &delta.runs.changes, *run) {
+            continue;
+        }
+        if matches!(change, Change::Upsert(_)) {
+            ensure_answer_unique(
+                state,
+                delta,
+                (*run, *step, call.clone()),
+                RunAnswerKind::Subagent,
+            )?;
+        }
+        collect_answer(
+            (*run, *step, call.clone()),
+            change,
+            RunAnswerKind::Subagent,
+            output,
+        )?;
+    }
     for ((run, step), change) in &delta.reply_seqs.changes {
         if !is_active_run(state, &delta.runs.changes, *run) {
             continue;
@@ -1071,7 +1090,13 @@ fn ensure_answer_unique(
         || kind != RunAnswerKind::Memory
             && answer_exists(&state.memory_answers, &delta.memory_answers.changes, &key)
         || kind != RunAnswerKind::Plan
-            && answer_exists(&state.plan_writes, &delta.plan_writes.changes, &key);
+            && answer_exists(&state.plan_writes, &delta.plan_writes.changes, &key)
+        || kind != RunAnswerKind::Subagent
+            && answer_exists(
+                &state.subagent_answers,
+                &delta.subagent_answers.changes,
+                &key,
+            );
     if duplicate {
         return Err(EntityMaterializeError::Duplicate {
             kind: EntityKindName::RunAnswer,

@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 
 use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
 use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::{RunStatus, RunView, State};
 
-use super::runs::{may_stop_run, stop_end_events};
-use super::{CommandContext, Outcome, append, existing, existing_outcome, store_error};
+use super::runs::may_stop_run;
+use super::{CommandContext, Outcome, append, existing, existing_outcome, json_error, store_error};
 
 /// Lists the Subagents in one Conversation.
 pub(super) fn list(
@@ -79,6 +80,11 @@ pub(super) fn show(
             "status": latest.status,
             "acting": latest.acting,
             "chat": latest.chat,
+            "run": latest.id,
+            "started_at": latest.started_at,
+            "error": latest.error,
+            "steps": latest.steps.len(),
+            "plan": latest.plan.len(),
             "output": output.flatten(),
         }),
         queued: Vec::new(),
@@ -111,20 +117,25 @@ pub(super) async fn stop(
         latest
     };
     let _gate = context.runs.gate(latest.bot).await;
-    let target = {
+    let (target, stopped) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let target = stop_target(&state, subagent, latest.bot)
-            .ok_or_else(|| ApiError::not_found("no such Subagent"))?;
+        let target =
+            latest_run(&state, subagent).ok_or_else(|| ApiError::not_found("no such Subagent"))?;
         may_stop_run(&state, &target, account.id)?;
-        target
+        let stopped = stop_drafts(
+            &state,
+            subagent,
+            target.bot,
+            target.chat,
+            target.acting,
+            None,
+        );
+        (target, stopped)
     };
-    if matches!(
-        target.status,
-        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-    ) {
+    let Some(stopped) = stopped else {
         let result = json!({"subagent": subagent, "status": target.status});
         context
             .store
@@ -137,22 +148,17 @@ pub(super) async fn stop(
             queued: Vec::new(),
             events: Vec::new(),
         });
-    }
-    let result = json!({"subagent": subagent, "status": RunStatus::Cancelled});
-    let (drafts, confirmation) = stop_end_events(context, &target)?;
+    };
+    let result: serde_json::Value = serde_json::from_str(&stopped.answer).map_err(json_error)?;
     let recorded_fingerprint = fingerprint.clone();
     let appended = append(
         context.store,
         context.state,
         command_id,
         fingerprint,
-        drafts,
+        stopped.drafts,
         Some(result.clone()),
-        crate::commands::maybe_settle_legacy_command(
-            target.settles_command,
-            target.command,
-            confirmation,
-        ),
+        None,
     )
     .await?;
     if appended.existing {
@@ -169,25 +175,101 @@ pub(super) async fn stop(
     })
 }
 
-/// Chooses the Run a stop ends: active work first, then queued work, then the
-/// latest terminal Run.
-fn stop_target(state: &State, subagent: Id, bot: Id) -> Option<RunView> {
+/// The one authoritative draft builder for stopping a Subagent.
+///
+/// It ends every active or queued Run of the Subagent, not just the newest:
+/// a `subagent_send` queued behind a stopped Run must not start next. A
+/// `thread` scope of `None` covers the whole Conversation; `Some(None)` is the
+/// Chat-level anchor and `Some(Some(id))` is one Group Thread.
+pub(crate) struct StopDrafts {
+    pub(crate) drafts: Vec<EventDraft>,
+    pub(crate) answer: String,
+}
+
+pub(crate) fn stop_drafts(
+    state: &State,
+    subagent: Id,
+    bot: Id,
+    chat: Id,
+    acting: Id,
+    thread: Option<Option<Id>>,
+) -> Option<StopDrafts> {
     let mut runs: Vec<&RunView> = state
         .runs
         .values()
-        .filter(|run| run.subagent == Some(subagent) && run.bot == bot)
+        .filter(|run| {
+            run.subagent == Some(subagent)
+                && run.bot == bot
+                && run.chat == chat
+                && run.acting == acting
+        })
+        .filter(|run| match thread {
+            None => true,
+            Some(thread) => {
+                let anchor = state
+                    .messages
+                    .iter()
+                    .find(|message| message.id == run.message)
+                    .and_then(|message| message.thread_id);
+                anchor == thread
+            }
+        })
+        .filter(|run| {
+            matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            )
+        })
         .collect();
     runs.sort_by_key(|run| run.seq);
-    runs.iter()
-        .rev()
-        .find(|run| matches!(run.status, RunStatus::Running | RunStatus::Waiting))
-        .or_else(|| {
-            runs.iter()
-                .rev()
-                .find(|run| run.status == RunStatus::Queued)
-        })
-        .or_else(|| runs.last())
-        .map(|run| (*run).clone())
+    if runs.is_empty() {
+        return None;
+    }
+    let mut drafts = Vec::new();
+    for run in &runs {
+        for action in run.actions.iter().filter(|action| !action.finished) {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(run.bot),
+                    json!({
+                        "run": run.id,
+                        "step": action.step,
+                        "action": action.id,
+                        "tool": action.tool,
+                        "status": neha::record::ActionStatus::Unknown,
+                        "output": "",
+                        "truncated": false,
+                        "omitted_bytes": 0,
+                        "error": null,
+                    }),
+                )
+                .acting(run.acting),
+            );
+        }
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(run.bot),
+                json!({
+                    "run": run.id,
+                    "status": RunStatus::Cancelled,
+                    "reply": null,
+                    "usage": state.run_usage(run.id),
+                    "error": null,
+                }),
+            )
+            .acting(run.acting),
+        );
+    }
+    let ids: Vec<Id> = runs.iter().map(|run| run.id).collect();
+    let answer = json!({
+        "subagent": subagent,
+        "status": RunStatus::Cancelled,
+        "runs": ids,
+    })
+    .to_string();
+    Some(StopDrafts { drafts, answer })
 }
 
 fn latest_run(state: &State, subagent: Id) -> Option<RunView> {

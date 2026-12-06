@@ -3967,3 +3967,151 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
         "recovery reads the same private history as the first turn"
     );
 }
+
+#[tokio::test]
+async fn a_stop_with_an_unknown_subagent_is_a_tool_refusal() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
+    let call = LoopCall {
+        call: "stop".into(),
+        tool: neha_loop::tools::SUBAGENT_STOP.into(),
+        arguments: json!({"subagent": Id::new()}),
+        ..LoopCall::default()
+    };
+    let output = recorder
+        .subagent(
+            1,
+            &call,
+            &neha_loop::tools::SubagentCall::Stop {
+                subagent: Id::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(output.text.contains("No such Subagent"), "{}", output.text);
+    assert_eq!(
+        space.state.lock().unwrap().runs[&parent].status,
+        RunStatus::Running,
+        "an unknown Subagent does not end the parent Run"
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
+    let spawn = LoopCall {
+        call: "spawn".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Research", "prompt": "Find X"}),
+        ..LoopCall::default()
+    };
+    recorder
+        .subagent(
+            1,
+            &spawn,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Research".into(),
+                prompt: "Find X".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let (subagent, first) = {
+        let state = space.state.lock().unwrap();
+        let first = state
+            .runs
+            .values()
+            .find(|run| run.subagent.is_some())
+            .cloned()
+            .unwrap();
+        (first.subagent.unwrap(), first.id)
+    };
+    let send = LoopCall {
+        call: "send".into(),
+        tool: neha_loop::tools::SUBAGENT_SEND.into(),
+        arguments: json!({"subagent": subagent, "message": "More"}),
+        ..LoopCall::default()
+    };
+    recorder
+        .subagent(
+            2,
+            &send,
+            &neha_loop::tools::SubagentCall::Send {
+                subagent,
+                message: "More".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let (stopped, second) = {
+        let state = space.state.lock().unwrap();
+        let second = state
+            .runs
+            .values()
+            .filter(|run| run.subagent == Some(subagent) && run.id != first)
+            .map(|run| run.id)
+            .next()
+            .unwrap();
+        (
+            crate::commands::subagents::stop_drafts(&state, subagent, bot, chat, owner, None)
+                .unwrap(),
+            second,
+        )
+    };
+    let finished = stopped
+        .drafts
+        .iter()
+        .filter(|draft| draft.kind == EventKind::RunFinished)
+        .count();
+    assert_eq!(finished, 2, "both active turns end in one transaction");
+    assert!(stopped.answer.contains(first.to_string().as_str()));
+    assert!(stopped.answer.contains(second.to_string().as_str()));
+}
+#[tokio::test]
+async fn a_failed_subagent_delivery_names_the_id_and_reason() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
+    let spawn = LoopCall {
+        call: "spawn".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Research", "prompt": "Find X"}),
+        ..LoopCall::default()
+    };
+    recorder
+        .subagent(
+            1,
+            &spawn,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Research".into(),
+                prompt: "Find X".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let child = {
+        let mut state = space.state.lock().unwrap();
+        let id = state
+            .runs
+            .values()
+            .find(|run| run.subagent.is_some())
+            .map(|run| run.id)
+            .unwrap();
+        let run = state.runs.get_mut(&id).unwrap();
+        run.status = RunStatus::Failed;
+        run.error = Some("the Machine is offline".into());
+        run.clone()
+    };
+    let text = crate::runs::delivery_text(&child);
+    assert!(text.contains(&child.subagent.unwrap().to_string()));
+    assert!(text.contains("the Machine is offline"));
+}

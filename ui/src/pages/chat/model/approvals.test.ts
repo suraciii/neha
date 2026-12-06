@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { Approval, RecordEvent } from "@/shared/api";
-import { approvalRequested, cautionsOf, escapeControls, localScope, parentOf } from "./approvals";
+import type { Approval, ApprovalAudienceView, RecordEvent } from "@/shared/api";
+import {
+  approvalAudience,
+  approvalRequested,
+  cautionsOf,
+  escapeControls,
+  localScope,
+  mergeGroupApprovals,
+  parentOf,
+} from "./approvals";
 
 // An approval whose summary is prose for the User, not a tool-prefixed action.
 const shell: Approval = {
@@ -122,5 +130,62 @@ describe("approvals", () => {
     );
     expect(escapeControls("a\u202eb.txt")).toBe("a\\u{202e}b.txt");
     expect(escapeControls("two\tlines\nand more")).toBe("two\tlines\nand more");
+  });
+
+  it("reads a Subagent's title and Thread from a Group audience Approval", () => {
+    const event: RecordEvent = {
+      seq: "2",
+      kind: "neha.approval.requested",
+      version: 1,
+      at: "2026-01-01T00:00:02.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u2",
+      data: {
+        approval: "a2",
+        conversation: "g1",
+        thread: "t1",
+        bot: "b1",
+        tool: "shell",
+        cautions: [],
+        waiting_on: "u2",
+        decided: null,
+        can_answer: true,
+        subagent_title: "Research",
+      },
+    };
+    expect(approvalAudience(event)).toMatchObject({
+      conversation: "g1",
+      thread: "t1",
+      waiting_on: "u2",
+      subagent_title: "Research",
+    });
+    // A projection that names no Subagent shows no title rather than an
+    // identifier, and one that names no Thread leaves placement to the Card.
+    expect(
+      approvalAudience({ ...event, data: { ...event.data, subagent_title: null, thread: null } }),
+    ).not.toHaveProperty("subagent_title");
+  });
+
+  it("keeps the Subagent title a Group read adds to a waiting Card", () => {
+    const shown: ApprovalAudienceView = {
+      approval: "a3",
+      conversation: "g1",
+      bot: "b1",
+      tool: "shell",
+      cautions: [],
+      waiting_on: "u2",
+      decided: null,
+      can_answer: true,
+    };
+    const listed = { ...shown, thread: "t1", subagent_title: "Research" };
+    // The live projection carried no title; the Space's read adds the source.
+    expect(mergeGroupApprovals([listed], [shown])).toEqual([
+      expect.objectContaining({ subagent_title: "Research", thread: "t1" }),
+    ]);
+    // A verdict still replaces the waiting Card, and keeps the title with it.
+    expect(mergeGroupApprovals([{ ...listed, decided: true }], [shown])[0]).toMatchObject({
+      decided: true,
+      subagent_title: "Research",
+    });
   });
 });

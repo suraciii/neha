@@ -2102,7 +2102,19 @@ impl State {
             latest
                 .entry(subagent)
                 .and_modify(|current| {
-                    if run.seq > current.seq {
+                    // A queued continuation must not hide the turn that is
+                    // waiting or working: the header names the most urgent
+                    // turn, not simply the newest Run.
+                    let priority = |status: RunStatus| match status {
+                        RunStatus::Waiting => 3,
+                        RunStatus::Running => 2,
+                        RunStatus::Queued => 1,
+                        _ => 0,
+                    };
+                    if priority(run.status) > priority(current.status)
+                        || (priority(run.status) == priority(current.status)
+                            && run.seq > current.seq)
+                    {
                         *current = run;
                     }
                 })
@@ -2331,7 +2343,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::ActionFinished(data) => runs::apply_action_finished(state, event, data)?,
             EventData::RunReply(data) => runs::apply_reply(state, event, data)?,
             EventData::RunSteered(data) => runs::apply_steered(state, event, data)?,
-            EventData::SubagentAnswered(data) => runs::apply_subagent_answered(state, data)?,
+            EventData::SubagentAnswered(data) => runs::apply_subagent_answered(state, event, data)?,
             EventData::ApprovalRequested(data) => approvals::apply_requested(state, event, data)?,
             EventData::ApprovalDecided(data) => approvals::apply_decided(state, event, data)?,
             EventData::ApprovalExpired(data) => approvals::apply_expired(state, event, data)?,

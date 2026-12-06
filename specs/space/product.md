@@ -134,7 +134,7 @@ An Admin can pause all Standing Work in [Settings → General](../client/product
 
 [Bot](../bot/product.md#standing-work) owns the Firing outcomes and the per-Standing-Work protections.
 
-A Subagent Run uses the stricter of the global Run limit and its own. The Operator sets the Subagent limits through `[limits].max_concurrent_subagents`, `[limits].max_subagent_depth`, `[limits].max_subagent_deliveries`, `[limits].subagent_wall_clock`, and `[limits].subagent_max_actions`. [Bot](../bot/product.md#subagents) owns when a Bot spawns one.
+A Subagent Run uses the stricter of the global Run limit and its own. The Operator sets the Subagent limits through `[limits].max_concurrent_subagents`, `[limits].max_subagent_depth` (only `1`), `[limits].max_subagent_deliveries`, `[limits].subagent_wall_clock`, and `[limits].subagent_max_actions`. [Bot](../bot/product.md#subagents) owns when a Bot spawns one.
 
 Neha shows Provider-reported [Usage](../../CONTEXT.md) as token counts. It stores no Model price table and estimates no amount.
 

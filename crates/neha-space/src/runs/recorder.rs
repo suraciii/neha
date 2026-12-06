@@ -230,6 +230,11 @@ impl RunLog<'_> {
     /// nothing more.
     async fn record(&self, request: AppendRequest) -> Result<(), LoopError> {
         let _gate = self.runs.gate(self.bot).await;
+        self.record_locked(request).await
+    }
+
+    /// Appends one run command with the Bot's gate already held.
+    async fn record_locked(&self, request: AppendRequest) -> Result<(), LoopError> {
         if !self.is_active()? {
             return Err(LoopError::Cancelled);
         }
@@ -272,6 +277,35 @@ impl RunLog<'_> {
         }
 
         Ok(())
+    }
+
+    /// Builds and records one append under the Bot's gate.
+    ///
+    /// A stop reads the child's actions and writes their ends in one critical
+    /// section, so an action cannot start between the read and the append.
+    pub(crate) async fn append_with_gate<T, F>(&self, build: F) -> Result<Option<T>, LoopError>
+    where
+        F: FnOnce(&crate::state::State) -> Result<(Vec<EventDraft>, T), LoopError>,
+    {
+        let _gate = self.runs.gate(self.bot).await;
+        let (drafts, value) = {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            build(&state)?
+        };
+        if drafts.is_empty() {
+            return Ok(None);
+        }
+        let command = Id::new();
+        self.record_locked(AppendRequest::new(
+            command,
+            format!("run.record:{command}"),
+            drafts,
+        ))
+        .await?;
+        Ok(Some(value))
     }
 
     /// Appends the events of the run and streams them to subscribers.
@@ -993,6 +1027,27 @@ impl Recorder for RunRecorder<'_> {
             }
             return approve_mcp(self, step, call, action, &tool, skipped, handoff).await;
         }
+        // One Local Computer shows one first-use card. The other Lanes claim
+        // behind it and re-read the first-use state after the answer lands.
+        let first_use = {
+            let state = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state.runs.get(&self.log.run);
+            run.and_then(|run| {
+                let bot = state.bots.get(&run.bot)?;
+                let computer = run.computer.unwrap_or(bot.computer);
+                let view = state.computers.get(&computer)?;
+                (view.kind == "local"
+                    && !state.first_use_allowed(bot.id, self.log.acting, computer))
+                .then_some((bot.id, self.log.acting, computer))
+            })
+        };
+        if let Some(key) = first_use {
+            self.log.runs.claim_first_use(key).await;
+        }
         let plan = {
             let state = self
                 .log
@@ -1001,6 +1056,14 @@ impl Recorder for RunRecorder<'_> {
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             approval::plan_approval(&state, &self.log, call)?
         };
+        if let Some(key) = first_use
+            && !matches!(
+                &plan,
+                ApprovalPlan::Wait(card) if card.reason == neha::record::ApprovalReason::FirstUseLocal
+            )
+        {
+            self.log.runs.release_first_use(key).await;
+        }
         match plan {
             ApprovalPlan::Allow(dispatched) => Ok(neha_loop::Authorization::Allow(dispatched)),
             ApprovalPlan::Refuse(reason) => Ok(neha_loop::Authorization::Refuse(reason)),
@@ -2360,104 +2423,76 @@ impl RunRecorder<'_> {
         call: &LoopCall,
         subagent: Id,
     ) -> Result<ToolOutput, LoopError> {
-        let run = {
+        let parent = self.log.run;
+        let (chat, bot, acting, thread) = {
             let state = self
                 .log
                 .state
                 .lock()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let thread = state.runs.get(&self.log.run).and_then(|run| {
-                state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == run.message)
-                    .and_then(|message| message.thread_id)
-            });
-            let mut runs: Vec<&crate::state::RunView> = state
+            let run = state
+                .runs
+                .get(&parent)
+                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+            if run.subagent.is_some() {
+                return Ok(ToolOutput::full(
+                    "A Subagent cannot stop another Subagent.".to_owned(),
+                ));
+            }
+            let thread = state
+                .messages
+                .iter()
+                .find(|message| message.id == run.message)
+                .and_then(|message| message.thread_id);
+            (run.chat, run.bot, run.acting, thread)
+        };
+        let stopped = self
+            .log
+            .append_with_gate(|state| {
+                let Some(stopped) = crate::commands::subagents::stop_drafts(
+                    state,
+                    subagent,
+                    bot,
+                    chat,
+                    acting,
+                    Some(thread),
+                ) else {
+                    return Ok((Vec::new(), String::new()));
+                };
+                let answer = stopped.answer.clone();
+                let mut drafts = stopped.drafts;
+                drafts.push(self.subagent_answer_draft(step, &call.call, &answer)?);
+                Ok((drafts, answer))
+            })
+            .await?;
+        if let Some(answer) = stopped {
+            if let Some(deps) = &self.log.deps {
+                deps.runs.wake_queued_subagents(deps, bot, None);
+            }
+            return Ok(ToolOutput::full(answer));
+        }
+        let status = {
+            let state = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let latest = state
                 .runs
                 .values()
                 .filter(|run| {
                     run.subagent == Some(subagent)
-                        && run.chat == self.log.chat
-                        && run.bot == self.log.bot
-                        && run.acting == self.log.acting
-                        && state
-                            .messages
-                            .iter()
-                            .find(|message| message.id == run.message)
-                            .and_then(|message| message.thread_id)
-                            == thread
+                        && run.bot == bot
+                        && run.chat == chat
+                        && run.acting == acting
                 })
-                .collect();
-            runs.sort_by_key(|run| run.seq);
-            let run = runs
-                .iter()
-                .rev()
-                .find(|run| matches!(run.status, RunStatus::Running | RunStatus::Waiting))
-                .or_else(|| {
-                    runs.iter()
-                        .rev()
-                        .find(|run| run.status == RunStatus::Queued)
-                })
-                .or_else(|| runs.last())
-                .map(|run| (*run).clone())
-                .ok_or_else(|| LoopError::Record("no such Subagent".to_owned()))?;
-            if matches!(
-                run.status,
-                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-            ) {
-                return Ok(ToolOutput::full(
-                    json!({"subagent": subagent, "status": run.status}).to_string(),
-                ));
+                .max_by_key(|run| run.seq);
+            match latest {
+                Some(run) => json!({"subagent": subagent, "status": run.status}).to_string(),
+                None => "No such Subagent belongs to this Conversation.".to_owned(),
             }
-            run
         };
-        // The record must not leave a started action without an end.
-        let mut drafts: Vec<EventDraft> = run
-            .actions
-            .iter()
-            .filter(|action| !action.finished)
-            .map(|action| {
-                EventDraft::new(
-                    EventKind::ActionFinished,
-                    Author::Bot(run.bot),
-                    json!({
-                        "run": run.id,
-                        "step": action.step,
-                        "action": action.id,
-                        "tool": action.tool,
-                        "status": neha::record::ActionStatus::Unknown,
-                        "output": "",
-                        "truncated": false,
-                        "omitted_bytes": 0,
-                        "error": null,
-                    }),
-                )
-                .acting(run.acting)
-            })
-            .collect();
-        drafts.push(
-            EventDraft::new(
-                EventKind::RunFinished,
-                Author::Bot(run.bot),
-                json!({
-                    "run": run.id,
-                    "status": RunStatus::Cancelled,
-                    "reply": null,
-                    "usage": neha::usage::Usage::default(),
-                    "error": null,
-                }),
-            )
-            .acting(run.acting),
-        );
-        let answer = json!({"subagent": subagent, "status": RunStatus::Cancelled}).to_string();
-        drafts.push(self.subagent_answer_draft(step, &call.call, &answer)?);
-        self.log.append(drafts).await?;
-        // The live answer and the recorded answer are the same text. If the
-        // child reached its own end before this stop, the projection keeps
-        // that end and the delivery carries its result; the stop itself
-        // reports the end it asked for.
-        Ok(ToolOutput::full(answer))
+        Ok(ToolOutput::full(status))
     }
 }
 
@@ -2784,6 +2819,11 @@ pub(crate) fn subagent_list_answer(
             "subagent": id,
             "title": latest.subagent_title,
             "status": latest.status,
+            "run": latest.id,
+            "started_at": latest.started_at,
+            "error": latest.error,
+            "steps": latest.steps.len(),
+            "plan": latest.plan.len(),
             "runs": runs.len(),
             "output": latest.result,
         })
@@ -2798,6 +2838,8 @@ pub(crate) fn subagent_list_answer(
             "subagent": id,
             "title": latest.subagent_title,
             "status": latest.status,
+            "run": latest.id,
+            "error": latest.error,
             "runs": runs.len(),
         }));
     }

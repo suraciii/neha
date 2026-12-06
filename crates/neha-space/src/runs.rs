@@ -40,6 +40,8 @@ pub use lifecycle::{
 pub(crate) use lifecycle::{fail_resume, fail_run, fail_run_locked, known_usage, run_is_active};
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
+#[cfg(test)]
+pub(crate) use prompt::delivery_text;
 pub(crate) use prompt::prompt_for;
 pub(crate) use prompt::{build_history, history_messages_for_run, subagent_history};
 #[cfg(test)]
@@ -146,6 +148,9 @@ pub struct RunQueue {
     bots: Mutex<HashMap<Id, Pump>>,
     /// The pump of each active Subagent lane, by Bot and Subagent.
     subagents: Mutex<HashMap<(Id, Id), Pump>>,
+    /// The Local Computer first-use claims in flight, by Bot, Acting User, and
+    /// Computer. A second Lane waits instead of showing a duplicate card.
+    first_use: tokio::sync::Mutex<HashMap<(Id, Id, Id), Arc<Notify>>>,
     /// Tells every pump that the Space stops.
     stop: watch::Sender<bool>,
 }
@@ -225,7 +230,34 @@ impl RunQueue {
         Self {
             bots: Mutex::new(HashMap::new()),
             subagents: Mutex::new(HashMap::new()),
+            first_use: tokio::sync::Mutex::new(HashMap::new()),
             stop,
+        }
+    }
+
+    /// Claims the first-use approval for one Local Computer.
+    ///
+    /// The first caller inserts a claim and returns; a later caller waits for
+    /// the decision, then claims afresh if the first-use still is not allowed.
+    pub(crate) async fn claim_first_use(&self, key: (Id, Id, Id)) {
+        loop {
+            let mut claims = self.first_use.lock().await;
+            if let Some(notify) = claims.get(&key) {
+                let notify = Arc::clone(notify);
+                drop(claims);
+                notify.notified().await;
+                continue;
+            }
+            claims.insert(key, Arc::new(Notify::new()));
+            return;
+        }
+    }
+
+    /// Releases the first-use claim after its decision or expiry.
+    pub(crate) async fn release_first_use(&self, key: (Id, Id, Id)) {
+        let notify = self.first_use.lock().await.remove(&key);
+        if let Some(notify) = notify {
+            notify.notify_waiters();
         }
     }
 
@@ -365,6 +397,43 @@ impl RunQueue {
         self.set_active(bot, subagent.map_or(Lane::Main, Lane::Subagent), run);
     }
 
+    /// Retires a Subagent lane that has drained, removing its pump and Task.
+    ///
+    /// The state and the pump entry are checked under the subagents lock, so a
+    /// Run queued between the check and the removal either keeps the entry or
+    /// starts a fresh pump after it. Returns whether the lane is gone.
+    fn retire_subagent_lane(
+        &self,
+        deps: &RunDeps,
+        bot: Id,
+        subagent: Id,
+        wake: &Arc<Notify>,
+    ) -> bool {
+        let mut subagents = self.subagents.lock().expect("subagent queue lock");
+        let Some(pump) = subagents.get(&(bot, subagent)) else {
+            return true;
+        };
+        if !Arc::ptr_eq(&pump.wake, wake) {
+            return false;
+        }
+        let has_work = match deps.state.lock() {
+            Ok(state) => state.runs.values().any(|run| {
+                run.bot == bot
+                    && run.subagent == Some(subagent)
+                    && matches!(
+                        run.status,
+                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                    )
+            }),
+            Err(_) => return false,
+        };
+        if has_work {
+            return false;
+        }
+        subagents.remove(&(bot, subagent));
+        true
+    }
+
     /// Returns whether a Bot's admit lock is held, for lock-order tests.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -381,29 +450,7 @@ impl RunQueue {
     /// The record already holds the run, so a lost wake-up, or a pump that
     /// ended after a store failure, is healed by the next wake or start.
     pub(crate) fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
-        {
-            let mut bots = self.bots.lock().expect("run queue lock");
-            // A shutdown that began before this call must not see a new pump.
-            if *self.stop.borrow() || deps.is_closed() {
-                return;
-            }
-            let pump = bots.entry(bot).or_insert_with(Pump::new);
-            if pump.worker.as_ref().is_some_and(JoinHandle::is_finished) {
-                pump.worker = None;
-            }
-            if pump.worker.is_none() {
-                let wake = Arc::clone(&pump.wake);
-                let stop = self.stop.subscribe();
-                pump.worker = Some(tokio::spawn(work(
-                    deps.clone(),
-                    bot,
-                    Lane::Main,
-                    wake,
-                    stop,
-                )));
-            }
-            pump.wake.notify_one();
-        }
+        self.wake_main(deps, bot);
         // A queued Subagent Run needs its own lane: the main pump would not
         // see it while the parent Conversation stays busy.
         let subagents: Vec<Id> = {
@@ -428,6 +475,64 @@ impl RunQueue {
             subagents
         };
         for subagent in subagents {
+            self.enqueue_subagent_deps(deps, bot, subagent);
+        }
+    }
+
+    /// Wakes only the Bot's main pump.
+    ///
+    /// A Subagent lane uses this for its parent, never for its own wake: a
+    /// broadcast here would leave a permit on the caller's Notify and turn a
+    /// lane that just parked into a busy loop.
+    pub(crate) fn wake_main(&self, deps: &RunDeps, bot: Id) {
+        {
+            let mut bots = self.bots.lock().expect("run queue lock");
+            // A shutdown that began before this call must not see a new pump.
+            if *self.stop.borrow() || deps.is_closed() {
+                return;
+            }
+            let pump = bots.entry(bot).or_insert_with(Pump::new);
+            if pump.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+                pump.worker = None;
+            }
+            if pump.worker.is_none() {
+                let wake = Arc::clone(&pump.wake);
+                let stop = self.stop.subscribe();
+                pump.worker = Some(tokio::spawn(work(
+                    deps.clone(),
+                    bot,
+                    Lane::Main,
+                    wake,
+                    stop,
+                )));
+            }
+            pump.wake.notify_one();
+        }
+    }
+
+    /// Wakes the Subagent lanes that hold queued work, optionally excepting
+    /// the lane that just released a concurrency slot.
+    pub(crate) fn wake_queued_subagents(&self, deps: &RunDeps, bot: Id, except: Option<Id>) {
+        let subagents: Vec<Id> = {
+            let Ok(state) = deps.state.lock() else {
+                return;
+            };
+            let mut subagents: Vec<Id> = state
+                .runs
+                .values()
+                .filter(|run| {
+                    run.bot == bot && run.status == RunStatus::Queued && run.subagent.is_some()
+                })
+                .filter_map(|run| run.subagent)
+                .collect();
+            subagents.sort_unstable();
+            subagents.dedup();
+            subagents
+        };
+        for subagent in subagents {
+            if Some(subagent) == except {
+                continue;
+            }
             self.enqueue_subagent_deps(deps, bot, subagent);
         }
     }
@@ -900,11 +1005,11 @@ async fn work(
             if deps.is_closed() || *stop.borrow() {
                 return;
             }
-            // A child pump that ends a Run -- including one that fails before
-            // it starts -- wakes the main pump so the delivery sweep can see
-            // the terminal child even when no inline enqueue ran.
+            // A child pump wakes only its parent. Waking every Subagent lane
+            // here leaves a permit on this lane's own Notify, so a lane that
+            // parks on an approval or the concurrency limit would spin.
             if lane != Lane::Main {
-                deps.runs.enqueue_deps(&deps, bot);
+                deps.runs.wake_main(&deps, bot);
             }
             if lane == Lane::Main
                 && let Err(error) = reconcile_deliveries(&deps, bot).await
@@ -932,6 +1037,15 @@ async fn work(
                 .and_then(|state| next_work(&state, &deps.links, bot, lane));
             let Some(work) = work else {
                 drop(admit);
+                if let Lane::Subagent(subagent) = lane {
+                    if deps.runs.retire_subagent_lane(&deps, bot, subagent, &wake) {
+                        return;
+                    }
+                    // The lane still has work it cannot start (waiting, at the
+                    // limit, or offline). Park until a real wake; the caller
+                    // that queued that work left a permit on this Notify.
+                    break;
+                }
                 // Nothing here can start: `next_queued` skips a Run whose
                 // Computer is offline, so a Run whose member left would stay
                 // queued until that Computer came back. Fail those here.
@@ -1864,13 +1978,18 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
             .map_err(|error| ApiError::internal(error.to_string()))?;
         deps.plane.publish(&appended.events);
     }
-    deps.runs.enqueue_deps(deps, bot);
+    deps.runs.wake_main(deps, bot);
+    deps.runs.wake_queued_subagents(deps, bot, None);
     Ok(())
 }
 
 /// Whether a delivery Run should wake the parent for this finished Subagent.
 fn delivery_needed(state: &crate::state::State, bot: Id, child: &RunView) -> bool {
     if child.delivered {
+        return false;
+    }
+    // A stopped Subagent carries no result worth waking its parent for.
+    if child.status == RunStatus::Cancelled {
         return false;
     }
     let thread = message_thread(state, child.message);
@@ -1890,7 +2009,17 @@ fn delivery_needed(state: &crate::state::State, bot: Id, child: &RunView) -> boo
             && matches!(run.status, RunStatus::Queued | RunStatus::Running)
             && message_thread(state, run.message) == thread
     });
-    !working && !queued
+    // A User Run already queued behind the parent reads the finished child
+    // when it starts; a separate delivery Run would only duplicate it.
+    let user_queued = state.runs.values().any(|run| {
+        run.origin == RunOrigin::User
+            && run.bot == bot
+            && run.chat == child.chat
+            && run.acting == child.acting
+            && run.status == RunStatus::Queued
+            && message_thread(state, run.message) == thread
+    });
+    !working && !queued && !user_queued
 }
 
 /// Returns the Group Thread a Run's anchor Message belongs to.
@@ -2061,5 +2190,30 @@ mod tests {
         assert!(!bot_computer_online(&state, &links, bot));
         state.end_reset(computer);
         assert!(bot_computer_online(&state, &links, bot));
+    }
+
+    #[tokio::test]
+    async fn a_first_use_claim_serializes_its_lanes() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        queue.claim_first_use(key).await;
+        let waiting = Arc::clone(&queue);
+        let second = tokio::spawn(async move { waiting.claim_first_use(key).await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            !second.is_finished(),
+            "a second lane waits for the decision"
+        );
+        queue.release_first_use(key).await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), second)
+            .await
+            .expect("the released claim wakes the second lane")
+            .expect("the waiter does not panic");
     }
 }

@@ -446,6 +446,10 @@ The queue has one main lane per Bot and one lane per Subagent. `active_run`, `Ch
 
 A child Run writes under the Bot's gate but has its own lane marker; the main Stop never targets it. The Bot's `active_runs` used for Roster and Board also excludes it.
 
+`neha.subagent.answered` is an `EventClass::Authority` event: a reader that does not know it MUST stop, because it decides whether a replayed tool call could run again.
+
+Unlike a Memory answer, it names the exact answer a parent tool call returned, including a refusal or a list.
+
 The parent's `Recorder::deliveries` returns every finished child Run that no main Run has read, taken from the projection. `neha.run.reply.consumed_deliveries` records the child Run identifiers the request read.
 
 When no main Run is working the Conversation, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
@@ -454,7 +458,9 @@ The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a 
 
 A Subagent's `BotToken` carries its identifier. The token MAY `GET /api/bot/files/{id}`; `POST /api/bot/messages`, `POST /api/bot/files`, `POST /api/bot/pages`, and `POST /api/bot/pages/{page}` answer `403`. The parent therefore remains the only writer to the Chat's Messages, Files, and Pages.
 
-`[limits].max_concurrent_subagents`, `max_subagent_depth`, `max_subagent_deliveries`, `subagent_wall_clock`, and `subagent_max_actions` bound the lanes. A Subagent Run uses the stricter of the global and Subagent limits. A finished Subagent's Push is suppressed; the parent's later reply is the Notification.
+`[limits].max_concurrent_subagents`, `max_subagent_deliveries`, `subagent_wall_clock`, and `subagent_max_actions` bound the lanes. `max_subagent_depth` is accepted only as 1: a Subagent never nests another.
+
+A Subagent Run uses the stricter of the global and Subagent limits. A finished Subagent's Push is suppressed; the parent's later reply is the Notification.
 
 ## Runs
 

@@ -28,12 +28,18 @@ import type { ChatState } from "./store";
 
 // The merged projection of the Runs the page heard about in one Chat, when it
 // has heard of any. A Run that waits for an approval outranks one that works,
-// and a Run that works outranks the latest one that ended.
-export function projectRuns(state: Pick<ChatState, "runs">, chatId: string): ChatStatus | null {
+// and a Run that works outranks the latest one that ended. A Subagent Run is
+// never part of the Chat's own state machine, and a projection that ever hears
+// of one leaves it out through the caller's predicate.
+export function projectRuns(
+  state: Pick<ChatState, "runs">,
+  chatId: string,
+  isSubagentRun?: (run: string) => boolean,
+): ChatStatus | null {
   const runs = state.runs[chatId];
   if (!runs) return null;
-  const active = Object.values(runs.active);
-  if (active.includes("waiting")) return "waiting";
+  const active = Object.entries(runs.active).filter(([run]) => !isSubagentRun?.(run));
+  if (active.some(([, step]) => step === "waiting")) return "waiting";
   if (active.length > 0) return "working";
   if (runs.last === "failed") return "failed";
   if (runs.last === "stopped" || runs.last === "succeeded") return "idle";
@@ -42,9 +48,13 @@ export function projectRuns(state: Pick<ChatState, "runs">, chatId: string): Cha
 
 // What a Chat is doing: the merged projection of its Runs, else the Space's
 // snapshot, else idle.
-export function statusOf(state: Pick<ChatState, "runs">, chat: Chat | Group): ChatStatus {
+export function statusOf(
+  state: Pick<ChatState, "runs">,
+  chat: Chat | Group,
+  isSubagentRun?: (run: string) => boolean,
+): ChatStatus {
   if (isGroup(chat)) return chat.status ?? "idle";
-  return projectRuns(state, chat.id) ?? chat.status ?? "idle";
+  return projectRuns(state, chat.id, isSubagentRun) ?? chat.status ?? "idle";
 }
 
 // The newest User request in a Chat. A Bot reply names its Run too, so only a
@@ -145,6 +155,8 @@ export interface ChatSelectorInputs {
   chatState: ChatState;
   followed: Accessor<FollowedRun | null>;
   groupActivities: Accessor<Record<string, RunActivity>>;
+  // Whether one Run is a Subagent working behind the Chat.
+  isSubagentRun: (run: string) => boolean;
   plans: Accessor<Record<string, PlanEntry[]>>;
   runChatOf: (run: string) => string | undefined;
   // The Run a queued follow works behind, when the Chat still has one.
@@ -159,6 +171,7 @@ export function createChatSelectors({
   chatState,
   followed,
   groupActivities,
+  isSubagentRun,
   plans,
   runChatOf,
   workingPredecessor,
@@ -170,7 +183,7 @@ export function createChatSelectors({
       // The Chat on screen carries the Bot's own word about it, which is newer
       // than the list's, so its mark reads the same as its header.
       const shown = chatState.activeChat?.id === chat.id ? chatState.activeChat : chat;
-      states[chat.id] = statusOf(chatState, shown);
+      states[chat.id] = statusOf(chatState, shown, isSubagentRun);
     }
     return states;
   });
@@ -185,7 +198,9 @@ export function createChatSelectors({
     for (const chat of chatState.chats) {
       const runs = chatState.runs[chat.id];
       if (!runs) continue;
-      const working = Object.keys(runs.active).find((run) => runs.active[run] === "running");
+      const working = Object.keys(runs.active).find(
+        (run) => runs.active[run] === "running" && !isSubagentRun(run),
+      );
       if (working === undefined) continue;
       // The record's own words are newer than the Space's cold answer; a Chat
       // the page never opened takes the progress its list answer carries.
@@ -209,7 +224,7 @@ export function createChatSelectors({
     const states: Record<string, ChatStatus> = {};
     for (const group of chatState.groups) {
       const shown = chatState.activeGroup?.id === group.id ? chatState.activeGroup : group;
-      states[group.id] = statusOf(chatState, shown);
+      states[group.id] = statusOf(chatState, shown, isSubagentRun);
     }
     return states;
   });
@@ -227,7 +242,7 @@ export function createChatSelectors({
   // Waiting is a Group state, but only the Acting User sees “for you”. The
   // bounded Approval projections name the User the Group waits for.
   const groupWaitingOn = (group: Group): string | null | undefined => {
-    if (statusOf(chatState, group) !== "waiting") return undefined;
+    if (statusOf(chatState, group, isSubagentRun) !== "waiting") return undefined;
     const waiting = (chatState.groupApprovals[group.id] ?? []).filter(isWaitingApproval);
     const own = waiting.find(
       (card) => (isAudienceApproval(card) ? card.waiting_on : card.acting) === account()?.id,
@@ -350,15 +365,19 @@ export function createChatSelectors({
   // it: the record gave it that word, so it is what the page renders from.
   const followedStep = () => {
     const run = followed()?.run;
-    if (!run) return null;
+    if (!run || isSubagentRun(run)) return null;
     const chat = activeId() ?? runChatOf(run);
     return (chat !== undefined ? chatState.runs[chat]?.active[run] : undefined) ?? null;
   };
   const shownActivity = () => {
+    const following = followed()?.run;
+    // A Subagent Run is shown in the background line, never as the Chat's own
+    // work: its steps, actions, and plan belong to no Activity card.
+    if (following && isSubagentRun(following)) return null;
     // Read first, so the render follows the Run's activity whichever way the
     // Run it follows is holding.
     const shown = activity();
-    if (!followed()) return chatStatus() === "failed" ? shown : null;
+    if (following === undefined) return chatStatus() === "failed" ? shown : null;
     const step = followedStep();
     if (step === "queued") {
       // The Run the queue waits behind keeps the stream's activity row while
@@ -384,6 +403,9 @@ export function createChatSelectors({
   // The working or waiting target can be stopped. A queue with no predecessor
   // still working has nothing to stop.
   const canStop = () => {
+    const following = followed()?.run;
+    // Stop ends the Chat's own work only; a Subagent is never its target.
+    if (following && isSubagentRun(following)) return false;
     const live = activity();
     const step = followedStep();
     if (live && (step === "running" || step === "waiting")) return true;

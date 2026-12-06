@@ -878,6 +878,7 @@ pub(crate) fn offer_subagent_tools(
                 !neha_loop::tools::is_screen(name)
                     && !neha_loop::tools::is_standing_work(name)
                     && !neha_loop::tools::is_space_management(name)
+                    && !neha_loop::tools::is_task(name)
             }
         });
     } else if origin != neha::record::RunOrigin::BoardTask {

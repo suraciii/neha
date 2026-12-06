@@ -1497,6 +1497,175 @@ describe("App Groups", () => {
     expect(view.container.querySelector(".thread-view .approval--group")).toBeNull();
   });
 
+  it("shows and answers an Acting User's Subagent Approval inside its Thread", async () => {
+    const root = groupMessage("t-sub", "Subagent Thread", "user", "u1");
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t-sub",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 0,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "waiting",
+        // The Thread's Subagent waits on the approval below. Its Run is no
+        // Message's Run, so the Thread's background read is what places the
+        // Card here.
+        background: [{ subagent: "s-sub", title: "Research", status: "waiting", run: "run-sub" }],
+      },
+    ];
+    space.groupApprovals = [
+      {
+        approval: "a-sub",
+        run: "run-sub",
+        bot: "b1",
+        chat: "g1",
+        action: "act-sub",
+        step: 1,
+        tool: "shell",
+        summary: "shell: ls",
+        reason: "first_use_local",
+        cautions: [],
+        acting: "u1",
+        decided: null,
+        subagent_title: "Research",
+      },
+    ];
+    const view = await openGroup([root]);
+    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view .approval")).toBeTruthy(),
+    );
+    const thread = element(view, ".thread-view");
+    expect(thread.querySelector(".approval")?.textContent).toContain("From Subagent Research");
+    const allow = [...thread.querySelectorAll<HTMLButtonElement>(".approval button")].find(
+      (known) => known.textContent === "Allow once",
+    );
+    if (!allow) throw new Error("no Allow once control on the Subagent's Approval");
+    flush(() => fireEvent.click(allow));
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({ approval: "a-sub", allow: true, lasting: false });
+  });
+
+  it("names a live Subagent audience Approval and lifts the Group to Waiting", async () => {
+    const root = groupMessage("t-audience", "Audience Thread", "user", "u1");
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t-audience",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 0,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([root]);
+    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
+    expect(view.container.querySelector(".thread-view .approval--group")).toBeNull();
+
+    // Another member's Subagent asks for a first-use approval. The Space's
+    // bounded projection names the Subagent and the Thread that holds it, and
+    // its Group projection says the Group waits.
+    const audience: ApprovalAudienceView = {
+      approval: "a-audience-sub",
+      conversation: "g1",
+      thread: "t-audience",
+      bot: "b1",
+      tool: "shell",
+      cautions: [],
+      waiting_on: "u2",
+      decided: null,
+      can_answer: true,
+      subagent_title: "Research",
+    };
+    space.groupApprovals = [audience];
+    space.groups[0]!.status = "waiting";
+    space.handlers?.onEvent?.({
+      seq: "70",
+      kind: "neha.approval.requested",
+      version: 1,
+      at: "2026-01-01T00:01:10.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u2",
+      data: { ...audience, action: "act-audience" },
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view .approval--group")?.textContent).toContain(
+        "From Subagent Research",
+      ),
+    );
+    await waitFor(() => expect(rowState(view)).toContain("Waiting for Grace"));
+  });
+
+  it("refreshes an open Thread's background as its Subagent starts", async () => {
+    const root = groupMessage("t-live", "Live Thread", "user", "u1");
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t-live",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 0,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([root]);
+    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
+    const thread = element(view, ".thread-view");
+    expect(thread.querySelector(".thread-view__background")).toBeNull();
+
+    // The Space projects the Thread's background from both its Group and its
+    // Thread summaries; the live event alone changes the Group the page holds.
+    const subagent = {
+      subagent: "s-live",
+      title: "Research",
+      status: "running" as const,
+      run: "run-live",
+    };
+    space.groupThreads = [{ ...space.groupThreads[0]!, status: "working", background: [subagent] }];
+    space.groups[0]!.background = [subagent];
+    record("neha.run.queued", {
+      run: "run-live",
+      chat: "g1",
+      bot: "b1",
+      command: "run-live",
+      message: root.id,
+      origin: "subagent",
+      subagent: "s-live",
+      subagent_title: "Research",
+      subagent_parent: "parent-live",
+      input: "Check the list",
+    });
+    await waitFor(() =>
+      expect(
+        element(view, ".thread-view").querySelector(".thread-view__background")?.textContent,
+      ).toContain("Research"),
+    );
+  });
+
   it("offers no Leave in a public Group", async () => {
     const group: Group = {
       ...groupFixture(),
@@ -1806,10 +1975,12 @@ describe("App Groups", () => {
         tool: index === 0 ? "shell" : "write_file",
       });
     }
-    await waitFor(() => expect(view.container.querySelectorAll(".activity")).toHaveLength(2));
-    expect(
-      [...view.container.querySelectorAll(".activity__bot")].map((node) => node.textContent),
-    ).toEqual(["Scout", "Quill"]);
+    const stream = element(view, ".chat__view .chat__stream");
+    await waitFor(() => expect(stream.querySelectorAll(".activity")).toHaveLength(2));
+    expect([...stream.querySelectorAll(".activity__bot")].map((node) => node.textContent)).toEqual([
+      "Scout",
+      "Quill",
+    ]);
   });
 
   it("moves a Group's background Subagent to Waiting while it asks", async () => {

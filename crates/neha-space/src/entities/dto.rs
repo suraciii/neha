@@ -700,6 +700,7 @@ pub(crate) enum RunAnswerKind {
     Vault,
     Memory,
     Plan,
+    Subagent,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
