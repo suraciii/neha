@@ -5,8 +5,6 @@
 //! trait and the overlay storage so a new State field cannot be added to only
 //! one implementation.
 
-#![allow(dead_code)]
-
 use neha::id::Id;
 use neha::record::{GroupRole, NotificationScope, PlanState, RunStatus};
 use std::collections::{HashMap, HashSet};
@@ -54,16 +52,12 @@ pub(crate) enum ReadEntity {
     Page(Id),
     /// A Run and its retained history.
     Run(Id),
-    /// An Approval card.
-    Approval(Id),
     /// A Standing Work's firing history.
     StandingFirings(Id),
     /// A compaction boundary.
     Compaction((Id, Option<Id>, Id)),
     /// One Group Thread.
     GroupThread { group: Id, thread: Id },
-    /// A Task.
-    Task(Id),
     /// A Vault credential request.
     VaultRequest(Id),
     /// A Question card.
@@ -72,11 +66,13 @@ pub(crate) enum ReadEntity {
 
 /// The entities a caller has made available to point reads.
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub(crate) struct ReadSet {
     all: bool,
     entities: HashSet<ReadEntity>,
 }
 
+#[allow(dead_code)]
 impl ReadSet {
     /// Allows every historical point read. This is the PR-1 compatibility mode
     /// while the complete State is still resident in memory.
@@ -497,6 +493,7 @@ pub(crate) trait StateAccess: StateCollections {
 macro_rules! entity_kind {
     ($name:ident, $key:ty) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[allow(dead_code)]
         pub(crate) struct $name;
         impl EntityKind for $name {
             type Key = $key;
@@ -505,6 +502,7 @@ macro_rules! entity_kind {
     };
     ($name:ident, $key:ty, $read:expr) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[allow(dead_code)]
         pub(crate) struct $name;
         impl EntityKind for $name {
             type Key = $key;
@@ -595,6 +593,7 @@ macro_rules! define_state_access {
         $(entity_kind!($hvkind, $hvkey, $hvread);)*
         $(entity_kind!($skind, $skey);)*
 
+        #[allow(dead_code)]
         pub(crate) trait StateCollections: Sized {
             $(
                 $(fn $get(&self, key: &$key) -> Option<&$value>;)?
@@ -796,6 +795,7 @@ macro_rules! define_state_access {
         }
 
         impl<'a> OverlayState<'a> {
+            #[allow(dead_code)]
             pub(crate) fn new(base: &'a State, read_set: ReadSet) -> Self {
                 Self {
                     base,
