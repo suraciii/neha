@@ -1,0 +1,52 @@
+//! The versioned `space_entities` write model.
+//!
+//! Events remain authoritative. This module only derives cache rows from the
+//! already validated touched-state delta and writes them in the append's own
+//! transaction.
+
+mod dto;
+mod materialize;
+#[cfg(feature = "postgres")]
+mod postgres;
+mod sqlite;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use dto::EntityKindName;
+#[cfg(test)]
+pub(crate) use dto::EntityPayload;
+pub(crate) use materialize::EntityMaterializer;
+#[cfg(feature = "postgres")]
+pub(crate) use postgres::write_entities as write_postgres_entities;
+pub(crate) use sqlite::write_entities as write_sqlite_entities;
+
+use neha::id::Id;
+use neha::seq::Seq;
+
+/// One coalesced cache change. `kind` is always a catalog value, never
+/// caller-provided text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EntityMutation {
+    pub(crate) kind: EntityKindName,
+    pub(crate) entity_id: String,
+    pub(crate) dto_version: u16,
+    pub(crate) change: EntityChange,
+}
+
+/// The final change to one entity row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EntityChange {
+    Upsert {
+        data_json: String,
+        updated_seq: Seq,
+    },
+    Delete {
+        updated_seq: Seq,
+    },
+    /// Deletes every tuple-key child of a run and its explicitly named actions.
+    DeleteRunChildren {
+        run: Id,
+        action_ids: Vec<Id>,
+        updated_seq: Seq,
+    },
+}

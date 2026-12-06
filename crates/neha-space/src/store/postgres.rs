@@ -759,6 +759,12 @@ impl PostgresStore {
         }
 
         if let Some(plan) = &plan {
+            crate::entities::write_postgres_entities(
+                &mut transaction,
+                self.space_id,
+                plan.entity_mutations(),
+            )
+            .await?;
             cluster::write_next_wakeup(&mut transaction, self.space_id, plan.next_wakeup_at())
                 .await?;
         }

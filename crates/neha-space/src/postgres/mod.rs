@@ -27,9 +27,11 @@ use crate::config::Storage;
 use crate::home::Home;
 
 pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
+#[allow(unused_imports)]
 pub(crate) use query::{
     PgQuery, pg_query, pg_query_as, pg_query_scalar, space_query, space_query_as,
-    space_query_control, space_query_scalar,
+    space_query_control, space_query_scalar, space_raw_query, space_raw_query_as,
+    space_raw_query_scalar,
 };
 pub(crate) use schema::{SPACE_TABLES, initialize, v37_tables_present};
 pub(crate) use snapshot::STATE_FORMAT_VERSION;

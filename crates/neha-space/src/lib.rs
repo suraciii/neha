@@ -18,6 +18,7 @@ mod crypto;
 mod deployment;
 pub mod diagnostics;
 mod dispatch;
+mod entities;
 mod error;
 mod expiry;
 pub mod home;

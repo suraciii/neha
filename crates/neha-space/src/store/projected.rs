@@ -1,8 +1,8 @@
 //! The single production event writer and the owner of its live projection.
 //!
 //! `ProjectedStore` serializes the whole append boundary: plan validation and
-//! the record transaction happen first, then the validated events are applied
-//! once to the shared State and published in sequence order. The commit task is
+//! the record transaction happen first, then the precomputed touched delta is
+//! applied once to the shared State and published in sequence order. The commit task is
 //! owned here so cancelling a caller cannot leave a committed batch unapplied.
 
 use std::ops::Deref;
@@ -452,6 +452,8 @@ impl Deref for ProjectedStore {
 mod tests {
     use std::sync::Arc;
 
+    use sqlx::Row;
+
     use neha::id::Id;
     use neha::record::{Author, EventDraft, EventKind, StandingTrigger, StandingWorkAdded};
     use neha::seq::Seq;
@@ -570,6 +572,158 @@ mod tests {
         assert!(events.try_recv().is_err());
     }
 
+    #[tokio::test]
+    async fn sqlite_append_writes_entities_atomically_and_retries_are_noops() {
+        let (directory, record, projected) = sqlite_store().await;
+        let url = format!(
+            "sqlite://{}",
+            directory
+                .path()
+                .join("db")
+                .join(crate::SPACE_DATABASE_FILE)
+                .display()
+        );
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let user = Id::new();
+        let request = AppendRequest::new(
+            Id::new(),
+            "entity:join".to_owned(),
+            vec![joined(user, "Ada")],
+        );
+        projected.append(request.clone()).await.unwrap();
+
+        let rows = sqlx::query(
+            "SELECT kind, entity_id, dto_version, data_json, updated_seq FROM space_entities \
+             ORDER BY kind, entity_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        let user_row = rows
+            .iter()
+            .find(|row| row.get::<String, _>("kind") == "user")
+            .unwrap();
+        assert_eq!(user_row.get::<String, _>("entity_id"), user.to_string());
+        assert_eq!(user_row.get::<i64, _>("dto_version"), 1);
+        assert_eq!(user_row.get::<i64, _>("updated_seq"), 1);
+        let payload = crate::entities::EntityPayload::decode(
+            crate::entities::EntityKindName::User,
+            &user.to_string(),
+            1,
+            user_row.get::<String, _>("data_json").as_str(),
+        )
+        .unwrap();
+        assert!(matches!(payload, crate::entities::EntityPayload::User(_)));
+        let settings = rows
+            .iter()
+            .find(|row| row.get::<String, _>("kind") == "space_settings")
+            .unwrap();
+        assert_eq!(settings.get::<String, _>("entity_id"), "singleton");
+
+        let repeated = projected.append(request).await.unwrap();
+        assert!(repeated.existing);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+
+        let before_state =
+            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_entity_write BEFORE INSERT ON space_entities \
+             BEGIN SELECT RAISE(ABORT, 'injected entity failure'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let failing = AppendRequest::new(
+            Id::new(),
+            "entity:rollback".to_owned(),
+            vec![joined(Id::new(), "Grace")],
+        );
+        assert!(projected.append(failing.clone()).await.is_err());
+        assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
+        assert_eq!(
+            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+            before_state
+        );
+        for table in ["events", "commands", "space_entities"] {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let expected = match table {
+                "events" | "commands" => 1,
+                _ => 2,
+            };
+            assert_eq!(count, expected, "{table} changed across rollback");
+        }
+        sqlx::query("DROP TRIGGER reject_entity_write")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let appended = projected.append(failing).await.unwrap();
+        assert_eq!(appended.events[0].seq, Seq::from_i64(2).unwrap());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 3);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_entity_writer_chunks_at_the_bind_limit() {
+        let (directory, _record, projected) = sqlite_store().await;
+        let users = (0..250).map(|_| Id::new()).collect::<Vec<_>>();
+        let events = users
+            .iter()
+            .enumerate()
+            .map(|(index, user)| joined(*user, &format!("User {index}")))
+            .collect();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:chunked".to_owned(),
+                events,
+            ))
+            .await
+            .unwrap();
+        let url = format!(
+            "sqlite://{}",
+            directory
+                .path()
+                .join("db")
+                .join(crate::SPACE_DATABASE_FILE)
+                .display()
+        );
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 251);
+        let settings_seq: i64 = sqlx::query_scalar(
+            "SELECT updated_seq FROM space_entities WHERE kind = 'space_settings'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(settings_seq, 250);
+        pool.close().await;
+    }
+
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_projected_append_orders_work_and_refuses_before_commit() {
@@ -664,6 +818,119 @@ mod tests {
         }
         assert!(events.try_recv().is_err());
         projected.checkpoint().await.unwrap();
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let user = Id::new();
+        let request = AppendRequest::new(
+            Id::new(),
+            "entity:join".to_owned(),
+            vec![joined(user, "Ada")],
+        );
+        projected.append(request.clone()).await.unwrap();
+
+        struct CountRow {
+            count: i64,
+        }
+        impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for CountRow {
+            fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+                Ok(Self {
+                    count: row.try_get("count")?,
+                })
+            }
+        }
+        let row = crate::postgres::space_raw_query_as::<CountRow>(
+            space,
+            "SELECT COUNT(*) AS count FROM space_entities",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(row.count, 2);
+        let wrong_space: i64 = crate::postgres::space_raw_query_scalar(
+            Id::new(),
+            "SELECT COUNT(*) FROM space_entities",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(wrong_space, 0, "RLS must hide another Space's entities");
+        assert!(projected.append(request).await.unwrap().existing);
+        let row = crate::postgres::space_raw_query_as::<CountRow>(
+            space,
+            "SELECT COUNT(*) AS count FROM space_entities",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(row.count, 2);
+
+        let before_state =
+            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+        let before_wakeup = projected.wakeup();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "CREATE FUNCTION reject_entity_write() RETURNS trigger LANGUAGE plpgsql \
+             AS $$ BEGIN RAISE EXCEPTION 'injected entity failure'; END; $$",
+        ))
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "CREATE TRIGGER reject_entity_write BEFORE INSERT OR UPDATE ON space_entities \
+             FOR EACH ROW EXECUTE FUNCTION reject_entity_write()",
+        ))
+        .execute(&admin)
+        .await
+        .unwrap();
+        let failing = AppendRequest::new(
+            Id::new(),
+            "entity:rollback".to_owned(),
+            vec![joined(Id::new(), "Grace")],
+        );
+        assert!(projected.append(failing.clone()).await.is_err());
+        assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
+        assert_eq!(projected.wakeup(), before_wakeup);
+        assert_eq!(
+            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+            before_state
+        );
+        for table in ["events", "commands", "space_entities"] {
+            let count: i64 = crate::postgres::space_raw_query_scalar(
+                space,
+                &format!("SELECT COUNT(*) FROM {table}"),
+            )
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+            let expected = match table {
+                "events" | "commands" => 1,
+                _ => 2,
+            };
+            assert_eq!(count, expected, "{table} changed across rollback");
+        }
+        sqlx::query("DROP TRIGGER reject_entity_write ON space_entities")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION reject_entity_write()")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let appended = projected.append(failing).await.unwrap();
+        assert_eq!(appended.events[0].seq, Seq::from_i64(2).unwrap());
+        admin.close().await;
     }
 
     #[cfg(feature = "postgres")]

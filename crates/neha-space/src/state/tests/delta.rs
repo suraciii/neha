@@ -588,6 +588,9 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
     let wakeup = WakeupState::from_state(&base).unwrap();
     let plan = CommitPlan::build(&base, seq(3), events, &wakeup, Timestamp::UNIX_EPOCH).unwrap();
     assert_state_eq_ignoring_ephemeral(&plan.state_delta().materialize(&base), &direct);
+    let mut applied = base.clone();
+    plan.state_delta().apply_to(&mut applied);
+    assert_state_eq_ignoring_ephemeral(&applied, &direct);
 }
 
 #[test]

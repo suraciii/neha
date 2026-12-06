@@ -92,6 +92,24 @@ impl<K, V> Default for MapDelta<K, V> {
 }
 
 impl<K, V> MapDelta<K, V> {
+    /// Applies only touched keys without cloning the map.
+    pub(crate) fn apply_to(&self, state: &mut HashMap<K, V>)
+    where
+        K: Eq + Hash + Clone,
+        V: Clone,
+    {
+        for (key, change) in &self.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    state.insert(key.clone(), touch.value.clone());
+                }
+                Change::Delete { .. } => {
+                    state.remove(key);
+                }
+            }
+        }
+    }
+
     /// Applies point changes to a map. Used by the test-only State A/B check.
     pub(crate) fn materialize(&self, base: &HashMap<K, V>) -> HashMap<K, V>
     where
@@ -129,6 +147,24 @@ impl<K, V> Default for BTreeMapDelta<K, V> {
 }
 
 impl<K, V> BTreeMapDelta<K, V> {
+    /// Applies only touched keys without cloning the map.
+    pub(crate) fn apply_to(&self, state: &mut BTreeMap<K, V>)
+    where
+        K: Ord + Clone,
+        V: Clone,
+    {
+        for (key, change) in &self.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    state.insert(key.clone(), touch.value.clone());
+                }
+                Change::Delete { .. } => {
+                    state.remove(key);
+                }
+            }
+        }
+    }
+
     /// Applies point changes to a map. Used by the test-only State A/B check.
     pub(crate) fn materialize(&self, base: &BTreeMap<K, V>) -> BTreeMap<K, V>
     where
@@ -217,6 +253,37 @@ impl<T> VecDelta<T> {
 }
 
 impl<T: Clone> VecDelta<T> {
+    /// Applies point replacements, removals, and appends in place.
+    pub(crate) fn apply_to(&self, state: &mut Vec<T>) {
+        for change in &self.base {
+            if let Change::Upsert(touch) = &change.change {
+                state[change.index] = touch.value.clone();
+            }
+        }
+        let removed = self
+            .base
+            .iter()
+            .filter(|change| matches!(change.change, Change::Delete { .. }))
+            .map(|change| change.index)
+            .chain(
+                self.appended
+                    .iter()
+                    .filter_map(|append| append.replaces_base),
+            )
+            .collect::<BTreeSet<_>>();
+        let mut index = 0;
+        state.retain(|_| {
+            let keep = !removed.contains(&index);
+            index += 1;
+            keep
+        });
+        state.extend(
+            self.appended
+                .iter()
+                .map(|append| append.touch.value.clone()),
+        );
+    }
+
     /// Applies the delta without changing the order of untouched base values.
     /// Used by the test-only State A/B check.
     pub(crate) fn materialize(&self, base: &[T]) -> Vec<T> {
@@ -274,6 +341,20 @@ impl<K> Default for SetDelta<K> {
 }
 
 impl<K> SetDelta<K> {
+    /// Applies touched membership without cloning the set.
+    pub(crate) fn apply_to(&self, state: &mut HashSet<K>)
+    where
+        K: Eq + Hash + Clone,
+    {
+        for (key, inserted, _) in &self.changes {
+            if *inserted {
+                state.insert(key.clone());
+            } else {
+                state.remove(key);
+            }
+        }
+    }
+
     /// Applies membership changes. Used by the test-only State A/B check.
     pub(crate) fn materialize(&self, base: &HashSet<K>) -> HashSet<K>
     where
@@ -303,6 +384,22 @@ pub(crate) struct OrderDelta {
 }
 
 impl OrderDelta {
+    /// Applies removed base positions and appends without cloning the Vec.
+    pub(crate) fn apply_to(&self, state: &mut Vec<Id>) {
+        let removed = self
+            .removed
+            .iter()
+            .map(|(index, _)| *index)
+            .collect::<BTreeSet<_>>();
+        let mut index = 0;
+        state.retain(|_| {
+            let keep = !removed.contains(&index);
+            index += 1;
+            keep
+        });
+        state.extend(self.appended.iter().copied());
+    }
+
     /// Applies the order delta. Used by the test-only State A/B check.
     pub(crate) fn materialize(&self, base: &[Id]) -> Vec<Id> {
         let removed = self
@@ -333,6 +430,16 @@ impl<T> Default for ScalarDelta<T> {
 }
 
 impl<T> ScalarDelta<T> {
+    /// Replaces a touched scalar in place.
+    pub(crate) fn apply_to(&self, state: &mut T)
+    where
+        T: Clone,
+    {
+        if let Some(touch) = &self.value {
+            *state = touch.value.clone();
+        }
+    }
+
     /// Returns the scalar after applying this delta.
     pub(crate) fn get<'a>(&'a self, base: &'a T) -> T
     where
@@ -373,6 +480,38 @@ pub(crate) struct GroupThreadsDelta {
 }
 
 impl GroupThreadsDelta {
+    /// Applies only touched groups and threads without cloning the index.
+    pub(crate) fn apply_to(&self, state: &mut HashMap<Id, HashMap<Id, ThreadView>>) {
+        for (group, change) in &self.groups {
+            match change {
+                GroupChange::Replace { removed, .. } => {
+                    let threads = state.entry(*group).or_default();
+                    for thread in removed {
+                        threads.remove(thread);
+                    }
+                }
+                GroupChange::Delete { .. } => {
+                    state.remove(group);
+                }
+            }
+        }
+        for ((group, thread), change) in &self.threads {
+            match change {
+                Change::Upsert(touch) => {
+                    state
+                        .entry(*group)
+                        .or_default()
+                        .insert(*thread, touch.value.clone());
+                }
+                Change::Delete { .. } => {
+                    if let Some(threads) = state.get_mut(group) {
+                        threads.remove(thread);
+                    }
+                }
+            }
+        }
+    }
+
     /// Applies group structure and thread changes. Used by the test-only A/B
     /// check and visits only the groups and threads named by the delta.
     pub(crate) fn materialize(

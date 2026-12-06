@@ -34,7 +34,7 @@ pub use neha::surface::FileSummary as FileView;
 pub use neha::surface::{PageSummary as PageSummaryView, PageView};
 #[cfg(test)]
 pub(crate) use overlay::MaterializeStateDelta;
-pub(crate) use overlay::{OverlayState, StateDelta};
+pub(crate) use overlay::{Change, OrderDelta, OverlayState, StateDelta, VecDelta};
 pub use standing::{StandingWorkFireView, StandingWorkView};
 
 /// The deterministic command that records a User's one initial Bot offer.
@@ -1781,7 +1781,7 @@ pub struct State {
     pub primary_bot_initialized: std::collections::HashSet<Id>,
     /// The runs each Chat follows, so its state is projected from an index
     /// instead of a scan of the record's runs.
-    chat_runs: HashMap<Id, chats::ChatRuns>,
+    pub(crate) chat_runs: HashMap<Id, chats::ChatRuns>,
     /// The Messages, in cursor order.
     pub messages: Vec<MessageView>,
     /// The Files, in cursor order.
@@ -1906,10 +1906,10 @@ pub struct State {
     pub handoff_runs: HashSet<Id>,
     /// The cursor of the resume that started each run's handoff guard, so a
     /// recovery can tell a reply made before the handoff from one made after.
-    handoff_since: HashMap<Id, Seq>,
+    pub(crate) handoff_since: HashMap<Id, Seq>,
     /// The runs whose guarded step recorded a successful built-in screenshot
     /// with its picture. The step's own record clears the guard.
-    handoff_observed: HashSet<Id>,
+    pub(crate) handoff_observed: HashSet<Id>,
     /// The cursor of each recorded reply, by run and step, so a recovery can
     /// place a reply before or after the handoff it must respect.
     reply_seqs: HashMap<(Id, u32), Seq>,
@@ -1952,7 +1952,7 @@ pub struct State {
     /// A screenshot's result can land after a handoff; the picture shows the
     /// screen as it was when the action started, so the run's observation
     /// records that generation rather than the one in force at the result.
-    screenshot_generations: HashMap<Id, u64>,
+    pub(crate) screenshot_generations: HashMap<Id, u64>,
     /// The Computer each Bot moved from most recently.
     ///
     /// The end of a moved screen's control belongs to the screen the Bot left,

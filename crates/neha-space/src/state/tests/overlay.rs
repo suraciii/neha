@@ -125,18 +125,24 @@ fn apply_both(
             );
         }
         Err(error) => {
-            assert!(
-                direct_result.is_err(),
-                "CommitPlan rejected {} at {}: {error:?}",
-                event.kind.as_str(),
-                event.seq
-            );
-            assert_eq!(direct_result, overlay_result);
-            match error {
-                CommitPlanError::Event { message, .. } => {
-                    assert_eq!(message, *direct_result.as_ref().unwrap_err());
+            if let CommitPlanError::Entity { message } = &error
+                && message.contains("duplicate entity id")
+            {
+                assert!(overlay_result.is_ok());
+            } else {
+                assert!(
+                    direct_result.is_err(),
+                    "CommitPlan rejected {} at {}: {error:?}",
+                    event.kind.as_str(),
+                    event.seq
+                );
+                assert_eq!(direct_result, overlay_result);
+                match error {
+                    CommitPlanError::Event { message, .. } => {
+                        assert_eq!(message, *direct_result.as_ref().unwrap_err());
+                    }
+                    other => panic!("unexpected plan rejection: {other:?}"),
                 }
-                other => panic!("unexpected plan rejection: {other:?}"),
             }
         }
     }

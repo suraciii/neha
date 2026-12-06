@@ -2,9 +2,9 @@
 //!
 //! Building a plan runs the sole reducer against an overlay over the committed
 //! State. The plan owns the events, the touched StateDelta, and the small
-//! wakeup cache; applying it after COMMIT still runs the same validated events
-//! over the real State and swaps the cache. It never clones or materializes
-//! the full State.
+//! wakeup cache and entity mutations; applying it after COMMIT applies only the
+//! precomputed touched delta and swaps the cache. It never clones or
+//! materializes the full State.
 //!
 //! `ProjectedStore` maps capacity errors to an explicit pre-commit refusal,
 //! serializes post-COMMIT apply and watermark advancement under its write lock,
@@ -18,7 +18,9 @@ use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
+use crate::entities::{EntityMaterializer, EntityMutation};
 use crate::state::{OverlayState, ReadSet, State, StateDelta, WakeupState, apply_event};
+#[cfg(test)]
 use crate::store::Projection;
 
 /// A validated event batch, its touched StateDelta, and post-commit wakeup cache.
@@ -27,6 +29,7 @@ pub(crate) struct CommitPlan {
     expected_seq: Seq,
     events: Arc<[Event]>,
     state_delta: StateDelta,
+    entity_mutations: Vec<EntityMutation>,
     wakeup: WakeupState,
     next_wakeup_at: Option<Timestamp>,
 }
@@ -38,8 +41,8 @@ impl CommitPlan {
     /// event must carry its successor, and every later event must be contiguous.
     /// Events are reduced in order over one overlay, so later events observe
     /// earlier writes. A rejection discards the overlay and cloned wakeup cache.
-    /// Duplicate positional IDs stay in `state_delta` and are diagnosed, not
-    /// rejected; entity/projection materializers own PK fail-fast behavior.
+    /// Duplicate positional IDs stay in `state_delta`; the entity materializer
+    /// rejects any duplicate that cannot be represented by its primary key.
     pub(crate) fn build(
         base: &State,
         expected_seq: Seq,
@@ -87,10 +90,17 @@ impl CommitPlan {
         }
         let next_wakeup_at = next_wakeup.next_wakeup_at(now);
         let state_delta = overlay.into_delta();
+        let entity_mutations =
+            EntityMaterializer::mutations(&state_delta, base).map_err(|error| {
+                CommitPlanError::Entity {
+                    message: error.to_string(),
+                }
+            })?;
         Ok(Self {
             expected_seq,
             events: events.into(),
             state_delta,
+            entity_mutations,
             wakeup: next_wakeup,
             next_wakeup_at,
         })
@@ -111,6 +121,11 @@ impl CommitPlan {
         &self.state_delta
     }
 
+    /// Returns the coalesced entity cache writes for this batch.
+    pub(crate) fn entity_mutations(&self) -> &[EntityMutation] {
+        &self.entity_mutations
+    }
+
     /// Returns the wakeup deadline computed for `now` during the build.
     pub(crate) const fn next_wakeup_at(&self) -> Option<Timestamp> {
         self.next_wakeup_at
@@ -118,10 +133,8 @@ impl CommitPlan {
 
     /// Applies a validated plan after COMMIT and replaces the wakeup cache.
     ///
-    /// The reducer is run only over the real State, never over a materialized
-    /// overlay. An error here means the State changed after validation or the
-    /// reducer is inconsistent; callers must treat it as fatal because the
-    /// legacy direct reducer can partially write before returning an error.
+    /// Only the precomputed touched delta is applied. The base sequence check
+    /// is the remaining guard against applying a plan to a different State.
     pub(crate) fn apply(
         self,
         current_seq: Seq,
@@ -134,15 +147,7 @@ impl CommitPlan {
                 actual: current_seq,
             });
         }
-        for event in self.events.iter() {
-            state
-                .apply(event)
-                .map_err(|message| CommitPlanError::Apply {
-                    kind: event.kind,
-                    seq: event.seq,
-                    message,
-                })?;
-        }
+        self.state_delta.apply_to(state);
         *wakeup = self.wakeup;
         Ok(())
     }
@@ -196,6 +201,9 @@ pub(crate) enum CommitPlanError {
         /// The cache invariant error.
         message: String,
     },
+    /// Entity materialization rejected an unrepresentable cache row.
+    #[error("entity materialization failed: {message}")]
+    Entity { message: String },
     /// A validated event failed while being applied after COMMIT.
     #[error("committed event {kind:?} at sequence {seq} failed projection: {message}")]
     Apply {
@@ -386,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn build_preserves_duplicate_ids_and_diagnoses_them() {
+    fn build_rejects_duplicate_entity_ids_before_sql() {
         let base = State::default();
         let wakeup = WakeupState::from_state(&base).unwrap();
         let author = Id::new();
@@ -413,21 +421,16 @@ mod tests {
         for event in &events {
             direct.apply(event).unwrap();
         }
-        let plan = CommitPlan::build(
+        let error = CommitPlan::build(
             &base,
             Seq::ZERO,
             events.clone(),
             &wakeup,
             Timestamp::UNIX_EPOCH,
         )
-        .unwrap();
-        assert_eq!(plan.state_delta().duplicate_ids(), vec![("mcps", server)]);
-        let mut applied = base.clone();
-        let mut applied_wakeup = wakeup;
-        plan.apply(Seq::ZERO, &mut applied, &mut applied_wakeup)
-            .unwrap();
-        assert_eq!(applied, direct);
-        assert_eq!(applied.mcps.len(), 2);
+        .unwrap_err();
+        assert!(matches!(error, CommitPlanError::Entity { .. }));
+        assert_eq!(direct.mcps.len(), 2);
         assert_eq!(base, State::default());
     }
 }
