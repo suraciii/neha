@@ -530,6 +530,7 @@ mod tests {
                 active_run: None,
                 plan: None,
                 waiting: None,
+                background: None,
             },
         );
         (state, user, bot, chat, work)
@@ -2043,6 +2044,7 @@ mod tests {
                 active_run: None,
                 plan: None,
                 waiting: None,
+                background: None,
             },
         );
         let projected = ProjectedStore::from_state(record, base.clone(), Seq::ZERO).unwrap();

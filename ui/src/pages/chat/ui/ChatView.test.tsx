@@ -1318,4 +1318,26 @@ describe("ChatView", () => {
     await waitFor(() => expect(stream.scrollTop).toBe(1000));
     expect(screen.container.querySelector(".chat__loading")).toBeNull();
   });
+
+  it("shows a working Subagent in the Chat header", () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+      waiting: null,
+      background: [
+        {
+          subagent: "s1",
+          title: "Research",
+          status: "running",
+          run: "r1",
+        },
+      ],
+    } as Chat;
+    const screen = view({ chat });
+    expect(screen.getByText("Research · Working")).toBeTruthy();
+  });
 });

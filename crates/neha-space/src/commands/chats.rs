@@ -693,6 +693,7 @@ pub(super) async fn chat_open(
         active_run: None,
         plan: None,
         waiting: None,
+        background: None,
     };
     let result = json!({"chat": view, "user": account.id, "created": true});
     let draft = EventDraft::new(
@@ -926,6 +927,7 @@ pub(super) fn chat_list(
                     bot_name: bot.name.clone(),
                     bot_picture: bot.picture,
                     bot_usable: state.can_use_bot(chat.bot, account.id).is_some(),
+                    background: Some(state.background_for_chat(chat.id)),
                 }
             })
             .collect();
@@ -943,11 +945,15 @@ pub(super) fn conversation_list(
         for chat in state.chats.values().filter(|chat| {
             chat.owner == account.id && state.can_use_bot(chat.bot, account.id).is_some()
         }) {
-            conversations.push(ConversationView::Chat(chat.clone()));
+            let mut chat = chat.clone();
+            chat.background = Some(state.background_for_chat(chat.id));
+            conversations.push(ConversationView::Chat(chat));
         }
         for id in &state.group_order {
             if let Some(group) = state.reads_group(*id, account.id) {
-                conversations.push(ConversationView::Group(group.clone()));
+                let mut group = group.clone();
+                group.background = Some(state.background_for_chat(group.id));
+                conversations.push(ConversationView::Group(group));
             }
         }
         serde_json::to_value(conversations).map_err(json_error)
@@ -964,6 +970,11 @@ pub(super) fn group_list(
             .group_order
             .iter()
             .filter_map(|id| state.reads_group(*id, account.id))
+            .map(|group| {
+                let mut group = group.clone();
+                group.background = Some(state.background_for_chat(group.id));
+                group
+            })
             .collect::<Vec<_>>();
         serde_json::to_value(groups).map_err(json_error)
     })
@@ -979,6 +990,11 @@ pub(super) fn group_show(
         state
             .reads_group(group, account.id)
             .ok_or_else(|| ApiError::not_found("no such Group"))
+            .map(|group| {
+                let mut group = group.clone();
+                group.background = Some(state.background_for_chat(group.id));
+                group
+            })
             .and_then(|group| serde_json::to_value(group).map_err(json_error))
     })
 }

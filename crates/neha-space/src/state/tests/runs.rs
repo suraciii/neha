@@ -2002,6 +2002,7 @@ fn a_chat_view_crosses_the_wire_with_its_state() {
         active_run: Some(run),
         plan: Some(PlanProgress { done: 2, total: 5 }),
         waiting: None,
+        background: None,
     };
     let value = serde_json::to_value(&view).unwrap();
     assert_eq!(value["id"], serde_json::json!(id));
@@ -2771,6 +2772,14 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
     }
 
     // A child Run works beside the Chat: it never becomes its Working run.
+    let background = state.background_for_chat(chat);
+    assert_eq!(
+        background
+            .iter()
+            .map(|view| (view.subagent, view.title.as_str(), view.status))
+            .collect::<Vec<_>>(),
+        [(subagent, "Research", RunStatus::Running)]
+    );
     assert_eq!(
         state
             .active_runs(bot_id)
@@ -2821,6 +2830,10 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         state.runs[&child].result.as_deref(),
         Some("X is 42."),
         "RunFinished prunes replies but keeps the child result"
+    );
+    assert!(
+        state.background_for_chat(chat).is_empty(),
+        "a finished Subagent leaves the background status"
     );
     assert_eq!(pending[0].result.as_deref(), Some("X is 42."));
     state

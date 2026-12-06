@@ -98,6 +98,7 @@ pub(super) fn apply_created<S: StateAccess>(
             active_run: None,
             plan: None,
             waiting: None,
+            background: None,
         },
     );
     state.insert_chat_runs(data.chat, ChatRuns::default());
@@ -510,6 +511,7 @@ impl State {
             .map(|thread| ThreadSummary {
                 thread: thread.clone(),
                 status: self.thread_status(group, thread.id),
+                background: Some(self.background_for_thread(group, thread.id)),
             })
             .collect()
     }

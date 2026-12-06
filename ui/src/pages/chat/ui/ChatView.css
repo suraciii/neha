@@ -314,6 +314,33 @@
   display: contents;
 }
 
+.chat__background {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 42%;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.chat__background-label {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.chat__background-item {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .chat__back {
   display: none;
   width: 32px;
@@ -1351,6 +1378,10 @@
     padding: 8px var(--chat-gutter) 6px;
     border-bottom: 0;
     background: transparent;
+  }
+
+  .chat__background {
+    display: none;
   }
 
   .chat__back {

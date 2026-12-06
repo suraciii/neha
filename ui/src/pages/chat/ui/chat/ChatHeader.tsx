@@ -43,6 +43,12 @@ type ChatHeaderProps = Pick<
 // the Run's working, stop, screen, and failed marks.
 export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
+  const background = () => props.group?.background ?? props.chat?.background ?? [];
+  const backgroundStatus = (state: string) => {
+    if (state === "queued") return t("chat.background.status.queued");
+    if (state === "waiting") return t("chat.background.status.waiting");
+    return t("chat.background.status.running");
+  };
   const [groupMenu, setGroupMenu] = createSignal(false);
   let groupMenuWrap: HTMLDivElement | undefined;
   let groupMenuTrigger: HTMLButtonElement | undefined;
@@ -199,6 +205,23 @@ export default function ChatHeader(props: ChatHeaderProps) {
           )}
         </Show>
       </div>
+      <Show when={background().length > 0}>
+        <div class="chat__background" aria-live="polite">
+          <span class="chat__background-label">
+            {t("chat.background.count", { count: background().length })}
+          </span>
+          <Show when={background().at(-1)}>
+            {(item) => (
+              <span class="chat__background-item">
+                {t("chat.background.item", {
+                  title: item().title,
+                  status: backgroundStatus(item().status),
+                })}
+              </span>
+            )}
+          </Show>
+        </div>
+      </Show>
       <Show when={props.group}>
         <div class="chat__group-view" role="tablist" aria-label={t("group.view.label")}>
           <button

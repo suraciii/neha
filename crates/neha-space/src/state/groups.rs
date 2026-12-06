@@ -105,6 +105,7 @@ where
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,
+            background: None,
         },
     );
     state.create_group_threads(data.group);

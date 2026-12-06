@@ -59,6 +59,7 @@ where
     // knowing where the action lands. A record written before runs named a
     // directory has none to project.
     let cwd = run.cwd.clone();
+    let subagent_title = run.subagent_title.clone();
     super::board::apply_run_waiting(state, data.run, true);
     state.push_approval(ApprovalView {
         approval: data.approval,
@@ -66,6 +67,7 @@ where
         bot: data.bot,
         computer: data.computer,
         chat: data.chat,
+        subagent_title,
         acting: data.acting,
         action: data.action,
         index: data.index,

@@ -214,6 +214,7 @@ fn approval(id: Id, run: Id) -> ApprovalView {
         expired: false,
         handoff: true,
         seq: seq(1),
+        subagent_title: None,
     }
 }
 
@@ -1233,6 +1234,7 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,
+            background: None,
         },
     );
     base.tasks.insert(

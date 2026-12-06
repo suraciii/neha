@@ -491,6 +491,7 @@ export interface Approval {
   run: string;
   bot: string;
   chat: string;
+  subagent_title?: string | null;
   action: string;
   step: number;
   tool: string;

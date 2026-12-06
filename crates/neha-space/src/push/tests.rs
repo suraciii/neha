@@ -92,6 +92,7 @@ fn state() -> (State, Id, Id, Id, Id) {
             active_run: None,
             plan: None,
             waiting: None,
+            background: None,
         },
     );
     state.runs.insert(
@@ -1048,6 +1049,7 @@ async fn a_group_question_notices_its_acting_member() {
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,
+            background: None,
         },
     );
     let (_directory, push) = push().await;
@@ -1257,6 +1259,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,
+            background: None,
         },
     );
     let source = Id::new();

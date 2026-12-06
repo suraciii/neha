@@ -617,6 +617,24 @@ pub struct PlanProgress {
     pub total: usize,
 }
 
+/// One Subagent working in a Conversation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct SubagentView {
+    /// The Subagent.
+    pub subagent: Id,
+    /// The title its parent gave it.
+    pub title: String,
+    /// Its current Run's state.
+    pub status: RunStatus,
+    /// Its current Run.
+    pub run: Id,
+    /// When that Run started, when it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_at: Option<Timestamp>,
+}
+
 /// A Chat.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -652,6 +670,10 @@ pub struct ChatView {
     /// its card. A ChatView from an older Space has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<RunWaitView>,
+    /// Subagents working in this Chat.
+    #[serde(default)]
+    #[ts(optional)]
+    pub background: Option<Vec<SubagentView>>,
 }
 
 /// A Chat in the caller's roster, with the Bot identity needed to read it.
@@ -679,6 +701,10 @@ pub struct ChatListEntry {
     pub bot_picture: Option<neha::surface::BotPicture>,
     /// Whether the caller may use the Bot now.
     pub bot_usable: bool,
+    /// Subagents working in this Chat.
+    #[serde(default)]
+    #[ts(optional)]
+    pub background: Option<Vec<SubagentView>>,
 }
 
 /// A User or Bot member of a Group.
@@ -752,6 +778,10 @@ pub struct GroupView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub board_id: Option<Id>,
+    /// Subagents working in any Thread of this Group.
+    #[serde(default)]
+    #[ts(optional)]
+    pub background: Option<Vec<SubagentView>>,
 }
 
 impl GroupView {
@@ -906,6 +936,10 @@ pub struct ThreadSummary {
     pub thread: ThreadView,
     /// Waiting, Working, Failed, or Idle as the Thread's Runs stand.
     pub status: ChatStatus,
+    /// Subagents working in this Thread.
+    #[serde(default)]
+    #[ts(optional)]
+    pub background: Option<Vec<SubagentView>>,
 }
 
 /// A deleted Bot whose Group Messages remain readable.
@@ -1300,6 +1334,10 @@ pub struct ApprovalView {
     pub computer: Id,
     /// The Chat.
     pub chat: Id,
+    /// The Subagent whose Run asks, when its Run is a Subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subagent_title: Option<String>,
     /// The User the Bot acts for; they answer.
     pub acting: Id,
     /// The action that waits.
@@ -2020,6 +2058,70 @@ impl State {
     fn page_readable(&self, page: &PageView, account: Id) -> bool {
         page.access.allows(page.owner, account)
             || (page.access == PageAccess::Group && self.user_in_group(page.chat, account))
+    }
+
+    /// Returns the Subagents working in one Conversation.
+    #[must_use]
+    pub fn background_for_chat(&self, chat: Id) -> Vec<SubagentView> {
+        self.background(chat, None)
+    }
+
+    /// Returns the Subagents working in one Group Thread.
+    #[must_use]
+    pub fn background_for_thread(&self, chat: Id, thread: Id) -> Vec<SubagentView> {
+        self.background(chat, Some(thread))
+    }
+
+    fn background(&self, chat: Id, thread: Option<Id>) -> Vec<SubagentView> {
+        let mut latest: HashMap<Id, &RunView> = HashMap::new();
+        for run in self.runs.values().filter(|run| {
+            run.chat == chat
+                && run.subagent.is_some()
+                && matches!(
+                    run.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                )
+        }) {
+            if let Some(thread) = thread {
+                let anchor_thread = self
+                    .messages
+                    .iter()
+                    .find(|message| message.id == run.message)
+                    .and_then(|message| message.thread_id);
+                if anchor_thread != Some(thread) {
+                    continue;
+                }
+            }
+            let subagent = run.subagent.expect("filtered to Subagent Runs");
+            latest
+                .entry(subagent)
+                .and_modify(|current| {
+                    if run.seq > current.seq {
+                        *current = run;
+                    }
+                })
+                .or_insert(run);
+        }
+        let mut views: Vec<(Seq, SubagentView)> = latest
+            .into_iter()
+            .map(|(subagent, run)| {
+                (
+                    run.seq,
+                    SubagentView {
+                        subagent,
+                        title: run
+                            .subagent_title
+                            .clone()
+                            .unwrap_or_else(|| "Subagent".to_owned()),
+                        status: run.status,
+                        run: run.id,
+                        started_at: run.started_at,
+                    },
+                )
+            })
+            .collect();
+        views.sort_by_key(|(seq, _)| *seq);
+        views.into_iter().map(|(_, view)| view).collect()
     }
 
     /// Returns the state a Thread's Runs project.

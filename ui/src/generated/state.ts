@@ -169,6 +169,10 @@ computer: string,
  */
 chat: string, 
 /**
+ * The Subagent whose Run asks, when its Run is a Subagent.
+ */
+subagent_title?: string, 
+/**
  * The User the Bot acts for; they answer.
  */
 acting: string, 
@@ -461,7 +465,11 @@ bot_picture: BotPicture | null,
 /**
  * Whether the caller may use the Bot now.
  */
-bot_usable: boolean, };
+bot_usable: boolean, 
+/**
+ * Subagents working in this Chat.
+ */
+background?: Array<SubagentView>, };
 
 /**
  * The live state of a Chat, projected from its runs.
@@ -515,7 +523,11 @@ plan: PlanProgress | null,
  * A run waiting for an approval names none: the approval list carries
  * its card. A ChatView from an older Space has none.
  */
-waiting?: RunWaitView | null, };
+waiting?: RunWaitView | null, 
+/**
+ * Subagents working in this Chat.
+ */
+background?: Array<SubagentView>, };
 
 /**
  * A Computer.
@@ -718,7 +730,11 @@ deleted_bots: Array<BotTombstone>,
 /**
  * The Board this Group's Tasks use.
  */
-board_id?: string, };
+board_id?: string, 
+/**
+ * Subagents working in any Thread of this Group.
+ */
+background?: Array<SubagentView>, };
 
 /**
  * An invitation that still admits one User.
@@ -1446,6 +1462,31 @@ usage: Usage | null,
 tool_calls: number, };
 
 /**
+ * One Subagent working in a Conversation.
+ */
+export type SubagentView = { 
+/**
+ * The Subagent.
+ */
+subagent: string, 
+/**
+ * The title its parent gave it.
+ */
+title: string, 
+/**
+ * Its current Run's state.
+ */
+status: RunStatus, 
+/**
+ * Its current Run.
+ */
+run: string, 
+/**
+ * When that Run started, when it has.
+ */
+started_at?: string, };
+
+/**
  * One Task's projected state.
  */
 export type TaskView = { 
@@ -1542,7 +1583,11 @@ thread: ThreadView,
 /**
  * Waiting, Working, Failed, or Idle as the Thread's Runs stand.
  */
-status: ChatStatus, };
+status: ChatStatus, 
+/**
+ * Subagents working in this Thread.
+ */
+background?: Array<SubagentView>, };
 
 /**
  * One Thread of a Group: its Root Message and the replies under it.

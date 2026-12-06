@@ -256,6 +256,13 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           <Show when={server()}>
             <p class="approval__source">{t("approval.server")}</p>
           </Show>
+          <Show when={props.approval.subagent_title}>
+            {(title) => (
+              <p class="approval__source">
+                {t("approval.subagent", { title: escapeControls(title()) })}
+              </p>
+            )}
+          </Show>
         </div>
       </header>
 

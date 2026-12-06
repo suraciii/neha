@@ -742,6 +742,7 @@ copy_dto!(ApprovalDto, ApprovalView {
     bot: Id = "Default::default",
     computer: Id = "Default::default",
     chat: Id = "Default::default",
+    subagent_title: Option<String> = "Default::default",
     acting: Id = "Default::default",
     action: Id = "Default::default",
     index: u32 = "Default::default",
