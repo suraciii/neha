@@ -51,7 +51,7 @@ pub(super) fn search(
             "a search's time range ends before it starts",
         ));
     }
-    let needle = query.to_lowercase();
+    let needle = crate::search::fold_search_text(query);
     let limit = if arguments.older {
         SEARCH_WIDENED_MATCHES
     } else {
@@ -118,7 +118,7 @@ pub(super) fn search(
         if !readable(file.chat) || !in_range(file.at) {
             return None;
         }
-        if !file.name.to_lowercase().contains(&needle) {
+        if !crate::search::fold_search_text(&file.name).contains(&needle) {
             return None;
         }
         // A File opens at the Message that carried it; an upload that never
@@ -159,7 +159,7 @@ pub(super) fn search(
                 None => true,
             })
             .filter(|bot| in_range(bot.created))
-            .filter(|bot| bot.name.to_lowercase().contains(&needle))
+            .filter(|bot| crate::search::fold_search_text(&bot.name).contains(&needle))
             .collect();
         // The newest Bot comes first; its identifier breaks a tie, so the
         // order never depends on how the state stores its map.
@@ -198,7 +198,7 @@ pub(super) fn search(
             .groups
             .values()
             .filter(|group| state.reads_group(group.id, viewer).is_some())
-            .filter(|group| group.name.to_lowercase().contains(&needle))
+            .filter(|group| crate::search::fold_search_text(&group.name).contains(&needle))
             .cloned()
             .collect::<Vec<_>>();
         matched.sort_by(|left, right| {
@@ -270,13 +270,12 @@ fn search_snippet(text: &str, needle: &str) -> Option<String> {
     if characters.is_empty() {
         return None;
     }
-    // Fold each character, remembering the folded byte offset it starts at.
-    let mut folded = String::new();
-    let mut starts: Vec<(usize, usize)> = Vec::with_capacity(characters.len());
-    for (index, (_, character)) in characters.iter().enumerate() {
-        starts.push((folded.len(), index));
-        folded.extend(character.to_lowercase());
-    }
+    let (folded, offsets) = crate::search::fold_search_text_with_offsets(text);
+    let starts: Vec<(usize, usize)> = offsets
+        .into_iter()
+        .enumerate()
+        .map(|(index, byte)| (byte, index))
+        .collect();
     let found = folded.find(needle)?;
     let end_folded = found + needle.len();
     // The first original character the match covers, and the one after its

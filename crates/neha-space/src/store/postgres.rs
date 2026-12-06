@@ -765,6 +765,12 @@ impl PostgresStore {
                 plan.entity_mutations(),
             )
             .await?;
+            crate::projection::write_postgres_projections(
+                &mut transaction,
+                self.space_id,
+                plan.projection_mutations(),
+            )
+            .await?;
             cluster::write_next_wakeup(&mut transaction, self.space_id, plan.next_wakeup_at())
                 .await?;
         }

@@ -1515,6 +1515,8 @@ async fn append(
     }
     if let Some(plan) = &plan {
         crate::entities::write_sqlite_entities(&mut transaction, plan.entity_mutations()).await?;
+        crate::projection::write_sqlite_projections(&mut transaction, plan.projection_mutations())
+            .await?;
     }
     if refuse_before_commit {
         return Err(StoreError::Corrupt(

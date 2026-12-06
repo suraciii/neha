@@ -1,0 +1,2571 @@
+//! Projection planner and writer behavior tests.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind};
+use neha::seq::Seq;
+use neha::time::Timestamp;
+use serde_json::json;
+use sqlx::Acquire as _;
+use sqlx::Row;
+use tempfile::tempdir;
+
+use crate::home::Home;
+use crate::state::{
+    ApprovalView, Change, MessageView, PageRecord, PageView, State, StateDelta, Touch, VecAppend,
+    VecBaseChange,
+};
+use crate::store::{AppendRequest, ProjectedStore, Store};
+
+use super::write_sqlite_projections as write_projections;
+use super::*;
+
+const PROJECTION_TABLES: [&str; 13] = [
+    "proj_messages",
+    "proj_threads",
+    "proj_files",
+    "proj_runs",
+    "proj_run_actions",
+    "proj_approvals",
+    "proj_questions",
+    "proj_pages",
+    "proj_page_versions",
+    "proj_compactions",
+    "proj_tasks",
+    "proj_standing_firings",
+    "proj_group_bot_activity",
+];
+
+async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
+    let directory = tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    (directory, record, projected)
+}
+
+async fn pool(directory: &tempfile::TempDir) -> sqlx::SqlitePool {
+    let url = format!(
+        "sqlite://{}",
+        directory
+            .path()
+            .join("db")
+            .join(crate::SPACE_DATABASE_FILE)
+            .display()
+    );
+    sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap()
+}
+
+async fn count(pool: &sqlx::SqlitePool, table: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn thread_status(pool: &sqlx::SqlitePool, thread: Id) -> String {
+    sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+        .bind(thread.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn state_message(id: Id, chat: Id) -> MessageView {
+    MessageView {
+        id,
+        chat,
+        author: Author::User(chat),
+        acting: None,
+        text: "history".to_owned(),
+        file: None,
+        card: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::ZERO,
+        run: None,
+        runs: Vec::new(),
+        mentions: Vec::new(),
+        all_bots: false,
+        thread_id: None,
+        reply_to: None,
+        handoff: None,
+        compacted: Some(false),
+        compacted_summary: None,
+    }
+}
+
+fn state_page(id: Id, chat: Id) -> PageRecord {
+    PageRecord {
+        view: PageView {
+            id,
+            chat,
+            owner: chat,
+            bot: Id::new(),
+            title: "history".to_owned(),
+            access: neha::record::PageAccess::OwnerOnly,
+            read_only: false,
+            current_version: 0,
+            media_type: String::new(),
+            size: 0,
+            sha256: String::new(),
+            created: Timestamp::UNIX_EPOCH,
+            updated: Timestamp::UNIX_EPOCH,
+            seq: Seq::ZERO,
+        },
+        versions: Default::default(),
+    }
+}
+
+fn approval_view(id: Id, run: Id) -> ApprovalView {
+    ApprovalView {
+        approval: id,
+        run,
+        bot: Id::new(),
+        computer: Id::new(),
+        chat: Id::new(),
+        subagent_title: None,
+        acting: Id::new(),
+        action: Id::new(),
+        index: 0,
+        step: 1,
+        call: "call".to_owned(),
+        tool: "shell".to_owned(),
+        arguments: json!({"command":"true"}),
+        summary: "shell".to_owned(),
+        reason: neha::record::ApprovalReason::Rule,
+        ambiguous: false,
+        rule: None,
+        lasting_scope: None,
+        lasting_scope_display: None,
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        grant_folder: None,
+        cwd: None,
+        path_style: None,
+        cautions: Vec::new(),
+        decided: None,
+        expires_at: None,
+        expired: false,
+        handoff: false,
+        seq: Seq::ZERO,
+    }
+}
+
+fn projection_file_row(id: Id, chat: Id, index: usize) -> FileRow {
+    FileRow {
+        file_id: id.to_string(),
+        chat_id: chat.to_string(),
+        name: format!("Grüße-{index}.csv"),
+        name_folded: fold_search_text(&format!("Grüße-{index}.csv")),
+        media_type: "text/csv".to_owned(),
+        sha256: "a".repeat(64),
+        size: index as i64,
+        author: format!("{{\"kind\":\"user\",\"id\":\"{chat}\"}}"),
+        acting_id: None,
+        at: 1,
+        seq: index as i64 + 1,
+    }
+}
+
+struct PrivateIds {
+    owner: Id,
+    bot: Id,
+    computer: Id,
+    chat: Id,
+    file: Id,
+    root: Id,
+    run: Id,
+    action: Id,
+    approval: Id,
+    question: Id,
+    card_message: Id,
+    page: Id,
+}
+
+struct RecreatedRunIds {
+    owner: Id,
+    user: Id,
+    bot: Id,
+    computer: Id,
+    chat: Id,
+    old_message: Id,
+    new_message: Id,
+    run: Id,
+    old_action: Id,
+    new_action: Id,
+}
+
+fn recreated_run_corpus(
+    new_action_is_run: bool,
+) -> (Vec<EventDraft>, Vec<EventDraft>, RecreatedRunIds) {
+    let run = Id::new();
+    let ids = RecreatedRunIds {
+        owner: Id::new(),
+        user: Id::new(),
+        bot: Id::new(),
+        computer: Id::new(),
+        chat: Id::new(),
+        old_message: Id::new(),
+        new_message: Id::new(),
+        run,
+        old_action: Id::new(),
+        new_action: if new_action_is_run { run } else { Id::new() },
+    };
+    let old_run = json!({
+        "run":ids.run,"chat":ids.chat,"bot":ids.bot,"command":Id::new(),"message":ids.old_message,
+    });
+    let setup = vec![
+        EventDraft::new(EventKind::UserJoined, Author::User(ids.owner), json!({"display_name":"Owner","is_admin":true})),
+        EventDraft::new(EventKind::UserJoined, Author::User(ids.user), json!({"display_name":"Member","is_admin":false})),
+        EventDraft::new(EventKind::ComputerCreated, Author::User(ids.owner), json!({"computer":ids.computer,"owner":ids.owner,"kind":"hosted","workspace":"/tmp/run"})),
+        EventDraft::new(EventKind::BotCreated, Author::User(ids.owner), json!({"bot":ids.bot,"owner":ids.owner,"name":"Scout","computer":ids.computer,"chat":Id::new()})),
+        EventDraft::new(EventKind::BotAccessChanged, Author::User(ids.owner), json!({"bot":ids.bot,"access":{"kind":"everyone"}})),
+        EventDraft::new(EventKind::ChatCreated, Author::User(ids.user), json!({"chat":ids.chat,"owner":ids.user,"bot":ids.bot})),
+        EventDraft::new(EventKind::MessageAdded, Author::User(ids.user), json!({"message":ids.old_message,"chat":ids.chat,"text":"old"})),
+        EventDraft::new(EventKind::RunQueued, Author::Bot(ids.bot), old_run.clone()).acting(ids.user),
+        EventDraft::new(EventKind::RunStarted, Author::Bot(ids.bot), old_run).acting(ids.user),
+        EventDraft::new(EventKind::RunStep, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"tool_calls":1})).acting(ids.user),
+        EventDraft::new(EventKind::ActionStarted, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"action":ids.old_action,"tool":"shell","arguments":{"command":"old"}})).acting(ids.user),
+        EventDraft::new(EventKind::ActionFinished, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"action":ids.old_action,"tool":"shell","status":"succeeded","output":"old"})).acting(ids.user),
+    ];
+    let new_run = json!({
+        "run":ids.run,"chat":ids.chat,"bot":ids.bot,"command":Id::new(),"message":ids.new_message,
+    });
+    let recreate = vec![
+        EventDraft::new(EventKind::UserRemoved, Author::User(ids.user), json!({"user":ids.user,"owner":ids.owner})),
+        EventDraft::new(EventKind::UserJoined, Author::User(ids.user), json!({"display_name":"Member","is_admin":false})),
+        EventDraft::new(EventKind::ChatCreated, Author::User(ids.user), json!({"chat":ids.chat,"owner":ids.user,"bot":ids.bot})),
+        EventDraft::new(EventKind::MessageAdded, Author::User(ids.user), json!({"message":ids.new_message,"chat":ids.chat,"text":"new"})),
+        EventDraft::new(EventKind::RunQueued, Author::Bot(ids.bot), new_run.clone()).acting(ids.user),
+        EventDraft::new(EventKind::RunStarted, Author::Bot(ids.bot), new_run).acting(ids.user),
+        EventDraft::new(EventKind::RunStep, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"tool_calls":1})).acting(ids.user),
+        EventDraft::new(EventKind::ActionStarted, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"action":ids.new_action,"tool":"shell","arguments":{"command":"new"}})).acting(ids.user),
+        EventDraft::new(EventKind::ActionFinished, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"action":ids.new_action,"tool":"shell","status":"succeeded","output":"new"})).acting(ids.user),
+    ];
+    (setup, recreate, ids)
+}
+
+fn private_corpus() -> (Vec<EventDraft>, PrivateIds) {
+    let ids = PrivateIds {
+        owner: Id::new(),
+        bot: Id::new(),
+        computer: Id::new(),
+        chat: Id::new(),
+        file: Id::new(),
+        root: Id::new(),
+        run: Id::new(),
+        action: Id::new(),
+        approval: Id::new(),
+        question: Id::new(),
+        card_message: Id::new(),
+        page: Id::new(),
+    };
+    let run = json!({
+        "run": ids.run, "chat": ids.chat, "bot": ids.bot,
+        "command": Id::new(), "message": ids.root,
+    });
+    let drafts = vec![
+        EventDraft::new(EventKind::UserJoined, Author::User(ids.owner), json!({"display_name":"Owner","is_admin":true})),
+        EventDraft::new(EventKind::ComputerCreated, Author::User(ids.owner), json!({"computer":ids.computer,"owner":ids.owner,"kind":"hosted","workspace":"/tmp/run"})),
+        EventDraft::new(EventKind::BotCreated, Author::User(ids.owner), json!({"bot":ids.bot,"owner":ids.owner,"name":"Scout","computer":ids.computer,"chat":ids.chat})),
+        EventDraft::new(EventKind::ChatCreated, Author::User(ids.owner), json!({"chat":ids.chat,"owner":ids.owner,"bot":ids.bot})),
+        EventDraft::new(EventKind::FileAdded, Author::User(ids.owner), json!({"file":ids.file,"chat":ids.chat,"name":"Grüße.csv","media_type":"text/csv","size":7,"sha256":"a".repeat(64)})),
+        EventDraft::new(EventKind::MessageAdded, Author::User(ids.owner), json!({"message":ids.root,"chat":ids.chat,"text":"Grüße Σ 中文 %_\\"})),
+        EventDraft::new(EventKind::RunQueued, Author::Bot(ids.bot), run.clone()).acting(ids.owner),
+        EventDraft::new(EventKind::RunStarted, Author::Bot(ids.bot), run.clone()).acting(ids.owner),
+        EventDraft::new(EventKind::RunAccess, Author::Bot(ids.bot), json!({"run":ids.run,"full_access":false,"grants":[],"cwd_writable":false})).acting(ids.owner),
+        EventDraft::new(EventKind::RunReply, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"content":"Working","calls":[{"call":"call-1","tool":"shell","arguments":{"command":"true"}}],"usage":{"uncached_input":3,"cache_read":4,"cache_write":5,"output":6,"reasoning":7}})).acting(ids.owner),
+        EventDraft::new(EventKind::RunStep, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"tool_calls":1})).acting(ids.owner),
+        EventDraft::new(EventKind::ActionStarted, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"action":ids.action,"tool":"shell","arguments":{"command":"true"}})).acting(ids.owner),
+        EventDraft::new(EventKind::ActionFinished, Author::Bot(ids.bot), json!({"run":ids.run,"step":1,"action":ids.action,"tool":"shell","status":"succeeded","output":"ok","shell":{"exit_code":0,"stdout_sha256":"b".repeat(64),"stdout":"ok","stdout_truncated":false,"stdout_complete":true}})).acting(ids.owner),
+        EventDraft::new(EventKind::ApprovalRequested, Author::Bot(ids.bot), json!({
+            "approval":ids.approval,"run":ids.run,"bot":ids.bot,"computer":ids.computer,
+            "chat":ids.chat,"acting":ids.owner,"action":ids.action,"index":0,"step":1,
+            "call":"call-1","tool":"shell","arguments":{"command":"true"},
+            "summary":"shell: true","reason":"first_use_local","lasting_scope":null,
+            "cautions":["not_undoable"],"handoff":true,
+        })).acting(ids.owner),
+        EventDraft::new(EventKind::ApprovalDecided, Author::User(ids.owner), json!({
+            "approval":ids.approval,"run":ids.run,"allow":true,"lasting":false,"user":ids.owner,
+        })).acting(ids.owner),
+        EventDraft::new(EventKind::MessageAdded, Author::Bot(ids.bot), json!({
+            "message":ids.card_message,"chat":ids.chat,"text":"Continue?","run":ids.run,
+            "card":{"kind":"question","question":ids.question,"input":{"text":"Continue?"}},
+        })).acting(ids.owner),
+        EventDraft::new(EventKind::QuestionRequested, Author::Bot(ids.bot), json!({
+            "question":ids.question,"message":ids.card_message,"run":ids.run,"chat":ids.chat,
+            "bot":ids.bot,"acting":ids.owner,"step":1,"index":0,"call":"call-1",
+            "input":{"text":"Continue?"},"expires_at":null,
+        })).acting(ids.owner),
+        EventDraft::new(EventKind::PageCreated, Author::Bot(ids.bot), json!({"page":ids.page,"owner":ids.owner,"bot":ids.bot,"source_chat":ids.chat,"title":"Report"})).acting(ids.owner),
+        EventDraft::new(EventKind::PageSaved, Author::Bot(ids.bot), json!({"page":ids.page,"version":1,"media_type":"text/html","size":5,"sha256":"c".repeat(64)})).acting(ids.owner),
+        EventDraft::new(EventKind::ChatCompacted, Author::Bot(ids.bot), json!({"chat":ids.chat,"bot":ids.bot,"up_to_seq":Seq::from_i64(6).unwrap(),"summary":"Summary"})).acting(ids.owner),
+        EventDraft::new(EventKind::RunFinished, Author::Bot(ids.bot), json!({"run":ids.run,"status":"failed","error":"boom","usage":null,"reply":null})).acting(ids.owner),
+    ];
+    (drafts, ids)
+}
+
+#[tokio::test]
+async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (drafts, ids) = private_corpus();
+    let request = AppendRequest::new(Id::new(), "projection:private".to_owned(), drafts);
+    let appended = projected.append(request.clone()).await.unwrap();
+    assert_eq!(appended.events.len(), 21);
+
+    for (table, expected) in [
+        ("proj_messages", 2),
+        ("proj_files", 1),
+        ("proj_runs", 1),
+        ("proj_run_actions", 1),
+        ("proj_approvals", 1),
+        ("proj_questions", 1),
+        ("proj_pages", 1),
+        ("proj_page_versions", 1),
+        ("proj_compactions", 1),
+        ("proj_threads", 0),
+        ("proj_tasks", 0),
+        ("proj_standing_firings", 0),
+        ("proj_group_bot_activity", 0),
+        ("proj_messages_fts", 2),
+    ] {
+        assert_eq!(count(&pool, table).await, expected, "{table}");
+    }
+    let message = sqlx::query("SELECT text_folded, compacted, compacted_summary, thread_id FROM proj_messages WHERE message_id = ?")
+        .bind(ids.root.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(message.get::<String, _>("text_folded"), "grüße σ 中文 %_\\");
+    assert_eq!(message.get::<i64, _>("compacted"), 1);
+    assert_eq!(message.get::<String, _>("compacted_summary"), "Summary");
+    assert_eq!(message.get::<Option<String>, _>("thread_id"), None);
+    let mirrored: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proj_messages m JOIN proj_messages_fts f ON f.rowid = m.rowid \
+         WHERE f.message_id = m.message_id AND f.chat_id = m.chat_id AND f.text_folded = m.text_folded",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(mirrored, 2);
+
+    let run = sqlx::query("SELECT status, thread_id, started_seq, seq, usage_seq, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json FROM proj_runs WHERE run_id = ?")
+        .bind(ids.run.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(run.get::<String, _>("status"), "failed");
+    assert_eq!(run.get::<Option<String>, _>("thread_id"), None);
+    assert_eq!(run.get::<Option<i64>, _>("started_seq"), Some(8));
+    assert_eq!(run.get::<i64, _>("seq"), 7);
+    assert_eq!(run.get::<i64, _>("usage_seq"), 21);
+    assert_eq!(run.get::<i64, _>("usage_uncached_input"), 3);
+    assert_eq!(run.get::<i64, _>("usage_cache_read"), 4);
+    assert_eq!(run.get::<i64, _>("usage_cache_write"), 5);
+    assert_eq!(run.get::<i64, _>("usage_output"), 6);
+    assert_eq!(run.get::<i64, _>("usage_reasoning"), 7);
+    assert!(
+        run.get::<String, _>("actions_json")
+            .contains("\"finished\":true")
+    );
+    assert!(run.get::<String, _>("actions_json").contains("\"shell\""));
+
+    let action =
+        sqlx::query("SELECT seq, output, shell_json FROM proj_run_actions WHERE action_id = ?")
+            .bind(ids.action.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(action.get::<i64, _>("seq"), 13);
+    assert_eq!(action.get::<String, _>("output"), "ok");
+    assert!(action.get::<Option<String>, _>("shell_json").is_some());
+    let approval: String =
+        sqlx::query_scalar("SELECT card_json FROM proj_approvals WHERE approval_id = ?")
+            .bind(ids.approval.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(approval.contains("\"handoff\":true"));
+    let closed: i64 = sqlx::query_scalar("SELECT closed FROM proj_questions WHERE question_id = ?")
+        .bind(ids.question.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(closed, 1);
+    let version: i64 =
+        sqlx::query_scalar("SELECT seq FROM proj_page_versions WHERE page_id = ? AND version = 1")
+            .bind(ids.page.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(version, 19);
+    let marker: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(marker, None, "PR-2c2.2 must not write a trust marker");
+    let manifest: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'hot_state_manifest_version'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(manifest, None, "PR-2c2.2 must not write a manifest marker");
+
+    assert!(projected.append(request).await.unwrap().existing);
+    assert_eq!(count(&pool, "proj_messages").await, 2);
+    assert_eq!(count(&pool, "proj_messages_fts").await, 2);
+
+    let before_state = projected.shared_state().lock().unwrap().clone();
+    let before_wakeup = projected.wakeup();
+    let rollback_tables = ["events", "commands", "space_entities", "proj_messages"];
+    let mut before_counts = Vec::new();
+    for table in rollback_tables {
+        before_counts.push((table, count(&pool, table).await));
+    }
+    // FTS5 virtual tables do not support triggers. Removing the table makes
+    // the FTS insert fail after proj_messages was written, which proves the
+    // surrounding append transaction rolls the base row back as well.
+    sqlx::query("DROP TABLE proj_messages_fts")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let failing = AppendRequest::new(
+        Id::new(),
+        "projection:rollback".to_owned(),
+        vec![EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(ids.owner),
+            json!({"message":Id::new(),"chat":ids.chat,"text":"must roll back"}),
+        )],
+    );
+    assert!(projected.append(failing.clone()).await.is_err());
+    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(21).unwrap());
+    assert_eq!(projected.wakeup(), before_wakeup);
+    assert_eq!(&*projected.shared_state().lock().unwrap(), &before_state);
+    for (table, before) in before_counts {
+        let after = count(&pool, table).await;
+        assert_eq!(after, before, "{table} changed across rollback");
+    }
+    sqlx::query("CREATE VIRTUAL TABLE proj_messages_fts USING fts5(message_id UNINDEXED, chat_id UNINDEXED, text_folded, tokenize = 'trigram case_sensitive 1')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) SELECT rowid, message_id, chat_id, text_folded FROM proj_messages")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_messages_fts").await, 2);
+    let retried = projected.append(failing).await.unwrap();
+    assert_eq!(retried.events[0].seq, Seq::from_i64(22).unwrap());
+    assert_eq!(count(&pool, "proj_messages").await, 3);
+    assert_eq!(count(&pool, "proj_messages_fts").await, 3);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:compaction-advance".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ChatCompacted,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "chat":ids.chat,"bot":ids.bot,
+                        "up_to_seq":Seq::from_i64(16).unwrap(),"summary":"Second summary",
+                    }),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let markers: (i64, i64) = sqlx::query_as(
+        "SELECT SUM(CASE WHEN message_id = ? THEN compacted ELSE 0 END), \
+         SUM(CASE WHEN message_id = ? THEN compacted ELSE 0 END) FROM proj_messages",
+    )
+    .bind(ids.root.to_string())
+    .bind(ids.card_message.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(markers, (0, 1));
+    assert_eq!(count(&pool, "proj_messages_fts").await, 3);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_page_delete_recreate_save_replaces_old_versions_in_one_batch() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (drafts, ids) = private_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:page-versions-setup".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:page-v2".to_owned(),
+            vec![EventDraft::new(
+                EventKind::PageSaved,
+                Author::Bot(ids.bot),
+                json!({"page":ids.page,"version":2,"media_type":"text/html","size":5,"sha256":"d".repeat(64)}),
+            )
+            .acting(ids.owner)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_page_versions").await, 2);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:page-recreate".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::PageDeleted,
+                    Author::User(ids.owner),
+                    json!({"page":ids.page,"access":{"kind":"owner_only"}}),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(ids.bot),
+                    json!({"page":ids.page,"owner":ids.owner,"bot":ids.bot,"source_chat":ids.chat,"title":"Recreated"}),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(ids.bot),
+                    json!({"page":ids.page,"version":1,"media_type":"text/html","size":5,"sha256":"e".repeat(64)}),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_page_versions").await, 1);
+    let version: (i64, String) =
+        sqlx::query_as("SELECT version, sha256 FROM proj_page_versions WHERE page_id = ?")
+            .bind(ids.page.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(version.0, 1);
+    assert_eq!(version.1, "e".repeat(64));
+    let page: (i64, String) =
+        sqlx::query_as("SELECT current_version, title FROM proj_pages WHERE page_id = ?")
+            .bind(ids.page.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(page, (1, "Recreated".to_owned()));
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remains() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, recreate, ids) = recreated_run_corpus(false);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-recreate-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-recreate".to_owned(),
+            recreate,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    let action: String =
+        sqlx::query_scalar("SELECT action_id FROM proj_run_actions WHERE run_id = ?")
+            .bind(ids.run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(action, ids.new_action.to_string());
+    let actions_json: String =
+        sqlx::query_scalar("SELECT actions_json FROM proj_runs WHERE run_id = ?")
+            .bind(ids.run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(actions_json.contains(&ids.new_action.to_string()));
+    assert!(!actions_json.contains(&ids.old_action.to_string()));
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-recreate-finish".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(ids.bot),
+                    json!({"run":ids.run,"status":"succeeded","usage":null,"reply":null}),
+                )
+                .acting(ids.user),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_action_id_equal_to_run_id_does_not_collide_with_reconcile_key() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, recreate, ids) = recreated_run_corpus(true);
+    assert_eq!(ids.new_action, ids.run);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:collision-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:collision-recreate".to_owned(),
+            recreate,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    let action: String =
+        sqlx::query_scalar("SELECT action_id FROM proj_run_actions WHERE run_id = ?")
+            .bind(ids.run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(action, ids.run.to_string());
+    let old: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE action_id = ?")
+        .bind(ids.old_action.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(old, 0);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:collision-finish".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(ids.bot),
+                    json!({"run":ids.run,"status":"succeeded","usage":null,"reply":null}),
+                )
+                .acting(ids.user),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_projection_writer_chunks_file_rows_at_999_binds() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    projected.append(AppendRequest::new(Id::new(), "projection:chunk-setup".to_owned(), vec![
+        EventDraft::new(EventKind::UserJoined, Author::User(owner), json!({"display_name":"Owner","is_admin":true})),
+        EventDraft::new(EventKind::ComputerCreated, Author::User(owner), json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"})),
+        EventDraft::new(EventKind::BotCreated, Author::User(owner), json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat})),
+        EventDraft::new(EventKind::ChatCreated, Author::User(owner), json!({"chat":chat,"owner":owner,"bot":bot})),
+    ])).await.unwrap();
+    let files = (0..120).map(|index| EventDraft::new(EventKind::FileAdded, Author::User(owner), json!({
+        "file":Id::new(),"chat":chat,"name":format!("Grüße-{index}.csv"),"media_type":"text/csv",
+        "size":index,"sha256":"a".repeat(64),
+    }))).collect();
+    let limit = super::sqlite::chunk_row_limit(ProjectionTable::Files, 11);
+    assert!(
+        limit * 11 <= 999,
+        "every file chunk stays below the bind budget"
+    );
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:chunked".to_owned(),
+            files,
+        ))
+        .await
+        .unwrap();
+    let pool = pool(&directory).await;
+    assert_eq!(count(&pool, "proj_files").await, 120);
+    let folded: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM proj_files WHERE name_folded LIKE 'grüße-%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(folded, 120);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_page_and_bot_deletes_cascade_without_deleting_question_history() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (drafts, ids) = private_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:cascade-setup".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let second_page = Id::new();
+    projected.append(AppendRequest::new(Id::new(), "projection:cascades".to_owned(), vec![
+        EventDraft::new(EventKind::PageCreated, Author::Bot(ids.bot), json!({"page":second_page,"owner":ids.owner,"bot":ids.bot,"source_chat":ids.chat,"title":"Second"})).acting(ids.owner),
+        EventDraft::new(EventKind::PageSaved, Author::Bot(ids.bot), json!({"page":second_page,"version":1,"media_type":"text/html","size":5,"sha256":"d".repeat(64)})).acting(ids.owner),
+        EventDraft::new(EventKind::PageDeleted, Author::User(ids.owner), json!({"page":ids.page,"access":{"kind":"owner_only"}})),
+        EventDraft::new(EventKind::BotDeleted, Author::User(ids.owner), json!({"bot":ids.bot,"deleted_by":ids.owner,"groups":[]})),
+    ])).await.unwrap();
+    for table in [
+        "proj_messages",
+        "proj_files",
+        "proj_runs",
+        "proj_run_actions",
+        "proj_approvals",
+        "proj_pages",
+        "proj_page_versions",
+        "proj_compactions",
+        "proj_messages_fts",
+    ] {
+        assert_eq!(count(&pool, table).await, 0, "{table}");
+    }
+    assert_eq!(
+        count(&pool, "proj_questions").await,
+        1,
+        "question history is retained"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_bot_delete_retains_archived_read_only_pages_and_versions() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let member = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let owner_chat = Id::new();
+    let member_chat = Id::new();
+    let page = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:read-only-page".to_owned(),
+            vec![
+                EventDraft::new(EventKind::UserJoined, Author::User(owner), json!({"display_name":"Owner","is_admin":true})),
+                EventDraft::new(EventKind::UserJoined, Author::User(member), json!({"display_name":"Member","is_admin":false})),
+                EventDraft::new(EventKind::ComputerCreated, Author::User(owner), json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"})),
+                EventDraft::new(EventKind::BotCreated, Author::User(owner), json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":owner_chat})),
+                EventDraft::new(EventKind::BotAccessChanged, Author::User(owner), json!({"bot":bot,"access":{"kind":"everyone"}})),
+                EventDraft::new(EventKind::ChatCreated, Author::User(owner), json!({"chat":owner_chat,"owner":owner,"bot":bot})),
+                EventDraft::new(EventKind::ChatCreated, Author::User(member), json!({"chat":member_chat,"owner":member,"bot":bot})),
+                EventDraft::new(EventKind::PageCreated, Author::Bot(bot), json!({"page":page,"owner":member,"bot":bot,"source_chat":member_chat,"title":"Archive"})).acting(member),
+                EventDraft::new(EventKind::PageSaved, Author::Bot(bot), json!({"page":page,"version":1,"media_type":"text/html","size":5,"sha256":"2".repeat(64)})).acting(member),
+                EventDraft::new(EventKind::PageArchived, Author::User(owner), json!({"page":page,"bot":bot,"archived_by":owner})),
+                EventDraft::new(EventKind::BotDeleted, Author::User(owner), json!({"bot":bot,"deleted_by":owner,"groups":[]})),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_pages").await, 1);
+    assert_eq!(count(&pool, "proj_page_versions").await, 1);
+    let read_only: i64 = sqlx::query_scalar("SELECT read_only FROM proj_pages WHERE page_id = ?")
+        .bind(page.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(read_only, 1);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_user_removed_deletes_private_history_and_run_tombstones() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let file = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let page = Id::new();
+    let shared_page = Id::new();
+    let run_data = json!({"run":run,"chat":chat,"bot":bot,"command":Id::new(),"message":message});
+    projected.append(AppendRequest::new(Id::new(), "projection:user-remove".to_owned(), vec![
+        EventDraft::new(EventKind::UserJoined, Author::User(owner), json!({"display_name":"Owner","is_admin":true})),
+        EventDraft::new(EventKind::UserJoined, Author::User(user), json!({"display_name":"Member","is_admin":false})),
+        EventDraft::new(EventKind::ComputerCreated, Author::User(owner), json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"})),
+        EventDraft::new(EventKind::BotCreated, Author::User(owner), json!({"bot":bot,"owner":owner,"name":"Shared","computer":computer,"chat":Id::new()})),
+        EventDraft::new(EventKind::BotAccessChanged, Author::User(owner), json!({"bot":bot,"access":{"kind":"everyone"}})),
+        EventDraft::new(EventKind::ChatCreated, Author::User(user), json!({"chat":chat,"owner":user,"bot":bot})),
+        EventDraft::new(EventKind::FileAdded, Author::User(user), json!({"file":file,"chat":chat,"name":"private.csv","media_type":"text/csv","size":1,"sha256":"e".repeat(64)})),
+        EventDraft::new(EventKind::MessageAdded, Author::User(user), json!({"message":message,"chat":chat,"text":"private"})),
+        EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone()).acting(user),
+        EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data).acting(user),
+        EventDraft::new(EventKind::RunStep, Author::Bot(bot), json!({"run":run,"step":1,"tool_calls":1})).acting(user),
+        EventDraft::new(EventKind::ActionStarted, Author::Bot(bot), json!({"run":run,"step":1,"action":Id::new(),"tool":"shell","arguments":{"command":"true"}})).acting(user),
+        EventDraft::new(EventKind::PageCreated, Author::Bot(bot), json!({"page":page,"owner":user,"bot":bot,"source_chat":chat,"title":"Private"})).acting(user),
+        EventDraft::new(EventKind::PageSaved, Author::Bot(bot), json!({"page":page,"version":1,"media_type":"text/html","size":5,"sha256":"f".repeat(64)})).acting(user),
+        EventDraft::new(EventKind::PageCreated, Author::Bot(bot), json!({"page":shared_page,"owner":user,"bot":bot,"source_chat":chat,"title":"Shared"})).acting(user),
+        EventDraft::new(EventKind::PageSaved, Author::Bot(bot), json!({"page":shared_page,"version":1,"media_type":"text/html","size":5,"sha256":"1".repeat(64)})).acting(user),
+        EventDraft::new(EventKind::PageAccessChanged, Author::User(user), json!({"page":shared_page,"previous":{"kind":"owner_only"},"access":{"kind":"space"}})),
+        EventDraft::new(EventKind::UserRemoved, Author::User(user), json!({"user":user,"owner":owner})),
+    ])).await.unwrap();
+    for table in [
+        "proj_messages",
+        "proj_files",
+        "proj_runs",
+        "proj_run_actions",
+        "proj_messages_fts",
+    ] {
+        assert_eq!(count(&pool, table).await, 0, "{table}");
+    }
+    assert_eq!(count(&pool, "proj_pages").await, 1);
+    assert_eq!(count(&pool, "proj_page_versions").await, 1);
+    let transferred: (String, i64) =
+        sqlx::query_as("SELECT owner_id, read_only FROM proj_pages WHERE page_id = ?")
+            .bind(shared_page.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(transferred, (owner.to_string(), 1));
+    let user_entities: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities WHERE kind = 'user' AND entity_id = ?",
+    )
+    .bind(user.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(user_entities, 0);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_duplicate_append_only_primary_key_is_rejected_before_sql() {
+    let (directory, record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    projected.append(AppendRequest::new(Id::new(), "projection:duplicate-setup".to_owned(), vec![
+        EventDraft::new(EventKind::UserJoined, Author::User(owner), json!({"display_name":"Owner","is_admin":true})),
+        EventDraft::new(EventKind::ComputerCreated, Author::User(owner), json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"})),
+        EventDraft::new(EventKind::BotCreated, Author::User(owner), json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat})),
+        EventDraft::new(EventKind::ChatCreated, Author::User(owner), json!({"chat":chat,"owner":owner,"bot":bot})),
+    ])).await.unwrap();
+    let message = Id::new();
+    let duplicate = EventDraft::new(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        json!({"message":message,"chat":chat,"text":"same"}),
+    );
+    assert!(
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:duplicate".to_owned(),
+                vec![duplicate.clone(), duplicate],
+            ))
+            .await
+            .is_err()
+    );
+    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(4).unwrap());
+    let pool = pool(&directory).await;
+    assert_eq!(count(&pool, "proj_messages").await, 0);
+    assert_eq!(count(&pool, "events").await, 4);
+    pool.close().await;
+}
+
+struct CountingBase<'a> {
+    state: &'a State,
+    reads: Cell<usize>,
+}
+
+impl ProjectionBase for CountingBase<'_> {
+    fn run(&self, id: &Id) -> Option<&crate::state::RunView> {
+        self.reads.set(self.reads.get() + 1);
+        self.state.runs.get(id)
+    }
+
+    fn screenshot_generation(&self, id: &Id) -> Option<&u64> {
+        self.reads.set(self.reads.get() + 1);
+        self.state.screenshot_generations.get(id)
+    }
+
+    fn approvals_len(&self) -> usize {
+        self.reads.set(self.reads.get() + 1);
+        self.state.approvals.len()
+    }
+
+    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&crate::state::CompactionView> {
+        self.reads.set(self.reads.get() + 1);
+        self.state.compactions.get(key)
+    }
+
+    fn group_threads(
+        &self,
+        group: &Id,
+    ) -> Option<&std::collections::HashMap<Id, crate::state::ThreadView>> {
+        self.reads.set(self.reads.get() + 1);
+        self.state.group_threads.get(group)
+    }
+
+    fn is_group(&self, group: &Id) -> bool {
+        self.reads.set(self.reads.get() + 1);
+        self.state.groups.contains_key(group)
+    }
+}
+
+#[test]
+fn projection_planner_uses_constant_point_reads_with_large_base_history() {
+    let chat = Id::new();
+    let mut base = State::default();
+    base.messages = (0..30_000)
+        .map(|_| state_message(Id::new(), chat))
+        .collect();
+    base.pages = (0..5_000)
+        .map(|_| {
+            let page = Id::new();
+            (page, state_page(page, chat))
+        })
+        .collect();
+    let counted = CountingBase {
+        state: &base,
+        reads: Cell::new(0),
+    };
+    let mutations = ProjectionPlanner::mutations(&counted, &StateDelta::default(), &[]).unwrap();
+    assert!(mutations.is_empty());
+    assert_eq!(
+        counted.reads.get(),
+        1,
+        "only the approval length was needed"
+    );
+}
+
+#[test]
+fn approval_ordinals_follow_base_delete_and_append_replacement() {
+    let run = Id::new();
+    let first = Id::new();
+    let replaced = Id::new();
+    let last = Id::new();
+    let mut base = State::default();
+    base.approvals = vec![
+        approval_view(first, run),
+        approval_view(replaced, run),
+        approval_view(last, run),
+    ];
+    let mut delta = StateDelta::default();
+    delta.approvals.base = vec![
+        VecBaseChange {
+            id: first,
+            index: 0,
+            change: Change::Delete {
+                seq: Seq::from_i64(10).unwrap(),
+            },
+        },
+        VecBaseChange {
+            id: last,
+            index: 2,
+            change: Change::Upsert(Touch {
+                value: approval_view(last, run),
+                seq: Seq::from_i64(10).unwrap(),
+            }),
+        },
+    ];
+    delta.approvals.appended = vec![VecAppend {
+        touch: Touch {
+            value: approval_view(replaced, run),
+            seq: Seq::from_i64(11).unwrap(),
+        },
+        replaces_base: Some(1),
+    }];
+    let mutations = ProjectionPlanner::mutations(&base, &delta, &[]).unwrap();
+    let mut ordinals = BTreeMap::new();
+    for mutation in mutations {
+        if let ProjectionMutation::ApprovalUpsert(row) = mutation {
+            let card: serde_json::Value = serde_json::from_str(&row.card_json).unwrap();
+            ordinals.insert(row.approval_id, card["ordinal"].as_u64().unwrap());
+        }
+    }
+    assert_eq!(ordinals.len(), 2);
+    assert_eq!(ordinals.get(&last.to_string()), Some(&0));
+    assert_eq!(ordinals.get(&replaced.to_string()), Some(&1));
+    assert!(!ordinals.contains_key(&first.to_string()));
+}
+
+struct GroupIds {
+    owner: Id,
+    bot: Id,
+    target_bot: Id,
+    computer: Id,
+    bot_chat: Id,
+    target_chat: Id,
+    group: Id,
+    root: Id,
+    run: Id,
+    work: Id,
+    task: Id,
+}
+
+#[tokio::test]
+async fn sqlite_group_created_and_deleted_in_one_batch_keeps_only_message_history() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:group-create-delete".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name":"Owner","is_admin":true}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group":group,"owner":owner,"name":"Temporary"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":root,"chat":group,"text":"retained"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupDeleted,
+                    Author::User(owner),
+                    json!({"group":group,"deleted_by":owner,"members":[owner],"was_public":false}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_messages").await, 1);
+    assert_eq!(count(&pool, "proj_messages_fts").await, 1);
+    assert_eq!(count(&pool, "proj_threads").await, 0);
+    pool.close().await;
+}
+
+fn group_setup() -> (Vec<EventDraft>, GroupIds) {
+    let ids = GroupIds {
+        owner: Id::new(),
+        bot: Id::new(),
+        target_bot: Id::new(),
+        computer: Id::new(),
+        bot_chat: Id::new(),
+        target_chat: Id::new(),
+        group: Id::new(),
+        root: Id::new(),
+        run: Id::new(),
+        work: Id::new(),
+        task: Id::new(),
+    };
+    let target_computer = Id::new();
+    let run = json!({
+        "run":ids.run,"chat":ids.group,"bot":ids.bot,"command":Id::new(),
+        "message":ids.root,"origin":"standing_work","standing_work":ids.work,
+    });
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(ids.owner),
+            json!({"display_name":"Owner","is_admin":true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(ids.owner),
+            json!({"computer":ids.computer,"owner":ids.owner,"kind":"hosted","workspace":"/tmp/run"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(ids.owner),
+            json!({"bot":ids.bot,"owner":ids.owner,"name":"Scout","computer":ids.computer,"chat":ids.bot_chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(ids.owner),
+            json!({"chat":ids.bot_chat,"owner":ids.owner,"bot":ids.bot}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(ids.owner),
+            json!({"computer":target_computer,"owner":ids.owner,"kind":"hosted","workspace":"/tmp/helper"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(ids.owner),
+            json!({"bot":ids.target_bot,"owner":ids.owner,"name":"Helper","computer":target_computer,"chat":ids.target_chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(ids.owner),
+            json!({"chat":ids.target_chat,"owner":ids.owner,"bot":ids.target_bot}),
+        ),
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(ids.owner),
+            json!({"group":ids.group,"owner":ids.owner,"name":"Project"}),
+        ),
+        EventDraft::new(
+            EventKind::GroupMemberAdded,
+            Author::User(ids.owner),
+            json!({"group":ids.group,"member":{"kind":"bot","id":ids.bot},"added_by":ids.owner}),
+        ),
+        EventDraft::new(
+            EventKind::GroupMemberAdded,
+            Author::User(ids.owner),
+            json!({"group":ids.group,"member":{"kind":"bot","id":ids.target_bot},"added_by":ids.owner}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(ids.owner),
+            json!({"message":ids.root,"chat":ids.group,"text":"Root"}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(ids.owner),
+            json!({"message":Id::new(),"chat":ids.group,"text":"Reply","reply_to":ids.root}),
+        ),
+        EventDraft::new(
+            EventKind::StandingWorkAdded,
+            Author::Bot(ids.bot),
+            json!({
+                "work":ids.work,"bot":ids.bot,"creator":ids.owner,"conversation":ids.group,
+                "name":"Watch","trigger":{"kind":"schedule","every_seconds":900},
+                "prompt":"Check","time_zone":"UTC",
+            }),
+        )
+        .acting(ids.owner),
+        EventDraft::new(EventKind::RunQueued, Author::Bot(ids.bot), run.clone()).acting(ids.owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(ids.bot),
+            json!({
+                "run":ids.run,"chat":ids.group,"bot":ids.bot,"command":Id::new(),"message":ids.root,
+            }),
+        )
+        .acting(ids.owner),
+        EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(ids.owner),
+            json!({
+                "task":ids.task,"group":ids.group,"root_message":ids.root,"owner":ids.owner,
+                "tags":["project"],"needs":[],"state":"ready",
+            }),
+        ),
+    ];
+    (drafts, ids)
+}
+
+fn late_projection_batch(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft> {
+    let action = Id::new();
+    let approval = Id::new();
+    let question = Id::new();
+    let card = Id::new();
+    vec![
+        EventDraft::new(EventKind::FileAdded, Author::User(private.owner), json!({
+            "file":Id::new(),"chat":private.chat,"name":"late.csv","media_type":"text/csv",
+            "size":1,"sha256":"3".repeat(64),
+        })),
+        EventDraft::new(EventKind::PageSaved, Author::Bot(private.bot), json!({
+            "page":private.page,"version":2,"media_type":"text/html","size":5,"sha256":"4".repeat(64),
+        })).acting(private.owner),
+        EventDraft::new(EventKind::RunStep, Author::Bot(group.bot), json!({"run":group.run,"step":1,"tool_calls":1})).acting(group.owner),
+        EventDraft::new(EventKind::ActionStarted, Author::Bot(group.bot), json!({
+            "run":group.run,"step":1,"action":action,"tool":"shell","arguments":{"command":"true"},
+        })).acting(group.owner),
+        EventDraft::new(EventKind::ActionFinished, Author::Bot(group.bot), json!({
+            "run":group.run,"step":1,"action":action,"tool":"shell","status":"succeeded","output":"ok",
+        })).acting(group.owner),
+        EventDraft::new(EventKind::ApprovalRequested, Author::Bot(group.bot), json!({
+            "approval":approval,"run":group.run,"bot":group.bot,"computer":group.computer,
+            "chat":group.group,"acting":group.owner,"action":action,"index":0,"step":1,
+            "call":"call-1","tool":"shell","arguments":{"command":"true"},
+            "summary":"shell: true","reason":"first_use_local","lasting_scope":null,
+            "cautions":["not_undoable"],"handoff":false,
+        })).acting(group.owner),
+        EventDraft::new(EventKind::ApprovalDecided, Author::User(group.owner), json!({
+            "approval":approval,"run":group.run,"allow":true,"lasting":false,"user":group.owner,
+        })).acting(group.owner),
+        EventDraft::new(EventKind::MessageAdded, Author::Bot(group.bot), json!({
+            "message":card,"chat":group.group,"text":"Continue?","run":group.run,
+            "card":{"kind":"question","question":question,"input":{"text":"Continue?"}},
+        })).acting(group.owner),
+        EventDraft::new(EventKind::QuestionRequested, Author::Bot(group.bot), json!({
+            "question":question,"message":card,"run":group.run,"chat":group.group,
+            "bot":group.bot,"acting":group.owner,"step":1,"index":0,"call":"call-1",
+            "input":{"text":"Continue?"},"expires_at":null,
+        })).acting(group.owner),
+        EventDraft::new(EventKind::ChatCompacted, Author::Bot(private.bot), json!({
+            "chat":private.chat,"bot":private.bot,
+            "up_to_seq":Seq::from_i64(16).unwrap(),"summary":"Late summary",
+        })).acting(private.owner),
+        EventDraft::new(EventKind::TaskUpdated, Author::User(group.owner), json!({
+            "task":group.task,"tags":["late"],
+        })),
+        EventDraft::new(EventKind::StandingWorkFired, Author::Bot(group.bot), json!({
+            "work":group.work,
+            "scheduled_at":Timestamp::from_microseconds(1_700_000_900_000_000).unwrap(),
+            "outcome":{"kind":"started","run":group.run},
+        })).acting(group.owner),
+        EventDraft::new(EventKind::MessageAdded, Author::Bot(group.bot), json!({
+            "message":Id::new(),"chat":group.group,"text":"bot activity",
+        })).acting(group.owner),
+        EventDraft::new(EventKind::MessageAdded, Author::User(group.owner), json!({
+            "message":Id::new(),"chat":group.group,"text":"late reply","reply_to":group.root,
+        })),
+    ]
+}
+
+#[tokio::test]
+async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, ids) = group_setup();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:group-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_threads").await, 1);
+    let status: String =
+        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+            .bind(ids.root.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "working");
+    let run_thread: Option<String> =
+        sqlx::query_scalar("SELECT thread_id FROM proj_runs WHERE run_id = ?")
+            .bind(ids.run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(run_thread.as_deref(), Some(ids.root.to_string().as_str()));
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:real-wait".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunWaiting,
+                    Author::Bot(ids.bot),
+                    json!({"run":ids.run,"reason":"control"}),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+            .bind(ids.root.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "waiting");
+
+    projected.append(AppendRequest::new(
+        Id::new(),
+        "projection:thread-reply".to_owned(),
+        vec![EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(ids.owner),
+            json!({"message":Id::new(),"chat":ids.group,"text":"Another reply","reply_to":ids.root}),
+        )],
+    )).await.unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+            .bind(ids.root.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        status, "waiting",
+        "a reply-only thread upsert preserves derived run status"
+    );
+
+    let handoff = Id::new();
+    let scheduled = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let second = vec![
+        EventDraft::new(EventKind::MessageAdded, Author::Bot(ids.bot), json!({
+            "message":handoff,"chat":ids.group,"text":"Handoff","run":ids.run,
+            "runs":[Id::new()],"mentions":[ids.target_bot],
+            "handoff":{"root":ids.root,"hop":1,"path":[ids.bot,ids.target_bot],"command":Id::new()},
+        })).acting(ids.owner),
+        EventDraft::new(EventKind::StandingWorkFired, Author::Bot(ids.bot), json!({
+            "work":ids.work,"scheduled_at":scheduled,"outcome":{"kind":"started","run":ids.run},
+        })).acting(ids.owner),
+        EventDraft::new(EventKind::ChatCompacted, Author::Bot(ids.bot), json!({
+            "chat":ids.group,"thread":ids.root,"bot":ids.bot,
+            "up_to_seq":Seq::from_i64(11).unwrap(),"summary":"Group summary",
+        })).acting(ids.owner),
+    ];
+    for draft in &second {
+        draft
+            .kind
+            .decode(&draft.data)
+            .unwrap_or_else(|error| panic!("{:?}: {error}", draft.kind));
+    }
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:group-history".to_owned(),
+            second,
+        ))
+        .await
+        .unwrap();
+    let firing_status: Option<String> =
+        sqlx::query_scalar("SELECT run_status FROM proj_standing_firings WHERE work_id = ?")
+            .bind(ids.work.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(firing_status.as_deref(), Some("waiting"));
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:group-run-finish".to_owned(),
+            vec![EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(ids.bot),
+                json!({"run":ids.run,"status":"failed","error":"boom","usage":null,"reply":null}),
+            )
+            .acting(ids.owner)],
+        ))
+        .await
+        .unwrap();
+    let firing_status: Option<String> =
+        sqlx::query_scalar("SELECT run_status FROM proj_standing_firings WHERE work_id = ?")
+            .bind(ids.work.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(firing_status.as_deref(), Some("failed"));
+    let status: String =
+        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+            .bind(ids.root.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "failed");
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:group-delete".to_owned(),
+            vec![EventDraft::new(
+                EventKind::GroupDeleted,
+                Author::User(ids.owner),
+                json!({"group":ids.group,"deleted_by":ids.owner,"members":[ids.owner],"was_public":false}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_threads").await, 0);
+    for (table, expected) in [
+        ("proj_messages", 4),
+        ("proj_runs", 1),
+        ("proj_tasks", 1),
+        ("proj_compactions", 1),
+        ("proj_standing_firings", 1),
+        ("proj_group_bot_activity", 2),
+        ("proj_messages_fts", 4),
+    ] {
+        assert_eq!(count(&pool, table).await, expected, "{table}");
+    }
+    let firing = sqlx::query(
+        "SELECT run_id, run_status, run_error FROM proj_standing_firings WHERE work_id = ?",
+    )
+    .bind(ids.work.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        firing.get::<Option<String>, _>("run_id").as_deref(),
+        Some(ids.run.to_string().as_str())
+    );
+    assert_eq!(
+        firing.get::<Option<String>, _>("run_status").as_deref(),
+        Some("failed")
+    );
+    assert_eq!(
+        firing.get::<Option<String>, _>("run_error").as_deref(),
+        Some("boom")
+    );
+    let activity: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proj_group_bot_activity WHERE group_id = ? AND last_message_id = ?",
+    )
+    .bind(ids.group.to_string())
+    .bind(handoff.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(activity, 2);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_run_delete_refreshes_group_thread_status() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, ids) = group_setup();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-delete-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-delete-prepare".to_owned(),
+            vec![EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(ids.bot),
+                json!({"run":ids.run,"status":"failed","error":"done","usage":null,"reply":null}),
+            )
+            .acting(ids.owner)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(thread_status(&pool, ids.root).await, "failed");
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-delete".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(ids.owner),
+                json!({"bot":ids.bot,"deleted_by":ids.owner,"groups":[ids.group]}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_runs").await, 0);
+    assert_eq!(count(&pool, "proj_threads").await, 1);
+    let status: String =
+        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+            .bind(ids.root.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "idle");
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_subagent_and_delivery_runs_keep_reducer_thread_status_semantics() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, ids) = group_setup();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:subagent-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:parent-success".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(ids.bot),
+                    json!({"run":ids.run,"status":"succeeded","usage":null,"reply":null}),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(thread_status(&pool, ids.root).await, "idle");
+
+    let child = Id::new();
+    let subagent = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:child-waiting".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "run":child,"chat":ids.group,"bot":ids.bot,"command":child,
+                        "message":ids.root,"origin":"subagent","subagent":subagent,
+                        "subagent_parent":ids.run,"input":"delegated",
+                    }),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(ids.bot),
+                    json!({"run":child,"chat":ids.group,"bot":ids.bot,"command":child,"message":ids.root}),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::RunWaiting,
+                    Author::Bot(ids.bot),
+                    json!({"run":child,"reason":"control"}),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        thread_status(&pool, ids.root).await,
+        "idle",
+        "child waiting is excluded"
+    );
+    let child_thread: Option<String> =
+        sqlx::query_scalar("SELECT thread_id FROM proj_runs WHERE run_id = ?")
+            .bind(child.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(child_thread.as_deref(), Some(ids.root.to_string().as_str()));
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:child-failed".to_owned(),
+            vec![EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(ids.bot),
+                json!({"run":child,"status":"failed","error":"child failed","usage":null,"reply":null}),
+            )
+            .acting(ids.owner)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        thread_status(&pool, ids.root).await,
+        "idle",
+        "child failure is excluded"
+    );
+
+    let delivery = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:delivery-waiting".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "run":delivery,"chat":ids.group,"bot":ids.bot,"command":delivery,
+                        "message":ids.root,"origin":"subagent_delivery",
+                    }),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(ids.bot),
+                    json!({"run":delivery,"chat":ids.group,"bot":ids.bot,"command":delivery,"message":ids.root}),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::RunWaiting,
+                    Author::Bot(ids.bot),
+                    json!({"run":delivery,"reason":"control"}),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        thread_status(&pool, ids.root).await,
+        "waiting",
+        "delivery remains visible"
+    );
+
+    let missing_anchor = Id::new();
+    let missing_message = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:missing-anchor".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "run":missing_anchor,"chat":ids.group,"bot":ids.bot,
+                        "command":missing_anchor,"message":missing_message,
+                    }),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "run":missing_anchor,"chat":ids.group,"bot":ids.bot,
+                        "command":missing_anchor,"message":missing_message,
+                    }),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let missing_thread: Option<String> =
+        sqlx::query_scalar("SELECT thread_id FROM proj_runs WHERE run_id = ?")
+            .bind(missing_anchor.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(missing_thread, None);
+    assert_eq!(
+        thread_status(&pool, ids.root).await,
+        "waiting",
+        "missing anchor is not in the thread"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_and_wakeup() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (private_setup, private) = private_corpus();
+    let (mut group_setup, group) = group_setup();
+    for draft in &mut group_setup {
+        if draft.kind == EventKind::UserJoined {
+            draft.data["is_admin"] = json!(false);
+        }
+    }
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:late-private-setup".to_owned(),
+            private_setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:late-group-setup".to_owned(),
+            group_setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:late-warmup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(group.bot),
+                    json!({"message":Id::new(),"chat":group.group,"text":"bot"}),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::StandingWorkFired,
+                    Author::Bot(group.bot),
+                    json!({
+                        "work":group.work,
+                        "scheduled_at":Timestamp::from_microseconds(1_700_000_000_000_000).unwrap(),
+                        "outcome":{"kind":"started","run":group.run},
+                    }),
+                )
+                .acting(group.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    for table in PROJECTION_TABLES {
+        assert!(count(&pool, table).await > 0, "{table} must be populated");
+    }
+    let mut tables = PROJECTION_TABLES.to_vec();
+    tables.extend(["proj_messages_fts", "space_entities", "events", "commands"]);
+    let mut before = Vec::new();
+    for table in &tables {
+        before.push((*table, count(&pool, table).await));
+    }
+    let fts_before: Vec<(String, i64)> =
+        sqlx::query_as("SELECT message_id, rowid FROM proj_messages_fts ORDER BY message_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let before_state = projected.shared_state().lock().unwrap().clone();
+    let before_wakeup = projected.wakeup();
+    let before_seq = record.last_seq().await.unwrap();
+    let failing = AppendRequest::new(
+        Id::new(),
+        "projection:late-rollback".to_owned(),
+        late_projection_batch(&private, &group),
+    );
+    record.refuse_next_append_before_commit_for_test("projection:late-rollback");
+    assert!(projected.append(failing.clone()).await.is_err());
+    assert_eq!(record.last_seq().await.unwrap(), before_seq);
+    assert_eq!(projected.wakeup(), before_wakeup);
+    assert_eq!(&*projected.shared_state().lock().unwrap(), &before_state);
+    for (table, expected) in before {
+        assert_eq!(count(&pool, table).await, expected, "{table} changed");
+    }
+    let fts_after: Vec<(String, i64)> =
+        sqlx::query_as("SELECT message_id, rowid FROM proj_messages_fts ORDER BY message_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(fts_after, fts_before, "FTS rowids changed across rollback");
+    projected.append(failing).await.unwrap();
+    pool.close().await;
+}
+
+fn message_row(id: Id, chat: Id, text: &str) -> MessageRow {
+    MessageRow {
+        message_id: id.to_string(),
+        chat_id: chat.to_string(),
+        thread_id: None,
+        run_id: None,
+        author: format!("{{\"kind\":\"user\",\"id\":\"{chat}\"}}"),
+        acting_id: None,
+        text: text.to_owned(),
+        text_folded: fold_search_text(text),
+        file_id: None,
+        card_json: None,
+        at: 1,
+        seq: 1,
+        reply_to_id: None,
+        handoff_json: None,
+        runs_json: "[]".to_owned(),
+        mentions_json: "[]".to_owned(),
+        all_bots: 0,
+        compacted: 0,
+        compacted_summary: None,
+    }
+}
+
+fn run_row(id: Id, chat: Id, thread: Id, status: &str, seq: i64) -> RunRow {
+    run_row_with_origin(id, chat, thread, status, seq, "user")
+}
+
+fn run_row_with_origin(
+    id: Id,
+    chat: Id,
+    thread: Id,
+    status: &str,
+    seq: i64,
+    origin: &str,
+) -> RunRow {
+    RunRow {
+        run_id: id.to_string(),
+        chat_id: chat.to_string(),
+        thread_id: Some(thread.to_string()),
+        bot_id: Id::new().to_string(),
+        acting_id: Id::new().to_string(),
+        command_id: Id::new().to_string(),
+        message_id: thread.to_string(),
+        origin: origin.to_owned(),
+        quiet: 0,
+        standing_work_id: None,
+        standing_scheduled_at: None,
+        status: status.to_owned(),
+        started_at: Some(1),
+        started_seq: Some(seq),
+        seq,
+        usage_seq: seq,
+        reply_id: None,
+        error: None,
+        approval_id: None,
+        vault_request_id: None,
+        question_id: None,
+        cwd: None,
+        cwd_writable: 0,
+        computer_id: None,
+        access_json: None,
+        usage_uncached_input: 0,
+        usage_cache_read: 0,
+        usage_cache_write: 0,
+        usage_output: 0,
+        usage_reasoning: 0,
+        steps_json: "[]".to_owned(),
+        actions_json: "[]".to_owned(),
+        plan_json: "[]".to_owned(),
+        waiting_json: None,
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_thread_status_filters_subagents_and_keeps_delivery_runs() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let group = Id::new();
+    let thread = Id::new();
+    let mut connection = pool.acquire().await.unwrap();
+    let mut transaction = connection.begin().await.unwrap();
+    write_postgres_projections(
+        &mut transaction,
+        space,
+        &[
+            ProjectionMutation::ThreadUpsert(Box::new(thread_row(thread, group))),
+            ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
+                Id::new(),
+                group,
+                thread,
+                "failed",
+                1,
+                "user",
+            ))),
+            ProjectionMutation::RefreshThreadRunStatus {
+                chat_id: group,
+                thread_id: thread,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let status: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
+    )
+    .bind(*space.as_uuid())
+    .bind(thread.to_string())
+    .fetch_one(&mut *transaction)
+    .await
+    .unwrap();
+    assert_eq!(status, "failed");
+
+    write_postgres_projections(
+        &mut transaction,
+        space,
+        &[
+            ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
+                Id::new(),
+                group,
+                thread,
+                "waiting",
+                2,
+                "subagent",
+            ))),
+            ProjectionMutation::RefreshThreadRunStatus {
+                chat_id: group,
+                thread_id: thread,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let status: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
+    )
+    .bind(*space.as_uuid())
+    .bind(thread.to_string())
+    .fetch_one(&mut *transaction)
+    .await
+    .unwrap();
+    assert_eq!(status, "failed");
+
+    write_postgres_projections(
+        &mut transaction,
+        space,
+        &[
+            ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
+                Id::new(),
+                group,
+                thread,
+                "running",
+                3,
+                "subagent_delivery",
+            ))),
+            ProjectionMutation::RefreshThreadRunStatus {
+                chat_id: group,
+                thread_id: thread,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let status: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
+    )
+    .bind(*space.as_uuid())
+    .bind(thread.to_string())
+    .fetch_one(&mut *transaction)
+    .await
+    .unwrap();
+    assert_eq!(status, "working");
+    transaction.commit().await.unwrap();
+    drop(connection);
+    pool.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_recreated_run_id_reconciles_old_actions() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let (setup, recreate, ids) = recreated_run_corpus(true);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-run-recreate-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-run-recreate".to_owned(),
+            recreate,
+        ))
+        .await
+        .unwrap();
+    let actions: i64 = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT COUNT(*) FROM proj_run_actions WHERE run_id = $1",
+    )
+    .bind(ids.run.to_string())
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(actions, 1);
+    let action: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT action_id FROM proj_run_actions WHERE run_id = $1",
+    )
+    .bind(ids.run.to_string())
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(action, ids.new_action.to_string());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-run-recreate-finish".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(ids.bot),
+                    json!({"run":ids.run,"status":"succeeded","usage":null,"reply":null}),
+                )
+                .acting(ids.user),
+            ],
+        ))
+        .await
+        .unwrap();
+    let actions: i64 = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT COUNT(*) FROM proj_run_actions WHERE run_id = $1",
+    )
+    .bind(ids.run.to_string())
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(actions, 1);
+    pool.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let (private_setup, private) = private_corpus();
+    let (mut group_setup, group) = group_setup();
+    for draft in &mut group_setup {
+        if draft.kind == EventKind::UserJoined {
+            draft.data["is_admin"] = json!(false);
+        }
+    }
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-late-private".to_owned(),
+            private_setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-late-group".to_owned(),
+            group_setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-late-warmup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(group.bot),
+                    json!({"message":Id::new(),"chat":group.group,"text":"bot"}),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::StandingWorkFired,
+                    Author::Bot(group.bot),
+                    json!({
+                        "work":group.work,
+                        "scheduled_at":Timestamp::from_microseconds(1_700_000_000_000_000).unwrap(),
+                        "outcome":{"kind":"started","run":group.run},
+                    }),
+                )
+                .acting(group.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let mut tables = PROJECTION_TABLES.to_vec();
+    tables.extend(["space_entities", "events", "commands"]);
+    let mut before = Vec::new();
+    for table in &tables {
+        let count: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            &format!("SELECT COUNT(*) FROM {table}"),
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        if PROJECTION_TABLES.contains(table) {
+            assert!(count > 0, "{table} must be populated");
+        }
+        before.push((*table, count));
+    }
+    let wakeup_before: Option<i64> = crate::postgres::space_raw_query_scalar::<Option<i64>>(
+        space,
+        "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
+    )
+    .bind(*space.as_uuid())
+    .fetch_optional(&*pool)
+    .await
+    .unwrap()
+    .flatten();
+    let before_state = projected.shared_state().lock().unwrap().clone();
+    let before_wakeup = projected.wakeup();
+    let before_seq = record.last_seq().await.unwrap();
+    let failing = AppendRequest::new(
+        Id::new(),
+        "projection:pg-late-rollback".to_owned(),
+        late_projection_batch(&private, &group),
+    );
+    record.refuse_next_append_before_commit_for_test("projection:pg-late-rollback");
+    assert!(projected.append(failing.clone()).await.is_err());
+    assert_eq!(record.last_seq().await.unwrap(), before_seq);
+    assert_eq!(projected.wakeup(), before_wakeup);
+    assert_eq!(&*projected.shared_state().lock().unwrap(), &before_state);
+    for (table, expected) in before {
+        let count: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            &format!("SELECT COUNT(*) FROM {table}"),
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(count, expected, "{table} changed");
+    }
+    let wakeup_after: Option<i64> = crate::postgres::space_raw_query_scalar::<Option<i64>>(
+        space,
+        "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
+    )
+    .bind(*space.as_uuid())
+    .fetch_optional(&*pool)
+    .await
+    .unwrap()
+    .flatten();
+    assert_eq!(wakeup_after, wakeup_before);
+    projected.append(failing).await.unwrap();
+    pool.close().await;
+}
+
+fn thread_row(thread: Id, group: Id) -> ThreadRow {
+    ThreadRow {
+        thread_id: thread.to_string(),
+        group_id: group.to_string(),
+        author: format!("{{\"kind\":\"user\",\"id\":\"{group}\"}}"),
+        preview: "Root".to_owned(),
+        card_kind: None,
+        file_id: None,
+        created: 1,
+        created_seq: 1,
+        reply_count: 0,
+        latest_json: None,
+        participants_json: "[]".to_owned(),
+        last_activity: 1,
+        last_activity_seq: 1,
+        last_run_status: "idle".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_derived() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    crate::schema::migrate(&mut connection).await.unwrap();
+    let mut transaction = connection.begin().await.unwrap();
+    let chat = Id::new();
+    let message = Id::new();
+    write_projections(
+        &mut transaction,
+        &[ProjectionMutation::MessageUpsert(Box::new(message_row(
+            message, chat, "Grüße",
+        )))],
+    )
+    .await
+    .unwrap();
+    let before: (i64, i64) = sqlx::query_as(
+        "SELECT m.rowid, f.rowid FROM proj_messages m JOIN proj_messages_fts f ON f.rowid = m.rowid \
+         WHERE m.message_id = ?",
+    )
+    .bind(message.to_string())
+    .fetch_one(&mut *transaction)
+    .await
+    .unwrap();
+    write_projections(
+        &mut transaction,
+        &[ProjectionMutation::MessageUpsert(Box::new(message_row(
+            message, chat, "ΣΥΣ",
+        )))],
+    )
+    .await
+    .unwrap();
+    let after: (i64, String) = sqlx::query_as(
+        "SELECT m.rowid, f.text_folded FROM proj_messages m JOIN proj_messages_fts f ON f.rowid = m.rowid \
+         WHERE m.message_id = ?",
+    )
+    .bind(message.to_string())
+    .fetch_one(&mut *transaction)
+    .await
+    .unwrap();
+    assert_eq!(before.0, after.0);
+    assert_eq!(after.1, "συσ");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM proj_messages_fts")
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap(),
+        1
+    );
+    write_projections(
+        &mut transaction,
+        &[ProjectionMutation::MessageDelete(message)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM proj_messages")
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM proj_messages_fts")
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let group = Id::new();
+    let thread = Id::new();
+    write_projections(
+        &mut transaction,
+        &[ProjectionMutation::ThreadUpsert(Box::new(thread_row(
+            thread, group,
+        )))],
+    )
+    .await
+    .unwrap();
+    for (statuses, expected) in [
+        (vec![], "idle"),
+        (vec!["queued"], "working"),
+        (vec!["running", "waiting"], "waiting"),
+        (vec!["failed"], "failed"),
+        (vec!["failed", "succeeded"], "idle"),
+    ] {
+        sqlx::query("DELETE FROM proj_runs")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let mut mutations = Vec::new();
+        for (index, status) in statuses.iter().enumerate() {
+            mutations.push(ProjectionMutation::RunUpsert(Box::new(run_row(
+                Id::new(),
+                group,
+                thread,
+                status,
+                index as i64 + 1,
+            ))));
+        }
+        mutations.push(ProjectionMutation::RefreshThreadRunStatus {
+            chat_id: group,
+            thread_id: thread,
+        });
+        write_projections(&mut transaction, &mutations)
+            .await
+            .unwrap();
+        let actual: String =
+            sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+                .bind(thread.to_string())
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+        assert_eq!(actual, expected, "statuses {statuses:?}");
+    }
+    transaction.commit().await.unwrap();
+    drop(connection);
+    pool.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let wrong_space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let (drafts, ids) = private_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-private".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    for (table, expected) in [
+        ("proj_messages", 2),
+        ("proj_files", 1),
+        ("proj_runs", 1),
+        ("proj_run_actions", 1),
+        ("proj_approvals", 1),
+        ("proj_questions", 1),
+        ("proj_pages", 1),
+        ("proj_page_versions", 1),
+        ("proj_compactions", 1),
+    ] {
+        let count: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            &format!("SELECT COUNT(*) FROM {table}"),
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(count, expected, "{table}");
+    }
+    let hidden: i64 =
+        crate::postgres::space_raw_query_scalar(wrong_space, "SELECT COUNT(*) FROM proj_messages")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+    assert_eq!(hidden, 0, "RLS must hide another Space's messages");
+    let fts_table: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('proj_messages_fts')::TEXT")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(fts_table, None, "PostgreSQL must not have an FTS table");
+    let gin_indexes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'proj_messages' AND indexdef ILIKE '%USING gin%'")
+        .fetch_one(&admin).await.unwrap();
+    assert_eq!(
+        gin_indexes, 0,
+        "PR-2c2.2 must not create a PostgreSQL GIN index"
+    );
+
+    sqlx::query("CREATE COLLATION neha_projection_en_us (provider = icu, locale = 'en-US')")
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE proj_messages ALTER COLUMN message_id TYPE TEXT COLLATE neha_projection_en_us",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE proj_messages ALTER COLUMN text_folded TYPE TEXT COLLATE neha_projection_en_us")
+        .execute(&admin).await.unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let mut transaction = connection.begin().await.unwrap();
+    write_postgres_projections(
+        &mut transaction,
+        space,
+        &[ProjectionMutation::MessageUpsert(Box::new(message_row(
+            ids.root,
+            ids.chat,
+            "conflict update",
+        )))],
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    drop(connection);
+    let updated: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT text FROM proj_messages WHERE message_id = $1",
+    )
+    .bind(ids.root.to_string())
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(updated, "conflict update");
+    let before_state = projected.shared_state().lock().unwrap().clone();
+    let before_wakeup = projected.wakeup();
+    let rollback_tables = ["events", "commands", "space_entities", "proj_messages"];
+    let mut before_counts = Vec::new();
+    for table in rollback_tables {
+        let count: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            &format!("SELECT COUNT(*) FROM {table}"),
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        before_counts.push((table, count));
+    }
+    sqlx::query("CREATE FUNCTION reject_projection_message() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected projection failure'; END; $$")
+        .execute(&admin).await.unwrap();
+    sqlx::query("CREATE TRIGGER reject_projection_message BEFORE INSERT ON proj_messages FOR EACH ROW EXECUTE FUNCTION reject_projection_message()")
+        .execute(&admin).await.unwrap();
+    let failing = AppendRequest::new(
+        Id::new(),
+        "projection:pg-rollback".to_owned(),
+        vec![EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(ids.owner),
+            json!({"message":Id::new(),"chat":ids.chat,"text":"rollback"}),
+        )],
+    );
+    assert!(projected.append(failing.clone()).await.is_err());
+    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(21).unwrap());
+    assert_eq!(projected.wakeup(), before_wakeup);
+    assert_eq!(&*projected.shared_state().lock().unwrap(), &before_state);
+    for (table, expected) in before_counts {
+        let count: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            &format!("SELECT COUNT(*) FROM {table}"),
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(count, expected, "{table} changed across rollback");
+    }
+    sqlx::query("DROP TRIGGER reject_projection_message ON proj_messages")
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION reject_projection_message()")
+        .execute(&admin)
+        .await
+        .unwrap();
+    projected.append(failing).await.unwrap();
+
+    let files = (0..120).map(|index| EventDraft::new(EventKind::FileAdded, Author::User(ids.owner), json!({
+        "file":Id::new(),"chat":ids.chat,"name":format!("Grüße-{index}.csv"),"media_type":"text/csv",
+        "size":index,"sha256":"a".repeat(64),
+    }))).collect();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-chunked".to_owned(),
+            files,
+        ))
+        .await
+        .unwrap();
+    let files: i64 =
+        crate::postgres::space_raw_query_scalar(space, "SELECT COUNT(*) FROM proj_files")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+    assert_eq!(files, 121);
+    let hidden_files: i64 =
+        crate::postgres::space_raw_query_scalar(wrong_space, "SELECT COUNT(*) FROM proj_files")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+    assert_eq!(hidden_files, 0);
+
+    let mut connection = pool.acquire().await.unwrap();
+    let mut transaction = connection.begin().await.unwrap();
+    let chunk_rows = (0..6_000)
+        .map(|index| {
+            ProjectionMutation::FileUpsert(Box::new(projection_file_row(
+                Id::new(),
+                ids.chat,
+                index,
+            )))
+        })
+        .collect::<Vec<_>>();
+    // 6000 rows × 11 binds + space_id = 66001, above PostgreSQL's 65535 limit.
+    write_postgres_projections(&mut transaction, space, &chunk_rows)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+    drop(connection);
+    let chunked: i64 =
+        crate::postgres::space_raw_query_scalar(space, "SELECT COUNT(*) FROM proj_files")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+    assert_eq!(chunked, 6_121);
+
+    // These direct writer rows are not part of State and therefore are not
+    // cascade inputs. Remove them before exercising the real BotDeleted delta.
+    crate::postgres::space_raw_query(space, "DELETE FROM proj_files")
+        .execute(&*pool)
+        .await
+        .unwrap();
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-page-v2".to_owned(),
+            vec![EventDraft::new(
+                EventKind::PageSaved,
+                Author::Bot(ids.bot),
+                json!({"page":ids.page,"version":2,"media_type":"text/html","size":5,"sha256":"d".repeat(64)}),
+            )
+            .acting(ids.owner)],
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-page-recreate".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::PageDeleted,
+                    Author::User(ids.owner),
+                    json!({"page":ids.page,"access":{"kind":"owner_only"}}),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(ids.bot),
+                    json!({"page":ids.page,"owner":ids.owner,"bot":ids.bot,"source_chat":ids.chat,"title":"Recreated"}),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(ids.bot),
+                    json!({"page":ids.page,"version":1,"media_type":"text/html","size":5,"sha256":"e".repeat(64)}),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let versions: i64 =
+        crate::postgres::space_raw_query_scalar(space, "SELECT COUNT(*) FROM proj_page_versions")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+    assert_eq!(versions, 1);
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-cascade".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(ids.owner),
+                json!({"bot":ids.bot,"deleted_by":ids.owner,"groups":[]}),
+            )],
+        ))
+        .await
+        .unwrap();
+    for table in [
+        "proj_messages",
+        "proj_files",
+        "proj_runs",
+        "proj_run_actions",
+        "proj_pages",
+        "proj_page_versions",
+        "proj_compactions",
+    ] {
+        let count: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            &format!("SELECT COUNT(*) FROM {table}"),
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    admin.close().await;
+}

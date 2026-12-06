@@ -1,0 +1,929 @@
+//! Backend-neutral materialization of the thirteen `proj_*` tables.
+//!
+//! Events remain authoritative. The planner consumes the same touched delta as
+//! the entity writer; both SQLite and PostgreSQL write these owned rows in the
+//! append transaction. No trust marker or read-path switch lives here.
+
+mod mutate;
+#[cfg(feature = "postgres")]
+mod postgres;
+mod sqlite;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+pub(crate) use mutate::ProjectionBase;
+pub(crate) use mutate::{ProjectionMaterializeError, ProjectionPlanner};
+#[cfg(feature = "postgres")]
+pub(crate) use postgres::write_projections as write_postgres_projections;
+pub(crate) use sqlite::write_projections as write_sqlite_projections;
+
+use neha::id::Id;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::search::fold_search_text;
+
+/// A scalar stored in a portable TEXT/BIGINT/INTEGER projection column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectionValue {
+    Text(String),
+    Integer(i64),
+    Null,
+    NullInteger,
+}
+
+impl ProjectionValue {
+    fn from_json(value: Value, integer: bool) -> Self {
+        match value {
+            Value::Null if integer => Self::NullInteger,
+            Value::Null => Self::Null,
+            Value::Bool(value) => Self::Integer(i64::from(value)),
+            Value::Number(value) => Self::Integer(
+                value
+                    .as_i64()
+                    .expect("projection numbers fit SQLite and PostgreSQL BIGINT"),
+            ),
+            Value::String(value) => Self::Text(value),
+            _ => panic!("projection JSON columns must be encoded before row binding"),
+        }
+    }
+}
+
+/// A row serialized once for both chunk sizing and parameter binding.
+pub(crate) struct ProjectionRowData<'a> {
+    pub(crate) row: &'a dyn ProjectionRow,
+    pub(crate) values: Vec<ProjectionValue>,
+}
+
+impl<'a> ProjectionRowData<'a> {
+    pub(crate) fn new(row: &'a dyn ProjectionRow) -> Self {
+        Self {
+            row,
+            values: row.values(),
+        }
+    }
+}
+
+/// The static table catalog. The order is the deterministic write order within
+/// each phase; deletes always run before upserts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ProjectionTable {
+    Messages,
+    Files,
+    Pages,
+    PageVersions,
+    Runs,
+    Actions,
+    Approvals,
+    Questions,
+    Compactions,
+    Tasks,
+    StandingFirings,
+    GroupBotActivity,
+    Threads,
+}
+
+impl ProjectionTable {
+    pub(crate) const ALL: [Self; 13] = [
+        Self::Messages,
+        Self::Files,
+        Self::Pages,
+        Self::PageVersions,
+        Self::Runs,
+        Self::Actions,
+        Self::Approvals,
+        Self::Questions,
+        Self::Compactions,
+        Self::Tasks,
+        Self::StandingFirings,
+        Self::GroupBotActivity,
+        Self::Threads,
+    ];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Messages => "proj_messages",
+            Self::Threads => "proj_threads",
+            Self::Files => "proj_files",
+            Self::Runs => "proj_runs",
+            Self::Actions => "proj_run_actions",
+            Self::Approvals => "proj_approvals",
+            Self::Questions => "proj_questions",
+            Self::Pages => "proj_pages",
+            Self::PageVersions => "proj_page_versions",
+            Self::Compactions => "proj_compactions",
+            Self::Tasks => "proj_tasks",
+            Self::StandingFirings => "proj_standing_firings",
+            Self::GroupBotActivity => "proj_group_bot_activity",
+        }
+    }
+
+    const fn child_first(self) -> bool {
+        matches!(self, Self::Actions | Self::PageVersions)
+    }
+
+    pub(crate) const fn primary_key(self) -> &'static [&'static str] {
+        match self {
+            Self::Messages => &["message_id"],
+            Self::Threads => &["thread_id"],
+            Self::Files => &["file_id"],
+            Self::Runs => &["run_id"],
+            Self::Actions => &["action_id"],
+            Self::Approvals => &["approval_id"],
+            Self::Questions => &["question_id"],
+            Self::Pages => &["page_id"],
+            Self::PageVersions => &["page_id", "version"],
+            Self::Compactions => &["chat_id", "thread_key", "bot_id"],
+            Self::Tasks => &["task_id"],
+            Self::StandingFirings => &["work_id", "scheduled_at"],
+            Self::GroupBotActivity => &["group_id", "bot_id"],
+        }
+    }
+
+    pub(crate) fn is_integer_column(self, column: &str) -> bool {
+        match self {
+            Self::Messages => matches!(column, "at" | "seq" | "all_bots" | "compacted"),
+            Self::Threads => matches!(
+                column,
+                "created" | "created_seq" | "reply_count" | "last_activity" | "last_activity_seq"
+            ),
+            Self::Files => matches!(column, "size" | "at" | "seq"),
+            Self::Runs => matches!(
+                column,
+                "standing_scheduled_at"
+                    | "started_at"
+                    | "started_seq"
+                    | "seq"
+                    | "usage_seq"
+                    | "quiet"
+                    | "cwd_writable"
+                    | "usage_uncached_input"
+                    | "usage_cache_read"
+                    | "usage_cache_write"
+                    | "usage_output"
+                    | "usage_reasoning"
+            ),
+            Self::Actions => matches!(
+                column,
+                "step" | "seq" | "finished" | "truncated" | "omitted_bytes"
+            ),
+            Self::Approvals => matches!(
+                column,
+                "decided" | "expired" | "expires_at" | "seq" | "handoff"
+            ),
+            Self::Questions => {
+                matches!(column, "step" | "expired" | "closed" | "expires_at" | "seq")
+            }
+            Self::Pages => matches!(
+                column,
+                "read_only" | "current_version" | "size" | "created" | "updated" | "seq"
+            ),
+            Self::PageVersions => matches!(column, "version" | "size" | "at" | "seq"),
+            Self::Compactions => matches!(column, "up_to_seq" | "seq"),
+            Self::Tasks => matches!(column, "created" | "changed_seq"),
+            Self::StandingFirings => matches!(column, "scheduled_at" | "fired_at"),
+            Self::GroupBotActivity => matches!(column, "last_seq"),
+        }
+    }
+}
+
+/// A typed primary key. Text is the canonical ID or enum string; integer keys
+/// are page versions and microsecond timestamps.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ProjectionKey {
+    Text(String),
+    Integer(i64),
+    /// Internal cascade keys live outside the real row-key namespace.
+    Reconcile(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ProjectionRowKey {
+    pub(crate) table: ProjectionTable,
+    pub(crate) parts: Vec<ProjectionKey>,
+}
+
+impl ProjectionRowKey {
+    pub(crate) fn text(table: ProjectionTable, id: Id) -> Self {
+        Self {
+            table,
+            parts: vec![ProjectionKey::Text(id.to_string())],
+        }
+    }
+}
+
+/// One typed row. Field names and order exactly match the v37 column catalog.
+pub(crate) trait ProjectionRow: Send + Sync {
+    fn table(&self) -> ProjectionTable;
+    fn columns(&self) -> &'static [&'static str];
+    fn json_value(&self) -> Value;
+    fn key(&self) -> ProjectionRowKey;
+    fn mutation(&self) -> ProjectionMutation;
+    fn values(&self) -> Vec<ProjectionValue> {
+        let value = self.json_value();
+        let object = value.as_object().expect("projection row is an object");
+        let columns = self.columns();
+        assert_eq!(object.len(), columns.len());
+        columns
+            .iter()
+            .map(|column| {
+                ProjectionValue::from_json(
+                    object
+                        .get(*column)
+                        .unwrap_or_else(|| panic!("missing projection column {column}"))
+                        .clone(),
+                    self.table().is_integer_column(column),
+                )
+            })
+            .collect()
+    }
+}
+
+macro_rules! projection_row {
+    ($row:ident, $table:ident, $variant:ident, [$($column:ident),+ $(,)?]) => {
+        impl ProjectionRow for $row {
+            fn table(&self) -> ProjectionTable { ProjectionTable::$table }
+            fn columns(&self) -> &'static [&'static str] { &[$(stringify!($column)),+] }
+            fn json_value(&self) -> Value {
+                serde_json::to_value(self).expect("projection rows serialize")
+            }
+
+            fn key(&self) -> ProjectionRowKey {
+                let value = self.json_value();
+                let object = value.as_object().expect("projection row is an object");
+                ProjectionRowKey {
+                    table: ProjectionTable::$table,
+                    parts: ProjectionTable::$table.primary_key().iter().map(|column| {
+                          match ProjectionValue::from_json(
+                              object.get(*column).expect("primary key column").clone(),
+                              ProjectionTable::$table.is_integer_column(column),
+                          ) {
+                            ProjectionValue::Text(value) => ProjectionKey::Text(value),
+                            ProjectionValue::Integer(value) => ProjectionKey::Integer(value),
+                            ProjectionValue::Null | ProjectionValue::NullInteger => {
+                                panic!("projection primary keys are not nullable")
+                            }
+                        }
+                    }).collect(),
+                }
+            }
+
+            fn mutation(&self) -> ProjectionMutation {
+                ProjectionMutation::$variant(Box::new(self.clone()))
+            }
+        }
+    };
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct MessageRow {
+    pub(crate) message_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) thread_id: Option<String>,
+    pub(crate) run_id: Option<String>,
+    pub(crate) author: String,
+    pub(crate) acting_id: Option<String>,
+    pub(crate) text: String,
+    pub(crate) text_folded: String,
+    pub(crate) file_id: Option<String>,
+    pub(crate) card_json: Option<String>,
+    pub(crate) at: i64,
+    pub(crate) seq: i64,
+    pub(crate) reply_to_id: Option<String>,
+    pub(crate) handoff_json: Option<String>,
+    pub(crate) runs_json: String,
+    pub(crate) mentions_json: String,
+    pub(crate) all_bots: i64,
+    pub(crate) compacted: i64,
+    pub(crate) compacted_summary: Option<String>,
+}
+projection_row!(
+    MessageRow,
+    Messages,
+    MessageUpsert,
+    [
+        message_id,
+        chat_id,
+        thread_id,
+        run_id,
+        author,
+        acting_id,
+        text,
+        text_folded,
+        file_id,
+        card_json,
+        at,
+        seq,
+        reply_to_id,
+        handoff_json,
+        runs_json,
+        mentions_json,
+        all_bots,
+        compacted,
+        compacted_summary
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct ThreadRow {
+    pub(crate) thread_id: String,
+    pub(crate) group_id: String,
+    pub(crate) author: String,
+    pub(crate) preview: String,
+    pub(crate) card_kind: Option<String>,
+    pub(crate) file_id: Option<String>,
+    pub(crate) created: i64,
+    pub(crate) created_seq: i64,
+    pub(crate) reply_count: i64,
+    pub(crate) latest_json: Option<String>,
+    pub(crate) participants_json: String,
+    pub(crate) last_activity: i64,
+    pub(crate) last_activity_seq: i64,
+    pub(crate) last_run_status: String,
+}
+projection_row!(
+    ThreadRow,
+    Threads,
+    ThreadUpsert,
+    [
+        thread_id,
+        group_id,
+        author,
+        preview,
+        card_kind,
+        file_id,
+        created,
+        created_seq,
+        reply_count,
+        latest_json,
+        participants_json,
+        last_activity,
+        last_activity_seq,
+        last_run_status
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct FileRow {
+    pub(crate) file_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) name: String,
+    pub(crate) name_folded: String,
+    pub(crate) media_type: String,
+    pub(crate) sha256: String,
+    pub(crate) size: i64,
+    pub(crate) author: String,
+    pub(crate) acting_id: Option<String>,
+    pub(crate) at: i64,
+    pub(crate) seq: i64,
+}
+projection_row!(
+    FileRow,
+    Files,
+    FileUpsert,
+    [
+        file_id,
+        chat_id,
+        name,
+        name_folded,
+        media_type,
+        sha256,
+        size,
+        author,
+        acting_id,
+        at,
+        seq
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct RunRow {
+    pub(crate) run_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) thread_id: Option<String>,
+    pub(crate) bot_id: String,
+    pub(crate) acting_id: String,
+    pub(crate) command_id: String,
+    pub(crate) message_id: String,
+    pub(crate) origin: String,
+    pub(crate) quiet: i64,
+    pub(crate) standing_work_id: Option<String>,
+    pub(crate) standing_scheduled_at: Option<i64>,
+    pub(crate) status: String,
+    pub(crate) started_at: Option<i64>,
+    pub(crate) started_seq: Option<i64>,
+    pub(crate) seq: i64,
+    pub(crate) usage_seq: i64,
+    pub(crate) reply_id: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) approval_id: Option<String>,
+    pub(crate) vault_request_id: Option<String>,
+    pub(crate) question_id: Option<String>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) cwd_writable: i64,
+    pub(crate) computer_id: Option<String>,
+    pub(crate) access_json: Option<String>,
+    pub(crate) usage_uncached_input: i64,
+    pub(crate) usage_cache_read: i64,
+    pub(crate) usage_cache_write: i64,
+    pub(crate) usage_output: i64,
+    pub(crate) usage_reasoning: i64,
+    pub(crate) steps_json: String,
+    pub(crate) actions_json: String,
+    pub(crate) plan_json: String,
+    pub(crate) waiting_json: Option<String>,
+}
+projection_row!(
+    RunRow,
+    Runs,
+    RunUpsert,
+    [
+        run_id,
+        chat_id,
+        thread_id,
+        bot_id,
+        acting_id,
+        command_id,
+        message_id,
+        origin,
+        quiet,
+        standing_work_id,
+        standing_scheduled_at,
+        status,
+        started_at,
+        started_seq,
+        seq,
+        usage_seq,
+        reply_id,
+        error,
+        approval_id,
+        vault_request_id,
+        question_id,
+        cwd,
+        cwd_writable,
+        computer_id,
+        access_json,
+        usage_uncached_input,
+        usage_cache_read,
+        usage_cache_write,
+        usage_output,
+        usage_reasoning,
+        steps_json,
+        actions_json,
+        plan_json,
+        waiting_json
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct ActionRow {
+    pub(crate) action_id: String,
+    pub(crate) run_id: String,
+    pub(crate) step: i64,
+    pub(crate) seq: i64,
+    pub(crate) tool: String,
+    pub(crate) arguments_json: String,
+    pub(crate) server_id: Option<String>,
+    pub(crate) skill_id: Option<String>,
+    pub(crate) script: Option<String>,
+    pub(crate) script_sha256: Option<String>,
+    pub(crate) finished: i64,
+    pub(crate) status: String,
+    pub(crate) output: String,
+    pub(crate) shell_json: Option<String>,
+    pub(crate) truncated: i64,
+    pub(crate) omitted_bytes: i64,
+    pub(crate) error: Option<String>,
+    pub(crate) image_sha256: Option<String>,
+}
+projection_row!(
+    ActionRow,
+    Actions,
+    ActionUpsert,
+    [
+        action_id,
+        run_id,
+        step,
+        seq,
+        tool,
+        arguments_json,
+        server_id,
+        skill_id,
+        script,
+        script_sha256,
+        finished,
+        status,
+        output,
+        shell_json,
+        truncated,
+        omitted_bytes,
+        error,
+        image_sha256
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct ApprovalRow {
+    pub(crate) approval_id: String,
+    pub(crate) run_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) bot_id: String,
+    pub(crate) action_id: String,
+    pub(crate) tool: String,
+    pub(crate) summary: String,
+    pub(crate) reason: String,
+    pub(crate) decided: Option<i64>,
+    pub(crate) expired: i64,
+    pub(crate) expires_at: Option<i64>,
+    pub(crate) seq: i64,
+    pub(crate) handoff: i64,
+    pub(crate) card_json: String,
+}
+projection_row!(
+    ApprovalRow,
+    Approvals,
+    ApprovalUpsert,
+    [
+        approval_id,
+        run_id,
+        chat_id,
+        bot_id,
+        action_id,
+        tool,
+        summary,
+        reason,
+        decided,
+        expired,
+        expires_at,
+        seq,
+        handoff,
+        card_json
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct QuestionRow {
+    pub(crate) question_id: String,
+    pub(crate) message_id: Option<String>,
+    pub(crate) run_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) bot_id: String,
+    pub(crate) acting_id: String,
+    pub(crate) step: i64,
+    pub(crate) call: String,
+    pub(crate) input_json: String,
+    pub(crate) decision_json: Option<String>,
+    pub(crate) answer_id: Option<String>,
+    pub(crate) expired: i64,
+    pub(crate) closed: i64,
+    pub(crate) expires_at: Option<i64>,
+    pub(crate) seq: i64,
+}
+projection_row!(
+    QuestionRow,
+    Questions,
+    QuestionUpsert,
+    [
+        question_id,
+        message_id,
+        run_id,
+        chat_id,
+        bot_id,
+        acting_id,
+        step,
+        call,
+        input_json,
+        decision_json,
+        answer_id,
+        expired,
+        closed,
+        expires_at,
+        seq
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct PageRow {
+    pub(crate) page_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) owner_id: String,
+    pub(crate) bot_id: String,
+    pub(crate) title: String,
+    pub(crate) access: String,
+    pub(crate) read_only: i64,
+    pub(crate) current_version: i64,
+    pub(crate) media_type: String,
+    pub(crate) size: i64,
+    pub(crate) sha256: String,
+    pub(crate) created: i64,
+    pub(crate) updated: i64,
+    pub(crate) seq: i64,
+}
+projection_row!(
+    PageRow,
+    Pages,
+    PageUpsert,
+    [
+        page_id,
+        chat_id,
+        owner_id,
+        bot_id,
+        title,
+        access,
+        read_only,
+        current_version,
+        media_type,
+        size,
+        sha256,
+        created,
+        updated,
+        seq
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct PageVersionRow {
+    pub(crate) page_id: String,
+    pub(crate) version: i64,
+    pub(crate) media_type: String,
+    pub(crate) size: i64,
+    pub(crate) sha256: String,
+    pub(crate) at: i64,
+    pub(crate) seq: i64,
+}
+projection_row!(
+    PageVersionRow,
+    PageVersions,
+    PageVersionUpsert,
+    [page_id, version, media_type, size, sha256, at, seq]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct CompactionRow {
+    pub(crate) chat_id: String,
+    pub(crate) thread_id: Option<String>,
+    pub(crate) thread_key: String,
+    pub(crate) bot_id: String,
+    pub(crate) up_to_seq: i64,
+    pub(crate) summary: String,
+    pub(crate) seq: i64,
+}
+projection_row!(
+    CompactionRow,
+    Compactions,
+    CompactionUpsert,
+    [
+        chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct TaskRow {
+    pub(crate) task_id: String,
+    pub(crate) group_id: String,
+    pub(crate) root_message_id: String,
+    pub(crate) thread_id: String,
+    pub(crate) owner_id: String,
+    pub(crate) assignee_id: Option<String>,
+    pub(crate) state: String,
+    pub(crate) active_run_id: Option<String>,
+    pub(crate) claimed_by_id: Option<String>,
+    pub(crate) created: i64,
+    pub(crate) changed_seq: i64,
+    pub(crate) tags_json: String,
+    pub(crate) needs_json: String,
+}
+projection_row!(
+    TaskRow,
+    Tasks,
+    TaskUpsert,
+    [
+        task_id,
+        group_id,
+        root_message_id,
+        thread_id,
+        owner_id,
+        assignee_id,
+        state,
+        active_run_id,
+        claimed_by_id,
+        created,
+        changed_seq,
+        tags_json,
+        needs_json
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct StandingFiringRow {
+    pub(crate) work_id: String,
+    pub(crate) scheduled_at: i64,
+    pub(crate) fired_at: i64,
+    pub(crate) outcome_json: String,
+    pub(crate) run_id: Option<String>,
+    pub(crate) run_status: Option<String>,
+    pub(crate) run_error: Option<String>,
+}
+projection_row!(
+    StandingFiringRow,
+    StandingFirings,
+    StandingFiringUpsert,
+    [
+        work_id,
+        scheduled_at,
+        fired_at,
+        outcome_json,
+        run_id,
+        run_status,
+        run_error
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct GroupBotActivityRow {
+    pub(crate) group_id: String,
+    pub(crate) bot_id: String,
+    pub(crate) last_message_id: String,
+    pub(crate) last_seq: i64,
+}
+projection_row!(
+    GroupBotActivityRow,
+    GroupBotActivity,
+    GroupBotActivityUpsert,
+    [group_id, bot_id, last_message_id, last_seq]
+);
+
+/// One coalesced backend-neutral projection change.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ProjectionMutation {
+    MessageUpsert(Box<MessageRow>),
+    MessageDelete(Id),
+    /// A private-chat compaction marker update; text and FTS are unchanged.
+    MessageCompaction {
+        chat_id: Id,
+        boundary_seq: neha::seq::Seq,
+        compacted: bool,
+        summary: Option<String>,
+    },
+    ThreadUpsert(Box<ThreadRow>),
+    ThreadDelete(Id),
+    RefreshThreadRunStatus {
+        chat_id: Id,
+        thread_id: Id,
+    },
+    FileUpsert(Box<FileRow>),
+    FileDelete(Id),
+    RunUpsert(Box<RunRow>),
+    /// A real run tombstone. `actions` is the explicit base action list.
+    RunDelete {
+        run_id: Id,
+        chat_id: Id,
+        actions: Vec<Id>,
+        refresh_status: bool,
+    },
+    /// Resolves a run's thread from the already written message row by its
+    /// primary key, without scanning the in-memory message history.
+    ResolveRunThread {
+        run_id: Id,
+        chat_id: Id,
+        message_id: Id,
+        refresh_status: bool,
+    },
+    /// Removes actions left by a previous run incarnation with the same ID.
+    RunActionsReconcile {
+        run_id: Id,
+        final_action_ids: Vec<Id>,
+        stale_action_ids: Vec<Id>,
+        delete_all: bool,
+    },
+    ActionUpsert(Box<ActionRow>),
+    ApprovalUpsert(Box<ApprovalRow>),
+    ApprovalDelete(Id),
+    QuestionUpsert(Box<QuestionRow>),
+    QuestionDelete(Id),
+    PageUpsert(Box<PageRow>),
+    /// Deletes the page and every immutable version by `page_id`.
+    PageDelete(Id),
+    /// Deletes old immutable versions while retaining a recreated Page row.
+    PageVersionsDelete(Id),
+    PageVersionUpsert(Box<PageVersionRow>),
+    CompactionUpsert(Box<CompactionRow>),
+    CompactionDelete {
+        chat_id: Id,
+        thread_key: String,
+        bot_id: Id,
+    },
+    TaskUpsert(Box<TaskRow>),
+    TaskDelete(Id),
+    StandingFiringUpsert(Box<StandingFiringRow>),
+    GroupBotActivityUpsert(Box<GroupBotActivityRow>),
+}
+
+impl ProjectionMutation {
+    pub(crate) const fn is_delete(&self) -> bool {
+        matches!(
+            self,
+            Self::MessageDelete(_)
+                | Self::ThreadDelete(_)
+                | Self::FileDelete(_)
+                | Self::RunDelete { .. }
+                | Self::RunActionsReconcile { .. }
+                | Self::PageVersionsDelete(_)
+                | Self::ApprovalDelete(_)
+                | Self::QuestionDelete(_)
+                | Self::PageDelete(_)
+                | Self::CompactionDelete { .. }
+                | Self::TaskDelete(_)
+        )
+    }
+
+    pub(crate) fn key(&self) -> ProjectionRowKey {
+        match self {
+            Self::MessageUpsert(row) => row.key(),
+            Self::MessageDelete(id) => ProjectionRowKey::text(ProjectionTable::Messages, *id),
+            Self::MessageCompaction {
+                chat_id,
+                boundary_seq,
+                ..
+            } => ProjectionRowKey {
+                table: ProjectionTable::Messages,
+                parts: vec![
+                    ProjectionKey::Text(chat_id.to_string()),
+                    ProjectionKey::Integer(boundary_seq.as_i64()),
+                ],
+            },
+            Self::ThreadUpsert(row) => row.key(),
+            Self::ThreadDelete(id) | Self::RefreshThreadRunStatus { thread_id: id, .. } => {
+                ProjectionRowKey::text(ProjectionTable::Threads, *id)
+            }
+            Self::FileUpsert(row) => row.key(),
+            Self::FileDelete(id) => ProjectionRowKey::text(ProjectionTable::Files, *id),
+            Self::RunUpsert(row) => row.key(),
+            Self::RunDelete { run_id, .. } | Self::ResolveRunThread { run_id, .. } => {
+                ProjectionRowKey::text(ProjectionTable::Runs, *run_id)
+            }
+            Self::RunActionsReconcile { run_id, .. } => ProjectionRowKey {
+                table: ProjectionTable::Actions,
+                parts: vec![ProjectionKey::Reconcile(run_id.to_string())],
+            },
+            Self::ActionUpsert(row) => row.key(),
+            Self::ApprovalUpsert(row) => row.key(),
+            Self::ApprovalDelete(id) => ProjectionRowKey::text(ProjectionTable::Approvals, *id),
+            Self::QuestionUpsert(row) => row.key(),
+            Self::QuestionDelete(id) => ProjectionRowKey::text(ProjectionTable::Questions, *id),
+            Self::PageUpsert(row) => row.key(),
+            Self::PageDelete(id) => ProjectionRowKey::text(ProjectionTable::Pages, *id),
+            Self::PageVersionsDelete(id) => ProjectionRowKey {
+                table: ProjectionTable::PageVersions,
+                parts: vec![ProjectionKey::Text(id.to_string())],
+            },
+            Self::PageVersionUpsert(row) => row.key(),
+            Self::CompactionUpsert(row) => row.key(),
+            Self::CompactionDelete {
+                chat_id,
+                thread_key,
+                bot_id,
+            } => ProjectionRowKey {
+                table: ProjectionTable::Compactions,
+                parts: vec![
+                    ProjectionKey::Text(chat_id.to_string()),
+                    ProjectionKey::Text(thread_key.clone()),
+                    ProjectionKey::Text(bot_id.to_string()),
+                ],
+            },
+            Self::TaskUpsert(row) => row.key(),
+            Self::TaskDelete(id) => ProjectionRowKey::text(ProjectionTable::Tasks, *id),
+            Self::StandingFiringUpsert(row) => row.key(),
+            Self::GroupBotActivityUpsert(row) => row.key(),
+        }
+    }
+
+    pub(crate) fn row(&self) -> Option<&dyn ProjectionRow> {
+        match self {
+            Self::MessageUpsert(row) => Some(row.as_ref()),
+            Self::ThreadUpsert(row) => Some(row.as_ref()),
+            Self::FileUpsert(row) => Some(row.as_ref()),
+            Self::RunUpsert(row) => Some(row.as_ref()),
+            Self::ActionUpsert(row) => Some(row.as_ref()),
+            Self::ApprovalUpsert(row) => Some(row.as_ref()),
+            Self::QuestionUpsert(row) => Some(row.as_ref()),
+            Self::PageUpsert(row) => Some(row.as_ref()),
+            Self::PageVersionUpsert(row) => Some(row.as_ref()),
+            Self::CompactionUpsert(row) => Some(row.as_ref()),
+            Self::TaskUpsert(row) => Some(row.as_ref()),
+            Self::StandingFiringUpsert(row) => Some(row.as_ref()),
+            Self::GroupBotActivityUpsert(row) => Some(row.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn encode_json(value: &impl Serialize) -> Result<String, ProjectionMaterializeError> {
+    serde_json::to_string(value)
+        .map_err(|error| ProjectionMaterializeError::Json(error.to_string()))
+}
+
+pub(crate) fn folded(value: &str) -> String {
+    fold_search_text(value)
+}

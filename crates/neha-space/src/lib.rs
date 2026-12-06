@@ -41,6 +41,7 @@ pub mod plugins;
 #[cfg(feature = "postgres")]
 mod postgres;
 mod presence;
+mod projection;
 mod proxy;
 mod push;
 pub mod remote;
@@ -48,6 +49,7 @@ mod run;
 pub mod runs;
 pub mod schema;
 pub mod screens;
+mod search;
 pub mod secrets;
 pub mod server;
 pub mod skills;
