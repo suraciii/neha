@@ -13,15 +13,15 @@ use serde_json::Value;
 
 use crate::server::ApiError;
 use crate::state::State;
-use crate::store::{AppendRequest, AppendResult, Projection, Store, VaultValueWrite};
+use crate::store::{AppendRequest, AppendResult, ProjectedStore, Projection, VaultValueWrite};
 
 mod plan;
 #[allow(unused_imports)]
 pub(crate) use plan::{CommitPlan, CommitPlanError};
 
 pub(crate) async fn append(
-    store: &Store,
-    state: &Mutex<State>,
+    store: &ProjectedStore,
+    _state: &Mutex<State>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -30,7 +30,7 @@ pub(crate) async fn append(
 ) -> Result<AppendResult, ApiError> {
     append_confirming(
         store,
-        state,
+        _state,
         command,
         fingerprint,
         drafts,
@@ -42,8 +42,8 @@ pub(crate) async fn append(
 
 /// Appends one command's events with Vault value changes in the same transaction.
 pub(crate) async fn append_with_vault(
-    store: &Store,
-    state: &Mutex<State>,
+    store: &ProjectedStore,
+    _state: &Mutex<State>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -55,13 +55,13 @@ pub(crate) async fn append_with_vault(
     if let Some(result) = result {
         request = request.with_result(result);
     }
-    append_request(store, state, request).await
+    append_request(store, _state, request).await
 }
 
 /// Appends a command's events and settles other commands' results with them.
 pub(crate) async fn append_confirming(
-    store: &Store,
-    state: &Mutex<State>,
+    store: &ProjectedStore,
+    _state: &Mutex<State>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -75,19 +75,15 @@ pub(crate) async fn append_confirming(
     for (confirmed, result) in confirmations {
         request = request.with_confirmation(confirmed, result);
     }
-    append_request(store, state, request).await
+    append_request(store, _state, request).await
 }
 
 pub(crate) async fn append_request(
-    store: &Store,
-    state: &Mutex<State>,
+    store: &ProjectedStore,
+    _state: &Mutex<State>,
     request: AppendRequest,
 ) -> Result<AppendResult, ApiError> {
     let appended = store.append(request).await.map_err(store_error)?;
-    if !appended.existing {
-        apply(state, &appended.events)?;
-    }
-
     Ok(appended)
 }
 
@@ -110,6 +106,11 @@ pub(crate) fn store_error(error: crate::store::StoreError) -> ApiError {
         }
         crate::store::StoreError::AlreadyOwned => {
             ApiError::unavailable("this Space is moving to another owner")
+        }
+        crate::store::StoreError::FatalProjection(_)
+        | crate::store::StoreError::CommitUnknown(_)
+        | crate::store::StoreError::Closed => {
+            ApiError::unavailable("this Space must restart before it can accept writes")
         }
         other => ApiError::internal(other.to_string()),
     }

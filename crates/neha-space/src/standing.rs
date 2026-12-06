@@ -8,6 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
     Author, Event, EventDraft, EventKind, RunFinished, RunOrigin, RunQueued, StandingOutcome,
@@ -25,7 +26,43 @@ use crate::config::LimitsConfig;
 use crate::expiry::Expiry;
 use crate::server::{ApiError, FanoutRouter, SpaceServer};
 use crate::state::{RunStatus, StandingWorkView, State};
-use crate::store::{AppendRequest, Store};
+use crate::store::{AppendRequest, AppendResult, ProjectedStore, Store, StoreError};
+
+/// The append seam Standing Operations use in production and focused tests.
+pub(crate) trait StandingAppend: Send + Sync {
+    /// Appends and reports whether the store already applied and published it.
+    fn append_for_standing(
+        &self,
+        request: AppendRequest,
+    ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>>;
+}
+
+impl StandingAppend for Store {
+    fn append_for_standing(
+        &self,
+        request: AppendRequest,
+    ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
+        Box::pin(async move { Ok((self.append(request).await?, false)) })
+    }
+}
+
+impl StandingAppend for ProjectedStore {
+    fn append_for_standing(
+        &self,
+        request: AppendRequest,
+    ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
+        Box::pin(async move { Ok((self.append(request).await?, true)) })
+    }
+}
+
+impl StandingAppend for Arc<ProjectedStore> {
+    fn append_for_standing(
+        &self,
+        request: AppendRequest,
+    ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
+        self.as_ref().append_for_standing(request)
+    }
+}
 
 /// The Standing Work limits and the lock that serializes every firing decision.
 pub(crate) struct StandingControl {
@@ -93,7 +130,7 @@ async fn check_handoff_pause(check: Id) {
 /// The record seams Standing Work operations share.
 pub(crate) struct StandingOps<'a> {
     /// The append-only record.
-    pub store: &'a Store,
+    pub store: &'a dyn StandingAppend,
     /// The projection.
     pub state: &'a Mutex<State>,
     /// The live event stream.
@@ -389,20 +426,22 @@ impl<'a> StandingOps<'a> {
         if let Some(result) = result {
             request = request.with_result(result);
         }
-        let appended = self
+        let (appended, applied) = self
             .store
-            .append(request)
+            .append_for_standing(request)
             .await
             .map_err(crate::commands::store_error)?;
-        if !appended.existing {
-            apply(self.state, &appended.events)?;
+        if !applied {
+            if !appended.existing {
+                apply(self.state, &appended.events)?;
+            }
+            crate::server::fanout::publish(
+                self.events,
+                self.state,
+                &self.control.fanout,
+                &appended.events,
+            );
         }
-        crate::server::fanout::publish(
-            self.events,
-            self.state,
-            &self.control.fanout,
-            &appended.events,
-        );
         Ok(())
     }
 

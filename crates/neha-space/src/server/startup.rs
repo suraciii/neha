@@ -33,7 +33,7 @@ use crate::proxy::ProxyConfig;
 use crate::runs::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::secrets::Secrets;
 use crate::state::RunStatus;
-use crate::store::{AppendRequest, Projection, Store, StoreError};
+use crate::store::{AppendRequest, ProjectedStore, Store, StoreError};
 use crate::ticket::{self, PairLimiter};
 
 use super::client::shell_recovery;
@@ -205,29 +205,37 @@ fn authority_of(value: &str) -> Option<String> {
 ///
 /// A start is the one place that may rewrite the projection, so the order is
 /// the one the record depends on: replay, reconcile Board tasks, reconcile the
-/// identity, flush the invitation notices a crash left, then move any Workspace
-/// written before one root per Computer existed.
+/// identity, move any Workspace written before one root per Computer existed,
+/// then flush the invitation notices a crash left.
 async fn replay_record(
     home: &Home,
-    store: &Store,
+    store: &ProjectedStore,
     identity: &Identity,
     delegated: bool,
     worker_backed: bool,
     space_id: Option<&str>,
-) -> Result<(SpaceState, Option<Invite>), ServerError> {
-    let mut state = SpaceState::default();
-    store.replay(&mut state).await?;
+) -> Result<Option<Invite>, ServerError> {
+    let mut state = store
+        .shared_state()
+        .lock()
+        .map_err(|_| {
+            ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+        })?
+        .clone();
     state.reconcile_board_tasks();
     reconcile_identity(identity, &state).await?;
-    flush_invitation_notices(store, identity).await?;
     migrate_legacy_hosted_workspaces(home, &mut state, worker_backed, space_id)?;
+    *store.shared_state().lock().map_err(|_| {
+        ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+    })? = state;
+    flush_invitation_notices(store, identity).await?;
     let invite = if delegated || identity.has_accounts().await? {
         None
     } else {
         Some(Invite::generate())
     };
 
-    Ok((state, invite))
+    Ok(invite)
 }
 
 /// Opens the services a start needs once the record is readable.
@@ -236,12 +244,13 @@ async fn replay_record(
 /// unimported auxiliary state must say so, not silently serve half of it.
 async fn open_services(
     home: &Home,
-    store: &Arc<Store>,
+    store: &ProjectedStore,
     public_url: Option<&str>,
     shared: Option<&crate::hosting::SharedTransport>,
 ) -> Result<(Secrets, Arc<crate::push::Push>, Arc<ModelClient>), ServerError> {
-    let secrets = Secrets::load(home, Arc::clone(store), store.space_scope().to_owned()).await?;
-    if let Err(error) = crate::legacy::import(home, store, &secrets).await {
+    let record = store.record();
+    let secrets = Secrets::load(home, Arc::clone(&record), store.space_scope().to_owned()).await?;
+    if let Err(error) = crate::legacy::import(home, &record, &secrets).await {
         if !store.legacy_import_done().await.unwrap_or(false) {
             secrets.mark_legacy_import_pending();
         }
@@ -258,15 +267,9 @@ async fn open_services(
         .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
     let push = match shared {
         Some(shared) => {
-            crate::push::Push::with_http(
-                Arc::clone(store),
-                &secrets,
-                push_contact,
-                shared.push_http(),
-            )
-            .await
+            crate::push::Push::with_http(record, &secrets, push_contact, shared.push_http()).await
         }
-        None => crate::push::Push::open(Arc::clone(store), &secrets, push_contact).await,
+        None => crate::push::Push::open(record, &secrets, push_contact).await,
     };
     let model = match shared {
         Some(shared) => shared.model_client(),
@@ -600,7 +603,7 @@ impl SpaceServer {
             .then(|| LocalSandboxRoot::from_home(&home));
         #[cfg(feature = "postgres")]
         let (store, identity, ownership): (
-            Arc<Store>,
+            Arc<ProjectedStore>,
             Identity,
             Arc<dyn crate::ownership::OwnershipGuard>,
         ) = match database {
@@ -611,7 +614,7 @@ impl SpaceServer {
                     crate::postgres::space_id_for_home(&home, auth_mode.space_id())
                         .map_err(|error| ServerError::Postgres(error.to_string()))?
                 };
-                let store = Arc::new(
+                let record = Arc::new(
                     Store::open_postgres_with_node(
                         (*pools.business).clone(),
                         (*pools.control).clone(),
@@ -630,6 +633,7 @@ impl SpaceServer {
                         "injected activation failure".to_owned(),
                     ));
                 }
+                let store = ProjectedStore::open(record).await?;
                 let ownership = store
                     .ownership_guard()
                     .expect("a PostgreSQL Store holds its lease");
@@ -644,7 +648,10 @@ impl SpaceServer {
                 (store, identity, ownership)
             }
             crate::postgres::Database::Sqlite => {
-                let store = Arc::new(Store::open_with_space(&home, auth_mode.space_id()).await?);
+                let store = ProjectedStore::open(Arc::new(
+                    Store::open_with_space(&home, auth_mode.space_id()).await?,
+                ))
+                .await?;
                 let identity = Identity::open(&home).await?;
                 (
                     store,
@@ -655,11 +662,14 @@ impl SpaceServer {
         };
         #[cfg(not(feature = "postgres"))]
         let (store, identity, ownership): (
-            Arc<Store>,
+            Arc<ProjectedStore>,
             Identity,
             Arc<dyn crate::ownership::OwnershipGuard>,
         ) = {
-            let store = Arc::new(Store::open_with_space(&home, auth_mode.space_id()).await?);
+            let store = ProjectedStore::open(Arc::new(
+                Store::open_with_space(&home, auth_mode.space_id()).await?,
+            ))
+            .await?;
             let identity = Identity::open(&home).await?;
             (
                 store,
@@ -667,6 +677,16 @@ impl SpaceServer {
                 home_lock.clone() as Arc<dyn crate::ownership::OwnershipGuard>,
             )
         };
+        let closed = Arc::new(AtomicBool::new(false));
+        let (stopping, _) = broadcast::channel(1);
+        store.set_fatal_handler(Arc::new({
+            let closed = Arc::clone(&closed);
+            let stopping = stopping.clone();
+            move || {
+                closed.store(true, Ordering::SeqCst);
+                let _ = stopping.send(());
+            }
+        }));
         let blobs = Blobs::open(&home, &storage)?;
         match blobs.check().await {
             Ok(()) => {}
@@ -688,7 +708,7 @@ impl SpaceServer {
                 });
             }
         }
-        let (state, invite) = replay_record(
+        let invite = replay_record(
             &home,
             &store,
             &identity,
@@ -701,7 +721,8 @@ impl SpaceServer {
             open_services(&home, &store, public_url.as_deref(), shared.as_deref()).await?;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
-        let (stopping, _) = broadcast::channel(1);
+        let fanout = Arc::new(crate::server::FanoutRouter::default());
+        store.set_publisher(events.clone(), Arc::clone(&fanout));
         let worker_runtime = match worker_config {
             Some(config) => {
                 let runtime = match shared.as_ref() {
@@ -722,8 +743,7 @@ impl SpaceServer {
             Arc::clone(&auth_state),
             auth_mode.space_id().unwrap_or("space"),
         );
-        let state = Arc::new(Mutex::new(state));
-        let fanout = Arc::new(crate::server::FanoutRouter::default());
+        let state = store.shared_state();
         crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
         let server = Self {
             _home_lock: home_lock,
@@ -793,7 +813,7 @@ impl SpaceServer {
             device_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
             start_ticket: Mutex::new(None),
-            closed: Arc::new(AtomicBool::new(false)),
+            closed,
             ws_clients: AtomicU64::new(0),
             #[cfg(feature = "postgres")]
             idle_since: Mutex::new(None),
@@ -1889,7 +1909,10 @@ async fn reconcile_identity(identity: &Identity, state: &SpaceState) -> Result<(
 /// the change. A crash before the append leaves that notice behind; the start
 /// appends the same event and forgets the notice, so no open client keeps a
 /// stale pending invitation.
-async fn flush_invitation_notices(store: &Store, identity: &Identity) -> Result<(), ServerError> {
+async fn flush_invitation_notices(
+    store: &ProjectedStore,
+    identity: &Identity,
+) -> Result<(), ServerError> {
     for (command, event_command, author) in identity.pending_notices().await? {
         store
             .append(AppendRequest::new(
@@ -1965,7 +1988,7 @@ async fn reconcile_pairings(server: &Arc<SpaceServer>) -> Result<(), ServerError
 /// would fail a write that already landed. The deterministic command names
 /// the answer; recording it lets the normal plan replay the step.
 async fn record_recovered_management(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<SpaceState>,
     run: crate::state::RunView,
 ) -> Result<crate::state::RunView, StoreError> {
@@ -2042,7 +2065,10 @@ async fn record_recovered_management(
 /// Bot says the work was interrupted and the command that started the run
 /// receives that failure as its result. This runs after the Space owns its
 /// port and before it serves, so a start that cannot listen writes nothing.
-async fn recover_interrupted(store: &Store, state: &Mutex<SpaceState>) -> Result<(), StoreError> {
+async fn recover_interrupted(
+    store: &ProjectedStore,
+    state: &Mutex<SpaceState>,
+) -> Result<(), StoreError> {
     // A run whose action waited keeps waiting when its approval is undecided;
     // an allowed one is left for the pump to resume. Anything else that was
     // still running when the Space stopped is recovered from its record: the
@@ -2120,8 +2146,8 @@ async fn recover_interrupted(store: &Store, state: &Mutex<SpaceState>) -> Result
 /// Appends and applies events a start records before it serves. Returns
 /// whether the record took them.
 async fn record_startup_events(
-    store: &Store,
-    state: &Mutex<SpaceState>,
+    store: &ProjectedStore,
+    _state: &Mutex<SpaceState>,
     key: String,
     drafts: Vec<EventDraft>,
 ) -> Result<bool, StoreError> {
@@ -2131,15 +2157,6 @@ async fn record_startup_events(
     let appended = store
         .append(AppendRequest::new(Id::new(), key, drafts))
         .await?;
-    if !appended.existing {
-        let mut state = state
-            .lock()
-            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
-        for event in &appended.events {
-            state.apply(event).map_err(StoreError::Corrupt)?;
-        }
-    }
-
     Ok(!appended.events.is_empty())
 }
 
@@ -2173,7 +2190,7 @@ fn resume_reason(
 
 /// Records an interrupted run the record cannot replay as failed.
 async fn fail_interrupted(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<SpaceState>,
     run: &crate::state::RunView,
     reason: &str,
@@ -2213,13 +2230,51 @@ async fn fail_interrupted(
     ) {
         request = request.with_confirmation(command, confirmation);
     }
-    let appended = store.append(request).await?;
-    let mut state = state
-        .lock()
-        .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
-    for event in &appended.events {
-        state.apply(event).map_err(StoreError::Corrupt)?;
-    }
+    store.append(request).await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod projected_store_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_command_plane_and_projected_store_share_one_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let server = Arc::new(SpaceServer::open(home).await.unwrap());
+
+        assert!(Arc::ptr_eq(&server.store, &server.plane.store));
+        assert!(Arc::ptr_eq(&server.store.shared_state(), &server.state));
+        server.store.drain().await;
+        server.store.checkpoint().await.unwrap();
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn postgres_the_command_plane_and_projected_store_share_one_state() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let space = Id::new();
+        let server = Arc::new(
+            SpaceServer::open_postgres_for_test(
+                Home::open(directory.path().join(space.to_string())).unwrap(),
+                (*pool).clone(),
+                control,
+                space,
+            )
+            .await
+            .unwrap(),
+        );
+
+        assert!(Arc::ptr_eq(&server.store, &server.plane.store));
+        assert!(Arc::ptr_eq(&server.store.shared_state(), &server.state));
+        server.store.drain().await;
+        server.store.checkpoint().await.unwrap();
+    }
 }

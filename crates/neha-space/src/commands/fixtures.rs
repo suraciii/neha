@@ -22,7 +22,7 @@ use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
 use crate::state::{AccessView, BotView, RuleView, State};
-use crate::store::{AppendRequest, Store};
+use crate::store::{AppendRequest, ProjectedStore, Store};
 
 /// A Space's connections, opened in one temporary home.
 ///
@@ -32,8 +32,8 @@ use crate::store::{AppendRequest, Store};
 pub(super) struct TestSpace {
     pub(super) home: Home,
     pub(super) local: LocalSandboxRoot,
-    pub(super) store: Arc<Store>,
-    pub(super) state: Mutex<State>,
+    pub(super) store: Arc<ProjectedStore>,
+    pub(super) state: Arc<Mutex<State>>,
     pub(super) blobs: Blobs,
     pub(super) secrets: Secrets,
     pub(super) identity: Identity,
@@ -73,9 +73,12 @@ impl TestSpace {
     pub(super) async fn open() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
-        let store = Arc::new(Store::open(&home).await.unwrap());
+        let store = ProjectedStore::open(Arc::new(Store::open(&home).await.unwrap()))
+            .await
+            .unwrap();
+        let state = store.shared_state();
         let blobs = Blobs::open(&home, &Storage::Local).unwrap();
-        let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+        let secrets = Secrets::load(&home, store.record(), store.space_scope().to_owned())
             .await
             .unwrap();
         let identity = Identity::open(&home).await.unwrap();
@@ -88,7 +91,7 @@ impl TestSpace {
             home,
             local,
             store,
-            state: Mutex::new(State::default()),
+            state,
             blobs,
             secrets,
             identity,
@@ -197,7 +200,6 @@ impl TestSpace {
             expiry: self.expiry.clone(),
             standing: &self.standing,
             events: &self.events,
-            fanout: &self.fanout,
             revocations: &self.revocations,
             catalog: &self.catalog,
             plugin_indexes: &self.package_indexes,
@@ -226,8 +228,7 @@ impl TestSpace {
                 "skills": [],
             }),
         );
-        let appended = self
-            .store
+        self.store
             .append(AppendRequest::new(
                 Id::new(),
                 "install".to_owned(),
@@ -235,7 +236,6 @@ impl TestSpace {
             ))
             .await
             .unwrap();
-        super::apply(&self.state, &appended.events).unwrap();
 
         (plugin, digest)
     }
@@ -271,7 +271,6 @@ impl TestSpace {
             .await
             .unwrap();
         assert!(!appended.existing);
-        super::apply(&self.state, &appended.events).unwrap();
     }
 
     /// Records one package that brought one MCP server, and projects it.

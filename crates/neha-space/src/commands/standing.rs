@@ -208,8 +208,11 @@ pub(crate) async fn tool(
     action: Id,
     call: neha_loop::tools::StandingWorkCall,
 ) -> Result<Value, ApiError> {
+    let plane = log
+        .plane
+        .ok_or_else(|| ApiError::internal("the Standing Work tool has no command plane"))?;
     let operations = StandingOps {
-        store: log.store,
+        store: &plane.store,
         state: log.state,
         events: log.events,
         runs: log.runs,

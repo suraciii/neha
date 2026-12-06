@@ -22,7 +22,7 @@ use neha_loop::{Continuation, LoopError, Resume, RunOutcome, RunRequest, Yield};
 use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
-use crate::commit::{append, apply, store_error};
+use crate::commit::{append, store_error};
 use crate::computer_link::ComputerLinks;
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::resolve_message_mentions;
@@ -34,7 +34,7 @@ use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::server::FanoutRouter;
 use crate::state::{ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, State};
-use crate::store::{AppendRequest, Store};
+use crate::store::{AppendRequest, ProjectedStore, Store};
 
 use super::RunQueue;
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
@@ -109,7 +109,7 @@ pub(crate) trait ActionScrubber {
 
 /// The prepared inputs and capabilities one Model execution uses.
 pub(crate) struct RunExecution<'a, R> {
-    pub(crate) store: &'a Store,
+    pub(crate) store: &'a ProjectedStore,
     pub(crate) state: &'a Mutex<State>,
     pub(crate) model: &'a ModelClient,
     pub(crate) events: &'a tokio::sync::broadcast::Sender<Event>,
@@ -249,7 +249,7 @@ pub(crate) async fn compact_history(
 /// replan and read it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn finish_recovered_final(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
     fanout: &FanoutRouter,
@@ -359,11 +359,7 @@ pub(crate) async fn finish_recovered_final(
     {
         request = request.with_confirmation(command, confirmation);
     }
-    let appended = store.append(request).await.map_err(store_error)?;
-    if !appended.existing {
-        apply(state, &appended.events)?;
-    }
-    crate::server::fanout::publish(events, state, fanout, &appended.events);
+    store.append(request).await.map_err(store_error)?;
     runs.clear_active(run.bot, run.id);
     Ok(Finished::Completed(Vec::new()))
 }
@@ -374,10 +370,10 @@ pub(crate) async fn finish_recovered_final(
 /// why it waited, and a takeover request carries the sentence a User reads.
 /// No action is recorded for the one the run stood before.
 pub(crate) async fn record_standing_aside(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    fanout: &FanoutRouter,
+    _events: &tokio::sync::broadcast::Sender<Event>,
+    _fanout: &FanoutRouter,
     pending: &PendingRun,
     reason: &Yield,
     skipped: &[neha::record::SkippedCall],
@@ -412,7 +408,7 @@ pub(crate) async fn record_standing_aside(
     }
     let draft = EventDraft::new(EventKind::RunWaiting, Author::Bot(pending.bot.id), data)
         .acting(pending.acting);
-    let appended = store
+    store
         .append(AppendRequest::new(
             Id::new(),
             format!("run.wait:{}", pending.run),
@@ -420,17 +416,12 @@ pub(crate) async fn record_standing_aside(
         ))
         .await
         .map_err(store_error)?;
-    if !appended.existing {
-        apply(state, &appended.events)?;
-    }
-    crate::server::fanout::publish(events, state, fanout, &appended.events);
-
     Ok(())
 }
 
 /// Writes the final events of a run that answered or failed.
 pub(crate) async fn finish_completion(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     pending: &PendingRun,
     outcome: RunOutcome,
@@ -751,10 +742,10 @@ pub(crate) fn run_access(
 /// stopped between the reply and its step.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_recovered_step(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    fanout: &FanoutRouter,
+    _events: &tokio::sync::broadcast::Sender<Event>,
+    _fanout: &FanoutRouter,
     bot: Id,
     acting: Id,
     run: Id,
@@ -783,7 +774,7 @@ pub(crate) async fn record_recovered_step(
         )
         .acting(acting),
     ];
-    let appended = store
+    store
         .append(AppendRequest::new(
             Id::new(),
             format!("recover-step:{run}:{step}"),
@@ -791,10 +782,6 @@ pub(crate) async fn record_recovered_step(
         ))
         .await
         .map_err(store_error)?;
-    if !appended.existing {
-        apply(state, &appended.events)?;
-    }
-    crate::server::fanout::publish(events, state, fanout, &appended.events);
     Ok(())
 }
 
@@ -843,10 +830,10 @@ pub(crate) fn unrecoverable_action_reply(detail: &str) -> String {
 /// Records the verified result of one action that started before a stop.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
-    store: &Store,
-    state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    fanout: &FanoutRouter,
+    store: &ProjectedStore,
+    _state: &Mutex<State>,
+    _events: &tokio::sync::broadcast::Sender<Event>,
+    _fanout: &FanoutRouter,
     pending: &PendingRun,
     action: &crate::state::ActionView,
     output: String,
@@ -872,7 +859,7 @@ pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
         )
         .acting(pending.acting),
     ];
-    let appended = store
+    store
         .append(AppendRequest::new(
             Id::new(),
             format!("recover-action:{}", action.id),
@@ -880,10 +867,6 @@ pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
         ))
         .await
         .map_err(store_error)?;
-    if !appended.existing {
-        apply(state, &appended.events)?;
-    }
-    crate::server::fanout::publish(events, state, fanout, &appended.events);
     Ok(())
 }
 
@@ -1517,7 +1500,7 @@ async fn pause_wait_before_record(bot: Id) {
 /// A failure ends the Run even with a pending steer, so `SteersPending` here
 /// is an internal inconsistency rather than a reason to keep running.
 async fn finish_failed_completion(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     pending: &PendingRun,
     text: String,

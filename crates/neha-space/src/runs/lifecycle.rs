@@ -23,7 +23,7 @@ use crate::server::ApiError;
 use crate::server::FanoutRouter;
 use crate::standing::StandingControl;
 use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
-use crate::store::{AppendRequest, Store};
+use crate::store::{AppendRequest, ProjectedStore};
 
 /// A run the queue is about to work.
 pub struct PendingRun {
@@ -148,10 +148,10 @@ fn run_deadline_at(
 /// Records that the Bot starts a queued run and streams the event.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_run(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    fanout: &FanoutRouter,
+    _events: &tokio::sync::broadcast::Sender<Event>,
+    _fanout: &FanoutRouter,
     pending: &PendingRun,
     runs: &RunQueue,
     expiry: &Expiry,
@@ -204,21 +204,19 @@ pub(crate) async fn start_run(
         .acting(pending.acting),
     ];
     let command = Id::new();
-    let appended = match append_request(
+    match append_request(
         store,
         state,
         AppendRequest::new(command, format!("run.start:{}", pending.run), drafts).with_at(now),
     )
     .await
     {
-        Ok(appended) => appended,
+        Ok(_) => {}
         Err(error) => {
             runs.clear_active(pending.bot.id, pending.run);
             return Err(error);
         }
     };
-    crate::server::fanout::publish(events, state, fanout, &appended.events);
-
     Ok(true)
 }
 
@@ -314,10 +312,10 @@ pub async fn resume_pending(
 /// The Bot answers in the Chat and the run ends, so a restart never leaves the
 /// waiting run and its command hanging.
 pub async fn fail_queued_run(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    fanout: &FanoutRouter,
+    _events: &tokio::sync::broadcast::Sender<Event>,
+    _fanout: &FanoutRouter,
     run: &RunView,
     reason: &str,
     runs: &RunQueue,
@@ -370,7 +368,7 @@ pub async fn fail_queued_run(
         "text": text,
         "usage": usage,
     });
-    let appended = append(
+    append(
         store,
         state,
         Id::new(),
@@ -380,8 +378,6 @@ pub async fn fail_queued_run(
         crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
-    crate::server::fanout::publish(events, state, fanout, &appended.events);
-
     Ok(())
 }
 
@@ -389,7 +385,7 @@ pub async fn fail_queued_run(
 ///
 /// The caller publishes the returned events exactly once.
 pub async fn fail_denied_run(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     run: &RunView,
     runs: &RunQueue,
@@ -438,7 +434,7 @@ pub async fn fail_denied_run(
 ///
 /// The caller publishes the returned events exactly once.
 pub(crate) async fn fail_resume(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     run: &RunView,
     runs: &RunQueue,
@@ -458,7 +454,7 @@ pub(crate) async fn fail_resume(
 ///
 /// The caller publishes the returned events exactly once.
 pub(crate) async fn fail_run(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     run: &RunView,
     text: &str,
@@ -474,7 +470,7 @@ pub(crate) async fn fail_run(
 /// The stale-run sweep uses this to recheck the pump and the record under the
 /// same gate that starts a Run, so it cannot fail a Run that just became live.
 pub(crate) async fn fail_run_locked(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     run: &RunView,
     text: &str,

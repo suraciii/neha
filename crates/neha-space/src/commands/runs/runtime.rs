@@ -652,7 +652,10 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         neha_loop::tools::TaskCall::Create { text, tags, needs } => {
                             match crate::commands::board::create_from_bot(
                                 crate::commands::board::BoardWrite {
-                                    store: log.store,
+                                    store: &log
+                                        .plane
+                                        .expect("a production RunLog has a command plane")
+                                        .store,
                                     state: log.state,
                                     groups: self.groups,
                                     runs: log.runs,
@@ -696,7 +699,10 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             };
                             match crate::commands::board::settle_from_bot(
                                 crate::commands::board::BoardWrite {
-                                    store: log.store,
+                                    store: &log
+                                        .plane
+                                        .expect("a production RunLog has a command plane")
+                                        .store,
                                     state: log.state,
                                     groups: self.groups,
                                     runs: log.runs,

@@ -23,7 +23,7 @@ use crate::secrets::Secrets;
 use crate::server::{ApiError, AuthMode, FanoutRouter, PairingAttempts, identity_error};
 use crate::standing::StandingControl;
 use crate::state::State;
-use crate::store::Store;
+use crate::store::ProjectedStore;
 use crate::workers::WorkerRuntime;
 
 use super::{CommandContext, GroupLocks, McpToolsCache, PendingSignIn};
@@ -142,7 +142,7 @@ impl DepartureImpact {
 /// tool therefore calls the real command handlers instead of duplicating their
 /// validation, locks, or event writes.
 pub struct CommandPlane {
-    pub(crate) store: Arc<Store>,
+    pub(crate) store: Arc<ProjectedStore>,
     pub(crate) state: Arc<Mutex<State>>,
     pub(crate) config: Arc<SpaceConfig>,
     pub(crate) local: Option<LocalSandboxRoot>,
@@ -184,7 +184,7 @@ pub struct CommandPlane {
 impl CommandPlane {
     /// Publishes recorded events to internal consumers and live connections.
     pub(crate) fn publish(&self, events: &[neha::record::Event]) {
-        crate::server::fanout::publish(&self.events, &self.state, &self.fanout, events);
+        self.store.publish_recorded(events);
     }
 
     /// Returns whether a local Account still belongs to this delegated Space.
@@ -236,7 +236,6 @@ impl CommandPlane {
             expiry: self.expiry.clone(),
             standing: &self.standing,
             events: &self.events,
-            fanout: &self.fanout,
             revocations: &self.revocations,
             catalog: &self.catalog,
             plugin_indexes: &self.package_indexes,
@@ -288,7 +287,7 @@ impl CommandPlane {
 impl CommandContext<'_> {
     /// Publishes recorded events to internal consumers and live connections.
     pub(crate) fn publish(&self, events: &[neha::record::Event]) {
-        crate::server::fanout::publish(self.events, self.state, self.fanout, events);
+        self.store.publish_recorded(events);
     }
 
     /// Returns whether one local Account still belongs to this delegated Space.

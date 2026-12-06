@@ -210,7 +210,7 @@ impl Deref for SpaceServer {
 
 /// Publishes recorded events to internal consumers and live WebSocket queues.
 pub(crate) fn publish(server: &SpaceServer, events: &[neha::record::Event]) {
-    fanout::publish(&server.events, &server.state, &server.fanout, events);
+    server.plane.publish(events);
 }
 
 /// Counts one accepted upgrade from its response until its task ends.

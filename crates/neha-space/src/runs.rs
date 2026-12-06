@@ -99,7 +99,7 @@ use crate::model::ModelClient;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
 use crate::state::{RunStatus, RunView};
-use crate::store::Store;
+use crate::store::ProjectedStore;
 
 /// How long a queued Run waits before retrying a failed start query.
 const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
@@ -113,7 +113,7 @@ const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 pub(crate) struct RunDeps {
     /// Keeps the home exclusive until the last pump ends.
     pub(crate) _home_lock: Arc<crate::home::HomeLock>,
-    pub(crate) store: Arc<Store>,
+    pub(crate) store: Arc<ProjectedStore>,
     pub(crate) state: Arc<Mutex<crate::state::State>>,
     pub(crate) config: Arc<SpaceConfig>,
     pub(crate) local: Option<LocalSandboxRoot>,
@@ -1452,8 +1452,6 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
             state: &deps.state,
             screens: &deps.screens,
             store: &deps.store,
-            events: &deps.events,
-            fanout: &deps.plane.fanout,
         },
         run,
     )

@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 use crate::diagnostics::scrub_error;
 use crate::server::SpaceServer;
 use crate::state::{RunStatus, RunView, State};
-use crate::store::{AppendRequest, Store};
+use crate::store::{AppendRequest, ProjectedStore};
 
 /// How often the expiry cycle checks for a Run whose pump disappeared.
 const STALE_SCAN_INTERVAL: Duration = Duration::from_secs(30);
@@ -371,7 +371,7 @@ pub(crate) fn expiry_draft(request: DueRequest) -> EventDraft {
 
 /// Writes a due request's expiry event. The caller holds the Bot gate.
 pub(crate) async fn expire_request(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     expiry: &Expiry,
     kind: ExpiryKind,
@@ -388,8 +388,8 @@ pub(crate) async fn expire_request(
 }
 
 async fn append_expiry(
-    store: &Store,
-    state: &Mutex<State>,
+    store: &ProjectedStore,
+    _state: &Mutex<State>,
     request: DueRequest,
 ) -> Result<Vec<neha::record::Event>, String> {
     let kind = request.kind.event_kind();
@@ -401,9 +401,6 @@ async fn append_expiry(
         ))
         .await
         .map_err(|error| error.to_string())?;
-    // An existing deterministic command means a previous attempt committed
-    // before its projection landed. Replay those events into this state.
-    crate::commands::apply(state, &appended.events).map_err(|error| error.to_string())?;
     Ok(appended.events)
 }
 

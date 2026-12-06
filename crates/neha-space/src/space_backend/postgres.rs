@@ -12,8 +12,8 @@ use crate::identity::Identity;
 use crate::identity::postgres::PostgresIdentity;
 use crate::postgres::cluster::ClusterNode;
 use crate::postgres::{space_query, space_query_scalar, space_semaphore};
-use crate::store::Store;
 use crate::store::postgres::{purge, read_projection};
+use crate::store::{ProjectedStore, Store};
 use neha::record::{Author, EventDraft, EventKind};
 
 use super::{OfflineDirectory, SpaceBackend, SpaceBackendError};
@@ -40,7 +40,7 @@ impl PgSpaceBackend {
     ) -> Result<(), SpaceBackendError> {
         let node =
             ClusterNode::start_without_override(self.control_pool.clone(), String::new()).await?;
-        let mut store = None;
+        let mut store: Option<Arc<ProjectedStore>> = None;
         let result = async {
             let opened = Store::open_postgres_with_node(
                 self.pool.clone(),
@@ -49,8 +49,8 @@ impl PgSpaceBackend {
                 Some(node.clone()),
             )
             .await?;
-            store = Some(opened);
-            let opened = store.as_ref().expect("the opened Store is retained");
+            let opened = ProjectedStore::open(Arc::new(opened)).await?;
+            store = Some(Arc::clone(&opened));
             let lease = opened
                 .space_lease()
                 .expect("a PostgreSQL Store holds a lease");
@@ -83,7 +83,7 @@ impl PgSpaceBackend {
         }
         .await;
         if let Some(opened) = store {
-            let _ = opened.close().await;
+            let _ = opened.checkpoint().await;
         }
         let _ = node.drain().await;
         let _ = sqlx::query("DELETE FROM cluster_nodes WHERE pod_id=$1")

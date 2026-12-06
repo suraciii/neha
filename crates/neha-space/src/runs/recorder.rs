@@ -226,16 +226,32 @@ impl RunLog<'_> {
         if !self.is_active()? {
             return Err(LoopError::Cancelled);
         }
-        let appended = self
-            .store
-            .append(request)
-            .await
-            .map_err(|error| LoopError::Record(error.to_string()))?;
-        if !appended.existing {
-            crate::commit::apply(self.state, &appended.events)
+        if let Some(plane) = self.plane {
+            plane
+                .store
+                .append(request)
+                .await
                 .map_err(|error| LoopError::Record(error.to_string()))?;
+        } else {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(projected) = self.store.projected_for_test() {
+                projected
+                    .append(request)
+                    .await
+                    .map_err(|error| LoopError::Record(error.to_string()))?;
+                return Ok(());
+            }
+            let appended = self
+                .store
+                .append(request)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
+            if !appended.existing {
+                crate::commit::apply(self.state, &appended.events)
+                    .map_err(|error| LoopError::Record(error.to_string()))?;
+            }
+            crate::server::fanout::publish(self.events, self.state, self.fanout, &appended.events);
         }
-        crate::server::fanout::publish(self.events, self.state, self.fanout, &appended.events);
 
         Ok(())
     }
@@ -269,7 +285,10 @@ impl RunLog<'_> {
         };
         crate::commands::bot_handoff_message(
             crate::commands::HandoffDeps {
-                store: self.store,
+                store: &self
+                    .plane
+                    .expect("a production RunLog has a command plane")
+                    .store,
                 state: self.state,
                 groups,
                 runs: self.runs,

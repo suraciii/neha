@@ -16,11 +16,11 @@ use serde_json::Value;
 use crate::diagnostics::scrub_error;
 pub use crate::identity::PairingAttempts;
 use crate::identity::PairingState;
-use crate::store::{AppendRequest, Projection};
+use crate::store::AppendRequest;
 use crate::ticket::{self, TicketError};
 
 use super::proxy::local_ticket_only;
-use super::{ApiError, Authed, SpaceServer, identity_error, publish};
+use super::{ApiError, Authed, SpaceServer, identity_error};
 
 /// How many anonymous pairing requests may wait on the record at once.
 ///
@@ -465,7 +465,7 @@ pub(super) async fn computer_pair(
             "workspace": "",
         }),
     );
-    let appended = match server
+    match server
         .store
         .append(AppendRequest::new(
             Id::new(),
@@ -474,9 +474,11 @@ pub(super) async fn computer_pair(
         ))
         .await
     {
-        Ok(appended) => appended,
+        Ok(_) => {}
         Err(error) => {
-            if let Err(cleanup) = server.identity.forget_computer_token(&credential).await {
+            if !error.is_fatal()
+                && let Err(cleanup) = server.identity.forget_computer_token(&credential).await
+            {
                 // The start-up reconciliation removes the orphan; report it
                 // now so a failure to roll back is visible.
                 tracing::error!(
@@ -487,21 +489,9 @@ pub(super) async fn computer_pair(
                     "cannot roll back a pairing token"
                 );
             }
-            return Err(ApiError::internal(error.to_string()));
+            return Err(crate::commands::store_error(error));
         }
     };
-    {
-        let mut state = server
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("the Space state is locked"))?;
-        for event in &appended.events {
-            state
-                .apply(event)
-                .map_err(|error| ApiError::internal(error.to_string()))?;
-        }
-    }
-    publish(&server, &appended.events);
 
     Ok(Json(PairedComputerBody {
         computer,
