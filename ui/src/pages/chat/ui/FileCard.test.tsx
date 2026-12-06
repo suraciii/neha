@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush, onCleanup } from "solid-js";
+import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -105,6 +105,18 @@ describe("FileCard", () => {
     expect(card.getAttribute("href")).toBe("/api/files/f1");
     expect(card.textContent).toContain("photo.png");
     expect(card.textContent).toContain("2.0 KiB");
+  });
+
+  it("shows the preview again when the card switches to another File id", () => {
+    const [id, setId] = createSignal("f1");
+    const view = render(() => <FileCard id={id()} file={image()} />);
+    const first = element<HTMLImageElement>(view.container, "img");
+    flush(() => fireEvent.error(first));
+    expect(view.container.querySelector("img")).toBeNull();
+
+    flush(() => setId("f2"));
+    const next = element<HTMLImageElement>(view.container, "img");
+    expect(next.getAttribute("src")).toBe("/api/files/f2?inline=1");
   });
 
   it.each([
