@@ -900,6 +900,7 @@ impl Recorder for RunRecorder<'_> {
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn reply(
         &mut self,
         step: u32,

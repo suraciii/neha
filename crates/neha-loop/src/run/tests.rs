@@ -507,6 +507,7 @@ impl Recorder for TestRecorder {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn reply(
         &mut self,
         step: u32,

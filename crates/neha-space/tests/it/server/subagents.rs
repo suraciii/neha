@@ -64,26 +64,27 @@ async fn a_subagent_runs_beside_the_chat_and_never_writes_to_it() {
     }
     assert!(delivered, "the parent was woken with the child's result");
 
-    let state = running.test_fields().state.lock().unwrap();
-    let from_child: Vec<_> = state
-        .messages
-        .iter()
-        .filter(|message| message.chat == chat && message.run == Some(child))
-        .collect();
-    assert!(
-        from_child.is_empty(),
-        "a Subagent's answer is delivered to its parent, never posted to the Chat"
-    );
-    assert_eq!(
-        state.runs.get(&child).map(|run| run.reply),
-        Some(None),
-        "a Subagent Run has no reply Message"
-    );
-    assert_eq!(
-        state.runs.get(&parent).map(|run| run.status),
-        Some(neha::record::RunStatus::Succeeded)
-    );
-    drop(state);
+    {
+        let state = running.test_fields().state.lock().unwrap();
+        let from_child: Vec<_> = state
+            .messages
+            .iter()
+            .filter(|message| message.chat == chat && message.run == Some(child))
+            .collect();
+        assert!(
+            from_child.is_empty(),
+            "a Subagent's answer is delivered to its parent, never posted to the Chat"
+        );
+        assert_eq!(
+            state.runs.get(&child).map(|run| run.reply),
+            Some(None),
+            "a Subagent Run has no reply Message"
+        );
+        assert_eq!(
+            state.runs.get(&parent).map(|run| run.status),
+            Some(neha::record::RunStatus::Succeeded)
+        );
+    }
 
     provider_task.abort();
     socket.close(None).await.unwrap();

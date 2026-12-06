@@ -449,6 +449,7 @@ pub trait Recorder {
     ) -> impl Future<Output = Result<(), LoopError>> + Send;
 
     /// Records a Model reply before any of its calls runs.
+    #[allow(clippy::too_many_arguments)]
     fn reply(
         &mut self,
         step: u32,
