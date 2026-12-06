@@ -2423,6 +2423,12 @@ impl Supervisor {
                             read_only: Some(false),
                             ..VolumeMount::default()
                         },
+                        VolumeMount {
+                            name: "shm".to_owned(),
+                            mount_path: "/dev/shm".to_owned(),
+                            read_only: Some(false),
+                            ..VolumeMount::default()
+                        },
                     ]),
                     ..Container::default()
                 }],
@@ -2437,6 +2443,18 @@ impl Supervisor {
                     },
                     Volume {
                         name: "tmp".to_owned(),
+                        empty_dir: Some(EmptyDirVolumeSource {
+                            medium: Some("Memory".to_owned()),
+                            size_limit: Some(Quantity("256Mi".to_owned())),
+                        }),
+                        ..Volume::default()
+                    },
+                    // Chromium prefers /dev/shm, and Kubernetes' default is
+                    // also 64 MiB. A Worker that keeps `--disable-dev-shm-usage`
+                    // still runs; this gives it the same room the Supervisor
+                    // gives a Docker Worker.
+                    Volume {
+                        name: "shm".to_owned(),
                         empty_dir: Some(EmptyDirVolumeSource {
                             medium: Some("Memory".to_owned()),
                             size_limit: Some(Quantity("256Mi".to_owned())),

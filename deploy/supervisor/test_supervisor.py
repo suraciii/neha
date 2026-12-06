@@ -114,6 +114,135 @@ class WorkerRequestTests(unittest.TestCase):
         fchown.assert_called_once()
         self.assertEqual(fchown.call_args.args[1:], (10001, 10001))
 
+    computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
+
+    def worker_info(
+        self,
+        *,
+        image: str = "sha256:current",
+        running: bool = False,
+        host: dict | None = None,
+    ) -> dict:
+        return {
+            "Id": "existing-container",
+            "Image": image,
+            "Config": {
+                "Labels": {"neha.worker": "1", "neha.computer": self.computer}
+            },
+            "HostConfig": dict(host or supervisor.worker_resources()),
+            "State": {"Running": running},
+        }
+
+    def fake_docker(
+        self,
+        info: dict,
+        *,
+        image: str = "sha256:current",
+        unknown_image: bool = False,
+    ) -> tuple:
+        calls: list[tuple] = []
+
+        def handler(method: str, path: str, payload: dict | None = None) -> dict | None:
+            calls.append((method, path, payload))
+            if method == "GET" and path.startswith("/containers/"):
+                return info
+            if method == "GET" and path.startswith("/images/"):
+                if unknown_image:
+                    raise supervisor.DockerError("Docker GET /images/x: HTTP 404")
+                return {"Id": image}
+            if method == "DELETE" and path.startswith("/containers/"):
+                return None
+            if method == "POST" and path.startswith("/containers/create"):
+                return {"Id": "created"}
+            raise AssertionError(f"unexpected Docker call {method} {path}")
+
+        return handler, calls
+
+    def ensure(self, handler) -> str:
+        with (
+            mock.patch.object(supervisor, "docker", side_effect=handler),
+            mock.patch.object(supervisor.os, "geteuid", return_value=0, create=True),
+            mock.patch.object(supervisor.os, "fchown", create=True),
+        ):
+            return supervisor.ensure_worker(
+                self.computer, f"workspaces/{self.computer}", "token"
+            )
+
+    def test_ensure_keeps_a_worker_that_matches(self) -> None:
+        handler, calls = self.fake_docker(self.worker_info())
+        self.assertEqual(self.ensure(handler), "existing-container")
+        self.assertFalse(
+            [call for call in calls if call[0] in ("DELETE", "POST")],
+            calls,
+        )
+
+    def test_ensure_recreates_a_stopped_worker_when_the_image_changed(self) -> None:
+        workspace = supervisor.CONTAINER_WORKSPACES_DIR / self.computer
+        keep = supervisor.HOST_DATA_DIR / "workspaces" / self.computer / "keep.txt"
+        keep.write_text("the Bot's work")
+        handler, calls = self.fake_docker(
+            self.worker_info(image="sha256:old"), image="sha256:rebuilt"
+        )
+        self.assertEqual(self.ensure(handler), "created")
+        self.assertIn(("DELETE", "/containers/existing-container?force=1", None), calls)
+        self.assertTrue(workspace.is_dir(), "the Workspace must survive a replacement")
+        self.assertEqual(
+            keep.read_text(),
+            "the Bot's work",
+            "a replacement must not clear the Workspace",
+        )
+        created = [payload for method, path, payload in calls if method == "POST"]
+        self.assertEqual(len(created), 1)
+
+    def test_ensure_keeps_a_running_worker_when_the_image_changed(self) -> None:
+        handler, calls = self.fake_docker(
+            self.worker_info(image="sha256:old", running=True), image="sha256:rebuilt"
+        )
+        self.assertEqual(self.ensure(handler), "existing-container")
+        self.assertFalse(
+            [call for call in calls if call[0] in ("DELETE", "POST")],
+            calls,
+        )
+
+    def test_ensure_recreates_a_stopped_worker_when_the_pids_limit_changed(self) -> None:
+        host = supervisor.worker_resources()
+        host["PidsLimit"] = 256
+        handler, calls = self.fake_docker(self.worker_info(host=host))
+        self.assertEqual(self.ensure(handler), "created")
+        self.assertIn(("DELETE", "/containers/existing-container?force=1", None), calls)
+
+    def test_ensure_keeps_the_worker_when_the_image_cannot_be_inspected(self) -> None:
+        # A resource drift is not actionable while the image a replacement
+        # would start is unknown: deleting the container could leave the
+        # Computer without a Worker.
+        host = supervisor.worker_resources()
+        host["PidsLimit"] = 256
+        handler, calls = self.fake_docker(
+            self.worker_info(image="sha256:old", host=host), unknown_image=True
+        )
+        self.assertEqual(self.ensure(handler), "existing-container")
+        self.assertFalse(
+            [call for call in calls if call[0] in ("DELETE", "POST")],
+            calls,
+        )
+
+    def test_ensure_keeps_a_worker_whose_run_state_is_unknown(self) -> None:
+        info = self.worker_info(image="sha256:old")
+        info.pop("State")
+        handler, calls = self.fake_docker(info, image="sha256:rebuilt")
+        self.assertEqual(self.ensure(handler), "existing-container")
+        self.assertFalse(
+            [call for call in calls if call[0] in ("DELETE", "POST")],
+            calls,
+        )
+
+    def test_worker_defaults_fit_a_desktop(self) -> None:
+        host = self.request()["HostConfig"]
+        self.assertEqual(host["Memory"], 2 * 1024**3)
+        self.assertEqual(host["NanoCpus"], 2_000_000_000)
+        self.assertEqual(host["PidsLimit"], 2048)
+        self.assertEqual(host["ShmSize"], 256 * 1024**2)
+
     def test_ensure_worker_validates_computer_ownership_before_docker(self) -> None:
         computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
         another = "01a22193-0000-7000-8000-000000000000"

@@ -171,7 +171,9 @@ A Hosted Computer keeps one Workspace root in the Space's home, and each Bot wor
 $NEHA_HOME/workspaces/<computer-id>/<bot-id>
 ```
 
-The Space creates that directory when the Bot first works there. A Space restart keeps the root and the directories, and no command is needed. A process-local Hosted Computer is not an independent image: the system directories are the machine's and read-only, so a system package cannot be installed. A worker-backed Hosted Computer uses the worker image's minimal operating system; the Workspace is writable but the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a screen and a browser of its own, which its User can watch and take control of ([screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
+The Space creates that directory when the Bot first works there. A Space restart keeps the root and the directories, and no command is needed. A process-local Hosted Computer is not an independent image: the system directories are the machine's and read-only, so a system package cannot be installed.
+
+A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext`, `python3` with Pillow and openpyxl, and `uv`. The Workspace is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a screen and a browser of its own, which its User can watch and take control of ([screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
 
 `neha computer reset <computer-id>` clears every Bot's directory in the Computer's Workspace: every file and folder inside the root is deleted, and the Workspace root stays. Only the Computer's owner can reset it, and only a Hosted Computer is reset.
 

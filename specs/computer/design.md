@@ -91,7 +91,9 @@ The revoke closes the machine's channel and serializes with a channel registrati
 
 A Computer is the unit of isolation.
 
-Bots assigned to one Computer share its files and logins. On a Local Computer they also share its processes; on a Hosted Computer each run's shell has its own process namespace. The Space does not isolate their files from each other.
+Bots assigned to one Computer share its files and logins. On a Local Computer they also share its processes. The Space does not isolate their files from each other.
+
+A process-local Hosted Computer gives each run's shell its own process namespace. In a worker-backed Hosted Computer the container runtime is the boundary, so every shell shares the container's process namespace.
 
 On a Local Computer with granted folders, a Bot's write range is its own directory inside the Computer's Workspace and the granted folders, and it reads with the machine user's rights. The file tools check every write path. On Linux, the shell runs in an operating-system sandbox that mounts the machine read-only except those write roots.
 

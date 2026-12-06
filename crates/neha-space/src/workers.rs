@@ -732,6 +732,9 @@ pub struct WorkerRuntime {
     resets: Mutex<HashMap<Id, ResetTracking>>,
     phases: Mutex<HashMap<Id, WorkerPhase>>,
     held_until: Mutex<HashMap<Id, Instant>>,
+    /// Computers whose Worker stopped and must be compared with the current
+    /// image and resources before it starts again.
+    reconcile: Mutex<HashSet<Id>>,
 }
 
 impl WorkerRuntime {
@@ -753,6 +756,7 @@ impl WorkerRuntime {
             resets: Mutex::new(HashMap::new()),
             phases: Mutex::new(HashMap::new()),
             held_until: Mutex::new(HashMap::new()),
+            reconcile: Mutex::new(HashSet::new()),
         }))
     }
 
@@ -855,7 +859,33 @@ impl WorkerRuntime {
         self.clear_hold(computer);
         self.client.stop(computer, self.epoch()).await?;
         self.set_phase(computer, WorkerPhase::Asleep);
+        // Every stop goes through here, each for a container that may predate
+        // the current image or resources. The next start compares it again.
+        self.mark_reconcile(computer);
         Ok(())
+    }
+
+    /// Marks a stopped Worker for reconciliation before its next start.
+    fn mark_reconcile(&self, computer: Id) {
+        if let Ok(mut pending) = self.reconcile.lock() {
+            pending.insert(computer);
+        }
+    }
+
+    /// Whether a stopped Worker still needs to be compared with the Supervisor.
+    #[must_use]
+    pub fn reconcile_pending(&self, computer: Id) -> bool {
+        self.reconcile
+            .lock()
+            .map(|pending| pending.contains(&computer))
+            .unwrap_or(false)
+    }
+
+    /// Clears the mark after the Supervisor reconciled the Worker.
+    fn reconciled(&self, computer: Id) {
+        if let Ok(mut pending) = self.reconcile.lock() {
+            pending.remove(&computer);
+        }
     }
 
     /// Removes a Desktop's worker. A worker the Supervisor no longer has is
@@ -868,6 +898,7 @@ impl WorkerRuntime {
         let result = self.client.delete(computer, self.epoch()).await;
         if result.is_ok() {
             self.forget_resets(computer);
+            self.reconciled(computer);
             if let Ok(mut state) = state.lock() {
                 state.end_reset(computer);
             }
@@ -1127,6 +1158,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
             }
             let (computers, active) = snapshot(&server);
             for (computer, workspace) in computers {
+                let mut created_now = false;
                 if !provisioned.contains(&computer) {
                     match token_for(&server, computer).await {
                         Ok(token) => {
@@ -1139,6 +1171,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             {
                                 Ok(()) => {
                                     provisioned.insert(computer);
+                                    created_now = true;
                                 }
                                 Err(error) => warn_once(&mut warned, computer, &error),
                             }
@@ -1153,6 +1186,40 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                 if config.always_on || active.contains(&computer) || runtime.held(computer) {
                     last_active.insert(computer, now);
                     stopped.remove(&computer);
+                    // A worker that slept may predate the current image or
+                    // resources. Reconcile before the wake: the Supervisor
+                    // reuses a matching container and replaces a stopped one
+                    // on the same Workspace, so a rebuilt image reaches this
+                    // Computer without touching its files.
+                    // A stop can come from the manager, a User, or an Admin;
+                    // `stop` marks the Computer either way. The mark survives
+                    // a Wake that sets the phase to starting, so the next
+                    // start always compares the container with the current
+                    // image and resources.
+                    let pending = runtime.reconcile_pending(computer);
+                    if !created_now && (pending || !running.contains(&computer)) {
+                        match token_for(&server, computer).await {
+                            Ok(token) => {
+                                if let Err(error) = supervised(
+                                    computer,
+                                    "ensure",
+                                    runtime.create(computer, &workspace, &token),
+                                )
+                                .await
+                                {
+                                    runtime.set_phase(computer, WorkerPhase::Asleep);
+                                    warn_once(&mut warned, computer, &error);
+                                    continue;
+                                }
+                                runtime.reconciled(computer);
+                            }
+                            Err(error) => {
+                                runtime.set_phase(computer, WorkerPhase::Asleep);
+                                warn_once(&mut warned, computer, &error);
+                                continue;
+                            }
+                        }
+                    }
                     match supervised(computer, "start", runtime.start(computer)).await {
                         Ok(()) => {
                             running.insert(computer);

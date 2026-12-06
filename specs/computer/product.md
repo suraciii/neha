@@ -50,7 +50,9 @@ A User owns the Hosted Computers they create or receive. They can create a Hoste
 
 The owner creates a Bot on a Computer they own, and can move a Bot between their Computers. Moving works between Hosted and Local Computers in either direction. [Bot](../bot/product.md#moving-a-bot) covers what the Bot takes with it and what stays on the old Computer.
 
-Several Bots can be assigned the same shared Computer, and then share its files and logins. On a Local Computer they also share the machine's processes; on a Hosted Computer each run's shell has its own process namespace, while the Computer Workspace is shared. The Bots on one Computer are not isolated from each other.
+Several Bots can be assigned to one shared Computer, and share its files and logins. On a Local Computer they also share the machine's processes. The Computer Workspace is shared either way.
+
+A process-local Hosted Computer gives each run's shell its own process namespace. A worker-backed one runs its shells in the Worker container, so they share that container's process namespace. The Bots on one Computer are not isolated from each other.
 
 ## Adding a Local Computer
 
