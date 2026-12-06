@@ -302,6 +302,16 @@ The reference's conversation values the client applies:
 | Task card | The in-chat card shell at the reading column's width; its label column starts at 64px and grows to the label's text |
 | File card | 10px corner; preview, name, size, and download stay inside the Message bubble, with no answers |
 
+### Message Markdown
+
+A Bot Message MAY render the supported GFM subset. A User Message and a Question Card keep literal text.
+
+Headings map from the Message's depth to `h2`–`h6` and take the title, large, body, and small steps; body text keeps 14px at 1.5. Lists, quotes, links, and rules use the existing ink and line roles.
+
+Code and tables stay inside the bubble measure above and scroll locally. Code is 13px mono on `--raised` with a 1px `--line`, a 10px corner, a language label, and a 40px Copy control. A table is 13px with `--line` hairlines and a 10px corner.
+
+Raw HTML and an image's alt text stay text. Links inherit the ink and carry the `--line-strong` underline. The first version adds no syntax colors.
+
 The reference's panel, dialog, and card values the client applies:
 
 | Part | Value |

@@ -84,6 +84,31 @@ function badges(view: View): string[] {
 }
 
 describe("App with a Chat the Space already knows", () => {
+  it("renders a Bot reply as Markdown and its User request literally", async () => {
+    space.messages.push(request("m1", "r1", "**keep literal**"));
+    space.messages.push({
+      id: "m2",
+      chat: "h1",
+      author: { kind: "bot", id: "b1" },
+      acting: null,
+      text: "# Answer\n\n- one\n\n`code`",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: "2",
+      run: "r1",
+      file: null,
+    });
+    const view = await openChat();
+
+    const user = element<HTMLElement>(view, '[data-message="m1"] .chat__text');
+    expect(user.querySelector("strong")).toBeNull();
+    expect(user.textContent).toContain("**keep literal**");
+
+    const bot = element<HTMLElement>(view, '[data-message="m2"] .chat__text');
+    expect(bot.querySelector("h2")?.textContent).toBe("Answer");
+    expect(bot.querySelector("li")?.textContent).toContain("one");
+    expect(bot.querySelector(".md-inline-code")?.textContent).toBe("code");
+  });
+
   it("marks a failed Chat in its header before any event lands", async () => {
     space.messages.push(request("m1", "r1", "please work"));
     space.messages.push({

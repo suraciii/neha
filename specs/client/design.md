@@ -231,3 +231,13 @@ The client stores each Group's selected `Stream`, `Threads`, or `Board` view in 
 The client has one command connection. It loads its view, then follows the record from a cursor. A reconnect resumes from the last cursor; a cursor the Space can no longer serve gives the client a fresh snapshot.
 
 The model reply is not streamed. The client shows the working state for the duration of the Run, driven by record events as well as the command result.
+
+## Message Markdown
+
+A Bot Message's text stays the record's source. The client parses it into mdast with micromark and GFM, then renders a whitelist of nodes to Solid elements; no HTML string, `innerHTML`, or `srcdoc` carries the text into the document. Raw HTML and images render as text, and a link uses the shared external-link policy.
+
+The renderer bounds one Message's text length, node count, and nesting depth. A Message over a bound, or one the parser cannot read, falls back to the literal text bubble.
+
+The parser and Markdown components add at most 60 KB gzip to the built client. A change above that budget needs a new decision rather than a quiet dependency.
+
+The record, wire, and Space keep no parsed form. Search results, roster previews, and notification bodies keep the source text rather than rendering Markdown.
