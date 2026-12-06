@@ -1,6 +1,7 @@
 //! PostgreSQL offline Space access for Hosting.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
