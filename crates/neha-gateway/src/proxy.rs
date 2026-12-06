@@ -772,9 +772,13 @@ impl State {
             uri: parts.uri,
             headers: parts.headers,
         };
+        let first_abandoned = Arc::new(AtomicBool::new(false));
         let first_body = match &replay {
             Replay::Empty => Body::empty(),
-            Replay::Continue(shared) => Body::new(ReplayBody::new(Arc::clone(shared))),
+            Replay::Continue(shared) => Body::new(ReplayBody::new(
+                Arc::clone(shared),
+                Arc::clone(&first_abandoned),
+            )),
             Replay::Never => Body::from_stream(body.into_data_stream()),
         };
         let continue_gate = match &replay {
@@ -801,25 +805,27 @@ impl State {
         self.remember_owner(placement, &current, owner);
         let retry_body = match &replay {
             Replay::Empty => Some(Body::empty()),
-            Replay::Continue(shared) if !shared.started.load(Ordering::SeqCst) => {
-                // The original client's 100-continue handshake belongs to the
-                // Gateway. A retry must not wait for a second backend handshake:
-                // open the gate and let the Gateway server answer the client
-                // when it starts polling the shared request body.
-                shared.gate.allowed.store(true, Ordering::SeqCst);
-                head.headers.remove(EXPECT);
-                Some(Body::new(ReplayBody::new(Arc::clone(shared))))
-            }
+            Replay::Continue(shared) if !shared.started.load(Ordering::SeqCst) => Some(Body::new(
+                ReplayBody::new(Arc::clone(shared), Arc::new(AtomicBool::new(false))),
+            )),
             Replay::Continue(_) | Replay::Never => None,
         };
         let Some(retry_body) = retry_body else {
             return self.finish_response(first, on_upgrade).await;
         };
+        if let Replay::Continue(_) = &replay {
+            first_abandoned.store(true, Ordering::SeqCst);
+        }
         drop(first);
-        let second = match self
-            .send(head, retry_body, owner, peer, continue_gate)
-            .await
-        {
+        if let Replay::Continue(shared) = &replay {
+            // The original client's 100-continue handshake belongs to the
+            // Gateway. A retry must not wait for a second backend handshake:
+            // open the gate and let the Gateway server answer the client
+            // when it starts polling the shared request body.
+            shared.gate.allowed.store(true, Ordering::SeqCst);
+            head.headers.remove(EXPECT);
+        }
+        let second = match self.send(head, retry_body, owner, peer, None).await {
             Ok(response) => response,
             Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
         };
@@ -1123,13 +1129,15 @@ struct ContinueGate {
 struct ReplayBody {
     shared: Arc<SharedBody>,
     notified: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
+    abandoned: Arc<AtomicBool>,
 }
 
 impl ReplayBody {
-    fn new(shared: Arc<SharedBody>) -> Self {
+    fn new(shared: Arc<SharedBody>, abandoned: Arc<AtomicBool>) -> Self {
         Self {
             shared,
             notified: None,
+            abandoned,
         }
     }
 }
@@ -1143,6 +1151,9 @@ impl HttpBody for ReplayBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
         let this = self.get_mut();
+        if this.abandoned.load(Ordering::SeqCst) {
+            return Poll::Ready(None);
+        }
         loop {
             if this.shared.gate.allowed.load(Ordering::SeqCst) {
                 break;
@@ -1172,6 +1183,9 @@ impl HttpBody for ReplayBody {
     }
 
     fn is_end_stream(&self) -> bool {
+        if self.abandoned.load(Ordering::SeqCst) {
+            return true;
+        }
         self.shared
             .stream
             .lock()
@@ -1294,7 +1308,7 @@ mod tests {
     use std::future::poll_fn;
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::task::Poll;
     use std::time::Duration;
     use tokio::time::Instant;
@@ -1420,7 +1434,7 @@ mod tests {
         let Replay::Continue(shared) = Replay::new(&headers, &mut body) else {
             panic!("the Expect header selects the replayable body");
         };
-        let mut replay = ReplayBody::new(Arc::clone(&shared));
+        let mut replay = ReplayBody::new(Arc::clone(&shared), Arc::new(AtomicBool::new(false)));
         poll_fn(|cx| {
             assert!(std::pin::Pin::new(&mut replay).poll_frame(cx).is_pending());
             Poll::Ready(())
@@ -1442,5 +1456,20 @@ mod tests {
         assert_eq!(frame.into_data().unwrap().as_ref(), &[1_u8, 2, 3]);
         notifier.await.unwrap();
         assert!(shared.started.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_replay_body_never_starts_the_shared_stream() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(axum::http::header::EXPECT, "100-continue".parse().unwrap());
+        let mut body = Body::from(vec![1_u8, 2, 3]);
+        let Replay::Continue(shared) = Replay::new(&headers, &mut body) else {
+            panic!("the Expect header selects the replayable body");
+        };
+        let mut replay = ReplayBody::new(Arc::clone(&shared), Arc::new(AtomicBool::new(true)));
+        let frame = poll_fn(|cx| std::pin::Pin::new(&mut replay).poll_frame(cx)).await;
+        assert!(frame.is_none());
+        assert!(replay.is_end_stream());
+        assert!(!shared.started.load(Ordering::SeqCst));
     }
 }

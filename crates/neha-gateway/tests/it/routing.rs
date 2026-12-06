@@ -263,6 +263,11 @@ async fn expect_continue_can_retry_before_the_body_is_sent() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(old_requests.lock().unwrap().len(), 1);
     assert!(old_requests.lock().unwrap()[0].body.is_empty());
+    assert!(
+        old_requests.lock().unwrap()[0]
+            .headers
+            .contains_key(axum::http::header::EXPECT)
+    );
     assert_eq!(new_requests.lock().unwrap().len(), 1);
     gateway.shutdown().await;
 }
