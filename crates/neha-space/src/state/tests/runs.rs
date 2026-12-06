@@ -2817,7 +2817,25 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         pending.iter().map(|run| run.id).collect::<Vec<_>>(),
         [child]
     );
-    assert!(!state.can_finish_run(parent));
+    assert_eq!(
+        state.runs[&child].result.as_deref(),
+        Some("X is 42."),
+        "RunFinished prunes replies but keeps the child result"
+    );
+    assert_eq!(pending[0].result.as_deref(), Some("X is 42."));
+    assert!(
+        state
+            .apply(&acted_event(
+                EventKind::RunFinished,
+                bot,
+                owner,
+                serde_json::json!({"run": child, "status": "cancelled"}),
+                8,
+            ))
+            .is_err(),
+        "a finished Run cannot be ended a second time"
+    );
+    assert!(state.can_finish_run(parent));
 
     state
         .apply(&acted_event(
@@ -2835,5 +2853,21 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         ))
         .unwrap();
     assert!(state.unconsumed_deliveries(parent).is_empty());
-    assert!(state.can_finish_run(parent));
+    assert!(state.runs[&child].delivered);
+    assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
+
+    // The finished parent's reply history is pruned; the child keeps both the
+    // result and the fact that it was delivered.
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            bot,
+            owner,
+            serde_json::json!({"run": parent, "status": "succeeded"}),
+            9,
+        ))
+        .unwrap();
+    assert!(state.runs[&child].delivered);
+    assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
+    assert!(state.unconsumed_deliveries(parent).is_empty());
 }

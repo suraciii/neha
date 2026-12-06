@@ -893,6 +893,8 @@ mod tests {
         let clock = Arc::new(ManualClock::default());
         let expiry = Expiry::with_clock(clock.clone(), Duration::from_secs(60));
         let run = RunView {
+            result: None,
+            delivered: false,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,
@@ -946,6 +948,8 @@ mod tests {
 
     fn running_run(now: Timestamp) -> RunView {
         RunView {
+            result: None,
+            delivered: false,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,

@@ -1210,6 +1210,11 @@ subagent?: string | null,
  */
 subagent_title?: string | null, 
 /**
+ * The last answer a Subagent Run produced, kept after its reply history
+ * is pruned so the parent can still read it.
+ */
+result?: string | null, 
+/**
  * The cursor of the event that queued it.
  */
 seq: string, 

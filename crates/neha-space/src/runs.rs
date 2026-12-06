@@ -488,6 +488,16 @@ impl RunQueue {
                         || state
                             .denied_run(run.bot)
                             .is_some_and(|view| view.id == run.id)
+                        // A finished Subagent with no delivery Run is the
+                        // crash-recovery case: the main pump reconciles it.
+                        || (run.subagent.is_some()
+                            && matches!(
+                                run.status,
+                                RunStatus::Succeeded
+                                    | RunStatus::Failed
+                                    | RunStatus::Cancelled
+                            )
+                            && !run.delivered)
                 })
                 .map(|run| run.bot)
                 .collect();
@@ -889,6 +899,17 @@ async fn work(
         loop {
             if deps.is_closed() || *stop.borrow() {
                 return;
+            }
+            if lane == Lane::Main
+                && let Err(error) = reconcile_deliveries(&deps, bot).await
+            {
+                tracing::warn!(
+                    target: "neha::runs",
+                    event = "subagent.deliveries.reconcile",
+                    bot_id = %bot,
+                    error = %error,
+                    "a finished Subagent could not be reconciled"
+                );
             }
             // The Bot's admit lock covers choosing the work, snapshotting the
             // Computer it starts on, and recording `RunStarted`. A `bot_moved`
@@ -1684,6 +1705,34 @@ fn next_queued(
 /// Subagent at its next step, so no second Run is queued. Otherwise one
 /// `SubagentDelivery` Run wakes the parent once, and the next finished
 /// Subagent joins it instead of starting another.
+///
+/// The pump calls this on every main-lane pass; a crash between a child's end
+/// and its delivery append is healed by the next start's wake.
+async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
+    let children = {
+        let state = deps
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.unconsumed_subagent_runs(bot)
+    };
+    let mut seen = std::collections::HashSet::new();
+    for child in children {
+        let thread = {
+            let state = deps
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            message_thread(&state, child.message)
+        };
+        if !seen.insert((child.chat, child.acting, thread)) {
+            continue;
+        }
+        enqueue_delivery(deps, bot, &child).await?;
+    }
+    Ok(())
+}
+
 async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), ApiError> {
     // The pump selected this Run before it worked it, so its local view still
     // says what it said then. The record holds how it ended.
@@ -1774,12 +1823,17 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
 
 /// Whether a delivery Run should wake the parent for this finished Subagent.
 fn delivery_needed(state: &crate::state::State, bot: Id, child: &RunView) -> bool {
+    if child.delivered {
+        return false;
+    }
+    let thread = message_thread(state, child.message);
     let working = state.runs.values().any(|run| {
         run.bot == bot
             && run.chat == child.chat
             && run.acting == child.acting
             && run.subagent.is_none()
             && run.status == RunStatus::Running
+            && message_thread(state, run.message) == thread
     });
     let queued = state.runs.values().any(|run| {
         run.origin == RunOrigin::SubagentDelivery
@@ -1787,8 +1841,18 @@ fn delivery_needed(state: &crate::state::State, bot: Id, child: &RunView) -> boo
             && run.chat == child.chat
             && run.acting == child.acting
             && matches!(run.status, RunStatus::Queued | RunStatus::Running)
+            && message_thread(state, run.message) == thread
     });
     !working && !queued
+}
+
+/// Returns the Group Thread a Run's anchor Message belongs to.
+fn message_thread(state: &crate::state::State, message: Id) -> Option<Id> {
+    state
+        .messages
+        .iter()
+        .find(|view| view.id == message)
+        .and_then(|view| view.thread_id)
 }
 
 /// Whether this Conversation has used its automatic wake-ups since the last
@@ -1799,10 +1863,15 @@ fn delivery_budget_exhausted(
     bot: Id,
     child: &RunView,
 ) -> bool {
+    let thread = message_thread(state, child.message);
     let last_user = state
         .messages
         .iter()
-        .filter(|message| message.chat == child.chat && matches!(message.author, Author::User(_)))
+        .filter(|message| {
+            message.chat == child.chat
+                && message.thread_id == thread
+                && matches!(message.author, Author::User(_))
+        })
         .map(|message| message.seq)
         .max()
         .unwrap_or(neha::seq::Seq::ZERO);
@@ -1815,6 +1884,7 @@ fn delivery_budget_exhausted(
                 && run.chat == child.chat
                 && run.acting == child.acting
                 && run.seq > last_user
+                && message_thread(state, run.message) == thread
         })
         .count();
     used >= deps.standing.limits.max_subagent_deliveries as usize

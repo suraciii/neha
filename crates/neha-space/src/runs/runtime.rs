@@ -157,7 +157,7 @@ pub(crate) async fn compact_history(
     offered: &OfferedTools,
     history: Vec<LoopMessage>,
 ) -> Vec<LoopMessage> {
-    if pending.model.context_limit == 0 {
+    if pending.subagent.is_some() || pending.model.context_limit == 0 {
         return history;
     }
     let Some(threshold) =

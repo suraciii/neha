@@ -3744,3 +3744,67 @@ async fn a_subagent_prompt_reports_to_its_parent_not_the_user() {
     assert!(!prompt.contains("answer the User's Message"));
     assert!(prompt.contains("cannot post Messages or Pages"));
 }
+
+#[tokio::test]
+async fn a_failed_subagent_does_not_write_to_the_chat() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let parent_message = {
+        let state = space.state.lock().unwrap();
+        state.runs[&run].message
+    };
+    let child = Id::new();
+    let subagent = Id::new();
+    space
+        .record(
+            Id::new(),
+            "subagent-child",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": child,
+                        "message": parent_message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Research",
+                        "subagent_parent": run,
+                        "input": "Find X",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let child_view = {
+        let state = space.state.lock().unwrap();
+        state.runs[&child].clone()
+    };
+
+    crate::runs::fail_queued_run(
+        &space.store,
+        &space.state,
+        &space.events,
+        &space.fanout,
+        &child_view,
+        "the Machine is offline",
+        &space.runs,
+    )
+    .await
+    .unwrap();
+
+    let state = space.state.lock().unwrap();
+    assert_eq!(state.runs[&child].status, RunStatus::Failed);
+    assert!(
+        state
+            .messages
+            .iter()
+            .all(|message| message.run != Some(child)),
+        "a failed Subagent's reason is data for the parent, not a Chat Message"
+    );
+}

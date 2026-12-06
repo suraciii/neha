@@ -376,17 +376,23 @@ fn recovery_input<'a>(
     run: &crate::state::RunView,
     mcp: &'a dyn RecordedToolNames,
 ) -> RecoveryInput<'a> {
-    RecoveryInput {
-        history: history_messages_for_run(
+    let history = if run.subagent.is_some() {
+        run.input
+            .clone()
+            .map(neha_loop::Message::user)
+            .into_iter()
+            .collect()
+    } else {
+        history_messages_for_run(
             state,
             run.chat,
             run.bot,
             run.acting,
             run.started.unwrap_or(run.seq),
             Some(run.message),
-        ),
-        mcp,
-    }
+        )
+    };
+    RecoveryInput { history, mcp }
 }
 
 /// Rebuilds the Messages and the [`Resume`] one waiting run continues from.

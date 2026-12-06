@@ -11,6 +11,7 @@ use neha::id::Id;
 use neha::record::ActionStatus as RecordedActionStatus;
 use neha_computer::Picture;
 use neha_loop::{RecordedCall as LoopCall, Resume, call_id};
+use serde_json::json;
 
 use crate::runs::{ContinuePlan, RecoveryPlan};
 use crate::server::ApiError;
@@ -69,6 +70,118 @@ fn is_vault_call(call: &neha::record::RecordedCall) -> bool {
 /// Returns whether a recorded call asks the User a Question.
 fn is_question_call(call: &neha::record::RecordedCall) -> bool {
     call.server.is_none() && neha_loop::tools::is_question(&call.tool)
+}
+/// Returns whether a recorded call manages the Conversation's Subagents.
+fn is_subagent_call(call: &neha::record::RecordedCall) -> bool {
+    call.server.is_none() && neha_loop::tools::is_subagent(&call.tool)
+}
+
+/// Returns the answer the Model reads for one replayed Subagent call.
+///
+/// A spawn is derived from the child Run the deterministic name finds. A list
+/// or stop is safe to answer from the projection again: the list is read-only
+/// and a stop is idempotent.
+fn replayed_subagent_answer(
+    state: &State,
+    run: Id,
+    step: u32,
+    call: &neha::record::RecordedCall,
+) -> Result<String, String> {
+    if let Some(refusal) = &call.refused {
+        return Ok(refusal.clone());
+    }
+    let request = match neha_loop::tools::parse(&call.tool, &call.arguments.to_string()) {
+        Ok(neha_loop::tools::Call::Subagent(request)) => request,
+        Ok(_) => return Err(format!("step {step} is not a Subagent call")),
+        Err(refusal) => return Ok(refusal),
+    };
+    let Some(parent) = state.runs.get(&run) else {
+        return Err(format!("step {step} belongs to a Run the record lost"));
+    };
+    Ok(match request {
+        neha_loop::tools::SubagentCall::Spawn { .. } => {
+            let child = super::recorder::subagent_run_id(run, step, &call.call);
+            match state.runs.get(&child) {
+                Some(view) => json!({
+                    "subagent": view.subagent,
+                    "status": view.status,
+                })
+                .to_string(),
+                None => "The Subagent was not recorded.".to_owned(),
+            }
+        }
+        neha_loop::tools::SubagentCall::List { subagent } => super::recorder::subagent_list_answer(
+            state,
+            parent.bot,
+            parent.chat,
+            parent.acting,
+            run,
+            subagent,
+        ),
+        neha_loop::tools::SubagentCall::Stop { subagent } => {
+            match super::recorder::subagent_latest_run(
+                state,
+                parent.bot,
+                parent.chat,
+                parent.acting,
+                run,
+                subagent,
+            ) {
+                Some(view) => json!({
+                    "subagent": subagent,
+                    "status": view.status,
+                })
+                .to_string(),
+                None => json!({
+                    "subagent": subagent,
+                    "status": "not found",
+                })
+                .to_string(),
+            }
+        }
+    })
+}
+
+/// Whether one in-flight Subagent call already has its effect in the record.
+fn subagent_call_finished(
+    state: &State,
+    run: Id,
+    step: u32,
+    call: &neha::record::RecordedCall,
+) -> bool {
+    if call.refused.is_some() {
+        return true;
+    }
+    let Ok(neha_loop::tools::Call::Subagent(request)) =
+        neha_loop::tools::parse(&call.tool, &call.arguments.to_string())
+    else {
+        return true;
+    };
+    let Some(parent) = state.runs.get(&run) else {
+        return true;
+    };
+    match request {
+        neha_loop::tools::SubagentCall::Spawn { .. } => state
+            .runs
+            .contains_key(&super::recorder::subagent_run_id(run, step, &call.call)),
+        neha_loop::tools::SubagentCall::List { .. } => true,
+        neha_loop::tools::SubagentCall::Stop { subagent } => super::recorder::subagent_latest_run(
+            state,
+            parent.bot,
+            parent.chat,
+            parent.acting,
+            run,
+            subagent,
+        )
+        .is_some_and(|view| {
+            matches!(
+                view.status,
+                neha::record::RunStatus::Succeeded
+                    | neha::record::RunStatus::Failed
+                    | neha::record::RunStatus::Cancelled
+            )
+        }),
+    }
 }
 
 /// Returns the answer the Model reads for one replayed plan call.
@@ -182,6 +295,13 @@ pub(crate) fn append_replay(
     pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
     append_steers(state, run, history, step, &reply.consumed_steers)?;
+    for child in &reply.consumed_deliveries {
+        let view = state
+            .runs
+            .get(child)
+            .ok_or_else(|| format!("step {step} consumed a Subagent the record lost"))?;
+        history.push(neha_loop::Message::user(super::prompt::delivery_text(view)));
+    }
     history.push(neha_loop::Message::assistant_with_calls(
         reply.content.clone(),
         reply
@@ -343,6 +463,13 @@ fn append_results(
             history.push(neha_loop::Message::tool_result(
                 call_id(&call.call, step, index),
                 replayed_question_answer(state, run, step, call),
+            ));
+            continue;
+        }
+        if is_subagent_call(call) {
+            history.push(neha_loop::Message::tool_result(
+                call_id(&call.call, step, index),
+                replayed_subagent_answer(state, run, step, call)?,
             ));
             continue;
         }
@@ -1007,6 +1134,14 @@ pub(crate) fn prepare_recovery(
                 continue;
             }
             if state.vault_answer(run.id, next_step, &call.call).is_some() {
+                from = index + 1;
+                continue;
+            }
+            from = index;
+            break;
+        }
+        if is_subagent_call(call) {
+            if subagent_call_finished(state, run.id, next_step, call) {
                 from = index + 1;
                 continue;
             }

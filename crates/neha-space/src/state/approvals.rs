@@ -358,7 +358,12 @@ impl State {
     /// the one authority for request expiry.
     #[must_use]
     pub fn attended(&self, run: &RunView) -> bool {
-        if run.origin == neha::record::RunOrigin::StandingWork {
+        if matches!(
+            run.origin,
+            neha::record::RunOrigin::StandingWork
+                | neha::record::RunOrigin::Subagent
+                | neha::record::RunOrigin::SubagentDelivery
+        ) {
             return false;
         }
         self.messages

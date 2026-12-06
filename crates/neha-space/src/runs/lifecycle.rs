@@ -336,9 +336,9 @@ pub async fn fail_queued_run(
         return Ok(());
     }
     let usage = neha::usage::Usage::default();
-    // A quiet Watcher check posts nothing: its failure is the Run's end and
-    // nothing a User reads in the Chat.
-    let (reply, text) = if run.quiet {
+    // A quiet Watcher check and a Subagent post nothing: their failure is the
+    // Run's end and data for the parent, not a User-facing Message.
+    let (reply, text) = if run.quiet || run.subagent.is_some() {
         (None, None)
     } else {
         let reply = Id::new();
@@ -400,7 +400,12 @@ pub async fn fail_denied_run(
     run: &RunView,
     runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
-    if run.quiet {
+    if run.quiet || run.subagent.is_some() {
+        let error = if run.subagent.is_some() {
+            "You denied the action, so I stopped."
+        } else {
+            "You denied the Watcher action, so the check stopped."
+        };
         let _gate = runs.gate(run.bot).await;
         if !run_is_active(state, run.id)? {
             return Ok(Vec::new());
@@ -413,7 +418,7 @@ pub async fn fail_denied_run(
                 "status": RunStatus::Failed,
                 "reply": null,
                 "usage": neha::usage::Usage::default(),
-                "error": "You denied the Watcher action, so the check stopped.",
+                "error": error,
             }),
         )
         .acting(run.acting);
@@ -491,7 +496,7 @@ pub(crate) async fn fail_run_locked(
     if !run_is_active(state, run.id)? {
         return Ok(Vec::new());
     }
-    let (reply, text) = if run.quiet {
+    let (reply, text) = if run.quiet || run.subagent.is_some() {
         (None, None)
     } else {
         (Some(Id::new()), Some(text.to_owned()))

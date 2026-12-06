@@ -1204,6 +1204,13 @@ pub struct RunView {
     /// The delegated input this Run's Model reads. Not part of the wire view.
     #[serde(skip)]
     pub input: Option<String>,
+    /// The last answer a Subagent Run produced, kept after its reply history
+    /// is pruned so the parent can still read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Whether a main Run has read this Subagent Run's result.
+    #[serde(skip)]
+    pub delivered: bool,
     /// The cursor of the event that queued it.
     pub seq: Seq,
     /// The cursor of the event that started it, when it started.
@@ -2011,7 +2018,11 @@ impl State {
     fn thread_status(&self, group: Id, thread: Id) -> ChatStatus {
         let mut waiting = false;
         let mut working = false;
-        for run in self.runs.values().filter(|run| run.chat == group) {
+        for run in self
+            .runs
+            .values()
+            .filter(|run| run.chat == group && run.subagent.is_none())
+        {
             if !matches!(
                 run.status,
                 RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
@@ -2040,7 +2051,7 @@ impl State {
             let latest = self
                 .runs
                 .values()
-                .filter(|run| run.chat == group)
+                .filter(|run| run.chat == group && run.subagent.is_none())
                 .filter(|run| {
                     self.messages
                         .iter()

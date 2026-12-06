@@ -792,6 +792,8 @@ async fn assert_space_session_revoked(socket: &mut SpaceSocket) {
 
 fn running_run(bot: Id, run_id: Id) -> crate::state::RunView {
     crate::state::RunView {
+        result: None,
+        delivered: false,
         subagent: None,
         subagent_title: None,
         subagent_parent: None,

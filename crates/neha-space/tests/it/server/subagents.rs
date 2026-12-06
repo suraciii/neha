@@ -47,11 +47,7 @@ async fn a_subagent_runs_beside_the_chat_and_never_writes_to_it() {
     for _ in 0..500 {
         {
             let state = running.test_fields().state.lock().unwrap();
-            let consumed = state
-                .replies
-                .values()
-                .flatten()
-                .any(|reply| reply.consumed_deliveries.contains(&child));
+            let consumed = state.runs.get(&child).is_some_and(|run| run.delivered);
             let delivery = state.runs.values().any(|run| {
                 run.chat == chat && run.origin == neha::record::RunOrigin::SubagentDelivery
             });
@@ -79,6 +75,14 @@ async fn a_subagent_runs_beside_the_chat_and_never_writes_to_it() {
             state.runs.get(&child).map(|run| run.reply),
             Some(None),
             "a Subagent Run has no reply Message"
+        );
+        assert!(
+            state
+                .runs
+                .get(&child)
+                .and_then(|run| run.result.clone())
+                .is_some_and(|result| !result.trim().is_empty()),
+            "the Subagent's answer survives RunFinished"
         );
         assert_eq!(
             state.runs.get(&parent).map(|run| run.status),

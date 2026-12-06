@@ -667,6 +667,8 @@ pub(super) fn bot_view() -> BotView {
 
 pub(super) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
     crate::state::RunView {
+        result: None,
+        delivered: false,
         subagent: None,
         subagent_title: None,
         subagent_parent: None,
