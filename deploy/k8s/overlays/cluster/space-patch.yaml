@@ -55,6 +55,8 @@ spec:
                 secretKeyRef:
                   name: neha-gateway-secret
                   key: secret
+            - name: NEHA_WORKER_IMAGE
+              value: registry.example.com/neha/neha-worker:0.1.0
             - name: NEHA_HOST_KEY
               valueFrom:
                 secretKeyRef:

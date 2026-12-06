@@ -25,7 +25,7 @@ A Space runs in one of three deployment topologies: **Local** (personal computer
 | --- | --- | --- | --- | --- | --- |
 | Local | SQLite | Local directory (default) or S3 | `NEHA_MASTER_KEY` or `secrets/master.key` | Local file lock | Process-local (`bubblewrap`) |
 | Standalone | SQLite (default) or PostgreSQL | Local directory or S3 | `NEHA_MASTER_KEY`, `secrets/master.key`, or KEK envelope | Local file lock (SQLite) or PostgreSQL lease (PostgreSQL) | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
-| Cluster (target) | PostgreSQL (mandatory) | S3 (mandatory) | KEK envelope (mandatory) | PostgreSQL lease with fencing | Kubernetes Supervisor (`kube-rs`) |
+| Cluster | PostgreSQL (mandatory) | S3 (mandatory) | KEK envelope (mandatory) | PostgreSQL lease with fencing | Kubernetes Supervisor (`kube-rs`) |
 
 [Space](../specs/space/product.md) states deployment behavior, [Space design](../specs/space/design.md) states storage, leasing, and Cluster routing contracts, and [Computer design](../specs/computer/design.md) states Worker lifecycle and isolation contracts. Unimplemented Cluster and PostgreSQL pieces are tracked in each specification's `Gaps` section.
 
@@ -44,7 +44,7 @@ A Space runs in one of three deployment topologies: **Local** (personal computer
     one S3 bucket prefix       (Docker container or Kubernetes Pod)
 ```
 
-In the target Cluster topology, one `neha` binary runs behind a TLS Ingress with role selection specified in [Space design](../specs/space/design.md#cluster-routing). Small and medium clusters run three Deployments (`neha-gateway`, `neha-space`, and `neha-supervisor-k8s`), where `neha-space` also serves stateless root-domain requests; large clusters may split stateless root handling into a separate `neha-host` Deployment.
+In the Cluster topology, one `neha` binary runs behind a TLS Ingress with role selection specified in [Space design](../specs/space/design.md#cluster-routing). Small and medium clusters run three Deployments (`neha-gateway`, `neha-space`, and `neha-supervisor-k8s`), where `neha-space` runs with `--role all` and also serves stateless root-domain requests; large clusters may split stateless root handling into a separate `neha-host` Deployment running `--role host`.
 
 ```text
 Internet (HTTPS / WSS, <domain> and *.<domain>)
@@ -53,7 +53,7 @@ Ingress (TLS termination)
    │
 ┌──▼─────────────── Namespace: neha-system ──────────────────────────┐
 │  neha-gateway (N stateless replicas; streams HTTP and WebSockets)  │
-│    ├── root domain ────────► neha-host (or neha-space)             │
+│    ├── root domain ────────► neha-host (or neha-space --role all)  │
 │    └── <address>.<domain> ─► owner neha-space Pod (Virtual Actor)  │
 │                                     │ internal HTTP + epoch        │
 │                                     ▼                              │
@@ -118,6 +118,7 @@ crates/
   neha-loop/      the built-in Bot loop
   neha-space/     the server: HTTP, command surface, storage, MCP client
   neha-gateway/   stateless Cluster HTTP and WebSocket router
+  neha-supervisor-k8s/  Kubernetes Worker lifecycle Supervisor
   neha-computer/  the resident Computer
   neha-app/       the `neha` binary: serve, computer, and the CLI subcommands
   neha-wire/      generates the client's TypeScript wire types
@@ -142,7 +143,7 @@ Within `ui/src` the client keeps Feature-Sliced Design's minimal layers, `app/`,
 
 A crate owns one capability. Add one when a capability needs a dependency set, a failure domain, or a build target that an existing crate cannot own. A line count does not justify a crate.
 
-Cluster-only infrastructure follows this rule as it is introduced: the target Kubernetes Supervisor (`kube-rs`) belongs in its own workspace crate (`neha-supervisor-k8s`) so `neha-space` never links Kubernetes API clients or holds Kubernetes RBAC, and the target PostgreSQL backend sits behind an optional `postgres` feature excluded from Local desktop builds.
+Cluster-only infrastructure follows this rule: the Kubernetes Supervisor (`kube-rs`) belongs in its own workspace crate (`neha-supervisor-k8s`) so `neha-space` never links Kubernetes API clients or holds Kubernetes RBAC, and the PostgreSQL backend sits behind an optional `postgres` feature excluded from Local desktop builds.
 
 Each crate inherits `version`, `edition`, `rust-version`, `license`, and `publish` from `[workspace.package]`, and enables the shared lints with `[lints] workspace = true`.
 

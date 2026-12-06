@@ -123,6 +123,46 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: allow-space-to-space
+  namespace: neha-system
+# Owner::Remote control connects directly to the Owner Pod's pod_addr:7337.
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-space
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-space
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-space-from-space
+  namespace: neha-system
+# Owner::Remote control connects directly to the Owner Pod's pod_addr:7337.
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-space
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-space
+      ports:
+        - protocol: TCP
+          port: 7337
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: allow-supervisor-to-gateway
   namespace: neha-system
 spec:
@@ -168,7 +208,13 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/name
         operator: In
-        values: ["neha-gateway", "neha-space", "neha-host"]
+        values: [
+          "neha-gateway",
+          "neha-space",
+          "neha-host",
+          "neha-schema-expand",
+          "neha-schema-contract",
+        ]
   policyTypes: ["Egress"]
   egress:
     - to:

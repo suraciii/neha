@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Audit rendered Cluster network and credential boundaries."""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Iterable
+
+try:
+    import yaml
+except ModuleNotFoundError as error:
+    if error.name != "yaml":
+        raise
+    yaml = None
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SYSTEM = "neha-system"
+WORKERS = "neha-workers"
+# neha-kek remains on the Host until H-2 evaluates whether it can be removed.
+HOST_SECRETS = {
+    "neha-database",
+    "neha-gateway-secret",
+    "neha-host-key",
+    "neha-kek",
+    "neha-operator-token",
+}
+
+
+def render(path: Path) -> list[dict[str, Any]]:
+    kubectl = os.environ.get("KUBECTL") or shutil.which("kubectl")
+    kustomize = os.environ.get("KUSTOMIZE") or shutil.which("kustomize")
+    if kubectl:
+        command = [kubectl, "kustomize", str(path)]
+    elif kustomize:
+        command = [kustomize, "build", str(path)]
+    else:
+        raise SystemExit("kubectl or kustomize is required for the Cluster manifest audit")
+    output = subprocess.check_output(command, text=True)
+    return [document for document in yaml.safe_load_all(output) if document]
+
+
+def load(path: Path) -> list[dict[str, Any]]:
+    with path.open(encoding="utf-8") as stream:
+        return [document for document in yaml.safe_load_all(stream) if document]
+
+
+def one(
+    documents: Iterable[dict[str, Any]], kind: str, name: str, namespace: str | None = None
+) -> dict[str, Any]:
+    matches = [
+        document
+        for document in documents
+        if document["kind"] == kind
+        and document["metadata"]["name"] == name
+        and (namespace is None or document["metadata"].get("namespace") == namespace)
+    ]
+    assert len(matches) == 1, f"expected one {kind}/{name}, found {len(matches)}"
+    return matches[0]
+
+
+def pod_template(document: dict[str, Any]) -> dict[str, Any]:
+    return document["spec"]["template"]
+
+
+def pod_labels(document: dict[str, Any]) -> dict[str, str]:
+    return pod_template(document).get("metadata", {}).get("labels", {})
+
+
+def selector_matches(selector: dict[str, Any], labels: dict[str, str]) -> bool:
+    if not all(labels.get(key) == value for key, value in selector.get("matchLabels", {}).items()):
+        return False
+    for expression in selector.get("matchExpressions", []):
+        key = expression["key"]
+        operator = expression["operator"]
+        values = expression.get("values", [])
+        if operator == "In" and labels.get(key) not in values:
+            return False
+        if operator == "NotIn" and labels.get(key) in values:
+            return False
+        if operator == "Exists" and key not in labels:
+            return False
+        if operator == "DoesNotExist" and key in labels:
+            return False
+    return True
+
+
+def env(container: dict[str, Any]) -> dict[str, Any]:
+    return {entry["name"]: entry for entry in container.get("env", [])}
+
+
+def host_secret_references(host: dict[str, Any]) -> list[str]:
+    references: list[str] = []
+    pod = pod_template(host)["spec"]
+    containers = [*pod.get("containers", []), *pod.get("initContainers", [])]
+    for container in containers:
+        for entry in container.get("env", []):
+            secret = entry.get("valueFrom", {}).get("secretKeyRef", {}).get("name")
+            if secret:
+                references.append(secret)
+        for entry in container.get("envFrom", []):
+            secret = entry.get("secretRef", {}).get("name")
+            if secret:
+                references.append(secret)
+    for volume in pod.get("volumes", []):
+        secret = volume.get("secret", {}).get("secretName")
+        if secret:
+            references.append(secret)
+        for source in volume.get("projected", {}).get("sources", []):
+            secret = source.get("secret", {}).get("name")
+            if secret:
+                references.append(secret)
+    return references
+
+
+def value(entry: dict[str, Any]) -> str:
+    return str(entry.get("value", ""))
+
+
+def port_allows(ports: Any, port: int) -> bool:
+    if not ports:
+        return False
+    return any(
+        entry.get("protocol", "TCP") == "TCP" and entry.get("port") == port for entry in ports
+    )
+
+
+def peer_matches(
+    peer: dict[str, Any],
+    policy_namespace: str,
+    namespace: str,
+    labels: dict[str, str],
+) -> bool:
+    if "ipBlock" in peer:
+        return False
+    namespace_selector = peer.get("namespaceSelector")
+    if namespace_selector is not None:
+        if not selector_matches(
+            namespace_selector, {"kubernetes.io/metadata.name": namespace}
+        ):
+            return False
+    elif namespace != policy_namespace:
+        return False
+    return selector_matches(peer.get("podSelector", {}), labels)
+
+
+def external_peer_matches(peer: dict[str, Any], cidr: str) -> bool:
+    block = peer.get("ipBlock")
+    if not block:
+        return False
+    network = ipaddress.ip_network(block["cidr"])
+    expected = ipaddress.ip_network(cidr)
+    if expected.version != network.version or not expected.subnet_of(network):
+        return False
+    return not any(
+        expected.subnet_of(ipaddress.ip_network(excluded))
+        for excluded in block.get("except", [])
+    )
+
+
+def selects(policy: dict[str, Any], document: dict[str, Any]) -> bool:
+    return policy["metadata"].get("namespace") == document["metadata"].get(
+        "namespace"
+    ) and selector_matches(policy["spec"].get("podSelector", {}), pod_labels(document))
+
+
+def egress_allows(
+    policy: dict[str, Any],
+    source: dict[str, Any],
+    *,
+    destination: dict[str, Any] | None = None,
+    cidr: str | None = None,
+    port: int,
+) -> bool:
+    if not selects(policy, source):
+        return False
+    for rule in policy["spec"].get("egress", []):
+        if not port_allows(rule.get("ports"), port):
+            continue
+        for peer in rule.get("to", []):
+            if cidr is not None and external_peer_matches(peer, cidr):
+                return True
+            if destination is not None and peer_matches(
+                peer,
+                policy["metadata"]["namespace"],
+                destination["metadata"]["namespace"],
+                pod_labels(destination),
+            ):
+                return True
+    return False
+
+
+def ingress_allows(
+    policy: dict[str, Any],
+    destination: dict[str, Any],
+    source: dict[str, Any],
+    port: int,
+) -> bool:
+    if not selects(policy, destination):
+        return False
+    for rule in policy["spec"].get("ingress", []):
+        if not port_allows(rule.get("ports"), port):
+            continue
+        for peer in rule.get("from", []):
+            if peer_matches(
+                peer,
+                policy["metadata"]["namespace"],
+                source["metadata"]["namespace"],
+                pod_labels(source),
+            ):
+                return True
+    return False
+
+
+def audit(cluster: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> None:
+    deployments = {
+        document["metadata"]["name"]: document
+        for document in cluster
+        if document["kind"] == "Deployment"
+    }
+    space = deployments["neha-space"]
+    supervisor = deployments["neha-supervisor"]
+    gateway = deployments["neha-gateway"]
+    host = deployments["neha-host"]
+    space_container = pod_template(space)["spec"]["containers"][0]
+    supervisor_container = pod_template(supervisor)["spec"]["containers"][0]
+    host_container = pod_template(host)["spec"]["containers"][0]
+
+    space_env = env(space_container)
+    supervisor_env = env(supervisor_container)
+    space_image = space_env.get("NEHA_WORKER_IMAGE", {}).get("value")
+    supervisor_image = supervisor_env.get("NEHA_WORKER_IMAGE", {}).get("value")
+    assert space_image and space_image == supervisor_image, (
+        "Space and Supervisor must pass the same Worker image"
+    )
+    assert space_env.get("NEHA_WORKER_SUPERVISOR_URL", {}).get("value"), (
+        "Cluster Space Pods must configure the Kubernetes Supervisor"
+    )
+
+    for entry in host_container.get("env", []):
+        assert not entry["name"].startswith("AWS_"), "Host Pods must not receive S3 credentials"
+        assert entry["name"] != "NEHA_WORKER_SUPERVISOR_TOKEN", (
+            "Host Pods must not receive the Supervisor token"
+        )
+    for secret in host_secret_references(host):
+        assert secret in HOST_SECRETS, f"Host Pods reference disallowed Secret {secret}"
+
+    policies = [document for document in cluster if document["kind"] == "NetworkPolicy"]
+    workloads = [*deployments.values(), *jobs]
+    for workload in workloads:
+        container = pod_template(workload)["spec"]["containers"][0]
+        settings = env(container)
+        namespace = workload["metadata"]["namespace"]
+        name = workload["metadata"]["name"]
+        if any(
+            key in settings
+            for key in (
+                "NEHA_DATABASE_URL",
+                "NEHA_PG_INIT_DATABASE_URL",
+                "NEHA_PG_CATALOG_DATABASE_URL",
+            )
+        ):
+            assert any(
+                egress_allows(policy, workload, cidr="192.0.2.20/32", port=5432)
+                for policy in policies
+            ), f"{namespace}/{name} has no PostgreSQL egress allowance"
+        if any(key.startswith("AWS_") for key in settings) or any(
+            key in settings
+            for key in (
+                "NEHA_STORAGE_BUCKET",
+                "NEHA_STORAGE_ENDPOINT",
+                "NEHA_STORAGE_REGION",
+            )
+        ):
+            assert any(
+                egress_allows(policy, workload, cidr="192.0.2.21/32", port=443)
+                for policy in policies
+            ), f"{namespace}/{name} has no S3 egress allowance"
+        if "NEHA_WORKER_SUPERVISOR_URL" in settings or (
+            "NEHA_WORKER_SUPERVISOR_TOKEN" in settings
+        ):
+            assert any(
+                egress_allows(policy, workload, destination=supervisor, port=8787)
+                for policy in policies
+            ), f"{namespace}/{name} has no Supervisor egress allowance"
+            assert any(
+                ingress_allows(policy, supervisor, workload, 8787) for policy in policies
+            ), f"Supervisor does not admit {namespace}/{name}"
+        if any(
+            key in settings
+            for key in ("NEHA_GATEWAY_URL", "NEHA_BOT_SPACE_URL", "NEHA_SPACE_URL")
+        ) and any(
+            "neha-gateway" in value(settings[key])
+            for key in ("NEHA_GATEWAY_URL", "NEHA_BOT_SPACE_URL", "NEHA_SPACE_URL")
+            if key in settings
+        ):
+            assert any(
+                egress_allows(policy, workload, destination=gateway, port=7337)
+                for policy in policies
+            ), f"{namespace}/{name} has no Gateway egress allowance"
+            assert any(
+                ingress_allows(policy, gateway, workload, 7337) for policy in policies
+            ), f"Gateway does not admit {namespace}/{name}"
+
+    worker_egress = one(cluster, "NetworkPolicy", "allow-space", WORKERS)
+    worker = {
+        "kind": "Deployment",
+        "metadata": {"name": "neha-worker", "namespace": WORKERS},
+        "spec": {
+            "template": {
+                "metadata": {"labels": {"neha.worker": "1"}},
+                "spec": {"containers": []},
+            }
+        },
+    }
+    assert egress_allows(worker_egress, worker, destination=gateway, port=7337), (
+        "Worker egress to the Gateway must retain TCP port 7337"
+    )
+
+    space_to_space = one(cluster, "NetworkPolicy", "allow-space-to-space", SYSTEM)
+    space_from_space = one(cluster, "NetworkPolicy", "allow-space-from-space", SYSTEM)
+    assert egress_allows(space_to_space, space, destination=space, port=7337), (
+        "Space Pods need cross-Pod control egress on TCP 7337"
+    )
+    assert ingress_allows(space_from_space, space, space, 7337), (
+        "Space Pods need cross-Pod control ingress on TCP 7337"
+    )
+
+    print(
+        "Cluster manifest audit passed: "
+        f"{len(workloads)} workloads, {len(policies)} NetworkPolicies, "
+        f"worker image {space_image}."
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--rendered-dir",
+        type=Path,
+        help="read cluster.yaml, cluster-expand.yaml, and cluster-contract.yaml",
+    )
+    args = parser.parse_args()
+    if args.rendered_dir:
+        if yaml is None:
+            raise SystemExit("PyYAML is required for the rendered Cluster manifest audit")
+        cluster = load(args.rendered_dir / "cluster.yaml")
+        expand = load(args.rendered_dir / "cluster-expand.yaml")
+        contract = load(args.rendered_dir / "cluster-contract.yaml")
+    else:
+        renderer = (
+            os.environ.get("KUBECTL")
+            or shutil.which("kubectl")
+            or os.environ.get("KUSTOMIZE")
+            or shutil.which("kustomize")
+        )
+        if yaml is None or not renderer:
+            print(
+                "skipped: Cluster manifest audit needs kubectl and PyYAML "
+                "(CI enforces it)"
+            )
+            return
+        with tempfile.TemporaryDirectory(prefix="neha-k8s-audit-") as temporary:
+            rendered = Path(temporary)
+            for name, path in (
+                ("cluster", ROOT / "overlays" / "cluster"),
+                ("cluster-expand", ROOT / "overlays" / "cluster" / "jobs" / "expand"),
+                ("cluster-contract", ROOT / "overlays" / "cluster" / "jobs" / "contract"),
+            ):
+                documents = render(path)
+                with (rendered / f"{name}.yaml").open("w", encoding="utf-8") as stream:
+                    yaml.safe_dump_all(documents, stream)
+            cluster = load(rendered / "cluster.yaml")
+            expand = load(rendered / "cluster-expand.yaml")
+            contract = load(rendered / "cluster-contract.yaml")
+    audit(cluster, [*expand, *contract])
+
+
+if __name__ == "__main__":
+    main()

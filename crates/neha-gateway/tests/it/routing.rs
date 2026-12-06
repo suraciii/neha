@@ -1,5 +1,6 @@
 //! Routing, signing, replay, cache, and cold-Space behavior through real TCP.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -9,7 +10,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::Response;
 use neha::id::Id;
-use neha_gateway::GatewaySignature;
+use neha_gateway::{ClusterSnapshot, GatewaySignature, SpacePlacement};
 
 use crate::support::*;
 
@@ -262,7 +263,61 @@ async fn expect_continue_can_retry_before_the_body_is_sent() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(old_requests.lock().unwrap().len(), 1);
     assert!(old_requests.lock().unwrap()[0].body.is_empty());
+    assert!(
+        old_requests.lock().unwrap()[0]
+            .headers
+            .contains_key(axum::http::header::EXPECT)
+    );
     assert_eq!(new_requests.lock().unwrap().len(), 1);
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn expect_continue_retry_does_not_require_a_second_backend_handshake() {
+    let new_requests = Arc::new(Mutex::new(Vec::new()));
+    let new_state = Arc::clone(&new_requests);
+    let new = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&new_state);
+        async move {
+            if request.headers().contains_key(axum::http::header::EXPECT) {
+                return StatusCode::EXPECTATION_FAILED.into_response();
+            }
+            let recorded = record(&state, request).await;
+            assert_eq!(recorded.body, vec![9_u8; 128 * 1024]);
+            StatusCode::OK.into_response()
+        }
+    }))
+    .await;
+    let new_addr = new.addr.to_string();
+    let old = server(Router::new().fallback(move |request: Request<Body>| {
+        let owner = new_addr.clone();
+        async move {
+            let _ = request;
+            misdirected(&owner)
+        }
+    }))
+    .await;
+    let snapshot = snapshot(
+        vec![node(old.addr, false), node(new.addr, false)],
+        vec![placement(SPACE.parse().unwrap(), Some(old.addr))],
+    );
+    let (gateway, _directory, _roots) = gateway(vec![], snapshot).await;
+    let response = reqwest::Client::new()
+        .post(format!("http://{}/api/chats/chat/files", gateway.addr))
+        .header("host", "space.neha.example")
+        .header("expect", "100-continue")
+        .body(vec![9_u8; 128 * 1024])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(new_requests.lock().unwrap().len(), 1);
+    assert!(
+        new_requests.lock().unwrap()[0]
+            .headers
+            .get(axum::http::header::EXPECT)
+            .is_none()
+    );
     gateway.shutdown().await;
 }
 
@@ -482,6 +537,7 @@ async fn a_subdomain_miss_refreshes_before_it_returns_not_found() {
         vec![node(backend.addr, false)],
         vec![placement(Id::new(), Some(backend.addr))],
     ));
+    gateway.refresh().await.unwrap();
     let text = client
         .get(format!("http://{}/", gateway.addr))
         .header("host", "space.neha.example")
@@ -492,6 +548,221 @@ async fn a_subdomain_miss_refreshes_before_it_returns_not_found() {
         .await
         .unwrap();
     assert_eq!(text, "new space");
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_subdomain_is_negatively_cached_until_refresh_finds_it() {
+    let backend = server(Router::new().fallback(|| async { "new space" })).await;
+    let (gateway, directory, _roots) = gateway(vec![], snapshot(Vec::new(), Vec::new())).await;
+    let client = reqwest::Client::new();
+    for _ in 0..2 {
+        let status = client
+            .get(format!("http://{}/", gateway.addr))
+            .header("host", "space.neha.example")
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(
+        directory.reads(),
+        2,
+        "the negative hit must not read PostgreSQL"
+    );
+    directory.set(snapshot(
+        vec![node(backend.addr, false)],
+        vec![placement(Id::new(), Some(backend.addr))],
+    ));
+    gateway.refresh().await.unwrap();
+    assert_eq!(directory.reads(), 3);
+    let text = client
+        .get(format!("http://{}/", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(text, "new space");
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inactive_spaces_allow_internal_control_without_public_routing() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let request_state = Arc::clone(&requests);
+    let backend = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&request_state);
+        async move {
+            record(&state, request).await;
+            StatusCode::OK
+        }
+    }))
+    .await;
+    let disabled = Id::new();
+    let deleted = Id::new();
+    let cold = ClusterSnapshot {
+        active: HashMap::new(),
+        by_id: HashMap::from([
+            (
+                disabled,
+                SpacePlacement {
+                    id: disabled,
+                    owner: None,
+                    active: false,
+                },
+            ),
+            (
+                deleted,
+                SpacePlacement {
+                    id: deleted,
+                    owner: None,
+                    active: false,
+                },
+            ),
+        ]),
+        nodes: vec![node(backend.addr, false)],
+    };
+    let (gateway, directory, _roots) = gateway_with_options(
+        vec![],
+        cold,
+        vec!["127.0.0.1/32".parse().unwrap()],
+        std::time::Duration::from_secs(300),
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let signature = GatewaySignature::new(SECRET);
+    for id in [disabled, deleted] {
+        let target = format!("/internal/spaces/{id}/freeze");
+        let signed = signature.sign(&axum::http::Method::POST, &target, "gateway.internal:7337");
+        let status = client
+            .post(format!("http://{}{target}", gateway.addr))
+            .header("host", "gateway.internal:7337")
+            .header("x-neha-gateway-signature", signed)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(
+        client
+            .get(format!("http://{}/", gateway.addr))
+            .header("host", "space.neha.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let hot = ClusterSnapshot {
+        active: HashMap::new(),
+        by_id: HashMap::from([
+            (
+                disabled,
+                SpacePlacement {
+                    id: disabled,
+                    owner: Some(backend.addr),
+                    active: false,
+                },
+            ),
+            (
+                deleted,
+                SpacePlacement {
+                    id: deleted,
+                    owner: Some(backend.addr),
+                    active: false,
+                },
+            ),
+        ]),
+        nodes: vec![node(backend.addr, false)],
+    };
+    directory.set(hot);
+    gateway.refresh().await.unwrap();
+    for id in [disabled, deleted] {
+        let target = format!("/internal/spaces/{id}/freeze");
+        let signed = signature.sign(&axum::http::Method::POST, &target, "gateway.internal:7337");
+        let status = client
+            .post(format!("http://{}{target}", gateway.addr))
+            .header("host", "gateway.internal:7337")
+            .header("x-neha-gateway-signature", signed)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::OK);
+    }
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].target.ends_with("/freeze"));
+        assert!(requests[1].target.ends_with("/freeze"));
+    }
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cold_internal_activation_forwards_the_original_request_once() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let request_state = Arc::clone(&requests);
+    let backend = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&request_state);
+        async move {
+            record(&state, request).await;
+            StatusCode::NO_CONTENT
+        }
+    }))
+    .await;
+    let id = Id::new();
+    let cold = ClusterSnapshot {
+        active: HashMap::new(),
+        by_id: HashMap::from([(
+            id,
+            SpacePlacement {
+                id,
+                owner: None,
+                active: false,
+            },
+        )]),
+        nodes: vec![node(backend.addr, false)],
+    };
+    let (gateway, _directory, _roots) = gateway_with_options(
+        vec![],
+        cold,
+        vec!["127.0.0.1/32".parse().unwrap()],
+        std::time::Duration::from_secs(300),
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let signature = GatewaySignature::new(SECRET);
+    for action in ["wake", "unfreeze"] {
+        let target = format!("/internal/spaces/{id}/{action}");
+        let signed = signature.sign(&axum::http::Method::POST, &target, "gateway.internal:7337");
+        let status = client
+            .post(format!("http://{}{target}", gateway.addr))
+            .header("host", "gateway.internal:7337")
+            .header("x-neha-gateway-signature", signed)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            2,
+            "each activation request is forwarded once"
+        );
+        assert!(requests[0].target.ends_with("/wake"));
+        assert!(requests[1].target.ends_with("/unfreeze"));
+    }
     gateway.shutdown().await;
 }
 

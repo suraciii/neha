@@ -213,7 +213,7 @@ In a Cluster deployment, Kubernetes has no stopped Pod state, so the Kubernetes 
 | `POST /v1/workers` | Verify `X-Neha-Epoch`; create absent RWO PVC and Worker token Secret, or update observed objects with `resourceVersion` | Records high-water `neha.epoch` on durable resources; no Pod runs |
 | `POST /v1/workers/{id}/start` | Verify `X-Neha-Epoch`; create or adopt Worker Pod mounting the PVC | Adopts matching image or recreates on mismatch; blocks during reset |
 | `POST /v1/workers/{id}/stop` | Verify `X-Neha-Epoch`; delete Worker Pod | Releases CPU and memory; keeps PVC and durable `neha.epoch` |
-| `POST /v1/workers/{id}/reset` | Verify `X-Neha-Epoch` and zero Pod/active Job attachments by PVC reference (including `Terminating`); run cleanup Job | Returns `204` when the reset is accepted, not when the Workspace is empty |
+| `POST /v1/workers/{id}/reset` | Verify `X-Neha-Epoch` and zero Pod/active Job attachments by PVC reference (including `Terminating`); run cleanup Job | Returns `202` when the reset is accepted, not when the Workspace is empty |
 | `GET /v1/workers/{id}/reset` | Verify the Computer owner; return `none`, `running`, `complete`, or `failed` | Read-only; the Space polls this state before it starts the Worker |
 | `DELETE /v1/spaces/{id}/workers?keep_data=true` | Verify `X-Neha-Epoch`; delete Space Worker Pods and token Secrets; retain PVCs | Preserves Workspace data until an explicit purge; the Space controls the seven-day retention window |
 | `DELETE /v1/workers/{id}` | Verify `X-Neha-Epoch`; delete Worker Pod, PVC, and Secret | Permanently removes one Computer's storage |
@@ -239,7 +239,7 @@ Complete Jobs and their terminal child Pods MAY be removed lazily by `start` or 
 
 A purge MUST leave the per-Space epoch ConfigMap as a tombstone with `neha.purged=true`. Create, start, and reset MUST reject a purged Space with `409`.
 
-Each purged Space retains one approximately 1 KB epoch ConfigMap tombstone. T4 MAY reassess tombstones after PostgreSQL fencing lands.
+Each purged Space retains one approximately 1 KB epoch ConfigMap tombstone.
 
 Stop, delete, and repeated purge MUST remain idempotent. A purged Space MUST reject `keep_data=true` with `409`.
 
@@ -293,7 +293,7 @@ A Computer is online while its channel is up. The Space shows it as offline afte
 
 Channel version 11 carries `path_style` and `supports_cwd` with the access capabilities. A greeting that omits either field uses POSIX paths and derives working-directory support from its grant capability. A Computer view projects the last declared access values after the channel disconnects.
 
-A Space refuses other versions, including v10, until both ends run the same release.
+A Space accepts its own Worker channel version and, during a Cluster rolling upgrade, the adjacent N-1 version. It refuses other versions.
 
 A process-local Hosted Computer has no channel of its own and is online while the Space runs. A worker-backed Hosted Computer has a channel and is offline while its worker is stopped or disconnected.
 

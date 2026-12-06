@@ -36,6 +36,14 @@ it only after the following prerequisites are met:
    endpoints. Keep port 443 open to the S3 endpoint and port 5432 open to PostgreSQL.
 5. Install cert-manager and the `neha-letsencrypt-dns01` ClusterIssuer, or replace
    the Certificate issuer. Replace the example registry and domain.
+6. Provide a `neha-rwo` StorageClass with
+   `volumeBindingMode: WaitForFirstConsumer`, or set
+   `NEHA_WORKER_STORAGE_CLASS` to the name you use. The overlay does not create
+   the StorageClass. `WaitForFirstConsumer` avoids binding before scheduling but
+   does not make a zonal volume cross-AZ.
+7. Install a sandboxed Worker RuntimeClass such as Kata Containers or gVisor.
+   The baseline sets `NEHA_WORKER_RUNTIME_CLASS=kata`; change it to the installed
+   RuntimeClass name.
 
 `NEHA_POD_ADDR` receives the Pod IP and port. Only Space Pods register Cluster
 node addresses; Host Pods do not join `cluster_nodes`. The Gateway trusts
@@ -49,7 +57,21 @@ Deployments; update all three tags when publishing a release. The main overlay
 contains no Jobs. Space readiness is a TCP probe, so it proves listener
 availability rather than PostgreSQL, S3, or per-Space readiness.
 
+On upgrade, apply the release's `network.yaml` before the expand Job so an
+existing `default-deny` policy admits the Job labels. Applying the full overlay
+first would start new Pods before the schema expand phase completes.
+
 The Gateway sends all root traffic to `neha-host`. Space subdomains and signed
 internal requests go to the owner Pod selected from PostgreSQL. Worker channels
 also enter through the Gateway because the Supervisor and Worker NetworkPolicies
 point at `neha-gateway`.
+
+The Space-to-Space NetworkPolicies admit direct `Owner::Remote` control to the
+Owner Pod's `pod_addr:7337`; that path does not traverse the Gateway.
+
+Host Pods mount no S3 Secret and receive no Supervisor token. When
+`NEHA_MAIL_URL` is enabled on the Host, add a `neha-host` egress NetworkPolicy
+for the mail provider's HTTPS destination on TCP 443. The default overlay does
+not add public egress for the Host; see the
+[Cluster operations guide](../../../../docs/cluster.md#prerequisites) for an
+example and the StorageClass/RuntimeClass prerequisites.

@@ -24,20 +24,24 @@ pub struct ClusterNode {
     pub draining: bool,
 }
 
-/// One active Space and its current known owner.
+/// One Space and its current known owner.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpacePlacement {
     /// The immutable Space identifier.
     pub id: Id,
     /// The owner Pod's address when the lease names an active Pod.
     pub owner: Option<SocketAddr>,
+    /// Whether the Space is active and publicly routable.
+    pub active: bool,
 }
 
 /// One consistent routing directory read.
 #[derive(Clone, Debug, Default)]
 pub struct ClusterSnapshot {
-    /// Active Spaces keyed by their lowercase subdomain address.
-    pub spaces: HashMap<String, SpacePlacement>,
+    /// Publicly routable Spaces keyed by their lowercase subdomain address.
+    pub active: HashMap<String, SpacePlacement>,
+    /// Every known Space, including disabled and deleted Spaces, keyed by id.
+    pub by_id: HashMap<Id, SpacePlacement>,
     /// Active Pods, including draining Pods that still own Spaces.
     pub nodes: Vec<ClusterNode>,
 }
@@ -46,13 +50,13 @@ impl ClusterSnapshot {
     /// Returns one Space by its subdomain address.
     #[must_use]
     pub fn space(&self, address: &str) -> Option<&SpacePlacement> {
-        self.spaces.get(address)
+        self.active.get(address)
     }
 
-    /// Returns one Space by its immutable identifier.
+    /// Returns one Space by its immutable identifier, whether active or not.
     #[must_use]
     pub fn space_by_id(&self, id: Id) -> Option<&SpacePlacement> {
-        self.spaces.values().find(|placement| placement.id == id)
+        self.by_id.get(&id)
     }
 
     /// Returns one active Pod by its address.
@@ -73,6 +77,7 @@ pub trait ClusterDirectory: Send + Sync {
 #[derive(Debug, Default)]
 pub struct MemoryDirectory {
     snapshot: std::sync::RwLock<ClusterSnapshot>,
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(feature = "test-support")]
@@ -81,11 +86,18 @@ impl MemoryDirectory {
     pub fn set(&self, snapshot: ClusterSnapshot) {
         *self.snapshot.write().expect("directory lock") = snapshot;
     }
+
+    /// Returns the number of directory snapshots read through this fixture.
+    #[must_use]
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 #[cfg(feature = "test-support")]
 impl ClusterDirectory for MemoryDirectory {
     fn snapshot(&self) -> BoxFuture<'_, Result<ClusterSnapshot, DirectoryError>> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let snapshot = self.snapshot.read().expect("directory lock").clone();
         Box::pin(async move { Ok(snapshot) })
     }

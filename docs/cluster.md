@@ -46,6 +46,10 @@ heartbeat, before the database lease expires.
 - A wildcard TLS certificate and an Ingress or load balancer that preserves the
   `Host` header. WebSocket idle timeouts must be at least 300 seconds.
 - A CNI that enforces NetworkPolicy.
+- A `neha-rwo` StorageClass with `volumeBindingMode: WaitForFirstConsumer` for
+  Worker PVCs, or another StorageClass name set in `NEHA_WORKER_STORAGE_CLASS`.
+- A sandboxed Worker `RuntimeClass` such as Kata Containers or gVisor. The
+  baseline names it `kata`; set `NEHA_WORKER_RUNTIME_CLASS` to the installed name.
 
 Create these PostgreSQL roles before the first migration Job. Replace every
 password with a secret from your secret manager.
@@ -84,6 +88,36 @@ Set the S3 bucket, region, endpoint, and prefix in
 `deploy/k8s/overlays/cluster/configmap.yaml`. Replace the example registry,
 domain, and network CIDRs. Keep PostgreSQL port 5432 and the object-store port
 open in the Cluster NetworkPolicies.
+
+The overlay does not create the StorageClass or RuntimeClass. `WaitForFirstConsumer`
+delays volume binding until the Worker is scheduled; it does not make a zonal
+volume usable in another availability zone.
+
+Host Pods receive no S3 credentials and no Supervisor token. If the Host sends
+mail through `NEHA_MAIL_URL`, add an HTTPS egress allowance for `neha-host` in
+addition to the mail environment variables. Narrow the destination to the mail
+provider when it has a stable address range; the example below allows public
+TCP 443 and is not part of the default overlay:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-mail
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-host
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+```
 
 ## Deploy
 
@@ -162,7 +196,15 @@ start the new image before the expand Job commits.
    `deploy/k8s/overlays/cluster/kustomization.yaml`,
    `deploy/k8s/overlays/cluster/jobs/expand/kustomization.yaml`. Update the
    contract Job image only for a future contract-ready release.
-2. Delete and recreate the expand Job, then wait for it:
+2. Apply the release's NetworkPolicies before the expand Job. An existing
+   `default-deny` policy otherwise still omits the migration Job labels from
+   the previous release:
+
+    ```bash
+    kubectl apply -f deploy/k8s/overlays/cluster/network.yaml
+    ```
+
+3. Delete and recreate the expand Job, then wait for it:
 
    ```bash
    kubectl -n neha-system delete job neha-schema-expand --ignore-not-found
@@ -170,7 +212,7 @@ start the new image before the expand Job commits.
    kubectl -n neha-system wait --for=condition=complete job/neha-schema-expand --timeout=300s
    ```
 
-3. Apply the overlay. Its `images:` transformer rewrites the Deployments. The
+4. Apply the overlay. Its `images:` transformer rewrites the Deployments. The
    Deployment uses a rolling update with one surge and no unavailable Space
    replica. Wait for every stateless component:
 
@@ -182,7 +224,7 @@ start the new image before the expand Job commits.
    kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
    ```
 
-4. For schema 37, stop after the Space rollout. Do not create the contract
+5. For schema 37, stop after the Space rollout. Do not create the contract
    Job; it refuses until Phase 1B. Delete the immutable expand Job if no
    retry is needed:
 

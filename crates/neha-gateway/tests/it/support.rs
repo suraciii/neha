@@ -1,5 +1,6 @@
 //! Real TCP fixtures shared by the Gateway integration tests.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,7 +79,7 @@ fn test_config(
         secret: SECRET.to_vec(),
         trusted_proxies,
         connect_timeout: std::time::Duration::from_millis(750),
-        refresh_interval: std::time::Duration::from_secs(1),
+        refresh_interval: std::time::Duration::from_secs(300),
         websocket_idle_timeout,
         unknown_rate_limit: 2,
         unknown_rate_window: std::time::Duration::from_secs(10),
@@ -115,15 +116,25 @@ pub fn node(addr: SocketAddr, draining: bool) -> ClusterNode {
 }
 
 pub fn placement(id: Id, owner: Option<SocketAddr>) -> SpacePlacement {
-    SpacePlacement { id, owner }
+    SpacePlacement {
+        id,
+        owner,
+        active: true,
+    }
 }
 
 pub fn snapshot(nodes: Vec<ClusterNode>, spaces: Vec<SpacePlacement>) -> ClusterSnapshot {
+    let mut active = HashMap::new();
+    let mut by_id = HashMap::new();
+    for space in spaces {
+        if space.active {
+            active.insert("space".to_owned(), space.clone());
+        }
+        by_id.insert(space.id, space);
+    }
     ClusterSnapshot {
+        active,
+        by_id,
         nodes,
-        spaces: spaces
-            .into_iter()
-            .map(|space| ("space".to_owned(), space))
-            .collect(),
     }
 }

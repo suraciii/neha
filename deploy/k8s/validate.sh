@@ -429,6 +429,8 @@ assert cluster_postgres["spec"]["podSelector"]["matchExpressions"][0]["values"] 
     "neha-gateway",
     "neha-space",
     "neha-host",
+    "neha-schema-expand",
+    "neha-schema-contract",
 ]
 assert cluster_postgres["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] == "192.0.2.20/32"
 assert cluster_postgres["spec"]["egress"][0]["ports"] == [
@@ -445,6 +447,8 @@ assert cluster_object_store["spec"]["egress"][0]["ports"] == [
 
 print("Structural checks passed: single-active Deployments, scoped RBAC, deny-by-default policies, storage, and ingress.")
 PY
+
+"$python_bin" "$root/tests/audit.py" --rendered-dir "$tmp"
 
 "$root/configure-production.sh" \
   neha.test.example registry.test.example/neha 10.42.0.0/16 ops@test.example \
