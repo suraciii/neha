@@ -596,6 +596,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_fixture_append_advances_the_cursor_without_applying_twice() {
+        let (_directory, record, projected) = sqlite_store().await;
+        let first = Id::new();
+        let appended = record
+            .append(AppendRequest::new(
+                Id::new(),
+                "fixture:first".to_owned(),
+                vec![joined(first, "Ada")],
+            ))
+            .await
+            .unwrap();
+        assert!(
+            !projected
+                .shared_state()
+                .lock()
+                .unwrap()
+                .users
+                .contains_key(&first)
+        );
+        for event in &appended.events {
+            projected
+                .shared_state()
+                .lock()
+                .unwrap()
+                .apply(event)
+                .unwrap();
+        }
+
+        let second = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "join:second".to_owned(),
+                vec![joined(second, "Grace")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(projected.seq(), Seq::from_i64(2).unwrap());
+        assert_eq!(
+            projected.shared_state().lock().unwrap().user_order,
+            vec![first, second]
+        );
+    }
+
+    #[test]
+    fn append_sources_do_not_clone_the_full_state() {
+        let projected = include_str!("projected.rs");
+        let start = projected.find("async fn commit(").expect("commit function");
+        let end = projected[start..]
+            .find("fn fail_fatal(")
+            .map(|offset| start + offset)
+            .expect("fatal boundary");
+        let commit = &projected[start..end];
+        assert!(!commit.contains("state.clone()"), "{commit}");
+        assert!(!commit.contains("State::clone"), "{commit}");
+
+        let postgres = include_str!("postgres.rs");
+        let start = postgres.find("async fn append_inner(").expect("PG append");
+        let end = postgres[start..]
+            .find("/// Reads up to `limit` events")
+            .map(|offset| start + offset)
+            .expect("end of PG append");
+        let append = &postgres[start..end];
+        assert!(!append.contains("state.clone()"), "{append}");
+        assert!(!append.contains("State::clone"), "{append}");
+
+        let sqlite = include_str!("sqlite.rs");
+        let start = sqlite.find("async fn append(").expect("SQLite append");
+        let end = sqlite[start..]
+            .find("async fn insert_event(")
+            .map(|offset| start + offset)
+            .expect("end of SQLite append");
+        let append = &sqlite[start..end];
+        assert!(!append.contains("state.clone()"), "{append}");
+        assert!(!append.contains("State::clone"), "{append}");
+    }
+
+    #[tokio::test]
     async fn concurrent_appends_keep_sequence_apply_and_publish_order() {
         let (_directory, record, projected) = sqlite_store().await;
         let mut events = publisher(&projected);
