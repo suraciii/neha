@@ -767,7 +767,7 @@ impl State {
         let on_upgrade = parts.extensions.get::<HyperOnUpgrade>().cloned();
         let mut body = body;
         let replay = Replay::new(&parts.headers, &mut body);
-        let head = RequestHead {
+        let mut head = RequestHead {
             method: parts.method,
             uri: parts.uri,
             headers: parts.headers,
@@ -802,7 +802,12 @@ impl State {
         let retry_body = match &replay {
             Replay::Empty => Some(Body::empty()),
             Replay::Continue(shared) if !shared.started.load(Ordering::SeqCst) => {
-                shared.gate.allowed.store(false, Ordering::SeqCst);
+                // The original client's 100-continue handshake belongs to the
+                // Gateway. A retry must not wait for a second backend handshake:
+                // open the gate and let the Gateway server answer the client
+                // when it starts polling the shared request body.
+                shared.gate.allowed.store(true, Ordering::SeqCst);
+                head.headers.remove(EXPECT);
                 Some(Body::new(ReplayBody::new(Arc::clone(shared))))
             }
             Replay::Continue(_) | Replay::Never => None,

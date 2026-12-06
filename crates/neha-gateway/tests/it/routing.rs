@@ -268,6 +268,55 @@ async fn expect_continue_can_retry_before_the_body_is_sent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn expect_continue_retry_does_not_require_a_second_backend_handshake() {
+    let new_requests = Arc::new(Mutex::new(Vec::new()));
+    let new_state = Arc::clone(&new_requests);
+    let new = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&new_state);
+        async move {
+            if request.headers().contains_key(axum::http::header::EXPECT) {
+                return StatusCode::EXPECTATION_FAILED.into_response();
+            }
+            let recorded = record(&state, request).await;
+            assert_eq!(recorded.body, vec![9_u8; 128 * 1024]);
+            StatusCode::OK.into_response()
+        }
+    }))
+    .await;
+    let new_addr = new.addr.to_string();
+    let old = server(Router::new().fallback(move |request: Request<Body>| {
+        let owner = new_addr.clone();
+        async move {
+            let _ = request;
+            misdirected(&owner)
+        }
+    }))
+    .await;
+    let snapshot = snapshot(
+        vec![node(old.addr, false), node(new.addr, false)],
+        vec![placement(SPACE.parse().unwrap(), Some(old.addr))],
+    );
+    let (gateway, _directory, _roots) = gateway(vec![], snapshot).await;
+    let response = reqwest::Client::new()
+        .post(format!("http://{}/api/chats/chat/files", gateway.addr))
+        .header("host", "space.neha.example")
+        .header("expect", "100-continue")
+        .body(vec![9_u8; 128 * 1024])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(new_requests.lock().unwrap().len(), 1);
+    assert!(
+        new_requests.lock().unwrap()[0]
+            .headers
+            .get(axum::http::header::EXPECT)
+            .is_none()
+    );
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn root_requests_rotate_and_unknown_subdomains_expire_on_refresh() {
     let first = server(Router::new().fallback(|| async { "first" })).await;
     let second = server(Router::new().fallback(|| async { "second" })).await;
