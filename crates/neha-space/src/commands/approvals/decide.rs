@@ -195,19 +195,10 @@ pub(crate) async fn approval_decide(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
-    eprintln!(
-        "DEBUG decide approval {} reason {:?}",
-        view.approval, view.reason
-    );
     if view.reason == ApprovalReason::FirstUseLocal {
-        eprintln!(
-            "DEBUG release first use ({}, {}, {})",
-            view.bot, view.acting, view.computer
-        );
         context
             .runs
-            .release_first_use((view.bot, view.acting, view.computer))
-            .await;
+            .release_first_use((view.bot, view.acting, view.computer));
     }
 
     Ok(Outcome {
@@ -392,8 +383,7 @@ async fn record_expiry(
     if view.reason == ApprovalReason::FirstUseLocal {
         context
             .runs
-            .release_first_use((view.bot, view.acting, view.computer))
-            .await;
+            .release_first_use((view.bot, view.acting, view.computer));
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

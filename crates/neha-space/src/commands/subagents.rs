@@ -71,7 +71,9 @@ pub(super) fn show(
     if !state.reads_conversation(latest.chat, account.id) {
         return Err(ApiError::not_found("no such Subagent"));
     }
-    let output = (latest.acting == account.id).then_some(latest.result.clone());
+    let acting = latest.acting == account.id;
+    let output = acting.then_some(latest.result.clone()).flatten();
+    let error = acting.then_some(latest.error.clone()).flatten();
     Ok(Outcome {
         committed: None,
         result: json!({
@@ -82,10 +84,10 @@ pub(super) fn show(
             "chat": latest.chat,
             "run": latest.id,
             "started_at": latest.started_at,
-            "error": latest.error,
+            "error": error,
             "steps": latest.steps.len(),
             "plan": latest.plan.len(),
-            "output": output.flatten(),
+            "output": output,
         }),
         queued: Vec::new(),
         events: Vec::new(),

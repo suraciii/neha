@@ -201,7 +201,9 @@ pub(super) async fn run_stop(
                     confirmation,
                 ),
             )
-            .await?;
+            .await;
+            context.runs.release_first_use_for_run(run);
+            let appended = appended?;
             Ok(Outcome {
                 committed: appended.events.last().map(|event| event.seq),
                 result,

@@ -245,7 +245,9 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
                         .into(),
                 )));
             }
-            ensure_v37_entity_index(&mut transaction).await?;
+            // The v37 objects were expanded under v36. Bring their additive
+            // Run columns up to this build without advancing the baseline.
+            ensure_v37_schema(&mut transaction).await?;
         } else {
             ensure_v37_schema(&mut transaction).await?;
             sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")

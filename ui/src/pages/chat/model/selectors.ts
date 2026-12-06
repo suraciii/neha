@@ -347,7 +347,7 @@ export function createChatSelectors({
 
   const chatStatus = (): ChatStatus => {
     const current = activeConversation();
-    return current ? statusOf(chatState, current) : "idle";
+    return current ? statusOf(chatState, current, isSubagentRun) : "idle";
   };
   const holdsChat = (status: ChatStatus) => status === "working" || status === "waiting";
   // The Run the Chat on screen waits for its screen in: the one the Space names

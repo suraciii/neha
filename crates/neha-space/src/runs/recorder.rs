@@ -1046,7 +1046,7 @@ impl Recorder for RunRecorder<'_> {
             })
         };
         if let Some(key) = first_use {
-            self.log.runs.claim_first_use(key).await;
+            self.log.runs.claim_first_use(key, self.log.run).await;
         }
         let plan = {
             let state = self
@@ -1062,13 +1062,23 @@ impl Recorder for RunRecorder<'_> {
                 ApprovalPlan::Wait(card) if card.reason == neha::record::ApprovalReason::FirstUseLocal
             )
         {
-            self.log.runs.release_first_use(key).await;
+            self.log.runs.release_first_use(key);
         }
         match plan {
             ApprovalPlan::Allow(dispatched) => Ok(neha_loop::Authorization::Allow(dispatched)),
             ApprovalPlan::Refuse(reason) => Ok(neha_loop::Authorization::Refuse(reason)),
             ApprovalPlan::Wait(card) => {
-                let index = self.call_index(step, call)?;
+                let index = match self.call_index(step, call) {
+                    Ok(index) => index,
+                    Err(error) => {
+                        if let Some(key) = first_use
+                            && card.reason == neha::record::ApprovalReason::FirstUseLocal
+                        {
+                            self.log.runs.release_first_use(key);
+                        }
+                        return Err(error);
+                    }
+                };
                 let approval = Id::new();
                 let (skill_id, script_name, script_sha256) = card
                     .dispatched
@@ -1115,7 +1125,14 @@ impl Recorder for RunRecorder<'_> {
                 if let Some(task) = self.log.task_wait_draft(neha::record::TaskState::Blocked) {
                     drafts.insert(0, task);
                 }
-                self.log.append(drafts).await?;
+                if let Err(error) = self.log.append(drafts).await {
+                    if let Some(key) = first_use
+                        && card.reason == neha::record::ApprovalReason::FirstUseLocal
+                    {
+                        self.log.runs.release_first_use(key);
+                    }
+                    return Err(error);
+                }
 
                 Ok(neha_loop::Authorization::Wait(card.dispatched))
             }

@@ -143,14 +143,20 @@ impl RunDeps {
     }
 }
 
+/// The Bot, Acting User, and Computer one Local first-use claim names.
+type FirstUseKey = (Id, Id, Id);
+/// The claims in flight and the Run that owns each card.
+type FirstUseClaims = HashMap<FirstUseKey, (Id, tokio::sync::watch::Sender<u64>)>;
+
 /// The pumps that work the runs of each Bot.
 pub struct RunQueue {
     bots: Mutex<HashMap<Id, Pump>>,
     /// The pump of each active Subagent lane, by Bot and Subagent.
     subagents: Mutex<HashMap<(Id, Id), Pump>>,
     /// The Local Computer first-use claims in flight, by Bot, Acting User, and
-    /// Computer. A second Lane waits instead of showing a duplicate card.
-    first_use: tokio::sync::Mutex<HashMap<(Id, Id, Id), Arc<Notify>>>,
+    /// Computer. The owner is the Run that holds the card; a second Lane waits
+    /// instead of showing a duplicate card.
+    first_use: Mutex<FirstUseClaims>,
     /// Tells every pump that the Space stops.
     stop: watch::Sender<bool>,
 }
@@ -230,34 +236,68 @@ impl RunQueue {
         Self {
             bots: Mutex::new(HashMap::new()),
             subagents: Mutex::new(HashMap::new()),
-            first_use: tokio::sync::Mutex::new(HashMap::new()),
+            first_use: Mutex::new(HashMap::new()),
             stop,
         }
     }
 
     /// Claims the first-use approval for one Local Computer.
     ///
-    /// The first caller inserts a claim and returns; a later caller waits for
-    /// the decision, then claims afresh if the first-use still is not allowed.
-    pub(crate) async fn claim_first_use(&self, key: (Id, Id, Id)) {
+    /// The first caller inserts a claim and returns; a later caller subscribes
+    /// to the claim's watch before releasing the lock, so a release that lands
+    /// between the check and the wait still wakes it.
+    pub(crate) async fn claim_first_use(&self, key: (Id, Id, Id), owner: Id) {
         loop {
-            let mut claims = self.first_use.lock().await;
-            if let Some(notify) = claims.get(&key) {
-                let notify = Arc::clone(notify);
-                drop(claims);
-                notify.notified().await;
-                continue;
-            }
-            claims.insert(key, Arc::new(Notify::new()));
-            return;
+            let wait = {
+                let mut claims = self.first_use.lock().expect("first use lock");
+                let existing = claims.get(&key).map(|(_, sender)| sender.subscribe());
+                match existing {
+                    Some(receiver) => Some(receiver),
+                    None => {
+                        let (sender, _) = tokio::sync::watch::channel(0_u64);
+                        claims.insert(key, (owner, sender));
+                        None
+                    }
+                }
+            };
+            let Some(mut receiver) = wait else {
+                return;
+            };
+            let _ = receiver.changed().await;
         }
     }
 
     /// Releases the first-use claim after its decision or expiry.
-    pub(crate) async fn release_first_use(&self, key: (Id, Id, Id)) {
-        let notify = self.first_use.lock().await.remove(&key);
-        if let Some(notify) = notify {
-            notify.notify_waiters();
+    pub(crate) fn release_first_use(&self, key: (Id, Id, Id)) {
+        let sender = self
+            .first_use
+            .lock()
+            .expect("first use lock")
+            .remove(&key)
+            .map(|(_, sender)| sender);
+        if let Some(sender) = sender {
+            sender.send_replace(0);
+        }
+    }
+
+    /// Releases every claim a terminal Run owned.
+    pub(crate) fn release_first_use_for_run(&self, run: Id) {
+        let mut senders = Vec::new();
+        {
+            let mut claims = self.first_use.lock().expect("first use lock");
+            let keys: Vec<_> = claims
+                .iter()
+                .filter(|(_, (owner, _))| *owner == run)
+                .map(|(key, _)| *key)
+                .collect();
+            for key in keys {
+                if let Some((_, sender)) = claims.remove(&key) {
+                    senders.push(sender);
+                }
+            }
+        }
+        for sender in senders {
+            sender.send_replace(0);
         }
     }
 
@@ -385,6 +425,7 @@ impl RunQueue {
                 }
             }
         }
+        self.release_first_use_for_run(run);
     }
 
     /// Clears the marker of a Run whatever lane it was in.
@@ -980,6 +1021,13 @@ fn working_directory_refusal(
 }
 
 /// Works the runs of one Bot, one at a time.
+/// Wakes the queued Subagent lanes after a child terminal transition.
+fn wake_child_slot(deps: &RunDeps, bot: Id, lane: Lane) {
+    if lane != Lane::Main {
+        deps.runs.wake_queued_subagents(deps, bot, None);
+    }
+}
+
 async fn work(
     deps: RunDeps,
     bot: Id,
@@ -1173,6 +1221,9 @@ async fn work(
                         }
                         Err(error) => {
                             deps.runs.clear_active(bot, lane, run.id);
+                            if lane != Lane::Main {
+                                deps.runs.wake_queued_subagents(&deps, bot, run.subagent);
+                            }
                             run_span.in_scope(|| {
                                 tracing::error!(
                                     target: "neha::runs",
@@ -1318,6 +1369,7 @@ async fn work(
                                 );
                                 return;
                             }
+                            wake_child_slot(&deps, bot, lane);
                             continue;
                         }
                     }
@@ -1381,6 +1433,7 @@ async fn work(
                                 );
                                 return;
                             }
+                            wake_child_slot(&deps, bot, lane);
                             continue;
                         }
                     };
@@ -1434,6 +1487,7 @@ async fn work(
                             crate::metrics::install().store_error("fail_queued_run");
                             return;
                         }
+                        wake_child_slot(&deps, bot, lane);
                         continue;
                     }
                     let directory_refusal = working_directory_refusal(
@@ -1459,6 +1513,7 @@ async fn work(
                             crate::metrics::install().store_error("fail_queued_run");
                             return;
                         }
+                        wake_child_slot(&deps, bot, lane);
                         continue;
                     }
                     match start_run(
@@ -1563,6 +1618,9 @@ async fn work(
                         }
                         Err(error) => {
                             deps.runs.clear_active(bot, lane, run.id);
+                            if lane != Lane::Main {
+                                deps.runs.wake_queued_subagents(&deps, bot, run.subagent);
+                            }
                             // The run stays in the record; the next start reports it.
                             run_span.in_scope(|| {
                                 tracing::error!(
@@ -1912,6 +1970,10 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     {
         return Ok(());
     }
+    // A child end frees a concurrency slot even when no delivery Run is
+    // created (parent working, cancelled child, or exhausted budget). Wake the
+    // lanes waiting on that slot before any early return below.
+    deps.runs.wake_queued_subagents(deps, bot, child.subagent);
     let needs = {
         let state = deps
             .state
@@ -2202,18 +2264,43 @@ mod tests {
             neha::id::Id::new(),
             neha::id::Id::new(),
         );
-        queue.claim_first_use(key).await;
+        queue.claim_first_use(key, neha::id::Id::new()).await;
         let waiting = Arc::clone(&queue);
-        let second = tokio::spawn(async move { waiting.claim_first_use(key).await });
+        let second =
+            tokio::spawn(async move { waiting.claim_first_use(key, neha::id::Id::new()).await });
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(
             !second.is_finished(),
             "a second lane waits for the decision"
         );
-        queue.release_first_use(key).await;
+        queue.release_first_use(key);
         tokio::time::timeout(std::time::Duration::from_secs(1), second)
             .await
             .expect("the released claim wakes the second lane")
+            .expect("the waiter does not panic");
+    }
+
+    #[tokio::test]
+    async fn a_terminal_run_releases_its_first_use_claim() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let run = neha::id::Id::new();
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        queue.claim_first_use(key, run).await;
+        let waiting = Arc::clone(&queue);
+        let second =
+            tokio::spawn(async move { waiting.claim_first_use(key, neha::id::Id::new()).await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!second.is_finished());
+        queue.release_first_use_for_run(run);
+        tokio::time::timeout(std::time::Duration::from_secs(1), second)
+            .await
+            .expect("a terminal Run releases its claim")
             .expect("the waiter does not panic");
     }
 }

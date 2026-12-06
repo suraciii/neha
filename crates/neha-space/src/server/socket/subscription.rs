@@ -715,7 +715,27 @@ pub(crate) fn event_for_account(
         } else {
             view.posting_groups.contains(&conversation)
         };
-        event.data = approval_audience_data(event.kind, &event.data, conversation, can_answer);
+        let approval = event
+            .data
+            .get("approval")
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse::<Id>().ok());
+        let run = event
+            .data
+            .get("run")
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse::<Id>().ok())
+            .or_else(|| approval.and_then(|approval| view.approval_runs.get(&approval).copied()));
+        let title = run.and_then(|run| view.run_subagent_titles.get(&run));
+        let thread = run.and_then(|run| view.run_threads.get(&run).copied().flatten());
+        event.data = approval_audience_data(
+            event.kind,
+            &event.data,
+            conversation,
+            can_answer,
+            title.map(String::as_str),
+            thread,
+        );
     }
     Some(event)
 }
@@ -726,6 +746,8 @@ fn approval_audience_data(
     data: &Value,
     conversation: Id,
     can_answer: bool,
+    subagent_title: Option<&str>,
+    thread: Option<Id>,
 ) -> Value {
     let field = |key: &str| data.get(key).cloned().unwrap_or(Value::Null);
     match kind {
@@ -736,7 +758,8 @@ fn approval_audience_data(
             "computer": field("computer"),
             // The Subagent whose Run asks, so a member who cannot read the
             // acting User's private Card still names the source.
-            "subagent_title": field("subagent_title"),
+            "subagent_title": subagent_title,
+            "thread": thread,
             "action": field("action"),
             "tool": field("tool"),
             "arguments": field("arguments"),
@@ -755,6 +778,8 @@ fn approval_audience_data(
         EventKind::ApprovalDecided => serde_json::json!({
             "approval": field("approval"),
             "conversation": conversation,
+            "subagent_title": subagent_title,
+            "thread": thread,
             "decided": field("allow"),
             "can_answer": false,
         }),
@@ -992,6 +1017,12 @@ pub(crate) struct Visibility {
     pub(crate) approval_conversations: HashMap<Id, Id>,
     /// The Conversation that holds each Run.
     pub(crate) run_conversations: HashMap<Id, Id>,
+    /// The Subagent title of each Run that has one.
+    pub(crate) run_subagent_titles: HashMap<Id, String>,
+    /// The Thread that holds each Run, derived from its anchor Message.
+    pub(crate) run_threads: HashMap<Id, Option<Id>>,
+    /// The Run each Approval belongs to.
+    pub(crate) approval_runs: HashMap<Id, Id>,
     /// The Pages the account may read.
     pub(crate) readable_pages: HashSet<Id>,
     /// The Group that holds each Task.
@@ -1076,6 +1107,32 @@ fn full_visibility(state: &State, account: Id) -> Visibility {
             .runs
             .iter()
             .map(|(run, view)| (*run, view.chat))
+            .collect(),
+        run_subagent_titles: state
+            .runs
+            .iter()
+            .filter_map(|(run, view)| {
+                view.subagent_title
+                    .as_ref()
+                    .map(|title| (*run, title.clone()))
+            })
+            .collect(),
+        run_threads: state
+            .runs
+            .iter()
+            .map(|(run, view)| {
+                let thread = state
+                    .messages
+                    .iter()
+                    .find(|message| message.id == view.message)
+                    .and_then(|message| message.thread_id);
+                (*run, thread)
+            })
+            .collect(),
+        approval_runs: state
+            .approvals
+            .iter()
+            .map(|approval| (approval.approval, approval.run))
             .collect(),
         readable_pages: state
             .pages
@@ -1876,6 +1933,9 @@ mod tests {
             readable_runs: HashSet::new(),
             approval_conversations: HashMap::new(),
             run_conversations: HashMap::new(),
+            run_subagent_titles: HashMap::new(),
+            run_threads: HashMap::new(),
+            approval_runs: HashMap::new(),
             readable_pages: HashSet::new(),
             task_groups: HashMap::new(),
             readable_boards: HashSet::new(),
@@ -1954,12 +2014,18 @@ mod tests {
         view.known_groups.insert(group);
         view.readable_groups.insert(group);
         view.posting_groups.insert(group);
+        let run = Id::new();
+        let thread = Id::new();
+        view.run_subagent_titles.insert(run, "Research".to_owned());
+        view.run_threads.insert(run, Some(thread));
+        let approval = Id::new();
+        view.approval_runs.insert(approval, run);
         let mut event = event(
             EventKind::ApprovalRequested,
             Author::Bot(Id::new()),
             json!({
-                "approval": Id::new(),
-                "run": Id::new(),
+                "approval": approval,
+                "run": run,
                 "bot": Id::new(),
                 "computer": Id::new(),
                 "chat": group,
@@ -1969,13 +2035,13 @@ mod tests {
                 "summary": "list the folder",
                 "reason": "first_use_local",
                 "cautions": [],
-                "subagent_title": "Research",
             }),
         );
         event.acting = Some(acting);
         let shown = event_for_account(account, event, &view, &HashSet::new())
             .expect("a Group member reads the audience Approval");
         assert_eq!(shown.data["subagent_title"], json!("Research"));
+        assert_eq!(shown.data["thread"], json!(thread));
         assert_eq!(shown.data["conversation"], json!(group));
         // The private action details stay out of the member's copy.
         assert!(shown.data.get("chat").is_none());

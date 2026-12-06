@@ -502,7 +502,12 @@ pub(super) fn apply_reply<S: StateAccess>(
     data: RunReply,
 ) -> Result<(), String> {
     let run = required(state.run(&data.run), "a reply must belong to a started run")?;
+    if event.author != Author::Bot(run.bot) || event.acting != Some(run.acting) {
+        return Err("a reply is written by the Bot acting for its User".to_owned());
+    }
     let (run_bot, run_chat, run_acting) = (run.bot, run.chat, run.acting);
+    let parent_thread =
+        optional(state.message(&run.message))?.and_then(|message| message.thread_id);
     let pair = run.computer.map(|computer| (computer, run_bot));
     // A reply consumes exactly the steered Messages the request read. The
     // record's own list decides the input a replay rebuilds, so a list that
@@ -565,17 +570,20 @@ pub(super) fn apply_reply<S: StateAccess>(
     }
     for child in &data.consumed_deliveries {
         let child_run = required(state.run(child), "a delivery must name an existing Run")?;
+        let child_thread =
+            optional(state.message(&child_run.message))?.and_then(|message| message.thread_id);
         if child_run.subagent.is_none()
             || child_run.bot != run_bot
             || child_run.chat != run_chat
             || child_run.acting != run_acting
+            || child_thread != parent_thread
             || !matches!(
                 child_run.status,
                 RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
             )
             || child_run.delivered
         {
-            return Err("a reply consumes one terminal Subagent of its Conversation".to_owned());
+            return Err("a reply consumes one terminal Subagent of its Thread".to_owned());
         }
         if let Some(run) = optional(state.run_mut(child))? {
             run.delivered = true;

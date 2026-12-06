@@ -2968,3 +2968,62 @@ fn a_queued_subagent_turn_does_not_hide_a_waiting_one() {
     assert_eq!(background[0].run, first, "waiting outranks the queued turn");
     assert_eq!(background[0].status, RunStatus::Waiting);
 }
+
+#[test]
+fn a_reply_is_written_by_its_runs_bot_and_acting_user() {
+    let owner = Id::new();
+    let bot = Id::new();
+    let (computer, chat, run, message) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot, chat, computer);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run, "chat": chat, "bot": bot, "command": run, "message": message,
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run, "chat": chat, "bot": bot, "command": run, "message": message,
+            }),
+            3,
+        ))
+        .unwrap();
+    let reply = |author: Author, acting: Id| {
+        acted_event(
+            EventKind::RunReply,
+            author,
+            acting,
+            serde_json::json!({
+                "run": run, "step": 1, "content": "hello", "calls": [], "usage": null,
+            }),
+            4,
+        )
+    };
+    assert!(
+        state.apply(&reply(Author::Bot(Id::new()), owner)).is_err(),
+        "another Bot cannot write this Run's reply"
+    );
+    assert!(
+        state.apply(&reply(Author::Bot(bot), Id::new())).is_err(),
+        "another User cannot act for this Run"
+    );
+    assert!(state.apply(&reply(Author::Bot(bot), owner)).is_ok());
+}
