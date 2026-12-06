@@ -313,11 +313,11 @@ async fn a_failed_result_or_a_broken_picture_leaves_no_picture() {
 }
 
 #[tokio::test]
-async fn a_non_screenshot_action_cannot_carry_a_picture() {
+async fn a_read_file_action_can_carry_a_picture() {
     let (runtime, link, _bot, mut outgoing) = remote();
     let runtime = Arc::new(runtime);
 
-    // A paired-but-faulty Computer answers a file read with a valid JPEG.
+    // An image read answers with its metadata and a valid JPEG.
     let waiting = tokio::spawn({
         let runtime = Arc::clone(&runtime);
         async move {
@@ -334,14 +334,44 @@ async fn a_non_screenshot_action_cannot_carry_a_picture() {
     link.deliver(
         id,
         Answer::ActionResult {
-            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hello")),
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full(
+                "image: photo.png (PNG, 2x2, 80 bytes)",
+            )),
+            picture: Some(jpeg()),
+        },
+    );
+    assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+    assert!(runtime.take_picture().is_some());
+}
+
+#[tokio::test]
+async fn a_shell_action_cannot_carry_a_picture() {
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let runtime = Arc::new(runtime);
+    let waiting = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "true".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("done")),
             picture: Some(jpeg()),
         },
     );
     assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
     assert!(
         runtime.take_picture().is_none(),
-        "only the built-in screenshot makes a picture the loop reads"
+        "only a screenshot or image read makes a picture the loop reads"
     );
 }
 

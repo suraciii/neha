@@ -56,6 +56,8 @@ pub(crate) struct Compactor<'a> {
     /// The Model's thinking mapping, so a private call resolves levels the
     /// same way the run's calls do.
     pub(crate) thinking: Option<Thinking>,
+    /// Whether this Model accepts image input.
+    pub(crate) reads_images: bool,
     /// The largest reply the Model's Provider declared: a private request may
     /// not ask for more than the Model can give.
     pub(crate) model_max_output: u32,
@@ -77,6 +79,7 @@ impl<'a> Compactor<'a> {
             provider: pending.provider.id.to_string(),
             protocol,
             thinking: pending.model.thinking.clone(),
+            reads_images: pending.model.reads_images,
             model_max_output: pending.model.max_output,
             budget: None,
         }
@@ -101,7 +104,8 @@ impl<'a> Compactor<'a> {
             &self.provider,
             self.protocol,
             self.thinking.clone(),
-        );
+        )
+        .with_reads_images(self.reads_images);
         if let Some(guard) = self.budget {
             model.with_budget_guard(guard)
         } else {

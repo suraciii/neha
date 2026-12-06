@@ -841,7 +841,7 @@ impl LocalRuntime {
         release();
         let child = match spawned {
             Ok(child) => child,
-            Err(error) => return ActionResult::failed(format!("cannot start a shell: {error}")),
+            Err(error) => return ActionResult::failed(super::process::spawn_error(&error)),
         };
         #[cfg(windows)]
         {

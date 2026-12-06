@@ -275,6 +275,33 @@ pub fn encode_picture(rgb: &[u8], width: u32, height: u32) -> Result<Picture, Pi
     })
 }
 
+/// Decodes one workspace image and encodes it through the same bounded JPEG
+/// pipeline as a screenshot.
+///
+/// The source bytes are already limited by the file tool. The decode has its
+/// own allocation bound so a small compressed image cannot expand without
+/// limit; the returned picture keeps the screenshot's edge and byte limits.
+pub(crate) fn encode_image(bytes: &[u8], format: image::ImageFormat) -> Result<Picture, String> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader
+        .decode()
+        .map_err(|error| format!("the image could not be decoded: {error}"))?;
+    let width = decoded.width();
+    let height = decoded.height();
+    let rgb = decoded.to_rgb8();
+    encode_picture(rgb.as_raw(), width, height).map_err(|error| match error {
+        PictureError::TooLarge { size, limit } => {
+            format!("the image's picture is {size} bytes, larger than {limit}")
+        }
+        error => format!("the image could not be encoded: {error}"),
+    })
+}
+
 /// Returns the size a display's picture has once its longest edge is capped.
 #[must_use]
 pub fn fit(width: u32, height: u32) -> (u32, u32) {

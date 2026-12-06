@@ -651,14 +651,17 @@ async fn a_text_only_model_never_reads_a_replayed_picture() {
         "the Model is called once per step: {requests:?}"
     );
     // The third request is the one the resumed run sends after its Model
-    // changed: the recorded screenshot replays as its text, never as pixels.
+    // changed: the recorded screenshot replays as text plus the non-vision
+    // note, never as pixels.
     let resumed = &requests[2];
     let messages = resumed["messages"]
         .as_array()
         .expect("the request carries its Messages");
     assert!(
         messages.iter().any(|message| message["role"] == "tool"
-            && message["content"].as_str() == Some("screenshot 2x2 (a JPEG)")),
+            && message["content"].as_str() == Some(
+                "screenshot 2x2 (a JPEG)\n[this Model does not read images; use shell tools to inspect it]"
+            )),
         "the recorded screenshot's text reaches the text-only Model: {resumed}"
     );
     assert!(

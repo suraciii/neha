@@ -688,15 +688,6 @@ pub trait Runtime: ComputerRuntime {
         call: SpaceCall,
     ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send;
 
-    /// Takes the picture the action just run made, when it made one.
-    ///
-    /// A Computer that shows a picture of its screen hands it back beside the
-    /// action's result; a Computer without a screen returns `None`. The
-    /// caller takes the picture once, right after the action returns.
-    fn take_picture(&self) -> Option<Picture> {
-        None
-    }
-
     /// Binds the reply one Model request now begins to the observation the run
     /// holds, for the dispatch of that reply's calls.
     ///

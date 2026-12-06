@@ -26,6 +26,22 @@ fn runtime() -> (tempfile::TempDir, LocalRuntime) {
     (directory, runtime)
 }
 
+fn write_test_image(path: &std::path::Path, format: &str) {
+    use image::ImageEncoder as _;
+
+    let pixels = image::RgbImage::from_pixel(2, 2, image::Rgb([240, 30, 20]));
+    let mut file = std::fs::File::create(path).unwrap();
+    match format {
+        "PNG" => image::codecs::png::PngEncoder::new(&mut file)
+            .write_image(pixels.as_raw(), 2, 2, image::ExtendedColorType::Rgb8)
+            .unwrap(),
+        "JPEG" => image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 80)
+            .write_image(pixels.as_raw(), 2, 2, image::ExtendedColorType::Rgb8)
+            .unwrap(),
+        _ => unreachable!("the test names a supported format"),
+    }
+}
+
 /// Builds a real-machine runtime for the file tools without a sandbox.
 fn file_machine_runtime(root: &std::path::Path) -> LocalRuntime {
     std::fs::create_dir_all(root).unwrap();
@@ -241,6 +257,88 @@ async fn writes_reads_and_lists_a_file() {
 }
 
 #[tokio::test]
+async fn read_file_turns_png_and_jpeg_into_bounded_pictures() {
+    let (_dir, runtime) = runtime();
+    for (name, format) in [("pixel.png", "PNG"), ("pixel.jpg", "JPEG")] {
+        let path = runtime.workspace().join(name);
+        write_test_image(&path, format);
+        let length = std::fs::metadata(&path).unwrap().len();
+        let result = runtime
+            .execute(Action::ReadFile {
+                path: name.to_owned(),
+            })
+            .await;
+
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        assert_eq!(
+            result.output.text,
+            format!("image: {name} ({format}, 2x2, {length} bytes)")
+        );
+        let picture = runtime
+            .take_picture()
+            .expect("the image read made a picture");
+        assert_eq!(picture.media_type, "image/jpeg");
+        assert_eq!((picture.width, picture.height), (2, 2));
+        assert_eq!((picture.display_width, picture.display_height), (2, 2));
+        assert!(image::load_from_memory(&picture.bytes).is_ok());
+        assert!(
+            runtime.take_picture().is_none(),
+            "the picture is taken once"
+        );
+    }
+
+    std::fs::write(runtime.workspace().join("note.txt"), "plain text").unwrap();
+    let text = runtime
+        .execute(Action::ReadFile {
+            path: "note.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(text.output.text, "plain text");
+    assert!(
+        runtime.take_picture().is_none(),
+        "a text read carries no picture"
+    );
+}
+
+#[tokio::test]
+async fn a_broken_or_oversized_image_is_a_readable_error_not_binary_text() {
+    let (_dir, runtime) = runtime();
+    std::fs::write(
+        runtime.workspace().join("broken.png"),
+        b"\x89PNG\r\n\x1a\nnot a PNG",
+    )
+    .unwrap();
+    let broken = runtime
+        .execute(Action::ReadFile {
+            path: "broken.png".to_owned(),
+        })
+        .await;
+    assert_eq!(broken.status, ActionStatus::Failed);
+    assert!(
+        broken
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with("cannot read image")
+    );
+    assert!(!broken.output.text.contains('\u{fffd}'));
+    assert!(runtime.take_picture().is_none());
+
+    let mut oversized = vec![0_u8; 8 * 1024 * 1024 + 1];
+    oversized[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    std::fs::write(runtime.workspace().join("large.png"), oversized).unwrap();
+    let large = runtime
+        .execute(Action::ReadFile {
+            path: "large.png".to_owned(),
+        })
+        .await;
+    assert_eq!(large.status, ActionStatus::Failed);
+    assert!(large.error.as_deref().unwrap().contains("read limit"));
+    assert!(!large.output.text.contains('\u{fffd}'));
+    assert!(runtime.take_picture().is_none());
+}
+
+#[tokio::test]
 async fn refuses_paths_outside_the_workspace() {
     let (directory, runtime) = runtime();
     std::fs::write(directory.path().join("outside.txt"), "secret").unwrap();
@@ -255,6 +353,37 @@ async fn refuses_paths_outside_the_workspace() {
             result.output.text.contains("escapes"),
             "{path}: {}",
             result.output.text
+        );
+        assert!(
+            result
+                .error
+                .as_deref()
+                .unwrap()
+                .starts_with("the path escapes the workspace"),
+            "{path}: {result:?}"
+        );
+        assert!(
+            result.error.as_deref().unwrap().contains(path),
+            "{path}: {result:?}"
+        );
+        let write = runtime
+            .execute(Action::WriteFile {
+                path: path.to_owned(),
+                content: "no".to_owned(),
+            })
+            .await;
+        assert_eq!(write.status, ActionStatus::Failed, "{path}");
+        assert!(
+            write
+                .error
+                .as_deref()
+                .unwrap()
+                .starts_with("the path escapes the workspace"),
+            "{path}: {write:?}"
+        );
+        assert!(
+            write.error.as_deref().unwrap().contains(path),
+            "{path}: {write:?}"
         );
     }
 }
@@ -568,6 +697,32 @@ async fn a_command_that_runs_too_long_is_killed() {
     assert_eq!(result.status, ActionStatus::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(result.output.text.contains("time limit"));
+    assert!(
+        result.output.text.contains("0.2s"),
+        "{}",
+        result.output.text
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_signal_killed_shell_names_the_signal_in_its_output() {
+    let (_dir, runtime) = runtime();
+    let result = runtime
+        .execute(Action::Shell {
+            command: "kill -KILL $$".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert!(
+        result
+            .output
+            .text
+            .contains("exit code: none (killed by signal 9 / SIGKILL)"),
+        "{}",
+        result.output.text
+    );
 }
 
 #[tokio::test]

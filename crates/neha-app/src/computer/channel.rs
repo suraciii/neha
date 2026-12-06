@@ -32,7 +32,7 @@ use crate::client::SPACE_UNREACHABLE;
 use super::pairing::{normalized_any_space_url, normalized_worker_url};
 use super::screen::{
     Activities, ControlState, Controls, Draining, Screens, apply_control_mode, close_screen,
-    inject_control, open_screen, shutdown_screens, viewer_departed,
+    inject_control, open_screen, shutdown_screens, viewer_departed, wire_picture,
 };
 use super::{Config, Runtimes, bot_runtime};
 
@@ -657,8 +657,8 @@ pub(super) async fn serve_channel(
     reader_result
 }
 
-/// The failure a screenshot result reports when its picture cannot be queued.
-const PICTURE_NOT_SENT: &str = "the screenshot failed: the picture could not be sent to the Space";
+/// The failure an action reports when its picture cannot be queued.
+const PICTURE_NOT_SENT: &str = "the action failed: the picture could not be sent to the Space";
 
 /// Why one frame could not be queued toward the Space.
 enum QueueError {
@@ -877,6 +877,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                     .instrument(span.clone())
                     .await
             };
+            let picture = runtime.take_picture().map(|picture| wire_picture(&picture));
             span.in_scope(|| {
                 tracing::debug!(
                     target: "neha::computer",
@@ -891,7 +892,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 id,
                 status: result.status,
                 output: result.output,
-                picture: None,
+                picture,
             }
         }
         HostFrame::Read {
@@ -1052,6 +1053,64 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{OUTBOUND_QUEUE_BYTES, PICTURE_NOT_SENT, queue_answer};
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn a_worker_image_read_returns_its_picture_in_the_result_frame() {
+        use crate::computer::test_support::{config, empty_runtimes, execute_worker_frame};
+        use neha_computer::channel::AccessFrame;
+        use neha_computer::{HostFrame, WireAction};
+
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let bot = neha::id::Id::new().to_string();
+        let folder = workspace.join(&bot);
+        std::fs::create_dir_all(&folder).unwrap();
+        let picture = neha_computer::encode_picture(&[20, 40, 60], 1, 1).unwrap();
+        std::fs::write(folder.join("photo.jpg"), &picture.bytes).unwrap();
+        let config = config(workspace);
+        let runtimes = empty_runtimes();
+        let current = std::sync::Mutex::new(None);
+
+        let answer = execute_worker_frame(
+            &config,
+            &runtimes,
+            &current,
+            HostFrame::Action {
+                id: 7,
+                bot,
+                action: WireAction::ReadFile {
+                    path: "photo.jpg".to_owned(),
+                },
+                working_dir: None,
+                access: AccessFrame::default(),
+                env: Vec::new(),
+                traceparent: None,
+                screen_generation: None,
+            },
+        )
+        .await;
+
+        let DeviceFrame::Result {
+            id: _,
+            status,
+            ref output,
+            picture: Some(ref wire),
+        } = answer
+        else {
+            panic!("the image read returned no picture: {answer:?}");
+        };
+        assert_eq!(status, ActionStatus::Succeeded);
+        assert!(
+            output.text.starts_with("image:")
+                && output.text.contains("photo.jpg (JPEG, 1x1,")
+                && output.text.ends_with(" bytes)"),
+            "{}",
+            output.text
+        );
+        assert_eq!(wire.media_type, "image/jpeg");
+        assert_eq!((wire.width, wire.height), (1, 1));
+    }
 
     #[cfg(all(windows, feature = "test-support"))]
     #[tokio::test]

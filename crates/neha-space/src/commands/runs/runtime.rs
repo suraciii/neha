@@ -569,6 +569,10 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
         }
     }
 
+    fn take_picture(&self) -> Option<neha_computer::Picture> {
+        self.inner.take_picture()
+    }
+
     #[allow(clippy::manual_async_fn)]
     fn read_bytes(
         &self,
@@ -817,10 +821,6 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 }
             }
         }
-    }
-
-    fn take_picture(&self) -> Option<neha_computer::Picture> {
-        self.inner.take_picture()
     }
 
     // The loop asks before a Model request: the reply it produces is bound to

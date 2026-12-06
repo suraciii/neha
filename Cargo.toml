@@ -23,10 +23,9 @@ publish = false
 # same dependency, not in advance.
 [workspace.dependencies]
 futures-util = "0.3"
-# A screen's pixels come from the X server and its pictures leave as JPEG: the
-# two established crates for each, both MIT/Apache-2.0 and neither a wrapper
-# around a single author's tool.
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Screen pixels come from the X server, screenshots leave as JPEG, and
+# read_file accepts the raster formats a workspace image may use.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 x11rb = { version = "0.13", features = ["xtest"] }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
 reqwest = { version = "0.13", default-features = false }
