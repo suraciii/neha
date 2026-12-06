@@ -761,8 +761,9 @@ impl Hosting {
             match self.owner(space.id).await {
                 Ok(control::Owner::Remote { .. }) => return Err(StatusCode::MISDIRECTED_REQUEST),
                 // An expired or missing Owner is claimable. The atomic lease
-                // acquire below remains the authority and still refuses a
-                // live or draining Owner.
+                // acquire below remains authoritative: draining only keeps
+                // the Gateway from assigning new cold Spaces; liveness is
+                // decided solely by the 15-second Pod heartbeat.
                 Ok(control::Owner::Unavailable) => {}
                 _ => {}
             }
