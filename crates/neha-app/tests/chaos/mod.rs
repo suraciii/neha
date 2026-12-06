@@ -2,6 +2,7 @@ mod schema_rollout;
 mod servers;
 mod support;
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -9,8 +10,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use neha::id::Id;
 use neha::record::{
-    Author, ComputerSharing, EventDraft, EventKind, RunFinished, StandingSchedule, StandingTrigger,
-    StandingWorkAdded, StandingWorkFired,
+    Author, ComputerSharing, EventDraft, EventKind, InFlightMode, RunFinished, StandingSchedule,
+    StandingTrigger, StandingWorkAdded, StandingWorkFired,
 };
 use neha::seq::Seq;
 use neha::surface::{CommandCall, ComputerUpdate, MessageSend};
@@ -49,6 +50,7 @@ struct Cluster {
     _gateway: Process,
     _host: Process,
     _model: ModelServer,
+    _supervisor: SupervisorServer,
     spaces: Vec<Process>,
     space_env: Vec<(String, String)>,
     next_process: usize,
@@ -56,6 +58,116 @@ struct Cluster {
     workspace: PathBuf,
     s3_endpoint: String,
     standing: Vec<(Id, Timestamp)>,
+}
+
+#[derive(Debug)]
+struct FirstStepTiming {
+    round: usize,
+    phase: &'static str,
+    started_wall: Timestamp,
+    started: Instant,
+    since_previous_kill_ms: Option<u128>,
+    supervisor_token_ms: Option<i128>,
+    replacement_ready_ms: Option<u128>,
+    worker_online_ms: Option<u128>,
+    computer_online_ms: Option<u128>,
+    first_command_ms: Option<u128>,
+    first_command_done_ms: Option<u128>,
+    model_request_ms: Option<i128>,
+    model_response_ms: Option<i128>,
+    approval_pending_ms: Option<u128>,
+    approval_approved_ms: Option<u128>,
+    action_finished_ms: Option<u128>,
+    run_reply_ms: Option<u128>,
+    step1_log_ms: Option<u128>,
+    first_step_ms: Option<u128>,
+    status: &'static str,
+}
+
+impl FirstStepTiming {
+    fn new(round: usize, phase: &'static str, previous_kill_at: Option<Instant>) -> Self {
+        Self {
+            round,
+            phase,
+            started_wall: Timestamp::now(),
+            started: Instant::now(),
+            since_previous_kill_ms: previous_kill_at.map(|at| at.elapsed().as_millis()),
+            supervisor_token_ms: None,
+            replacement_ready_ms: None,
+            worker_online_ms: None,
+            computer_online_ms: None,
+            first_command_ms: None,
+            first_command_done_ms: None,
+            model_request_ms: None,
+            model_response_ms: None,
+            approval_pending_ms: None,
+            approval_approved_ms: None,
+            action_finished_ms: None,
+            run_reply_ms: None,
+            step1_log_ms: None,
+            first_step_ms: None,
+            status: "running",
+        }
+    }
+
+    fn elapsed_ms(&self) -> u128 {
+        self.started.elapsed().as_millis()
+    }
+
+    fn capture_supervisor(&mut self, cluster: &Cluster) {
+        self.supervisor_token_ms = cluster
+            ._supervisor
+            .worker_created_at(&cluster.computer_id.to_string())
+            .map(|created| {
+                (i128::from(created.as_microseconds())
+                    - i128::from(self.started_wall.as_microseconds()))
+                    / 1_000
+            });
+    }
+
+    fn capture_model(&mut self, cluster: &Cluster, marker: &str) {
+        self.model_request_ms = cluster._model.first_request(marker).map(|request| {
+            (i128::from(request.as_microseconds())
+                - i128::from(self.started_wall.as_microseconds()))
+                / 1_000
+        });
+        self.model_response_ms = cluster._model.first_response(marker).map(|response| {
+            (i128::from(response.as_microseconds())
+                - i128::from(self.started_wall.as_microseconds()))
+                / 1_000
+        });
+    }
+
+    fn print(&self) {
+        println!("first_step,{self}");
+    }
+}
+
+impl fmt::Display for FirstStepTiming {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{},phase={},since_prev_kill_ms={},supervisor_token_ms={},replacement_ready_ms={},worker_online_ms={},computer_online_ms={},first_command_ms={},first_command_done_ms={},model_request_ms={},model_response_ms={},approval_pending_ms={},approval_approved_ms={},action_finished_ms={},run_reply_ms={},step1_log_ms={},first_step_ms={},status={}",
+            self.round,
+            self.phase,
+            optional_u128(self.since_previous_kill_ms),
+            optional_i128(self.supervisor_token_ms),
+            optional_u128(self.replacement_ready_ms),
+            optional_u128(self.worker_online_ms),
+            optional_u128(self.computer_online_ms),
+            optional_u128(self.first_command_ms),
+            optional_u128(self.first_command_done_ms),
+            optional_i128(self.model_request_ms),
+            optional_i128(self.model_response_ms),
+            optional_u128(self.approval_pending_ms),
+            optional_u128(self.approval_approved_ms),
+            optional_u128(self.action_finished_ms),
+            optional_u128(self.run_reply_ms),
+            optional_u128(self.step1_log_ms),
+            optional_u128(self.first_step_ms),
+            self.status,
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -410,6 +522,7 @@ impl Cluster {
             _gateway: gateway,
             _host: host,
             _model: model,
+            _supervisor: supervisor,
             spaces,
             space_env,
             next_process: 30,
@@ -514,14 +627,28 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
     let mut cluster = Cluster::start().await?;
     let mut random = 0x5eed_u64;
     let mut rows = Vec::new();
+    let mut previous_kill_at: Option<Instant> = None;
     let rounds = std::env::var("NEHA_CHAOS_ROUNDS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|rounds| *rounds > 0)
         .unwrap_or(10);
     println!("round,rto_ms,rpo,resume,standing_due");
+    println!(
+        "first_step,round,phase,since_prev_kill_ms,supervisor_token_ms,replacement_ready_ms,worker_online_ms,computer_online_ms,first_command_ms,first_command_done_ms,model_request_ms,model_response_ms,approval_pending_ms,approval_approved_ms,action_finished_ms,run_reply_ms,step1_log_ms,first_step_ms,status"
+    );
     for round in 0..rounds {
         let marker = format!("r{round}");
+        let mut first_step = FirstStepTiming::new(
+            round + 1,
+            if round == 0 {
+                "initial"
+            } else {
+                "after-takeover"
+            },
+            previous_kill_at,
+        );
+        first_step.capture_supervisor(&cluster);
         let mut last_acked = Seq::ZERO;
         let mut acked = Vec::new();
         for index in 0..12 {
@@ -530,6 +657,10 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
             } else {
                 ComputerSharing::Shared
             };
+            if index == 0 {
+                first_step.first_command_ms = Some(first_step.elapsed_ms());
+            }
+            let command_started = Instant::now();
             let (_, committed) = cluster
                 .client()
                 .command(CommandCall::ComputerUpdate(ComputerUpdate {
@@ -537,6 +668,9 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
                     sharing,
                 }))
                 .await?;
+            if index == 0 {
+                first_step.first_command_done_ms = Some(command_started.elapsed().as_millis());
+            }
             last_acked = committed.context("preference commit cursor")?;
             acked.push(last_acked);
         }
@@ -563,14 +697,21 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
                 mentions: Vec::new(),
                 all_bots: false,
                 reply_to: None,
-                in_flight_mode: None,
+                in_flight_mode: Some(InFlightMode::Queue),
             }))
             .await?;
         let run = sent["targets"][0]["run"]
             .as_str()
             .context("queued run")?
             .parse::<Id>()?;
-        wait_for_first_step(&cluster, &marker, replies_before, actions_before).await?;
+        wait_for_first_step(
+            &cluster,
+            &marker,
+            replies_before,
+            actions_before,
+            &mut first_step,
+        )
+        .await?;
 
         random = random
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -587,8 +728,12 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
             .position(|process| process.addr == old_addr)
             .context("owner process")?;
         let replacement = cluster.prepare_replacement().await?;
+        first_step.replacement_ready_ms = Some(first_step.elapsed_ms());
+        first_step.capture_model(&cluster, &marker);
+        first_step.print();
         let killed_wall = Timestamp::now();
         let killed_at = Instant::now();
+        previous_kill_at = Some(killed_at);
         cluster.spaces[index].signal("KILL")?;
         cluster.spaces[index] = replacement;
         let mut timing = TakeoverTiming::new(round + 1, killed_wall);
@@ -757,6 +902,18 @@ fn optional_millis(value: Option<Duration>) -> String {
         .unwrap_or_else(|| "none".to_owned())
 }
 
+fn optional_u128(value: Option<u128>) -> String {
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "none".to_owned())
+}
+
+fn optional_i128(value: Option<i128>) -> String {
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "none".to_owned())
+}
+
 fn event_offset(log: &str, event: &str, space: Option<&str>, after: Timestamp) -> Option<Duration> {
     log.lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -817,15 +974,33 @@ async fn wait_for_first_step(
     marker: &str,
     replies_before: i64,
     actions_before: i64,
+    timing: &mut FirstStepTiming,
 ) -> Result<()> {
     // Setup budget, not a latency assertion: the Worker, the mock Model, and
     // the approval loop share a loaded CI runner. The first hosted runs needed
     // up to 45 s here.
-    tokio::time::timeout(Duration::from_secs(90), async {
+    let result = tokio::time::timeout(Duration::from_secs(90), async {
+        if worker_online(&cluster._worker.log()) {
+            timing.worker_online_ms = Some(0);
+        }
+        if computer_online(cluster).await.unwrap_or(false) {
+            timing.computer_online_ms = Some(0);
+        }
+        let mut iteration = 1_u32;
         loop {
-            approve_pending(cluster).await?;
-            if cluster.count_events("neha.action.finished", "").await? > actions_before
-                && cluster.count_events("neha.run.reply", "").await? > replies_before
+            approve_pending(cluster, Some(&mut *timing)).await?;
+            let actions = cluster.count_events("neha.action.finished", "").await?;
+            if actions > actions_before {
+                let elapsed = timing.elapsed_ms();
+                timing.action_finished_ms.get_or_insert(elapsed);
+            }
+            let replies = cluster.count_events("neha.run.reply", "").await?;
+            if replies > replies_before {
+                let elapsed = timing.elapsed_ms();
+                timing.run_reply_ms.get_or_insert(elapsed);
+            }
+            if actions > actions_before
+                && replies > replies_before
                 && find_steps_log(&cluster.workspace)
                     .map(|path| {
                         std::fs::read_to_string(path)
@@ -834,16 +1009,54 @@ async fn wait_for_first_step(
                     })
                     .unwrap_or(false)
             {
+                timing.step1_log_ms = Some(timing.elapsed_ms());
                 return Ok(());
             }
+            if iteration.is_multiple_of(10) {
+                if timing.worker_online_ms.is_none() && worker_online(&cluster._worker.log()) {
+                    timing.worker_online_ms = Some(timing.elapsed_ms());
+                }
+                if timing.computer_online_ms.is_none()
+                    && computer_online(cluster).await.unwrap_or(false)
+                {
+                    timing.computer_online_ms = Some(timing.elapsed_ms());
+                }
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
+            iteration = iteration.wrapping_add(1);
         }
     })
-    .await
-    .context("first step deadline")?
+    .await;
+    match result {
+        Ok(Ok(())) => {
+            timing.first_step_ms = Some(timing.elapsed_ms());
+            timing.status = "ok";
+            timing.capture_model(cluster, marker);
+            Ok(())
+        }
+        Ok(Err(error)) => {
+            timing.first_step_ms = Some(timing.elapsed_ms());
+            timing.status = "error";
+            timing.capture_model(cluster, marker);
+            timing.print();
+            let _ = cluster.persist_evidence(timing.round);
+            Err(error)
+        }
+        Err(_) => {
+            timing.first_step_ms = Some(timing.elapsed_ms());
+            timing.status = "timeout";
+            timing.capture_model(cluster, marker);
+            timing.print();
+            let _ = cluster.persist_evidence(timing.round);
+            anyhow::bail!("first step deadline\n{timing}")
+        }
+    }
 }
 
-async fn approve_pending(cluster: &Cluster) -> Result<()> {
+async fn approve_pending(
+    cluster: &Cluster,
+    mut timing: Option<&mut FirstStepTiming>,
+) -> Result<()> {
     let (list, _) = cluster
         .client()
         .command(CommandCall::ApprovalList {
@@ -851,6 +1064,12 @@ async fn approve_pending(cluster: &Cluster) -> Result<()> {
         })
         .await?;
     if let Some(approvals) = list.as_array() {
+        if !approvals.is_empty()
+            && let Some(timing) = timing.as_mut()
+        {
+            let elapsed = timing.elapsed_ms();
+            timing.approval_pending_ms.get_or_insert(elapsed);
+        }
         for approval in approvals {
             let id = approval["approval"]
                 .as_str()
@@ -864,9 +1083,44 @@ async fn approve_pending(cluster: &Cluster) -> Result<()> {
                     lasting: true,
                 })
                 .await?;
+            if let Some(timing) = timing.as_mut() {
+                let elapsed = timing.elapsed_ms();
+                timing.approval_approved_ms.get_or_insert(elapsed);
+            }
         }
     }
     Ok(())
+}
+
+fn worker_online(log: &str) -> bool {
+    let mut online = false;
+    for line in log.lines() {
+        if line.contains("Connected to http://") {
+            online = true;
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        match event["event"].as_str() {
+            Some("computer.connected") => online = true,
+            Some("computer.connect.failed") => online = false,
+            _ => {}
+        }
+    }
+    online
+}
+
+async fn computer_online(cluster: &Cluster) -> Option<bool> {
+    let (list, _) = cluster
+        .client()
+        .command(CommandCall::ComputerList)
+        .await
+        .ok()?;
+    Some(list.as_array()?.iter().any(|computer| {
+        computer["id"].as_str() == Some(cluster.computer_id.to_string().as_str())
+            && computer["online"].as_bool() == Some(true)
+    }))
 }
 
 async fn wait_for_run_success(cluster: &Cluster, run: &Id, marker: &str) -> Result<usize> {
@@ -901,7 +1155,7 @@ async fn wait_for_run_success(cluster: &Cluster, run: &Id, marker: &str) -> Resu
                     return Ok(completed);
                 }
             }
-            approve_pending(cluster).await?;
+            approve_pending(cluster, None).await?;
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
