@@ -153,6 +153,7 @@ pub(super) async fn stop(
     };
     let result: serde_json::Value = serde_json::from_str(&stopped.answer).map_err(json_error)?;
     let recorded_fingerprint = fingerprint.clone();
+    let stopped_runs = stopped.runs;
     let appended = append(
         context.store,
         context.state,
@@ -168,6 +169,9 @@ pub(super) async fn stop(
             .await?
             .ok_or_else(|| ApiError::internal("a replayed stop lost its command"))?;
         return existing_outcome(context.store, command_id, record).await;
+    }
+    for run in stopped_runs {
+        context.runs.release_first_use_for_run(run);
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -186,6 +190,7 @@ pub(super) async fn stop(
 pub(crate) struct StopDrafts {
     pub(crate) drafts: Vec<EventDraft>,
     pub(crate) answer: String,
+    pub(crate) runs: Vec<Id>,
 }
 
 pub(crate) fn stop_drafts(
@@ -271,7 +276,11 @@ pub(crate) fn stop_drafts(
         "runs": ids,
     })
     .to_string();
-    Some(StopDrafts { drafts, answer })
+    Some(StopDrafts {
+        drafts,
+        answer,
+        runs: ids,
+    })
 }
 
 fn latest_run(state: &State, subagent: Id) -> Option<RunView> {

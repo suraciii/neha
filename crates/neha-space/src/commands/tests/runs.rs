@@ -4115,3 +4115,61 @@ async fn a_failed_subagent_delivery_names_the_id_and_reason() {
     assert!(text.contains(&child.subagent.unwrap().to_string()));
     assert!(text.contains("the Machine is offline"));
 }
+
+#[tokio::test]
+async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
+    let spawn = LoopCall {
+        call: "spawn".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Research", "prompt": "Find X"}),
+        ..LoopCall::default()
+    };
+    recorder
+        .subagent(
+            1,
+            &spawn,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Research".into(),
+                prompt: "Find X".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let (subagent, child) = {
+        let mut state = space.state.lock().unwrap();
+        let child = state
+            .runs
+            .values()
+            .find(|run| run.subagent.is_some())
+            .map(|run| run.id)
+            .unwrap();
+        state.runs.get_mut(&child).unwrap().status = RunStatus::Waiting;
+        (state.runs[&child].subagent.unwrap(), child)
+    };
+    let key = (bot, owner, chat);
+    space.runs.claim_first_use(key, child).await;
+    let stop = LoopCall {
+        call: "stop".into(),
+        tool: neha_loop::tools::SUBAGENT_STOP.into(),
+        arguments: json!({"subagent": subagent}),
+        ..LoopCall::default()
+    };
+    recorder
+        .subagent(2, &stop, &neha_loop::tools::SubagentCall::Stop { subagent })
+        .await
+        .unwrap();
+    let claimed = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        space.runs.claim_first_use(key, Id::new()),
+    )
+    .await;
+    assert!(
+        claimed.is_ok(),
+        "stopping the Waiting child releases its first-use claim"
+    );
+}

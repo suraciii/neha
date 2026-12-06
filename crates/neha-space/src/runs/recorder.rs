@@ -2474,15 +2474,19 @@ impl RunRecorder<'_> {
                     acting,
                     Some(thread),
                 ) else {
-                    return Ok((Vec::new(), String::new()));
+                    return Ok((Vec::new(), (String::new(), Vec::new())));
                 };
                 let answer = stopped.answer.clone();
+                let runs = stopped.runs;
                 let mut drafts = stopped.drafts;
                 drafts.push(self.subagent_answer_draft(step, &call.call, &answer)?);
-                Ok((drafts, answer))
+                Ok((drafts, (answer, runs)))
             })
             .await?;
-        if let Some(answer) = stopped {
+        if let Some((answer, runs)) = stopped {
+            for run in runs {
+                self.log.runs.release_first_use_for_run(run);
+            }
             if let Some(deps) = &self.log.deps {
                 deps.runs.wake_queued_subagents(deps, bot, None);
             }
