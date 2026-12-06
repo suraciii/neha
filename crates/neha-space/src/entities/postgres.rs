@@ -115,24 +115,13 @@ async fn delete_run_children(
     action_ids: &[Id],
     _updated_seq: Seq,
 ) -> Result<(), StoreError> {
-    let prefix = format!("[\"{run}\",");
-    let upper = format!("[\"{run}\"-");
-    let pattern = format!("{prefix}%");
     for kind in RUN_TUPLE_KINDS {
-        space_raw_query(
-            space_id,
-            "DELETE FROM space_entities WHERE space_id = $1 AND kind = $2 \
-             AND entity_id LIKE $3 \
-             AND entity_id COLLATE \"C\" >= $4 COLLATE \"C\" \
-             AND entity_id COLLATE \"C\" < $5 COLLATE \"C\"",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(kind.as_str())
-        .bind(&pattern)
-        .bind(&prefix)
-        .bind(&upper)
-        .execute(&mut *transaction)
-        .await?;
+        // Inline the canonical bounds so the C-collation expression index is
+        // usable even when PostgreSQL chooses a generic prepared plan.
+        let sql = run_children_delete_sql(space_id, kind, run);
+        space_raw_query(space_id, &sql)
+            .execute(&mut *transaction)
+            .await?;
     }
     for chunk in action_ids.chunks(MAX_BATCH_ROWS) {
         let actions = chunk.iter().map(Id::to_string).collect::<Vec<_>>();
@@ -147,4 +136,31 @@ async fn delete_run_children(
         .await?;
     }
     Ok(())
+}
+
+pub(crate) fn run_children_delete_sql(space_id: Id, kind: EntityKindName, run: Id) -> String {
+    let prefix = format!("[\"{run}\",");
+    let upper = format!("[\"{run}\"-");
+    format!(
+        "DELETE FROM space_entities WHERE space_id = {} AND kind = {} \
+         AND (entity_id COLLATE \"C\") >= {} \
+         AND (entity_id COLLATE \"C\") < {}",
+        postgres_string_literal(space_id.as_uuid().to_string().as_str()),
+        postgres_string_literal(kind.as_str()),
+        postgres_string_literal(&prefix),
+        postgres_string_literal(&upper)
+    )
+}
+
+fn postgres_string_literal(text: &str) -> String {
+    let mut literal = String::from("E'");
+    for character in text.chars() {
+        match character {
+            '\\' => literal.push_str("\\\\"),
+            '\'' => literal.push_str("''"),
+            other => literal.push(other),
+        }
+    }
+    literal.push('\'');
+    literal
 }

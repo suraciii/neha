@@ -117,6 +117,7 @@ const SPACE_SCHEMA: &[&str] = &[
 const V37_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_entities (space_id UUID NOT NULL, kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, kind, entity_id))",
     "CREATE INDEX IF NOT EXISTS space_entities_kind_seq ON space_entities(space_id, kind, updated_seq)",
+    "CREATE INDEX IF NOT EXISTS space_entities_entity_c ON space_entities(space_id, kind, entity_id COLLATE \"C\")",
     "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, PRIMARY KEY(space_id, message_id))",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq ON proj_messages(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq ON proj_messages(space_id, chat_id, thread_id, seq DESC)",
@@ -808,8 +809,35 @@ mod tests {
         let postgres_indexes = V37_SCHEMA
             .iter()
             .filter_map(|statement| index_shape(statement))
+            .filter(|index| {
+                !index
+                    .columns
+                    .iter()
+                    .any(|column| column.contains("COLLATE \"C\""))
+            })
             .collect::<Vec<_>>();
         assert_eq!(sqlite_indexes, postgres_indexes);
+        let prefix_indexes = V37_SCHEMA
+            .iter()
+            .filter_map(|statement| index_shape(statement))
+            .filter(|index| {
+                index
+                    .columns
+                    .iter()
+                    .any(|column| column.contains("COLLATE \"C\""))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(prefix_indexes.len(), 1);
+        assert_eq!(prefix_indexes[0].table, "space_entities");
+        assert_eq!(
+            prefix_indexes[0].columns,
+            vec!["kind".to_owned(), "entity_id COLLATE \"C\"".to_owned()]
+        );
+        assert!(
+            VERSION_THIRTY_SEVEN_STATEMENTS
+                .iter()
+                .all(|statement| !statement.contains("COLLATE \"C\""))
+        );
         for statement in V37_SCHEMA
             .iter()
             .filter(|statement| statement.starts_with("CREATE INDEX"))

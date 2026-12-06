@@ -839,6 +839,20 @@ mod tests {
             .await
             .unwrap();
 
+        let url = format!(
+            "sqlite://{}",
+            directory
+                .path()
+                .join("db")
+                .join(crate::SPACE_DATABASE_FILE)
+                .display()
+        );
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+
         let bot = Id::new();
         let chat = Id::new();
         let bot_computer = Id::new();
@@ -846,7 +860,7 @@ mod tests {
         projected
             .append(AppendRequest::new(
                 Id::new(),
-                "entity:cascade-bot".to_owned(),
+                "entity:cascade-bot-setup".to_owned(),
                 vec![
                     EventDraft::new(
                         EventKind::ComputerCreated,
@@ -868,22 +882,36 @@ mod tests {
                         Author::User(owner),
                         json!({"skill":bot_skill,"library":"bot","bot":bot,"name":"bot-skill","description":"Bot skill","body":"Body"}),
                     ),
-                    EventDraft::new(
-                        EventKind::BotDeleted,
-                        Author::User(owner),
-                        json!({"bot":bot,"deleted_by":owner,"groups":[]}),
-                    ),
                 ],
             ))
             .await
             .unwrap();
+        for kind in ["bot", "chat", "skill"] {
+            assert_eq!(count(&pool, kind).await, 1, "{kind} setup row is absent");
+        }
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:cascade-bot-delete".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(owner),
+                    json!({"bot":bot,"deleted_by":owner,"groups":[]}),
+                )],
+            ))
+            .await
+            .unwrap();
+        for kind in ["bot", "chat", "skill"] {
+            assert_eq!(count(&pool, kind).await, 0, "{kind} survived BotDeleted");
+        }
+        assert_eq!(count(&pool, "computer").await, 1);
 
         let member = Id::new();
         let member_computer = Id::new();
         projected
             .append(AppendRequest::new(
                 Id::new(),
-                "entity:cascade-user".to_owned(),
+                "entity:cascade-user-setup".to_owned(),
                 vec![
                     joined(member, "Member"),
                     EventDraft::new(
@@ -901,12 +929,23 @@ mod tests {
                         Author::User(member),
                         json!({"user":member,"in_flight_mode":"queue"}),
                     ),
-                    EventDraft::new(
-                        EventKind::UserRemoved,
-                        Author::User(member),
-                        json!({"user":member,"owner":owner}),
-                    ),
                 ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(count(&pool, "user").await, 2);
+        assert_eq!(count(&pool, "computer").await, 2);
+        assert_eq!(count(&pool, "notification_mute").await, 1);
+        assert_eq!(count(&pool, "in_flight_mode").await, 1);
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:cascade-user-delete".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::UserRemoved,
+                    Author::User(member),
+                    json!({"user":member,"owner":owner}),
+                )],
             ))
             .await
             .unwrap();
@@ -917,7 +956,7 @@ mod tests {
         projected
             .append(AppendRequest::new(
                 Id::new(),
-                "entity:cascade-group".to_owned(),
+                "entity:cascade-group-setup".to_owned(),
                 vec![
                     EventDraft::new(
                         EventKind::GroupCreated,
@@ -934,34 +973,26 @@ mod tests {
                         Author::User(owner),
                         json!({"task":task,"group":group,"root_message":root,"owner":owner,"state":"ready"}),
                     ),
-                    EventDraft::new(
-                        EventKind::GroupDeleted,
-                        Author::User(owner),
-                        json!({"group":group,"deleted_by":owner,"members":[owner],"was_public":false}),
-                    ),
                 ],
             ))
             .await
             .unwrap();
-
-        let url = format!(
-            "sqlite://{}",
-            directory
-                .path()
-                .join("db")
-                .join(crate::SPACE_DATABASE_FILE)
-                .display()
-        );
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
+        assert_eq!(count(&pool, "group").await, 1);
+        assert_eq!(count(&pool, "task").await, 1);
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:cascade-group-delete".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::GroupDeleted,
+                    Author::User(owner),
+                    json!({"group":group,"deleted_by":owner,"members":[owner],"was_public":false}),
+                )],
+            ))
             .await
             .unwrap();
-        for kind in ["bot", "chat", "skill"] {
-            assert_eq!(count(&pool, kind).await, 0, "{kind} survived BotDeleted");
-        }
-        assert_eq!(count(&pool, "computer").await, 1);
         assert_eq!(count(&pool, "user").await, 1);
+        assert_eq!(count(&pool, "computer").await, 1);
         assert_eq!(count(&pool, "notification_mute").await, 0);
         assert_eq!(count(&pool, "in_flight_mode").await, 0);
         assert_eq!(count(&pool, "group").await, 0);
@@ -1348,6 +1379,33 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(collation, "neha_test_en_us");
+        let index_definition: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'space_entities_entity_c'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(
+            index_definition.contains("COLLATE \"C\""),
+            "{index_definition}"
+        );
+
+        crate::postgres::space_raw_query(
+            space,
+            "INSERT INTO space_entities \
+             (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+             SELECT $1, 'run_step', '[\"decoy-' || g || '\",1]', 1, '{}', 1 \
+             FROM generate_series(1, 1200) AS g",
+        )
+        .bind(*space.as_uuid())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        crate::postgres::space_raw_query(space, "ANALYZE space_entities")
+            .execute(&*pool)
+            .await
+            .unwrap();
 
         let mut connection = pool.acquire().await.unwrap();
         let mut transaction = connection.begin().await.unwrap();
@@ -1355,29 +1413,33 @@ mod tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
-        let upper = format!("[\"{run}\"-");
-        let plan_rows = crate::postgres::space_raw_query(
+        let delete_sql = crate::entities::run_children_delete_sql(
             space,
-            "EXPLAIN (FORMAT TEXT) SELECT 1 FROM space_entities \
-             WHERE space_id = $1 AND kind = $2 AND entity_id LIKE $3 \
-             AND entity_id COLLATE \"C\" >= $4 COLLATE \"C\" \
-             AND entity_id COLLATE \"C\" < $5 COLLATE \"C\"",
-        )
-        .bind(*space.as_uuid())
-        .bind("run_step")
-        .bind(&pattern)
-        .bind(&prefix)
-        .bind(&upper)
-        .fetch_all(&mut *transaction)
-        .await
-        .unwrap();
+            crate::entities::EntityKindName::RunStep,
+            run,
+        );
+        let plan_rows =
+            crate::postgres::space_raw_query(space, &format!("EXPLAIN (FORMAT TEXT) {delete_sql}"))
+                .fetch_all(&mut *transaction)
+                .await
+                .unwrap();
         let plan = plan_rows
             .iter()
             .map(|row| row.get::<String, _>("QUERY PLAN"))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(plan.contains("space_entities_pkey"), "{plan}");
-        assert!(plan.contains("Index Cond"), "{plan}");
+        assert!(plan.contains("space_entities_entity_c"), "{plan}");
+        let index_cond = plan
+            .lines()
+            .find(|line| line.contains("Index Cond"))
+            .unwrap_or_else(|| panic!("missing Index Cond:\n{plan}"));
+        assert!(index_cond.contains("entity_id"), "{plan}");
+        assert!(
+            !plan
+                .lines()
+                .any(|line| line.contains("Filter:") && line.contains("entity_id")),
+            "{plan}"
+        );
         transaction.commit().await.unwrap();
 
         projected
@@ -1422,6 +1484,15 @@ mod tests {
             .unwrap();
             assert_eq!(count, 0, "{kind} survived RunFinished");
         }
+        let decoys: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            "SELECT COUNT(*) FROM space_entities WHERE kind = 'run_step' \
+             AND entity_id LIKE '[\"decoy-%'",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(decoys, 1200, "prefix delete must keep unrelated rows");
         admin.close().await;
     }
 

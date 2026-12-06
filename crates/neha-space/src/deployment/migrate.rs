@@ -2753,6 +2753,51 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn postgres_v37_initialize_adds_entity_prefix_index_for_migration_targets() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX space_entities_entity_c")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT to_regclass('space_entities_entity_c') IS NULL",)
+                .fetch_one(&admin)
+                .await
+                .unwrap()
+        );
+
+        crate::postgres::initialize(&admin).await.unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let after: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        assert_eq!(
+            after, before,
+            "the additive index must not bump the baseline"
+        );
+        let definition: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'space_entities_entity_c'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(definition.contains("COLLATE \"C\""), "{definition}");
+        admin.close().await;
+    }
+
+    #[tokio::test]
     async fn streamed_checksum_matches_one_batch() {
         let mut connection = SqliteConnection::connect(":memory:").await.unwrap();
         sqlx::query(

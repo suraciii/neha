@@ -931,7 +931,7 @@ fn batched_and_incremental_entity_rows_match_across_deletes_and_run_cascades() {
     base.run_steers.insert(run.id, vec![Id::new()]);
     base.vault_answers
         .insert((run.id, 1, "call".to_owned()), "answer".to_owned());
-    base.reply_seqs.insert((run.id, 1), seq(0));
+    base.insert_reply_seq((run.id, 1), seq(0));
     base.wait_skips.insert(run.id, run.steps[0].skipped.clone());
 
     let apply_step = |overlay: &mut OverlayState<'_>, step: i64| match step {
