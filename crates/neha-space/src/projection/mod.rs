@@ -11,6 +11,8 @@ mod sqlite;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use mutate::ProjectionBase;
 pub(crate) use mutate::{ProjectionMaterializeError, ProjectionPlanner};
 #[cfg(feature = "postgres")]
 pub(crate) use postgres::write_projections as write_postgres_projections;
@@ -44,6 +46,21 @@ impl ProjectionValue {
             ),
             Value::String(value) => Self::Text(value),
             _ => panic!("projection JSON columns must be encoded before row binding"),
+        }
+    }
+}
+
+/// A row serialized once for both chunk sizing and parameter binding.
+pub(crate) struct ProjectionRowData<'a> {
+    pub(crate) row: &'a dyn ProjectionRow,
+    pub(crate) values: Vec<ProjectionValue>,
+}
+
+impl<'a> ProjectionRowData<'a> {
+    pub(crate) fn new(row: &'a dyn ProjectionRow) -> Self {
+        Self {
+            row,
+            values: row.values(),
         }
     }
 }
@@ -139,6 +156,7 @@ impl ProjectionTable {
                     | "started_seq"
                     | "seq"
                     | "usage_seq"
+                    | "quiet"
                     | "cwd_writable"
                     | "usage_uncached_input"
                     | "usage_cache_read"
@@ -741,7 +759,8 @@ pub(crate) enum ProjectionMutation {
     MessageDelete(Id),
     /// A private-chat compaction marker update; text and FTS are unchanged.
     MessageCompaction {
-        message_id: Id,
+        chat_id: Id,
+        boundary_seq: neha::seq::Seq,
         compacted: bool,
         summary: Option<String>,
     },
@@ -758,8 +777,16 @@ pub(crate) enum ProjectionMutation {
     RunDelete {
         run_id: Id,
         chat_id: Id,
-        thread_id: Option<Id>,
         actions: Vec<Id>,
+        refresh_status: bool,
+    },
+    /// Resolves a run's thread from the already written message row by its
+    /// primary key, without scanning the in-memory message history.
+    ResolveRunThread {
+        run_id: Id,
+        chat_id: Id,
+        message_id: Id,
+        refresh_status: bool,
     },
     ActionUpsert(Box<ActionRow>),
     ApprovalUpsert(Box<ApprovalRow>),
@@ -769,6 +796,8 @@ pub(crate) enum ProjectionMutation {
     PageUpsert(Box<PageRow>),
     /// Deletes the page and every immutable version by `page_id`.
     PageDelete(Id),
+    /// Deletes old immutable versions while retaining a recreated Page row.
+    PageVersionsDelete(Id),
     PageVersionUpsert(Box<PageVersionRow>),
     CompactionUpsert(Box<CompactionRow>),
     CompactionDelete {
@@ -790,6 +819,7 @@ impl ProjectionMutation {
                 | Self::ThreadDelete(_)
                 | Self::FileDelete(_)
                 | Self::RunDelete { .. }
+                | Self::PageVersionsDelete(_)
                 | Self::ApprovalDelete(_)
                 | Self::QuestionDelete(_)
                 | Self::PageDelete(_)
@@ -801,9 +831,18 @@ impl ProjectionMutation {
     pub(crate) fn key(&self) -> ProjectionRowKey {
         match self {
             Self::MessageUpsert(row) => row.key(),
-            Self::MessageDelete(id) | Self::MessageCompaction { message_id: id, .. } => {
-                ProjectionRowKey::text(ProjectionTable::Messages, *id)
-            }
+            Self::MessageDelete(id) => ProjectionRowKey::text(ProjectionTable::Messages, *id),
+            Self::MessageCompaction {
+                chat_id,
+                boundary_seq,
+                ..
+            } => ProjectionRowKey {
+                table: ProjectionTable::Messages,
+                parts: vec![
+                    ProjectionKey::Text(chat_id.to_string()),
+                    ProjectionKey::Integer(boundary_seq.as_i64()),
+                ],
+            },
             Self::ThreadUpsert(row) => row.key(),
             Self::ThreadDelete(id) | Self::RefreshThreadRunStatus { thread_id: id, .. } => {
                 ProjectionRowKey::text(ProjectionTable::Threads, *id)
@@ -811,7 +850,7 @@ impl ProjectionMutation {
             Self::FileUpsert(row) => row.key(),
             Self::FileDelete(id) => ProjectionRowKey::text(ProjectionTable::Files, *id),
             Self::RunUpsert(row) => row.key(),
-            Self::RunDelete { run_id, .. } => {
+            Self::RunDelete { run_id, .. } | Self::ResolveRunThread { run_id, .. } => {
                 ProjectionRowKey::text(ProjectionTable::Runs, *run_id)
             }
             Self::ActionUpsert(row) => row.key(),
@@ -821,6 +860,10 @@ impl ProjectionMutation {
             Self::QuestionDelete(id) => ProjectionRowKey::text(ProjectionTable::Questions, *id),
             Self::PageUpsert(row) => row.key(),
             Self::PageDelete(id) => ProjectionRowKey::text(ProjectionTable::Pages, *id),
+            Self::PageVersionsDelete(id) => ProjectionRowKey {
+                table: ProjectionTable::PageVersions,
+                parts: vec![ProjectionKey::Text(id.to_string())],
+            },
             Self::PageVersionUpsert(row) => row.key(),
             Self::CompactionUpsert(row) => row.key(),
             Self::CompactionDelete {

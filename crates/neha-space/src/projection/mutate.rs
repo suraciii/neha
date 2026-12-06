@@ -1,6 +1,6 @@
 //! Derives coalesced projection rows from touched after-images and events.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use neha::id::Id;
 use neha::record::{
@@ -40,9 +40,47 @@ pub(crate) enum ProjectionMaterializeError {
 
 pub(crate) struct ProjectionPlanner;
 
+/// The point-only State surface the projection planner is allowed to use.
+/// Deliberately exposing no collection iterators makes full-history scans
+/// unrepresentable and lets tests count every base access.
+pub(crate) trait ProjectionBase {
+    fn run(&self, id: &Id) -> Option<&RunView>;
+    fn screenshot_generation(&self, id: &Id) -> Option<&u64>;
+    fn approvals_len(&self) -> usize;
+    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView>;
+    fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>>;
+    fn is_group(&self, group: &Id) -> bool;
+}
+
+impl ProjectionBase for State {
+    fn run(&self, id: &Id) -> Option<&RunView> {
+        self.runs.get(id)
+    }
+
+    fn screenshot_generation(&self, id: &Id) -> Option<&u64> {
+        self.screenshot_generations.get(id)
+    }
+
+    fn approvals_len(&self) -> usize {
+        self.approvals.len()
+    }
+
+    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView> {
+        self.compactions.get(key)
+    }
+
+    fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>> {
+        self.group_threads.get(group)
+    }
+
+    fn is_group(&self, group: &Id) -> bool {
+        self.groups.contains_key(group)
+    }
+}
+
 impl ProjectionPlanner {
     pub(crate) fn mutations(
-        base: &State,
+        base: &dyn ProjectionBase,
         delta: &StateDelta,
         events: &[neha::record::Event],
     ) -> Result<Vec<ProjectionMutation>, ProjectionMaterializeError> {
@@ -50,7 +88,7 @@ impl ProjectionPlanner {
         let mut event_rows = EventRows::from_events(events)?;
         collect_messages(delta, &mut output)?;
         collect_files(delta, &mut output)?;
-        collect_pages(base, delta, events, &mut output)?;
+        collect_pages(delta, events, &mut output)?;
         collect_runs(base, delta, &mut event_rows, &mut output)?;
         collect_approvals_and_questions(base, delta, &mut output)?;
         collect_compactions(base, delta, &mut event_rows, &mut output)?;
@@ -98,33 +136,32 @@ impl MutationSet {
 
     fn delete_page(&mut self, page: Id) {
         self.remove(&ProjectionRowKey::text(ProjectionTable::Pages, page));
-        self.delete_page_versions(page);
+        self.discard_page_versions(page);
         self.delete(ProjectionMutation::PageDelete(page));
     }
 
     fn delete_page_versions(&mut self, page: Id) {
+        self.discard_page_versions(page);
+        self.delete(ProjectionMutation::PageVersionsDelete(page));
+    }
+
+    fn discard_page_versions(&mut self, page: Id) {
         self.rows.retain(|key, _| {
             !(key.table == ProjectionTable::PageVersions
                 && key.parts.first() == Some(&ProjectionKey::Text(page.to_string())))
         });
     }
 
-    fn delete_run(&mut self, run: Id, chat: Id, thread: Option<Id>, actions: Vec<Id>) {
+    fn delete_run(&mut self, run: Id, chat: Id, actions: Vec<Id>, refresh_status: bool) {
         self.remove(&ProjectionRowKey::text(ProjectionTable::Runs, run));
         for action in &actions {
             self.remove(&ProjectionRowKey::text(ProjectionTable::Actions, *action));
         }
-        if let Some(thread) = thread {
-            self.insert(ProjectionMutation::RefreshThreadRunStatus {
-                chat_id: chat,
-                thread_id: thread,
-            });
-        }
         self.delete(ProjectionMutation::RunDelete {
             run_id: run,
             chat_id: chat,
-            thread_id: thread,
             actions,
+            refresh_status,
         });
     }
 
@@ -317,30 +354,8 @@ fn collect_files(
     Ok(())
 }
 
-fn final_message<'a>(base: &'a State, delta: &'a StateDelta, id: Id) -> Option<&'a MessageView> {
-    if let Some(append) = delta
-        .messages
-        .appended
-        .iter()
-        .find(|append| append.touch.value.id == id)
-    {
-        return Some(&append.touch.value);
-    }
-    if let Some(change) = delta.messages.base.iter().find(|change| change.id == id) {
-        return match &change.change {
-            Change::Upsert(touch) => Some(&touch.value),
-            Change::Delete { .. } => None,
-        };
-    }
-    base.messages.iter().find(|message| message.id == id)
-}
-
-fn thread_for_message(base: &State, delta: &StateDelta, message: Id) -> Option<Id> {
-    final_message(base, delta, message).and_then(|message| message.thread_id)
-}
-
 fn run_row(
-    base: &State,
+    base: &dyn ProjectionBase,
     delta: &StateDelta,
     run: &RunView,
 ) -> Result<RunRow, ProjectionMaterializeError> {
@@ -348,7 +363,8 @@ fn run_row(
     Ok(RunRow {
         run_id: run.id.to_string(),
         chat_id: run.chat.to_string(),
-        thread_id: id(thread_for_message(base, delta, run.message)),
+        // Resolved by a primary-key message lookup after projection writes.
+        thread_id: None,
         bot_id: run.bot.to_string(),
         acting_id: run.acting.to_string(),
         command_id: run.command.to_string(),
@@ -390,7 +406,7 @@ fn run_row(
                 .iter()
                 .map(|action| {
                     let generation = changed_value(
-                        base.screenshot_generations.get(&action.id),
+                        base.screenshot_generation(&action.id),
                         &delta.screenshot_generations.changes,
                         &action.id,
                     );
@@ -435,7 +451,7 @@ fn action_row(
 }
 
 fn collect_runs(
-    base: &State,
+    base: &dyn ProjectionBase,
     delta: &StateDelta,
     event_rows: &mut EventRows,
     output: &mut MutationSet,
@@ -444,13 +460,15 @@ fn collect_runs(
         match change {
             Change::Upsert(touch) => {
                 let row = run_row(base, delta, &touch.value)?;
-                if let Some(thread) = row.thread_id.as_ref().and_then(|value| value.parse().ok()) {
-                    output.insert(ProjectionMutation::RefreshThreadRunStatus {
-                        chat_id: touch.value.chat,
-                        thread_id: thread,
-                    });
-                }
                 output.upsert(&row, false)?;
+                output.insert(ProjectionMutation::ResolveRunThread {
+                    run_id: touch.value.id,
+                    chat_id: touch.value.chat,
+                    message_id: touch.value.message,
+                    // Normal Subagents use origin `subagent`; delivery runs
+                    // have no subagent identity and remain thread-visible.
+                    refresh_status: touch.value.subagent.is_none(),
+                });
                 for action in &touch.value.actions {
                     if let Some(seq) = event_rows.action_seqs.get(&action.id) {
                         output.upsert(&action_row(*run_id, action, *seq)?, false)?;
@@ -458,7 +476,7 @@ fn collect_runs(
                 }
             }
             Change::Delete { .. } => {
-                let Some(run) = base.runs.get(run_id) else {
+                let Some(run) = base.run(run_id) else {
                     continue;
                 };
                 let actions = run
@@ -466,8 +484,12 @@ fn collect_runs(
                     .iter()
                     .map(|action| action.id)
                     .collect::<BTreeSet<_>>();
-                let thread = thread_for_message(base, delta, run.message);
-                output.delete_run(*run_id, run.chat, thread, actions.into_iter().collect());
+                output.delete_run(
+                    *run_id,
+                    run.chat,
+                    actions.into_iter().collect(),
+                    run.subagent.is_none(),
+                );
             }
         }
     }
@@ -520,7 +542,7 @@ fn question_row(question: &QuestionView) -> Result<QuestionRow, ProjectionMateri
 }
 
 fn collect_approvals_and_questions(
-    base: &State,
+    base: &dyn ProjectionBase,
     delta: &StateDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
@@ -537,7 +559,7 @@ fn collect_approvals_and_questions(
                 .filter_map(|append| append.replaces_base),
         )
         .collect::<BTreeSet<_>>();
-    let base_len = base.approvals.len() - removed.len();
+    let base_len = base.approvals_len() - removed.len();
     for change in &delta.approvals.base {
         match &change.change {
             Change::Upsert(touch) => {
@@ -595,28 +617,36 @@ fn page_version_row(
 }
 
 fn collect_pages(
-    base: &State,
     delta: &StateDelta,
     events: &[neha::record::Event],
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    // Event-derived immutable versions are inserted before final page
-    // tombstones, so PageSaved → PageDeleted cannot leave an orphan version.
+    let mut created_pages = BTreeSet::new();
+    // Event order matters: PageDeleted → PageCreated(same id) coalesces to one
+    // final Page upsert, but the old immutable versions must still be deleted.
     for event in events {
-        if event.kind == neha::record::EventKind::PageSaved {
-            let saved: PageSaved = decode(event)?;
-            let version = PageVersionView {
-                version: saved.version,
-                media_type: saved.media_type.clone(),
-                size: saved.size,
-                sha256: saved.sha256.clone(),
-                at: event.at,
-                seq: event.seq,
-            };
-            output.upsert(&page_version_row(saved.page, &version)?, true)?;
-        } else if event.kind == neha::record::EventKind::PageDeleted {
-            let deleted: PageDeleted = decode(event)?;
-            output.delete_page_versions(deleted.page);
+        match event.kind {
+            neha::record::EventKind::PageCreated => {
+                let created: neha::record::PageCreated = decode(event)?;
+                created_pages.insert(created.page);
+            }
+            neha::record::EventKind::PageSaved => {
+                let saved: PageSaved = decode(event)?;
+                let version = PageVersionView {
+                    version: saved.version,
+                    media_type: saved.media_type.clone(),
+                    size: saved.size,
+                    sha256: saved.sha256.clone(),
+                    at: event.at,
+                    seq: event.seq,
+                };
+                output.upsert(&page_version_row(saved.page, &version)?, true)?;
+            }
+            neha::record::EventKind::PageDeleted => {
+                let deleted: PageDeleted = decode(event)?;
+                output.delete_page_versions(deleted.page);
+            }
+            _ => {}
         }
     }
     for (id, change) in &delta.pages.changes {
@@ -625,26 +655,19 @@ fn collect_pages(
             Change::Delete { .. } => output.delete_page(*id),
         }
     }
-    let live_pages = base
+    let final_pages = delta
         .pages
-        .keys()
-        .map(Id::to_string)
-        .chain(
-            delta
-                .pages
-                .changes
-                .iter()
-                .filter(|(_, change)| matches!(change, Change::Upsert(_)))
-                .map(|(id, _)| id.to_string()),
-        )
+        .changes
+        .iter()
+        .map(|(id, _)| *id)
         .collect::<BTreeSet<_>>();
-    output.rows.retain(|key, _| {
-        key.table != ProjectionTable::PageVersions
-            || key.parts.first().is_some_and(|part| match part {
-                ProjectionKey::Text(page) => live_pages.contains(page),
-                ProjectionKey::Integer(_) => false,
-            })
-    });
+    // A Page created and removed by a parent cascade in the same batch has no
+    // final delta entry. Its event-derived versions are therefore orphans.
+    for page in created_pages {
+        if !final_pages.contains(&page) {
+            output.discard_page_versions(page);
+        }
+    }
     Ok(())
 }
 
@@ -664,7 +687,7 @@ fn compaction_row(view: &CompactionView) -> CompactionRow {
 }
 
 fn collect_compactions(
-    base: &State,
+    base: &dyn ProjectionBase,
     delta: &StateDelta,
     event_rows: &mut EventRows,
     output: &mut MutationSet,
@@ -681,7 +704,7 @@ fn collect_compactions(
             }),
         }
     }
-    let mut boundaries = BTreeMap::<(Id, Id), Id>::new();
+    let mut boundaries = BTreeMap::<(Id, Id), Seq>::new();
     for (_event, compacted) in std::mem::take(&mut event_rows.compactions) {
         if compacted.thread.is_some() {
             continue;
@@ -689,50 +712,25 @@ fn collect_compactions(
         let key = (compacted.chat, compacted.bot);
         let previous = boundaries.get(&key).copied().or_else(|| {
             let old_key = (compacted.chat, None, compacted.bot);
-            base.compactions.get(&old_key).and_then(|previous| {
-                base.messages.iter().find_map(|message| {
-                    (message.chat == compacted.chat && message.seq == previous.up_to_seq)
-                        .then_some(message.id)
-                })
-            })
+            base.compaction(&old_key).map(|previous| previous.up_to_seq)
         });
         if let Some(previous) = previous {
             output.insert(ProjectionMutation::MessageCompaction {
-                message_id: previous,
+                chat_id: compacted.chat,
+                boundary_seq: previous,
                 compacted: false,
                 summary: None,
             });
         }
-        let boundary = delta
-            .messages
-            .appended
-            .iter()
-            .map(|append| &append.touch.value)
-            .chain(
-                delta
-                    .messages
-                    .base
-                    .iter()
-                    .filter_map(|change| match &change.change {
-                        Change::Upsert(touch) => Some(&touch.value),
-                        Change::Delete { .. } => None,
-                    }),
-            )
-            .chain(base.messages.iter())
-            .filter(|message| {
-                !delta.messages.base.iter().any(|change| {
-                    change.id == message.id && matches!(change.change, Change::Delete { .. })
-                })
-            })
-            .find(|message| message.chat == compacted.chat && message.seq == compacted.up_to_seq);
-        if let Some(message) = boundary {
-            output.insert(ProjectionMutation::MessageCompaction {
-                message_id: message.id,
-                compacted: true,
-                summary: Some(compacted.summary),
-            });
-            boundaries.insert(key, message.id);
-        }
+        // The writer updates the boundary through the indexed (chat_id, seq)
+        // point lookup, so no message-id history scan is needed here.
+        output.insert(ProjectionMutation::MessageCompaction {
+            chat_id: compacted.chat,
+            boundary_seq: compacted.up_to_seq,
+            compacted: true,
+            summary: Some(compacted.summary),
+        });
+        boundaries.insert(key, compacted.up_to_seq);
     }
     Ok(())
 }
@@ -788,7 +786,7 @@ fn thread_row(thread: &ThreadView) -> Result<ThreadRow, ProjectionMaterializeErr
 }
 
 fn collect_threads(
-    base: &State,
+    base: &dyn ProjectionBase,
     delta: &StateDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
@@ -800,7 +798,7 @@ fn collect_threads(
                 }
             }
             GroupChange::Delete { .. } => {
-                if let Some(threads) = base.group_threads.get(group) {
+                if let Some(threads) = base.group_threads(group) {
                     for thread in threads.keys() {
                         output.delete(ProjectionMutation::ThreadDelete(*thread));
                     }
@@ -882,13 +880,13 @@ fn collect_standing_firings(
 }
 
 fn collect_group_bot_activity(
-    base: &State,
+    base: &dyn ProjectionBase,
     delta: &StateDelta,
     event_rows: &EventRows,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     let is_group = |chat: Id| {
-        base.groups.contains_key(&chat)
+        base.is_group(&chat)
             || event_rows.created_groups.contains(&chat)
             || delta
                 .groups

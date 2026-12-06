@@ -1,11 +1,13 @@
 //! PostgreSQL projection writes inside the caller's append transaction.
 
+use std::collections::BTreeSet;
+
 use neha::id::Id;
 use sqlx::Row;
 use sqlx::postgres::PgConnection;
 
 use super::*;
-use crate::postgres::{PgQuery, space_raw_query};
+use crate::postgres::{PgQuery, space_raw_query, space_raw_query_scalar};
 use crate::store::StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
@@ -33,45 +35,85 @@ pub(crate) async fn write_projections(
         let rows = mutations
             .iter()
             .filter_map(|mutation| mutation.row().filter(|row| row.table() == table))
+            .map(ProjectionRowData::new)
             .collect::<Vec<_>>();
         for chunk in rows.chunks(
             (MAX_BINDS / table.primary_key().len().max(1))
                 .min(MAX_BATCH_ROWS)
-                .min((MAX_BINDS / chunk_width(rows.first().copied())).max(1)),
+                .min((MAX_BINDS / chunk_width(rows.first())).max(1)),
         ) {
             upsert_rows(transaction, space_id, chunk).await?;
         }
     }
+    let mut thread_refreshes = BTreeSet::new();
     for mutation in mutations {
         match mutation {
-            ProjectionMutation::MessageCompaction {
+            ProjectionMutation::ResolveRunThread {
+                run_id,
+                chat_id,
                 message_id,
-                compacted,
-                summary,
+                refresh_status,
             } => {
-                space_raw_query(
+                let thread = space_raw_query_scalar::<Option<String>>(
                     space_id,
-                    "UPDATE proj_messages SET compacted = $2, compacted_summary = $3 \
-                     WHERE space_id = $1 AND message_id = $4",
+                    "SELECT thread_id FROM proj_messages WHERE space_id = $1 AND message_id = $2",
                 )
                 .bind(*space_id.as_uuid())
-                .bind(i64::from(*compacted))
-                .bind(summary.as_deref())
                 .bind(message_id.to_string())
-                .execute(&mut *transaction)
-                .await?;
+                .fetch_optional(&mut *transaction)
+                .await?
+                .flatten();
+                if let Some(thread) = thread {
+                    space_raw_query(
+                        space_id,
+                        "UPDATE proj_runs SET thread_id = $2 WHERE space_id = $1 AND run_id = $3",
+                    )
+                    .bind(*space_id.as_uuid())
+                    .bind(&thread)
+                    .bind(run_id.to_string())
+                    .execute(&mut *transaction)
+                    .await?;
+                    if *refresh_status && let Ok(thread) = thread.parse() {
+                        thread_refreshes.insert((*chat_id, thread));
+                    }
+                }
             }
             ProjectionMutation::RefreshThreadRunStatus { chat_id, thread_id } => {
-                refresh_thread_status(transaction, space_id, *chat_id, *thread_id).await?;
+                thread_refreshes.insert((*chat_id, *thread_id));
             }
             _ => {}
+        }
+    }
+    for (chat_id, thread_id) in thread_refreshes {
+        refresh_thread_status(transaction, space_id, chat_id, thread_id).await?;
+    }
+    for mutation in mutations {
+        if let ProjectionMutation::MessageCompaction {
+            chat_id,
+            boundary_seq,
+            compacted,
+            summary,
+        } = mutation
+        {
+            space_raw_query(
+                space_id,
+                "UPDATE proj_messages SET compacted = $2, compacted_summary = $3 \
+                 WHERE space_id = $1 AND chat_id = $4 AND seq = $5",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(i64::from(*compacted))
+            .bind(summary.as_deref())
+            .bind(chat_id.to_string())
+            .bind(boundary_seq.as_i64())
+            .execute(&mut *transaction)
+            .await?;
         }
     }
     Ok(())
 }
 
-fn chunk_width(row: Option<&dyn ProjectionRow>) -> usize {
-    row.map_or(1, |row| row.values().len().max(1))
+fn chunk_width(row: Option<&ProjectionRowData<'_>>) -> usize {
+    row.map_or(1, |row| row.values.len().max(1))
 }
 
 fn bind_value(query: PgQuery, value: ProjectionValue) -> PgQuery {
@@ -107,9 +149,35 @@ async fn delete_one(
             .execute(&mut *transaction)
             .await?;
         }
+        ProjectionMutation::PageVersionsDelete(page) => {
+            space_raw_query(
+                space_id,
+                "DELETE FROM proj_page_versions WHERE space_id = $1 AND page_id = $2",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(page.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        }
         ProjectionMutation::RunDelete {
-            run_id, actions, ..
+            run_id,
+            chat_id,
+            actions,
+            refresh_status,
         } => {
+            let thread = if *refresh_status {
+                space_raw_query_scalar::<Option<String>>(
+                    space_id,
+                    "SELECT thread_id FROM proj_runs WHERE space_id = $1 AND run_id = $2",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(run_id.to_string())
+                .fetch_optional(&mut *transaction)
+                .await?
+                .flatten()
+            } else {
+                None
+            };
             for chunk in actions.chunks(MAX_BATCH_ROWS) {
                 space_raw_query(
                     space_id,
@@ -128,6 +196,9 @@ async fn delete_one(
             .bind(run_id.to_string())
             .execute(&mut *transaction)
             .await?;
+            if let Some(thread) = thread.and_then(|thread| thread.parse().ok()) {
+                refresh_thread_status(transaction, space_id, *chat_id, thread).await?;
+            }
         }
         _ => {
             let key = mutation.key();
@@ -162,19 +233,19 @@ async fn delete_one(
 async fn upsert_rows(
     transaction: &mut PgConnection,
     space_id: Id,
-    rows: &[&dyn ProjectionRow],
+    rows: &[ProjectionRowData<'_>],
 ) -> Result<(), StoreError> {
     let Some(first) = rows.first() else {
         return Ok(());
     };
-    let table = first.table();
-    let width = first.values().len();
+    let table = first.row.table();
+    let width = first.values.len();
     debug_assert!(
         rows.iter()
-            .all(|row| row.table() == table && row.values().len() == width)
+            .all(|data| data.row.table() == table && data.values.len() == width)
     );
     let mut sql = format!("INSERT INTO {} (space_id, ", table.name());
-    sql.push_str(&first.columns().join(", "));
+    sql.push_str(&first.row.columns().join(", "));
     sql.push_str(") VALUES ");
     for index in 0..rows.len() {
         if index > 0 {
@@ -190,19 +261,20 @@ async fn upsert_rows(
         sql.push(')');
     }
     let updates = first
+        .row
         .columns()
         .iter()
-        .filter(|column| !first.table().primary_key().contains(column))
+        .filter(|column| !first.row.table().primary_key().contains(column))
         .map(|column| format!("{column} = excluded.{column}"))
         .collect::<Vec<_>>()
         .join(", ");
     sql.push_str(" ON CONFLICT(space_id, ");
-    sql.push_str(&first.table().primary_key().join(", "));
+    sql.push_str(&first.row.table().primary_key().join(", "));
     sql.push_str(") DO UPDATE SET ");
     sql.push_str(&updates);
     let mut query = space_raw_query(space_id, &sql).bind(*space_id.as_uuid());
-    for row in rows {
-        for value in row.values() {
+    for data in rows {
+        for value in data.values.iter().cloned() {
             query = bind_value(query, value);
         }
     }
@@ -216,9 +288,11 @@ async fn refresh_thread_status(
     chat: Id,
     thread: Id,
 ) -> Result<(), StoreError> {
+    // SubagentDelivery has no subagent identity and stays visible.
     let rows = space_raw_query(
         space_id,
         "SELECT status FROM proj_runs WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
+         AND origin <> 'subagent' \
          ORDER BY seq DESC",
     )
     .bind(*space_id.as_uuid())

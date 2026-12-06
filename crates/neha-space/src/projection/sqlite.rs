@@ -1,5 +1,7 @@
 //! SQLite projection and FTS writes inside the caller's append transaction.
 
+use std::collections::BTreeSet;
+
 use neha::id::Id;
 use sqlx::Row;
 use sqlx::SqliteConnection;
@@ -40,50 +42,86 @@ pub(crate) async fn write_projections(
         let rows = mutations
             .iter()
             .filter_map(|mutation| mutation.row().filter(|row| row.table() == table))
+            .map(ProjectionRowData::new)
             .collect::<Vec<_>>();
         for chunk in rows.chunks(
             (MAX_BINDS / table.primary_key().len().max(1))
                 .min(MAX_BATCH_ROWS)
-                .min((MAX_BINDS / chunk_width(rows.first().copied())).max(1)),
+                .min((MAX_BINDS / chunk_width(rows.first())).max(1)),
         ) {
             if table == ProjectionTable::Messages {
                 // RETURNING gives the exact FTS rowid mapping; multi-row
                 // RETURNING order is not a portable contract.
-                for row in chunk {
-                    upsert_message(transaction, *row).await?;
+                for data in chunk {
+                    upsert_message(transaction, data).await?;
                 }
             } else {
                 upsert_rows(transaction, chunk).await?;
             }
         }
     }
+    let mut thread_refreshes = BTreeSet::new();
+    for mutation in mutations {
+        match mutation {
+            ProjectionMutation::ResolveRunThread {
+                run_id,
+                chat_id,
+                message_id,
+                refresh_status,
+                ..
+            } => {
+                let thread = sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT thread_id FROM proj_messages WHERE message_id = ?",
+                )
+                .bind(message_id.to_string())
+                .fetch_optional(&mut **transaction)
+                .await?
+                .flatten();
+                if let Some(thread) = thread {
+                    sqlx::query("UPDATE proj_runs SET thread_id = ? WHERE run_id = ?")
+                        .bind(&thread)
+                        .bind(run_id.to_string())
+                        .execute(&mut **transaction)
+                        .await?;
+                    if *refresh_status && let Ok(thread) = thread.parse() {
+                        thread_refreshes.insert((*chat_id, thread));
+                    }
+                }
+            }
+            ProjectionMutation::RefreshThreadRunStatus { chat_id, thread_id } => {
+                thread_refreshes.insert((*chat_id, *thread_id));
+            }
+            _ => {}
+        }
+    }
+    for (chat_id, thread_id) in thread_refreshes {
+        refresh_thread_status(transaction, chat_id, thread_id).await?;
+    }
     for mutation in mutations {
         if let ProjectionMutation::MessageCompaction {
-            message_id,
+            chat_id,
+            boundary_seq,
             compacted,
             summary,
         } = mutation
         {
             sqlx::query(
-                "UPDATE proj_messages SET compacted = ?, compacted_summary = ? WHERE message_id = ?",
+                "UPDATE proj_messages SET compacted = ?, compacted_summary = ? \
+                 WHERE chat_id = ? AND seq = ?",
             )
             .bind(i64::from(*compacted))
             .bind(summary.as_deref())
-            .bind(message_id.to_string())
+            .bind(chat_id.to_string())
+            .bind(boundary_seq.as_i64())
             .execute(&mut **transaction)
             .await?;
-        }
-    }
-    for mutation in mutations {
-        if let ProjectionMutation::RefreshThreadRunStatus { chat_id, thread_id } = mutation {
-            refresh_thread_status(transaction, *chat_id, *thread_id).await?;
         }
     }
     Ok(())
 }
 
-fn chunk_width(row: Option<&dyn ProjectionRow>) -> usize {
-    row.map_or(1, |row| row.values().len().max(1))
+fn chunk_width(row: Option<&ProjectionRowData<'_>>) -> usize {
+    row.map_or(1, |row| row.values.len().max(1))
 }
 
 fn bind_value<'q>(
@@ -119,9 +157,29 @@ async fn delete_one(
                 .execute(&mut *transaction)
                 .await?;
         }
+        ProjectionMutation::PageVersionsDelete(page) => {
+            sqlx::query("DELETE FROM proj_page_versions WHERE page_id = ?")
+                .bind(page.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
         ProjectionMutation::RunDelete {
-            run_id, actions, ..
+            run_id,
+            chat_id,
+            actions,
+            refresh_status,
         } => {
+            let thread = if *refresh_status {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT thread_id FROM proj_runs WHERE run_id = ?",
+                )
+                .bind(run_id.to_string())
+                .fetch_optional(&mut *transaction)
+                .await?
+                .flatten()
+            } else {
+                None
+            };
             for chunk in actions.chunks(MAX_BINDS) {
                 let mut sql = String::from("DELETE FROM proj_run_actions WHERE action_id IN (");
                 for index in 0..chunk.len() {
@@ -141,6 +199,9 @@ async fn delete_one(
                 .bind(run_id.to_string())
                 .execute(&mut *transaction)
                 .await?;
+            if let Some(thread) = thread.and_then(|thread| thread.parse().ok()) {
+                refresh_thread_status(&mut *transaction, *chat_id, thread).await?;
+            }
         }
         _ => {
             let key = mutation.key();
@@ -170,19 +231,19 @@ async fn delete_one(
 
 async fn upsert_rows(
     transaction: &mut SqliteConnection,
-    rows: &[&dyn ProjectionRow],
+    rows: &[ProjectionRowData<'_>],
 ) -> Result<(), StoreError> {
     let Some(first) = rows.first() else {
         return Ok(());
     };
-    let table = first.table();
-    let width = first.values().len();
+    let table = first.row.table();
+    let width = first.values.len();
     debug_assert!(
         rows.iter()
-            .all(|row| row.table() == table && row.values().len() == width)
+            .all(|data| data.row.table() == table && data.values.len() == width)
     );
     let mut sql = format!("INSERT INTO {} (", table.name());
-    sql.push_str(&first.columns().join(", "));
+    sql.push_str(&first.row.columns().join(", "));
     sql.push_str(") VALUES ");
     for index in 0..rows.len() {
         if index > 0 {
@@ -198,19 +259,20 @@ async fn upsert_rows(
         sql.push(')');
     }
     let updates = first
+        .row
         .columns()
         .iter()
-        .filter(|column| !first.table().primary_key().contains(column))
+        .filter(|column| !first.row.table().primary_key().contains(column))
         .map(|column| format!("{column} = excluded.{column}"))
         .collect::<Vec<_>>()
         .join(", ");
     sql.push_str(" ON CONFLICT(");
-    sql.push_str(&first.table().primary_key().join(", "));
+    sql.push_str(&first.row.table().primary_key().join(", "));
     sql.push_str(") DO UPDATE SET ");
     sql.push_str(&updates);
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
-    for row in rows {
-        for value in row.values() {
+    for data in rows {
+        for value in data.values.iter().cloned() {
             query = bind_value(query, value);
         }
     }
@@ -235,9 +297,10 @@ async fn delete_fts(transaction: &mut SqliteConnection, message: &str) -> Result
 
 async fn upsert_message(
     transaction: &mut SqliteConnection,
-    message: &dyn ProjectionRow,
+    data: &ProjectionRowData<'_>,
 ) -> Result<(), StoreError> {
-    let message_id = message.values()[0].clone();
+    let message = data.row;
+    let message_id = data.values[0].clone();
     let ProjectionValue::Text(message_id) = message_id else {
         unreachable!("message_id is text")
     };
@@ -263,7 +326,7 @@ async fn upsert_message(
     sql.push_str(&updates);
     sql.push_str(" RETURNING rowid AS rowid");
     let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
-    for value in message.values() {
+    for value in data.values.iter().cloned() {
         statement = bind_value(statement, value);
     }
     let inserted = statement.fetch_one(&mut *transaction).await?;
@@ -273,8 +336,8 @@ async fn upsert_message(
     )
     .bind(rowid);
     fts = bind_value(fts, ProjectionValue::Text(message_id));
-    fts = bind_value(fts, message.values()[1].clone());
-    fts = bind_value(fts, message.values()[7].clone());
+    fts = bind_value(fts, data.values[1].clone());
+    fts = bind_value(fts, data.values[7].clone());
     fts.execute(&mut *transaction).await?;
     Ok(())
 }
@@ -284,8 +347,10 @@ async fn refresh_thread_status(
     chat: Id,
     thread: Id,
 ) -> Result<(), StoreError> {
+    // SubagentDelivery has no subagent identity and stays visible.
     let statuses = sqlx::query_scalar::<_, String>(
-        "SELECT status FROM proj_runs WHERE chat_id = ? AND thread_id = ? ORDER BY seq DESC",
+        "SELECT status FROM proj_runs WHERE chat_id = ? AND thread_id = ? \
+         AND origin <> 'subagent' ORDER BY seq DESC",
     )
     .bind(chat.to_string())
     .bind(thread.to_string())
