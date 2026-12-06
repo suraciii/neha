@@ -1,0 +1,1168 @@
+//! Owned StateDelta coalescing, sequence propagation, and direct-reducer A/B checks.
+
+use neha::record::{Author, EventKind, RunStatus};
+use neha::seq::Seq;
+
+use super::overlay::apply_both_ok;
+use super::*;
+use crate::commit::CommitPlan;
+use crate::state::overlay::{Change, GroupChange};
+use crate::state::{StateAccess, StateCollections, WakeupState};
+
+fn seq(value: i64) -> Seq {
+    Seq::from_i64(value).unwrap()
+}
+
+fn mcp_added(server: Id, name: &str, seq: i64) -> Event {
+    let by = Id::new();
+    event(
+        EventKind::McpServerAdded,
+        Author::User(by),
+        serde_json::json!({
+            "server": server,
+            "name": name,
+            "url": "https://example.com/mcp",
+            "scope": "space",
+            "by": by,
+        }),
+        seq,
+    )
+}
+
+fn mcp_removed(server: Id, seq: i64) -> Event {
+    event(
+        EventKind::McpServerRemoved,
+        Author::User(Id::new()),
+        serde_json::json!({"server": server}),
+        seq,
+    )
+}
+
+#[test]
+fn map_delta_coalesces_create_delete_and_delete_recreate_with_last_touch_seq() {
+    let (base, owner, _bot, _chat) = vault_state();
+
+    let absent = Id::new();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.begin_event(seq(4));
+    let mut created = base.users[&owner].clone();
+    created.id = absent;
+    overlay.insert_user(absent, created);
+    overlay.remove_user(&absent);
+    overlay.commit_event();
+    let delta = overlay.into_delta();
+    assert!(delta.users.changes.is_empty());
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &base);
+
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.begin_event(seq(4));
+    overlay.remove_user(&owner);
+    overlay.commit_event();
+    overlay.begin_event(seq(5));
+    let mut recreated = base.users[&owner].clone();
+    recreated.display_name = "Recreated".to_owned();
+    overlay.insert_user(owner, recreated.clone());
+    overlay.commit_event();
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert_eq!(delta.users.changes.len(), 1);
+    let (id, change) = &delta.users.changes[0];
+    assert_eq!(*id, owner);
+    let Change::Upsert(touch) = change else {
+        panic!("delete/recreate must coalesce to one upsert");
+    };
+    assert_eq!(touch.seq, seq(5));
+    assert_eq!(touch.value, recreated);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+}
+
+#[test]
+fn set_order_and_scalar_deltas_coalesce_and_keep_the_last_touch_seq() {
+    let mut base = State::default();
+    let user = Id::new();
+    base.user_order.push(user);
+    base.handoff_runs.insert(user);
+
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.begin_event(seq(4));
+    overlay.remove_handoff_run(&user);
+    overlay.commit_event();
+    overlay.begin_event(seq(5));
+    overlay.insert_handoff_run(user);
+    overlay.commit_event();
+    overlay.begin_event(seq(6));
+    overlay.retain_user_order(|_| false);
+    overlay.commit_event();
+    overlay.begin_event(seq(7));
+    overlay.push_user_order(user);
+    overlay.commit_event();
+    overlay.begin_event(seq(8));
+    overlay.push_user_order(user);
+    overlay.commit_event();
+    overlay.begin_event(seq(9));
+    overlay.set_standing_work_paused(true);
+    overlay.commit_event();
+    overlay.begin_event(seq(10));
+    overlay.set_standing_work_paused(false);
+    overlay.commit_event();
+
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert_eq!(delta.handoff_runs.changes, vec![(user, true, seq(5))]);
+    assert_eq!(delta.user_order.removed, vec![(0, user)]);
+    assert_eq!(delta.user_order.appended, vec![user, user]);
+    assert_eq!(delta.user_order.seq, Some(seq(8)));
+    let paused = delta.standing_work_paused.value.as_ref().unwrap();
+    assert!(!paused.value);
+    assert_eq!(paused.seq, seq(10));
+    assert_eq!(expected.user_order, vec![user, user]);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+
+    let absent = Id::new();
+    let empty = State::default();
+    let mut overlay = OverlayState::new(&empty, ReadSet::all());
+    overlay.begin_event(seq(4));
+    overlay.insert_handoff_run(absent);
+    overlay.commit_event();
+    overlay.begin_event(seq(5));
+    overlay.remove_handoff_run(&absent);
+    overlay.commit_event();
+    assert!(overlay.into_delta().handoff_runs.changes.is_empty());
+}
+
+#[test]
+fn duplicate_order_appends_and_retains_match_direct_vec_semantics() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let create = |seq| {
+        event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            seq,
+        )
+    };
+    let base = State::default();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    for event in [create(1), create(2)] {
+        apply_both_ok(&mut direct, &mut overlay, &event);
+    }
+    assert_eq!(direct.computer_order, vec![computer, computer]);
+    let delta = overlay.clone().into_delta();
+    assert_eq!(delta.computer_order.appended, vec![computer, computer]);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
+
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerDeleted,
+            Author::User(owner),
+            serde_json::json!({"computer": computer}),
+            3,
+        ),
+    );
+    assert!(direct.computer_order.is_empty());
+    let delta = overlay.into_delta();
+    assert!(delta.computer_order.appended.is_empty());
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
+}
+
+#[test]
+fn vec_recreate_moves_to_the_end_as_one_append_and_repeated_moves_coalesce() {
+    let first = Id::new();
+    let second = Id::new();
+    let mut base = State::default();
+    base.apply(&mcp_added(first, "first", 1)).unwrap();
+    base.apply(&mcp_added(second, "second", 2)).unwrap();
+    let events = [
+        mcp_removed(first, 3),
+        mcp_added(first, "first-again", 4),
+        mcp_removed(first, 5),
+        mcp_added(first, "first-final", 6),
+    ];
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    for event in &events {
+        direct.apply(event).unwrap();
+        apply_event::<OverlayState<'_>>(&mut overlay, event).unwrap();
+    }
+    let expected = overlay.materialize();
+    assert_state_eq_ignoring_ephemeral(&expected, &direct);
+    assert_eq!(
+        direct
+            .mcps
+            .iter()
+            .map(|view| view.server)
+            .collect::<Vec<_>>(),
+        vec![second, first]
+    );
+
+    let delta = overlay.into_delta();
+    assert!(delta.mcps.base.is_empty());
+    assert_eq!(delta.mcps.appended.len(), 1);
+    let append = &delta.mcps.appended[0];
+    assert_eq!(append.replaces_base, Some(0));
+    assert_eq!(append.touch.seq, seq(6));
+    assert_eq!(append.touch.value.name, "first-final");
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
+}
+
+#[test]
+fn vec_removal_keeps_base_index_and_append_order() {
+    let first = Id::new();
+    let middle = Id::new();
+    let last = Id::new();
+    let appended = Id::new();
+    let mut base = State::default();
+    base.apply(&mcp_added(first, "first", 1)).unwrap();
+    base.apply(&mcp_added(middle, "middle", 2)).unwrap();
+    base.apply(&mcp_added(last, "last", 3)).unwrap();
+    let events = [mcp_removed(middle, 4), mcp_added(appended, "appended", 5)];
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    for event in &events {
+        direct.apply(event).unwrap();
+        apply_event::<OverlayState<'_>>(&mut overlay, event).unwrap();
+    }
+    let delta = overlay.into_delta();
+    assert_eq!(delta.mcps.base.len(), 1);
+    assert_eq!(delta.mcps.base[0].id, middle);
+    assert_eq!(delta.mcps.base[0].index, 1);
+    assert!(
+        matches!(delta.mcps.base[0].change, Change::Delete { seq: deleted } if deleted == seq(4))
+    );
+    assert_eq!(delta.mcps.appended[0].replaces_base, None);
+    assert_eq!(delta.mcps.appended[0].touch.seq, seq(5));
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
+    assert_eq!(
+        direct
+            .mcps
+            .iter()
+            .map(|view| view.server)
+            .collect::<Vec<_>>(),
+        vec![first, last, appended]
+    );
+}
+
+#[test]
+fn duplicate_ids_in_the_final_vec_delta_are_preserved_and_diagnosed() {
+    let server = Id::new();
+    let empty = State::default();
+    let mut direct = empty.clone();
+    let mut overlay = OverlayState::new(&empty, ReadSet::all());
+    for event in [
+        mcp_added(server, "first", 4),
+        mcp_added(server, "second", 5),
+    ] {
+        direct.apply(&event).unwrap();
+        apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
+    }
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert_eq!(delta.mcps.appended.len(), 2);
+    assert_eq!(delta.duplicate_ids(), vec![("mcps", server)]);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&empty), &direct);
+    assert_state_eq_ignoring_ephemeral(&expected, &direct);
+}
+
+#[test]
+fn btree_vec_replacement_and_nested_threads_keep_their_last_touch_seq() {
+    let owner = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let board = Id::new();
+    let server = Id::new();
+    let mut base = State::default();
+    a_user(&mut base, owner, 0);
+    base.apply(&event(
+        EventKind::GroupCreated,
+        Author::User(owner),
+        serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+        1,
+    ))
+    .unwrap();
+    base.apply(&event(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": root, "chat": group, "text": "root"}),
+        2,
+    ))
+    .unwrap();
+    base.apply(&event(
+        EventKind::BoardCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "board": board,
+            "owner": owner,
+            "name": "Board",
+            "claimants": [],
+            "tags": [],
+        }),
+        3,
+    ))
+    .unwrap();
+    base.apply(&mcp_added(server, "server", 4)).unwrap();
+    let by = base.mcps[0].by;
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    for event in [
+        event(
+            EventKind::McpServerUpdated,
+            Author::User(by),
+            serde_json::json!({
+                "server": server,
+                "url": "https://updated.example/mcp",
+                "credential": false,
+                "by": by,
+            }),
+            5,
+        ),
+        event(
+            EventKind::BoardUpdated,
+            Author::User(owner),
+            serde_json::json!({"board": board, "name": "Updated"}),
+            6,
+        ),
+        event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": Id::new(), "chat": group, "text": "one", "reply_to": root}),
+            7,
+        ),
+        event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": Id::new(), "chat": group, "text": "two", "reply_to": root}),
+            8,
+        ),
+    ] {
+        apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
+    }
+    let delta = overlay.into_delta();
+    assert_eq!(delta.mcps.base.len(), 1);
+    let Change::Upsert(server) = &delta.mcps.base[0].change else {
+        panic!("MCP update must be an upsert");
+    };
+    assert_eq!(server.seq, seq(5));
+    assert_eq!(delta.boards.changes.len(), 1);
+    let Change::Upsert(board) = &delta.boards.changes[0].1 else {
+        panic!("Board update must be an upsert");
+    };
+    assert_eq!(board.seq, seq(6));
+    assert_eq!(delta.group_threads.threads.len(), 1);
+    let Change::Upsert(thread) = &delta.group_threads.threads[0].1 else {
+        panic!("Group Thread update must be an upsert");
+    };
+    assert_eq!(thread.seq, seq(8));
+}
+
+#[test]
+fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
+    let owner = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let reply = Id::new();
+    let mut base = State::default();
+    a_user(&mut base, owner, 0);
+    base.apply(&event(
+        EventKind::GroupCreated,
+        Author::User(owner),
+        serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+        1,
+    ))
+    .unwrap();
+    base.apply(&event(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": root, "chat": group, "text": "root"}),
+        2,
+    ))
+    .unwrap();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    for event in [
+        event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": reply, "chat": group, "text": "reply", "reply_to": root}),
+            3,
+        ),
+        event(
+            EventKind::GroupDeleted,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "deleted_by": owner,
+                "members": [owner],
+                "was_public": false,
+            }),
+            4,
+        ),
+    ] {
+        direct.apply(&event).unwrap();
+        apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
+    }
+    let delta = overlay.into_delta();
+    assert!(delta.group_threads.threads.is_empty());
+    assert_eq!(delta.group_threads.groups.len(), 1);
+    assert!(matches!(
+        delta.group_threads.groups[0].1,
+        GroupChange::Delete { seq: deleted } if deleted == seq(4)
+    ));
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
+    assert!(direct.messages.iter().any(|message| message.id == root));
+
+    let mut empty = State::default();
+    a_user(&mut empty, owner, 0);
+    let mut overlay = OverlayState::new(&empty, ReadSet::all());
+    for event in [
+        event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Temporary"}),
+            1,
+        ),
+        event(
+            EventKind::GroupDeleted,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "deleted_by": owner,
+                "members": [owner],
+                "was_public": false,
+            }),
+            2,
+        ),
+    ] {
+        apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
+    }
+    let delta = overlay.into_delta();
+    assert!(delta.group_threads.groups.is_empty());
+    assert!(delta.group_threads.threads.is_empty());
+}
+
+#[test]
+fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
+    let (base, owner, bot, chat) = vault_state();
+    let mut generator = base.clone();
+    let mut events = Vec::new();
+    let mut seed = 0x5eed_u64;
+    let mut latest_work = None;
+    for (index, seq) in (0..200).zip(4_i64..) {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let event = match index % 10 {
+            0 => {
+                let run = Id::new();
+                acted_event(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    owner,
+                    run_data(chat, bot, run),
+                    seq,
+                )
+            }
+            1 => {
+                let run = generator
+                    .runs
+                    .values()
+                    .filter(|run| run.status == RunStatus::Queued)
+                    .max_by_key(|run| run.seq)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    owner,
+                    run_data(chat, bot, run),
+                    seq,
+                )
+            }
+            2 => {
+                let run = generator
+                    .runs
+                    .values()
+                    .filter(|run| run.status == RunStatus::Running)
+                    .max_by_key(|run| run.seq)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    owner,
+                    run_finished(run, "succeeded"),
+                    seq,
+                )
+            }
+            3 => event(
+                EventKind::NotificationMuted,
+                Author::User(owner),
+                serde_json::json!({
+                    "user": owner,
+                    "scope": {"kind": "space"},
+                    "muted": seed & 1 == 0,
+                }),
+                seq,
+            ),
+            4 => event(
+                EventKind::UserInFlightMode,
+                Author::User(owner),
+                serde_json::json!({
+                    "user": owner,
+                    "in_flight_mode": if seed & 1 == 0 { "steer" } else { "queue" },
+                }),
+                seq,
+            ),
+            5 => event(
+                EventKind::UserPrimaryBotSet,
+                Author::User(owner),
+                serde_json::json!({"user": owner, "bot": bot}),
+                seq,
+            ),
+            6 => event(
+                EventKind::SpaceUpdated,
+                Author::User(owner),
+                serde_json::json!({
+                    "welcome_bot": seed & 1 == 0,
+                    "standing_work_paused": seed & 2 == 0,
+                }),
+                seq,
+            ),
+            7 => event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": Id::new(),
+                    "chat": chat,
+                    "text": format!("message {index} {}", seed % 997),
+                }),
+                seq,
+            ),
+            8 => {
+                let work = Id::new();
+                latest_work = Some(work);
+                acted_event(
+                    EventKind::StandingWorkAdded,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "work": work,
+                        "bot": bot,
+                        "conversation": chat,
+                        "creator": owner,
+                        "name": format!("work-{index}"),
+                        "trigger": {"kind": "schedule", "every_seconds": 300},
+                        "prompt": "do it",
+                        "time_zone": "UTC",
+                    }),
+                    seq,
+                )
+            }
+            _ => acted_event(
+                EventKind::StandingWorkUpdated,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"work": latest_work.unwrap(), "name": format!("updated-{index}")}),
+                seq,
+            ),
+        };
+        generator.apply(&event).unwrap();
+        events.push(event);
+    }
+
+    let mut direct = base.clone();
+    for event in &events {
+        direct.apply(event).unwrap();
+    }
+    assert_eq!(direct.url, base.url, "the reducer wrote State::url");
+    assert_eq!(
+        direct.resetting_computers, base.resetting_computers,
+        "the reducer wrote State::resetting_computers"
+    );
+    assert_state_eq_ignoring_ephemeral(&direct, &generator);
+    let wakeup = WakeupState::from_state(&base).unwrap();
+    let plan = CommitPlan::build(&base, seq(3), events, &wakeup, Timestamp::UNIX_EPOCH).unwrap();
+    assert_state_eq_ignoring_ephemeral(&plan.state_delta().materialize(&base), &direct);
+}
+
+#[test]
+fn remaining_event_kinds_have_representative_successful_delta_paths() {
+    let (mut direct, owner, bot, chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut direct, member, 4);
+    let other_computer = Id::new();
+    direct
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": other_computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/other",
+            }),
+            5,
+        ))
+        .unwrap();
+    let group = Id::new();
+    direct
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            6,
+        ))
+        .unwrap();
+    for (seq, member) in [(7, member), (8, bot)] {
+        direct
+            .apply(&event(
+                EventKind::GroupMemberAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "member": if member == bot {
+                        serde_json::json!({"kind": "bot", "id": bot})
+                    } else {
+                        serde_json::json!({"kind": "user", "id": member})
+                    },
+                    "added_by": owner,
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    let root = Id::new();
+    direct
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": root, "chat": group, "text": "root"}),
+            9,
+        ))
+        .unwrap();
+    let board = Id::new();
+    direct
+        .apply(&event(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Board",
+                "claimants": [],
+                "tags": [],
+            }),
+            10,
+        ))
+        .unwrap();
+    let task = Id::new();
+    direct
+        .apply(&event(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "owner": owner,
+                "tags": [],
+                "needs": [],
+                "state": "ready",
+            }),
+            11,
+        ))
+        .unwrap();
+    let page = Id::new();
+    direct
+        .apply(&acted_event(
+            EventKind::PageCreated,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "page": page,
+                "owner": owner,
+                "bot": bot,
+                "source_chat": chat,
+                "title": "Report",
+            }),
+            12,
+        ))
+        .unwrap();
+    direct
+        .apply(&acted_event(
+            EventKind::PageSaved,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "page": page,
+                "version": 1,
+                "media_type": "text/html",
+                "size": 5,
+                "sha256": "a".repeat(64),
+            }),
+            13,
+        ))
+        .unwrap();
+    let transferred_page = Id::new();
+    let archived_page = Id::new();
+    for (seq, page) in [(14, transferred_page), (15, archived_page)] {
+        direct
+            .apply(&acted_event(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                member,
+                serde_json::json!({
+                    "page": page,
+                    "owner": member,
+                    "bot": bot,
+                    "source_chat": group,
+                    "title": "Member report",
+                }),
+                seq,
+            ))
+            .unwrap();
+        direct.pages.get_mut(&page).unwrap().view.access =
+            PageAccess::People { users: vec![owner] };
+    }
+    let run = Id::new();
+    direct
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            run_data(chat, bot, run),
+            16,
+        ))
+        .unwrap();
+    let base = direct;
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut next_seq = 17;
+    let computer = base.bots[&bot].computer;
+    let mut push = |kind, author, data| {
+        let event = if matches!(author, Author::Bot(_))
+            || matches!(kind, EventKind::VaultDeclined | EventKind::VaultSaved)
+        {
+            acted_event(kind, author, owner, data, next_seq)
+        } else {
+            event(kind, author, data, next_seq)
+        };
+        next_seq += 1;
+        apply_both_ok(&mut direct, &mut overlay, &event);
+    };
+
+    push(
+        EventKind::RunContext,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "working_dir": "/tmp", "writable": true}),
+    );
+    push(
+        EventKind::RunStarted,
+        Author::Bot(bot),
+        run_data(chat, bot, run),
+    );
+    push(
+        EventKind::RunAccess,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "full_access": false, "grants": [], "cwd_writable": true}),
+    );
+    let steer = Id::new();
+    push(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": steer, "chat": chat, "text": "steer"}),
+    );
+    push(
+        EventKind::RunSteered,
+        Author::User(owner),
+        serde_json::json!({"run": run, "message": steer}),
+    );
+    push(
+        EventKind::RunReply,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": run,
+            "step": 1,
+            "content": null,
+            "consumed_steers": [steer],
+            "calls": [{"call": "plan-call", "tool": "plan", "arguments": {"entries": []}}],
+        }),
+    );
+    let action = Id::new();
+    push(
+        EventKind::ActionStarted,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": run,
+            "step": 1,
+            "action": action,
+            "tool": "shell",
+            "arguments": {"command": "true"},
+        }),
+    );
+    push(
+        EventKind::ActionFinished,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": run,
+            "step": 1,
+            "action": action,
+            "tool": "shell",
+            "status": "succeeded",
+            "output": "ok",
+        }),
+    );
+    push(
+        EventKind::RunPlanned,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "step": 1, "call": "plan-call", "entries": []}),
+    );
+    push(
+        EventKind::RunWaiting,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "reason": "control"}),
+    );
+    push(
+        EventKind::RunResumed,
+        Author::Bot(bot),
+        serde_json::json!({
+            "run": run,
+            "reason": "control",
+            "instruction": AFTER_CONTROL_NOTE,
+        }),
+    );
+    let approval = Id::new();
+    push(
+        EventKind::ApprovalRequested,
+        Author::Bot(bot),
+        approval_requested(chat, bot, computer, owner, run, approval),
+    );
+    push(
+        EventKind::ApprovalExpired,
+        Author::Bot(bot),
+        serde_json::json!({"approval": approval, "run": run}),
+    );
+    let answered_request = Id::new();
+    push(
+        EventKind::VaultRequested,
+        Author::Bot(bot),
+        vault_requested(answered_request, run, chat, bot, owner, "answered", None),
+    );
+    push(
+        EventKind::VaultSaved,
+        Author::User(owner),
+        vault_saved(
+            answered_request,
+            owner,
+            "answered",
+            VaultBots::All,
+            Some(answered_request),
+            None,
+        ),
+    );
+    push(
+        EventKind::VaultAnswered,
+        Author::Bot(bot),
+        serde_json::json!({"run": run, "step": 1, "call": "call-1", "answer": "saved"}),
+    );
+    let expired_request = Id::new();
+    push(
+        EventKind::VaultRequested,
+        Author::Bot(bot),
+        vault_requested(expired_request, run, chat, bot, owner, "expired", None),
+    );
+    push(
+        EventKind::CredentialExpired,
+        Author::Bot(bot),
+        serde_json::json!({"request": expired_request, "run": run}),
+    );
+    let question = Id::new();
+    push(
+        EventKind::MessageAdded,
+        Author::Bot(bot),
+        serde_json::json!({
+            "message": question,
+            "chat": chat,
+            "text": "Continue?",
+            "run": run,
+            "card": {"kind": "question", "question": question, "input": {"text": "Continue?"}},
+        }),
+    );
+    push(
+        EventKind::QuestionRequested,
+        Author::Bot(bot),
+        serde_json::json!({
+            "question": question,
+            "message": question,
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "step": 1,
+            "index": 0,
+            "call": "question-call",
+            "input": {"text": "Continue?"},
+        }),
+    );
+    push(
+        EventKind::QuestionExpired,
+        Author::Bot(bot),
+        serde_json::json!({"question": question, "run": run}),
+    );
+    let declined_request = Id::new();
+    push(
+        EventKind::VaultRequested,
+        Author::Bot(bot),
+        vault_requested(declined_request, run, chat, bot, owner, "declined", None),
+    );
+    push(
+        EventKind::VaultDeclined,
+        Author::User(owner),
+        serde_json::json!({"request": declined_request, "run": run, "user": owner}),
+    );
+    push(
+        EventKind::ChatCompacted,
+        Author::Bot(bot),
+        compaction(chat, bot, 20, "steer"),
+    );
+    let work = Id::new();
+    push(
+        EventKind::StandingWorkAdded,
+        Author::Bot(bot),
+        serde_json::json!({
+            "work": work,
+            "bot": bot,
+            "conversation": chat,
+            "creator": owner,
+            "name": "daily",
+            "trigger": {"kind": "schedule", "every_seconds": 300},
+            "prompt": "do it",
+            "time_zone": "UTC",
+        }),
+    );
+    push(
+        EventKind::StandingWorkStopped,
+        Author::Bot(bot),
+        serde_json::json!({
+            "work": work,
+            "bot": bot,
+            "creator": owner,
+            "conversation": chat,
+        }),
+    );
+    push(
+        EventKind::UserUpdated,
+        Author::User(owner),
+        serde_json::json!({"user": member, "role": "admin"}),
+    );
+    push(
+        EventKind::SpaceQuotasUpdated,
+        Author::User(owner),
+        serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
+    );
+    push(
+        EventKind::InvitationChanged,
+        Author::User(owner),
+        serde_json::json!({}),
+    );
+    push(
+        EventKind::BotMoved,
+        Author::User(owner),
+        serde_json::json!({"bot": bot, "from": computer, "to": other_computer}),
+    );
+    push(
+        EventKind::GroupBotSubscriptionSet,
+        Author::User(owner),
+        serde_json::json!({"group": group, "bot": bot, "subscription": "mentions"}),
+    );
+    push(
+        EventKind::GroupMemberRemoved,
+        Author::User(owner),
+        serde_json::json!({
+            "group": group,
+            "member": {"kind": "bot", "id": bot},
+            "removed_by": owner,
+        }),
+    );
+    push(
+        EventKind::GroupGrantSet,
+        Author::User(owner),
+        serde_json::json!({
+            "group": group,
+            "principal": {"kind": "user", "id": member},
+            "role": "post",
+        }),
+    );
+    push(
+        EventKind::GroupGrantRevoked,
+        Author::User(owner),
+        serde_json::json!({
+            "group": group,
+            "principal": {"kind": "user", "id": member},
+        }),
+    );
+    push(
+        EventKind::GroupStateChanged,
+        Author::User(owner),
+        serde_json::json!({"group": group}),
+    );
+    push(
+        EventKind::GroupBoardSet,
+        Author::User(owner),
+        serde_json::json!({"group": group, "board": board}),
+    );
+    push(
+        EventKind::TaskStateChanged,
+        Author::User(owner),
+        serde_json::json!({
+            "task": task,
+            "state": "claimed",
+            "run": run,
+            "bot": bot,
+            "by": owner,
+        }),
+    );
+    push(
+        EventKind::BoardUpdated,
+        Author::User(owner),
+        serde_json::json!({"board": board, "name": "Updated"}),
+    );
+    push(
+        EventKind::BoardDeleted,
+        Author::User(owner),
+        serde_json::json!({"board": board}),
+    );
+    push(
+        EventKind::FileAdded,
+        Author::User(owner),
+        file_added(Id::new(), chat),
+    );
+    push(
+        EventKind::PageRenamed,
+        Author::User(owner),
+        serde_json::json!({"page": page, "title": "Renamed"}),
+    );
+    push(
+        EventKind::PageAccessChanged,
+        Author::User(owner),
+        serde_json::json!({
+            "page": page,
+            "previous": {"kind": "owner_only"},
+            "access": {"kind": "people", "users": [member]},
+        }),
+    );
+    push(
+        EventKind::PageArchived,
+        Author::User(owner),
+        serde_json::json!({
+            "page": archived_page,
+            "bot": bot,
+            "archived_by": owner,
+        }),
+    );
+    push(
+        EventKind::PageTransferred,
+        Author::User(member),
+        serde_json::json!({
+            "page": transferred_page,
+            "from": member,
+            "to": owner,
+            "access": {"kind": "people", "users": [owner]},
+        }),
+    );
+    push(
+        EventKind::UserTransferred,
+        Author::User(owner),
+        serde_json::json!({"to": member}),
+    );
+}
+
+#[test]
+fn delta_test_registry_covers_every_event_kind() {
+    let source = concat!(include_str!("overlay.rs"), include_str!("delta.rs"));
+    for kind in EventKind::ALL {
+        let name = format!("EventKind::{kind:?}");
+        assert!(source.contains(&name), "missing delta path for {name}");
+    }
+}
+
+#[test]
+fn state_delta_covers_every_non_ephemeral_state_field() {
+    const EPHEMERAL_STATE_FIELDS: &[&str] = &["url", "resetting_computers"];
+
+    let state_source = include_str!("../../state.rs");
+    let state_body = state_source
+        .split("pub struct State {")
+        .nth(1)
+        .expect("State struct")
+        .split("\n}\n\nimpl State")
+        .next()
+        .expect("State struct end");
+    let state_fields = state_body
+        .lines()
+        .filter(|line| line.starts_with("    ") && !line.starts_with("        "))
+        .filter(|line| {
+            let line = line.trim();
+            !line.starts_with("//") && !line.starts_with("#[")
+        })
+        .filter_map(|line| line.split_once(':'))
+        .filter_map(|(declaration, _)| declaration.split_whitespace().next_back())
+        .collect::<std::collections::BTreeSet<_>>();
+
+    let access_source = include_str!("../access.rs");
+    let collections = access_source
+        .split("define_state_access! {")
+        .nth(1)
+        .expect("State collection specification")
+        .split("\n}\n\nimpl StateAccess for State")
+        .next()
+        .expect("State collection specification end");
+    let mut delta_fields = collections
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            for prefix in [
+                "map ", "hmap ", "btree ", "vec ", "hvec ", "set ", "order ", "scalar ",
+            ] {
+                if let Some(rest) = line.strip_prefix(prefix) {
+                    return rest.split_whitespace().next();
+                }
+            }
+            None
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    delta_fields.insert("group_threads");
+
+    assert!(
+        delta_fields.is_subset(&state_fields),
+        "StateDelta names fields absent from State: {:?}",
+        delta_fields.difference(&state_fields).collect::<Vec<_>>()
+    );
+    let excluded = state_fields
+        .difference(&delta_fields)
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let ephemeral = EPHEMERAL_STATE_FIELDS
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        excluded, ephemeral,
+        "update the explicit runtime-ephemeral StateDelta exclusion list"
+    );
+    for field in EPHEMERAL_STATE_FIELDS {
+        assert!(
+            state_fields.contains(field),
+            "State removed ephemeral field {field}"
+        );
+        assert!(
+            !delta_fields.contains(field),
+            "StateDelta contains ephemeral field {field}"
+        );
+    }
+}

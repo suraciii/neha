@@ -1,9 +1,10 @@
 //! Pre-commit validation for one contiguous event batch.
 //!
 //! Building a plan runs the sole reducer against an overlay over the committed
-//! State. The plan owns only the events and the small wakeup cache; applying it
-//! after COMMIT runs the same validated events over the real State and swaps the
-//! cache. It never clones or materializes the full State.
+//! State. The plan owns the events, the touched StateDelta, and the small
+//! wakeup cache; applying it after COMMIT still runs the same validated events
+//! over the real State and swaps the cache. It never clones or materializes
+//! the full State.
 //!
 //! `ProjectedStore` maps capacity errors to an explicit pre-commit refusal,
 //! serializes post-COMMIT apply and watermark advancement under its write lock,
@@ -17,14 +18,15 @@ use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
-use crate::state::{OverlayState, ReadSet, State, WakeupState, apply_event};
+use crate::state::{OverlayState, ReadSet, State, StateDelta, WakeupState, apply_event};
 use crate::store::Projection;
 
-/// A validated event batch and its post-commit wakeup cache.
+/// A validated event batch, its touched StateDelta, and post-commit wakeup cache.
 #[derive(Debug, PartialEq)]
 pub(crate) struct CommitPlan {
     expected_seq: Seq,
     events: Arc<[Event]>,
+    state_delta: StateDelta,
     wakeup: WakeupState,
     next_wakeup_at: Option<Timestamp>,
 }
@@ -36,6 +38,8 @@ impl CommitPlan {
     /// event must carry its successor, and every later event must be contiguous.
     /// Events are reduced in order over one overlay, so later events observe
     /// earlier writes. A rejection discards the overlay and cloned wakeup cache.
+    /// Duplicate positional IDs stay in `state_delta` and are diagnosed, not
+    /// rejected; entity/projection materializers own PK fail-fast behavior.
     pub(crate) fn build(
         base: &State,
         expected_seq: Seq,
@@ -82,9 +86,11 @@ impl CommitPlan {
                 })?;
         }
         let next_wakeup_at = next_wakeup.next_wakeup_at(now);
+        let state_delta = overlay.into_delta();
         Ok(Self {
             expected_seq,
             events: events.into(),
+            state_delta,
             wakeup: next_wakeup,
             next_wakeup_at,
         })
@@ -98,6 +104,11 @@ impl CommitPlan {
     /// Returns the validated events in commit order.
     pub(crate) fn events(&self) -> &[Event] {
         &self.events
+    }
+
+    /// Returns the owned touched-state delta computed during validation.
+    pub(crate) const fn state_delta(&self) -> &StateDelta {
+        &self.state_delta
     }
 
     /// Returns the wakeup deadline computed for `now` during the build.
@@ -372,5 +383,51 @@ mod tests {
         assert!(!build.contains("State::clone"), "{build}");
         assert!(!build.contains("base.clone"), "{build}");
         assert!(!build.contains("materialize"), "{build}");
+    }
+
+    #[test]
+    fn build_preserves_duplicate_ids_and_diagnoses_them() {
+        let base = State::default();
+        let wakeup = WakeupState::from_state(&base).unwrap();
+        let author = Id::new();
+        let server = Id::new();
+        let events: Vec<_> = ["first", "second"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                event(
+                    EventKind::McpServerAdded,
+                    Author::User(author),
+                    index as i64 + 1,
+                    serde_json::json!({
+                        "server": server,
+                        "name": name,
+                        "url": "https://example.com/mcp",
+                        "scope": "space",
+                        "by": author,
+                    }),
+                )
+            })
+            .collect();
+        let mut direct = base.clone();
+        for event in &events {
+            direct.apply(event).unwrap();
+        }
+        let plan = CommitPlan::build(
+            &base,
+            Seq::ZERO,
+            events.clone(),
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        assert_eq!(plan.state_delta().duplicate_ids(), vec![("mcps", server)]);
+        let mut applied = base.clone();
+        let mut applied_wakeup = wakeup;
+        plan.apply(Seq::ZERO, &mut applied, &mut applied_wakeup)
+            .unwrap();
+        assert_eq!(applied, direct);
+        assert_eq!(applied.mcps.len(), 2);
+        assert_eq!(base, State::default());
     }
 }

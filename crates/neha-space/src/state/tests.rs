@@ -10,15 +10,46 @@ use neha::vault::{VaultBots, VaultKind};
 
 use super::{
     AFTER_CONTROL_NOTE, AccessView, BOT_TOKEN_TTL, BotToken, ChatStatus, ChatView,
-    FULL_ACCESS_CONSENT_VERSION, Lookup, OverlayState, PlanProgress, ReadSet, RunStatus, State,
-    TAKEOVER_DECLINED_NOTE, apply_event,
+    FULL_ACCESS_CONSENT_VERSION, Lookup, MaterializeStateDelta, OverlayState, PlanProgress,
+    ReadSet, RunStatus, State, TAKEOVER_DECLINED_NOTE, apply_event,
 };
 use crate::store::Projection as _;
+
+/// Returns a State comparison view with the runtime-ephemeral fields removed.
+/// StateDelta intentionally does not carry these fields; reducers must leave
+/// them unchanged, and the overlay A/B helper asserts that separately.
+fn state_without_ephemeral(state: &State) -> State {
+    let mut state = state.clone();
+    state.url = None;
+    state.resetting_computers.clear();
+    state
+}
+
+/// Compares reducer state without hiding changes to non-ephemeral fields.
+fn assert_state_eq_ignoring_ephemeral(actual: &State, expected: &State) {
+    assert_eq!(
+        state_without_ephemeral(actual),
+        state_without_ephemeral(expected)
+    );
+}
+
+fn assert_state_eq_ignoring_ephemeral_with_message(
+    actual: &State,
+    expected: &State,
+    message: std::fmt::Arguments<'_>,
+) {
+    assert_eq!(
+        state_without_ephemeral(actual),
+        state_without_ephemeral(expected),
+        "{message}"
+    );
+}
 
 mod legacy_computers;
 
 mod approvals;
 mod compaction;
+mod delta;
 
 mod bots;
 mod memory;

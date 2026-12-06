@@ -7,6 +7,7 @@
 
 use neha::id::Id;
 use neha::record::{GroupRole, NotificationScope, PlanState, RunStatus};
+use neha::seq::Seq;
 use std::collections::{HashMap, HashSet};
 
 use super::VaultRequestView;
@@ -156,10 +157,11 @@ fn unloaded<K: EntityKind>(key: EntityKey<K>) -> String {
 
 /// The only state surface the event reducer uses.
 pub(crate) trait StateAccess: StateCollections {
-    /// Starts an event transaction. Direct State application keeps its legacy
-    /// behavior; OverlayState checkpoints only its delta so a rejected event
-    /// cannot leave a partial update.
-    fn begin_event(&mut self);
+    /// Starts an event transaction at `seq`. Direct State application keeps
+    /// its legacy behavior; OverlayState records the sequence on every touch
+    /// and checkpoints its delta so a rejected event cannot leave a partial
+    /// update.
+    fn begin_event(&mut self, seq: Seq);
 
     /// Commits an event transaction.
     fn commit_event(&mut self);
@@ -778,10 +780,89 @@ macro_rules! define_state_access {
             fn remove_group_threads(&mut self, group: Id) -> bool { self.group_threads.remove(&group).is_some() }
         }
 
+        /// The owned, coalesced changes produced by one validated event batch.
+        /// Every State collection in the specification above has one field, so
+        /// adding a reducer-touched collection cannot silently omit it from the
+        /// delta. This covers durable state and reducer-derived in-memory state.
+        ///
+        /// `State::url` and `State::resetting_computers` are deliberately not in
+        /// this surface: they are runtime ephemeral state, not reducer output,
+        /// and must never enter entities or projections. The source guard in
+        /// `state/tests/delta.rs` fails when this exclusion list changes.
+        ///
+        /// Positional duplicate IDs are retained. `duplicate_ids` diagnoses
+        /// them without rejecting the batch; entity/projection materializers
+        /// own primary-key fail-fast behavior in PR-2c2.1b.
+        #[derive(Clone, Debug, Default, PartialEq)]
+        pub(crate) struct StateDelta {
+            $(
+                /// Touched entries in `State::$field`.
+                pub(crate) $field: super::overlay::MapDelta<$key, $value>,
+            )*
+            $(
+                /// Touched entries in `State::$hfield`.
+                pub(crate) $hfield: super::overlay::MapDelta<$hkey, $hvalue>,
+            )*
+            $(
+                /// Touched entries in `State::$bfield`, in key order.
+                pub(crate) $bfield: super::overlay::BTreeMapDelta<$bkey, $bvalue>,
+            )*
+            $(
+                /// Touched positions and appends in `State::$vfield`.
+                pub(crate) $vfield: super::overlay::VecDelta<$vvalue>,
+            )*
+            $(
+                /// Touched positions and appends in `State::$hvfield`.
+                pub(crate) $hvfield: super::overlay::VecDelta<$hvvalue>,
+            )*
+            $(
+                /// Touched membership in `State::$sfield`.
+                pub(crate) $sfield: super::overlay::SetDelta<$skey>,
+            )*
+            $(
+                /// Appends and removals in `State::$ofield`.
+                pub(crate) $ofield: super::overlay::OrderDelta,
+            )*
+            $(
+                /// The final value of `State::$cfield` when touched.
+                pub(crate) $cfield: super::overlay::ScalarDelta<$ctype>,
+            )*
+            /// Touched Group Threads and group structure.
+            pub(crate) group_threads: super::overlay::GroupThreadsDelta,
+        }
+
+        impl StateDelta {
+            /// Reports duplicate positional entity IDs without changing the
+            /// delta. Entity/projection materializers decide whether a primary
+            /// key can represent them; reducer acceptance is unchanged here.
+            #[allow(dead_code)]
+            pub(crate) fn duplicate_ids(&self) -> Vec<(&'static str, Id)> {
+                let mut duplicates = Vec::new();
+                $(
+                    duplicates.extend(
+                        self.$vfield
+                            .duplicate_ids(super::overlay::id_of::<$vkind>)
+                            .into_iter()
+                            .map(|id| (stringify!($vfield), id)),
+                    );
+                )*
+                $(
+                    duplicates.extend(
+                        self.$hvfield
+                            .duplicate_ids(super::overlay::id_of::<$hvkind>)
+                            .into_iter()
+                            .map(|id| (stringify!($hvfield), id)),
+                    );
+                )*
+                duplicates
+            }
+        }
+
         #[derive(Clone)]
         pub(crate) struct OverlayState<'a> {
             pub(crate) base: &'a State,
             pub(crate) read_set: ReadSet,
+            current_seq: Seq,
             checkpoint: Option<Box<OverlayState<'a>>>,
             $($field: super::overlay::OverlayMap<'a, $key, $value, $kind>,)*
             $($hfield: super::overlay::OverlayMap<'a, $hkey, $hvalue, $hkind>,)*
@@ -809,6 +890,7 @@ macro_rules! define_state_access {
                     $($cfield: super::overlay::OverlayScalar::default(),)*
                     group_threads: super::overlay::OverlayNestedMap::new(&base.group_threads),
                     read_set,
+                    current_seq: Seq::ZERO,
                     checkpoint: None,
                 }
             }
@@ -826,6 +908,22 @@ macro_rules! define_state_access {
                 state.group_threads = self.group_threads.materialize(&self.base.group_threads);
             }
 
+            /// Consumes the overlay and exports only touched after-images,
+            /// tombstones, order changes, and scalars.
+            pub(crate) fn into_delta(self) -> StateDelta {
+                StateDelta {
+                    $($field: self.$field.into_delta(),)*
+                    $($hfield: self.$hfield.into_delta(),)*
+                    $($bfield: self.$bfield.into_delta(),)*
+                    $($vfield: self.$vfield.into_delta(),)*
+                    $($hvfield: self.$hvfield.into_delta(),)*
+                    $($sfield: self.$sfield.into_delta(),)*
+                    $($ofield: self.$ofield.into_delta(),)*
+                    $($cfield: self.$cfield.into_delta(),)*
+                    group_threads: self.group_threads.into_delta(),
+                }
+            }
+
             #[cfg(test)]
             pub(crate) fn message_change_count(&self) -> usize {
                 self.messages.changed_len()
@@ -839,92 +937,109 @@ macro_rules! define_state_access {
             }
         }
 
+        #[cfg(test)]
+        impl super::overlay::MaterializeStateDelta for StateDelta {
+            fn materialize(&self, base: &State) -> State {
+                let mut state = base.clone();
+                $(state.$field = self.$field.materialize(&base.$field);)*
+                $(state.$hfield = self.$hfield.materialize(&base.$hfield);)*
+                $(state.$bfield = self.$bfield.materialize(&base.$bfield);)*
+                $(state.$vfield = self.$vfield.materialize(&base.$vfield);)*
+                $(state.$hvfield = self.$hvfield.materialize(&base.$hvfield);)*
+                $(state.$sfield = self.$sfield.materialize(&base.$sfield);)*
+                $(state.$ofield = self.$ofield.materialize(&base.$ofield);)*
+                $(state.$cfield = self.$cfield.get(&base.$cfield);)*
+                state.group_threads = self.group_threads.materialize(&base.group_threads);
+                state
+            }
+        }
+
         impl StateCollections for OverlayState<'_> {
             $(
                 $(fn $get(&self, key: &$key) -> Option<&$value> { self.$field.get_optional(key, &self.read_set) })?
-                $(fn $mut(&mut self, key: &$key) -> Option<&mut $value> { self.$field.get_mut_optional(key, &self.read_set) })?
+                $(fn $mut(&mut self, key: &$key) -> Option<&mut $value> { self.$field.get_mut_optional(key, &self.read_set, self.current_seq) })?
                 $(fn $iter(&self) -> impl Iterator<Item = &$value> { self.$field.values() })?
                 $(fn $entries(&self) -> impl Iterator<Item = (&$key, &$value)> { self.$field.iter() })?
-                $(fn $insert(&mut self, key: $key, value: $value) -> Option<$value> { self.$field.insert(key, value) })?
-                $(fn $remove(&mut self, key: &$key) -> Option<$value> { self.$field.remove(key) })?
-                $(fn $entry(&mut self, key: $key) -> &mut $value where $value: Default { self.$field.entry(key) })?
-                $(fn $retain(&mut self, keep: impl FnMut(&$key, &$value) -> bool) { self.$field.retain(keep); })?
-                $(fn $update(&mut self, update: impl FnMut(&$key, &mut $value)) { self.$field.update(update); })?
-                $(fn $update_where(&mut self, filter: impl FnMut(&$key, &$value) -> bool, update: impl FnMut(&$key, &mut $value)) { self.$field.update_where(filter, update); })?
+                $(fn $insert(&mut self, key: $key, value: $value) -> Option<$value> { self.$field.insert(key, value, self.current_seq) })?
+                $(fn $remove(&mut self, key: &$key) -> Option<$value> { self.$field.remove(key, self.current_seq) })?
+                $(fn $entry(&mut self, key: $key) -> &mut $value where $value: Default { self.$field.entry(key, self.current_seq) })?
+                $(fn $retain(&mut self, keep: impl FnMut(&$key, &$value) -> bool) { self.$field.retain(keep, self.current_seq); })?
+                $(fn $update(&mut self, update: impl FnMut(&$key, &mut $value)) { self.$field.update(update, self.current_seq); })?
+                $(fn $update_where(&mut self, filter: impl FnMut(&$key, &$value) -> bool, update: impl FnMut(&$key, &mut $value)) { self.$field.update_where(filter, update, self.current_seq); })?
             )*
             $(
                 $(fn $hget(&self, key: &$hkey) -> Lookup<&$hvalue, $hkind> { self.$hfield.get(key, &self.read_set) })?
-                $(fn $hmut(&mut self, key: &$hkey) -> Lookup<&mut $hvalue, $hkind> { self.$hfield.get_mut(key, &self.read_set) })?
+                $(fn $hmut(&mut self, key: &$hkey) -> Lookup<&mut $hvalue, $hkind> { self.$hfield.get_mut(key, &self.read_set, self.current_seq) })?
                 $(fn $hiter(&self) -> impl Iterator<Item = &$hvalue> { self.$hfield.values() })?
                 $(fn $hentries(&self) -> impl Iterator<Item = (&$hkey, &$hvalue)> { self.$hfield.iter() })?
-                $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue> { self.$hfield.insert(key, value) })?
-                $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key) })?
+                $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue> { self.$hfield.insert(key, value, self.current_seq) })?
+                $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key, self.current_seq) })?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default {
-                    self.$hfield.entry_loaded(key, &self.read_set)
+                    self.$hfield.entry_loaded(key, &self.read_set, self.current_seq)
                 })?
-                $(fn $hretain(&mut self, keep: impl FnMut(&$hkey, &$hvalue) -> bool) { self.$hfield.retain(keep); })?
-                $(fn $hupdate(&mut self, update: impl FnMut(&$hkey, &mut $hvalue)) { self.$hfield.update(update); })?
-                $(fn $hupdate_where(&mut self, filter: impl FnMut(&$hkey, &$hvalue) -> bool, update: impl FnMut(&$hkey, &mut $hvalue)) { self.$hfield.update_where(filter, update); })?
+                $(fn $hretain(&mut self, keep: impl FnMut(&$hkey, &$hvalue) -> bool) { self.$hfield.retain(keep, self.current_seq); })?
+                $(fn $hupdate(&mut self, update: impl FnMut(&$hkey, &mut $hvalue)) { self.$hfield.update(update, self.current_seq); })?
+                $(fn $hupdate_where(&mut self, filter: impl FnMut(&$hkey, &$hvalue) -> bool, update: impl FnMut(&$hkey, &mut $hvalue)) { self.$hfield.update_where(filter, update, self.current_seq); })?
             )*
             $(
                 $(fn $bget(&self, key: &$bkey) -> Option<&$bvalue> { self.$bfield.get(key, &self.read_set) })?
-                $(fn $bmut(&mut self, key: &$bkey) -> Option<&mut $bvalue> { self.$bfield.get_mut(key, &self.read_set) })?
+                $(fn $bmut(&mut self, key: &$bkey) -> Option<&mut $bvalue> { self.$bfield.get_mut(key, &self.read_set, self.current_seq) })?
                 $(fn $biter(&self) -> impl Iterator<Item = &$bvalue> { self.$bfield.values() })?
                 $(fn $bentries(&self) -> impl Iterator<Item = (&$bkey, &$bvalue)> { self.$bfield.iter() })?
-                $(fn $binsert(&mut self, key: $bkey, value: $bvalue) -> Option<$bvalue> { self.$bfield.insert(key, value) })?
-                $(fn $bremove(&mut self, key: &$bkey) -> Option<$bvalue> { self.$bfield.remove(key) })?
-                $(fn $bentry(&mut self, key: $bkey) -> &mut $bvalue where $bvalue: Default { self.$bfield.entry(key) })?
-                $(fn $bretain(&mut self, keep: impl FnMut(&$bkey, &$bvalue) -> bool) { self.$bfield.retain(keep); })?
-                $(fn $bupdate(&mut self, update: impl FnMut(&$bkey, &mut $bvalue)) { self.$bfield.update(update); })?
-                $(fn $bupdate_where(&mut self, filter: impl FnMut(&$bkey, &$bvalue) -> bool, update: impl FnMut(&$bkey, &mut $bvalue)) { self.$bfield.update_where(filter, update); })?
+                $(fn $binsert(&mut self, key: $bkey, value: $bvalue) -> Option<$bvalue> { self.$bfield.insert(key, value, self.current_seq) })?
+                $(fn $bremove(&mut self, key: &$bkey) -> Option<$bvalue> { self.$bfield.remove(key, self.current_seq) })?
+                $(fn $bentry(&mut self, key: $bkey) -> &mut $bvalue where $bvalue: Default { self.$bfield.entry(key, self.current_seq) })?
+                $(fn $bretain(&mut self, keep: impl FnMut(&$bkey, &$bvalue) -> bool) { self.$bfield.retain(keep, self.current_seq); })?
+                $(fn $bupdate(&mut self, update: impl FnMut(&$bkey, &mut $bvalue)) { self.$bfield.update(update, self.current_seq); })?
+                $(fn $bupdate_where(&mut self, filter: impl FnMut(&$bkey, &$bvalue) -> bool, update: impl FnMut(&$bkey, &mut $bvalue)) { self.$bfield.update_where(filter, update, self.current_seq); })?
             )*
             $(
                 $(fn $vget(&self, key: &$vkey) -> Option<&$vvalue> { self.$vfield.get_optional(key, &self.read_set) })?
-                $(fn $vmut(&mut self, key: &$vkey) -> Option<&mut $vvalue> { self.$vfield.get_mut_optional(key, &self.read_set) })?
+                $(fn $vmut(&mut self, key: &$vkey) -> Option<&mut $vvalue> { self.$vfield.get_mut_optional(key, &self.read_set, self.current_seq) })?
                 $(fn $viter(&self) -> impl Iterator<Item = &$vvalue> { self.$vfield.iter() })?
-                $(fn $vpush(&mut self, value: $vvalue) { self.$vfield.push(value); })?
-                $(fn $vremove(&mut self, key: &$vkey) -> Option<$vvalue> { self.$vfield.remove(key) })?
-                $(fn $vretain(&mut self, keep: impl FnMut(&$vvalue) -> bool) { self.$vfield.retain(keep); })?
-                $(fn $vupdate_where(&mut self, filter: impl FnMut(&$vvalue) -> bool, update: impl FnMut(&mut $vvalue)) { self.$vfield.update_where(filter, update); })?
+                $(fn $vpush(&mut self, value: $vvalue) { self.$vfield.push(value, self.current_seq); })?
+                $(fn $vremove(&mut self, key: &$vkey) -> Option<$vvalue> { self.$vfield.remove(key, self.current_seq) })?
+                $(fn $vretain(&mut self, keep: impl FnMut(&$vvalue) -> bool) { self.$vfield.retain(keep, self.current_seq); })?
+                $(fn $vupdate_where(&mut self, filter: impl FnMut(&$vvalue) -> bool, update: impl FnMut(&mut $vvalue)) { self.$vfield.update_where(filter, update, self.current_seq); })?
             )*
             $(
                 $(fn $hvget(&self, key: &$hvkey) -> Lookup<&$hvvalue, $hvkind> { self.$hvfield.get(key, &self.read_set) })?
-                $(fn $hvmut(&mut self, key: &$hvkey) -> Lookup<&mut $hvvalue, $hvkind> { self.$hvfield.get_mut(key, &self.read_set) })?
+                $(fn $hvmut(&mut self, key: &$hvkey) -> Lookup<&mut $hvvalue, $hvkind> { self.$hvfield.get_mut(key, &self.read_set, self.current_seq) })?
                 $(fn $hviter(&self) -> impl Iterator<Item = &$hvvalue> { self.$hvfield.iter() })?
-                $(fn $hvpush(&mut self, value: $hvvalue) { self.$hvfield.push(value); })?
-                $(fn $hvremove(&mut self, key: &$hvkey) -> Option<$hvvalue> { self.$hvfield.remove(key) })?
-                $(fn $hvretain(&mut self, keep: impl FnMut(&$hvvalue) -> bool) { self.$hvfield.retain(keep); })?
-                $(fn $hvupdate_where(&mut self, filter: impl FnMut(&$hvvalue) -> bool, update: impl FnMut(&mut $hvvalue)) { self.$hvfield.update_where(filter, update); })?
+                $(fn $hvpush(&mut self, value: $hvvalue) { self.$hvfield.push(value, self.current_seq); })?
+                $(fn $hvremove(&mut self, key: &$hvkey) -> Option<$hvvalue> { self.$hvfield.remove(key, self.current_seq) })?
+                $(fn $hvretain(&mut self, keep: impl FnMut(&$hvvalue) -> bool) { self.$hvfield.retain(keep, self.current_seq); })?
+                $(fn $hvupdate_where(&mut self, filter: impl FnMut(&$hvvalue) -> bool, update: impl FnMut(&mut $hvvalue)) { self.$hvfield.update_where(filter, update, self.current_seq); })?
             )*
             $(
                 $(fn $scontains(&self, key: &$skey) -> bool { self.$sfield.contains(key) })?
                 $(fn $siter(&self) -> impl Iterator<Item = &$skey> { self.$sfield.iter() })?
-                $(fn $sinsert(&mut self, key: $skey) { self.$sfield.insert(key); })?
-                $(fn $sremove(&mut self, key: &$skey) -> bool { self.$sfield.remove(key) })?
-                $(fn $sretain(&mut self, keep: impl FnMut(&$skey) -> bool) { self.$sfield.retain(keep); })?
+                $(fn $sinsert(&mut self, key: $skey) { self.$sfield.insert(key, self.current_seq); })?
+                $(fn $sremove(&mut self, key: &$skey) -> bool { self.$sfield.remove(key, self.current_seq) })?
+                $(fn $sretain(&mut self, keep: impl FnMut(&$skey) -> bool) { self.$sfield.retain(keep, self.current_seq); })?
             )*
             $(
-                fn $opush(&mut self, id: Id) { self.$ofield.push(id); }
-                fn $oretain(&mut self, keep: impl FnMut(&Id) -> bool) { self.$ofield.retain(keep); }
+                fn $opush(&mut self, id: Id) { self.$ofield.push(id, self.current_seq); }
+                fn $oretain(&mut self, keep: impl FnMut(&Id) -> bool) { self.$ofield.retain(keep, self.current_seq); }
             )*
             $(
                 fn $cfield(&self) -> $ctype { self.$cfield.get(&self.base.$cfield) }
-                fn $cset(&mut self, value: $ctype) { self.$cfield.set(value); }
+                fn $cset(&mut self, value: $ctype) { self.$cfield.set(value, self.current_seq); }
             )*
             fn group_thread(&self, group: Id, thread: Id) -> Lookup<&ThreadView, super::overlay::GroupThreads> {
                 self.group_threads.get(&(group, thread), &self.read_set)
             }
             fn group_thread_mut(&mut self, group: Id, thread: Id) -> Lookup<&mut ThreadView, super::overlay::GroupThreads> {
-                self.group_threads.get_mut(&(group, thread), &self.read_set)
+                self.group_threads.get_mut(&(group, thread), &self.read_set, self.current_seq)
             }
             fn insert_group_thread(&mut self, group: Id, thread: Id, value: ThreadView) {
-                self.group_threads.insert(group, thread, value);
+                self.group_threads.insert(group, thread, value, self.current_seq);
             }
             fn create_group_threads(&mut self, group: Id) {
-                self.group_threads.replace_group(group, HashMap::new());
+                self.group_threads.replace_group(group, HashMap::new(), self.current_seq);
             }
             fn remove_group_threads(&mut self, group: Id) -> bool {
-                self.group_threads.remove_group(group).is_some()
+                self.group_threads.remove_group(group, self.current_seq).is_some()
             }
         }
     };
@@ -1129,14 +1244,15 @@ define_state_access! {
 }
 
 impl StateAccess for State {
-    fn begin_event(&mut self) {}
+    fn begin_event(&mut self, _seq: Seq) {}
     fn commit_event(&mut self) {}
     fn rollback_event(&mut self) {}
 }
 
 impl StateAccess for OverlayState<'_> {
-    fn begin_event(&mut self) {
+    fn begin_event(&mut self, seq: Seq) {
         self.checkpoint = Some(Box::new(self.clone()));
+        self.current_seq = seq;
     }
 
     fn commit_event(&mut self) {
