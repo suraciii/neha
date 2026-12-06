@@ -349,6 +349,90 @@ fn the_same_text_written_again_changes_nothing() {
 }
 
 #[test]
+fn replacing_into_existing_text_supersedes_both_and_leaves_one_entry() {
+    let (mut state, owner, bot, chat) = memory_space();
+    let run = Id::new();
+    let kept = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Owner,
+        None,
+        bot,
+        true,
+        owner,
+        "Uses Rust",
+        &[],
+        4,
+    );
+    let stale = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Owner,
+        None,
+        bot,
+        true,
+        owner,
+        "Uses Rust and Python",
+        &[],
+        5,
+    );
+
+    // Replacing an entry with its own text changes nothing.
+    let MemoryWrite::Nothing(output) = plan_memory(
+        &state,
+        bot,
+        owner,
+        chat,
+        run,
+        &remember_auto(MemoryKind::Note, "Uses Rust", &[kept]),
+    ) else {
+        panic!("replacing an entry with its own text changes nothing");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&output).unwrap()["memory"],
+        json!(kept)
+    );
+
+    // Naming a missing replacement still refuses instead of answering unchanged.
+    let MemoryWrite::Nothing(output) = plan_memory(
+        &state,
+        bot,
+        owner,
+        chat,
+        run,
+        &remember_auto(MemoryKind::Note, "Uses Rust", &[Id::new()]),
+    ) else {
+        panic!("a missing replacement target must not succeed");
+    };
+    assert!(output.contains("no entry"), "{output}");
+
+    // Replacing another entry into an existing text folds both into one active
+    // entry so the stale entry is superseded and no duplicate remains.
+    let MemoryWrite::Add { entry, output } = plan_memory(
+        &state,
+        bot,
+        owner,
+        chat,
+        run,
+        &remember_auto(MemoryKind::Note, "Uses Rust", &[stale]),
+    ) else {
+        panic!("merging a stale entry into existing text must supersede it");
+    };
+    assert_eq!(entry.replaces, vec![stale, kept]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&output).unwrap()["replaced"],
+        json!([stale, kept])
+    );
+    apply_entry(&mut state, &entry, 6);
+    let active = state.active_memories_of(bot);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].memory, entry.memory);
+    assert_eq!(active[0].text, "Uses Rust");
+}
+
+#[test]
 fn a_remember_that_passes_the_byte_limit_changes_nothing() {
     let (mut state, owner, bot, chat) = memory_space();
     let run = Id::new();

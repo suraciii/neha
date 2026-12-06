@@ -248,7 +248,8 @@ export default function BotPanel(props: BotPanelProps) {
     const name = draft().name.trim();
     return name !== "" && name !== (props.bot?.name ?? "");
   };
-  const instructionsChanged = () => draft().instructions !== (props.bot?.instructions ?? "");
+  const instructionsChanged = () =>
+    draft().instructions.trim() !== (props.bot?.instructions ?? "").trim();
   const ruleReady = () => draft().tool !== "";
   // The other Computers this User owns, which is where a Bot may move. A move
   // works between Hosted and Local Computers in either direction, so the list

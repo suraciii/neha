@@ -93,6 +93,35 @@ async fn a_member_writes_and_edits_group_memory() {
     )
     .await;
     assert_eq!(refused.unwrap_err().0, ErrorCode::Forbidden);
+
+    // Deleting the Group hides its orphaned entries from both listing and
+    // direct removal.
+    let note_id: Id = serde_json::from_value(note["memory"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupDelete {
+            group: fixture.group,
+        },
+    )
+    .await;
+    let after_delete = command(&mut fixture.owner, CommandCall::MemoryList { bot }).await;
+    assert!(
+        after_delete["entries"].as_array().unwrap().is_empty(),
+        "deleted Group entries stay hidden from memory_list"
+    );
+    let remove_orphaned = try_command(
+        &mut fixture.owner,
+        CommandCall::MemoryRemove {
+            bot,
+            memory: note_id,
+        },
+    )
+    .await;
+    assert_eq!(
+        remove_orphaned.unwrap_err().0,
+        ErrorCode::NotFound,
+        "an orphaned Group entry cannot be removed as an active entry"
+    );
     fixture.close().await;
 }
 

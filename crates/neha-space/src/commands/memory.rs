@@ -219,7 +219,9 @@ pub(super) async fn memory_remove(
         let entry = state
             .memories
             .iter()
-            .find(|entry| entry.memory == memory && !entry.superseded)
+            .find(|entry| {
+                entry.memory == memory && !entry.superseded && !state.memory_orphaned(entry)
+            })
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such memory entry"))?;
         // The request names the Bot the entry belongs to, so a client cannot

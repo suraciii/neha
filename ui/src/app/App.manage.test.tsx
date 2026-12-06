@@ -130,6 +130,9 @@ describe("App management", () => {
     const instructions = field<HTMLTextAreaElement>(view, "bot_instructions");
     expect(instructions.value).toBe("Keep answers brief.");
     expect(button(view, "Save instructions").disabled).toBe(true);
+    // Padding spaces alone do not count as a change.
+    type(view, "bot_instructions", "  Keep answers brief.  ");
+    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(true));
 
     type(view, "bot_instructions", "Keep answers brief.\nUse one example.");
     await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(false));
@@ -152,6 +155,9 @@ describe("App management", () => {
       }),
     );
     await waitFor(() => expect(instructions.value).toBe(""));
+    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(true));
+    // Whitespace-only input on an already empty instructions field saves nothing.
+    type(view, "bot_instructions", "   ");
     await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(true));
   });
 

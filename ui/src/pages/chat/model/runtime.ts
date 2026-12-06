@@ -4138,8 +4138,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   async function saveBotInstructions(text: string): Promise<boolean> {
+    const trimmed = text.trim();
     return botPage.updateBot(
-      text.trim() === "" ? { clear_instructions: true } : { instructions: text },
+      trimmed === "" ? { clear_instructions: true } : { instructions: trimmed },
     );
   }
 
