@@ -4,8 +4,6 @@
 //! rebuilds that authority from the record and answers the access questions the
 //! rest of the Space asks about it.
 
-use std::collections::HashMap;
-
 use neha::id::Id;
 use neha::record::{
     Author, Event, GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated, GroupDeleted,
@@ -109,7 +107,7 @@ where
             board_id: None,
         },
     );
-    state.insert_group_threads(data.group, HashMap::new());
+    state.create_group_threads(data.group);
     state.push_group_order(data.group);
     Ok(())
 }

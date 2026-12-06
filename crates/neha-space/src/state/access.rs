@@ -159,13 +159,13 @@ pub(crate) trait StateAccess: StateCollections {
     /// Starts an event transaction. Direct State application keeps its legacy
     /// behavior; OverlayState checkpoints only its delta so a rejected event
     /// cannot leave a partial update.
-    fn begin_event(&mut self) {}
+    fn begin_event(&mut self);
 
     /// Commits an event transaction.
-    fn commit_event(&mut self) {}
+    fn commit_event(&mut self);
 
     /// Rolls back an event transaction.
-    fn rollback_event(&mut self) {}
+    fn rollback_event(&mut self);
 
     /// Returns whether an account may use a Bot.
     fn can_use_bot(&self, bot: Id, account: Id) -> Option<&BotView> {
@@ -668,8 +668,8 @@ macro_rules! define_state_access {
             fn group_thread(&self, group: Id, thread: Id) -> Lookup<&ThreadView, super::overlay::GroupThreads>;
             fn group_thread_mut(&mut self, group: Id, thread: Id) -> Lookup<&mut ThreadView, super::overlay::GroupThreads>;
             fn insert_group_thread(&mut self, group: Id, thread: Id, value: ThreadView);
-            fn insert_group_threads(&mut self, group: Id, threads: HashMap<Id, ThreadView>);
-            fn remove_group_threads(&mut self, group: Id) -> Option<HashMap<Id, ThreadView>>;
+            fn create_group_threads(&mut self, group: Id);
+            fn remove_group_threads(&mut self, group: Id) -> bool;
         }
 
         impl StateCollections for State {
@@ -772,10 +772,10 @@ macro_rules! define_state_access {
             fn insert_group_thread(&mut self, group: Id, thread: Id, value: ThreadView) {
                 self.group_threads.entry(group).or_default().insert(thread, value);
             }
-            fn insert_group_threads(&mut self, group: Id, threads: HashMap<Id, ThreadView>) {
-                self.group_threads.insert(group, threads);
+            fn create_group_threads(&mut self, group: Id) {
+                self.group_threads.insert(group, HashMap::new());
             }
-            fn remove_group_threads(&mut self, group: Id) -> Option<HashMap<Id, ThreadView>> { self.group_threads.remove(&group) }
+            fn remove_group_threads(&mut self, group: Id) -> bool { self.group_threads.remove(&group).is_some() }
         }
 
         #[derive(Clone)]
@@ -907,11 +907,11 @@ macro_rules! define_state_access {
             fn insert_group_thread(&mut self, group: Id, thread: Id, value: ThreadView) {
                 self.group_threads.insert(group, thread, value);
             }
-            fn insert_group_threads(&mut self, group: Id, threads: HashMap<Id, ThreadView>) {
-                self.group_threads.replace_group(group, threads);
+            fn create_group_threads(&mut self, group: Id) {
+                self.group_threads.replace_group(group, HashMap::new());
             }
-            fn remove_group_threads(&mut self, group: Id) -> Option<HashMap<Id, ThreadView>> {
-                self.group_threads.remove_group(group)
+            fn remove_group_threads(&mut self, group: Id) -> bool {
+                self.group_threads.remove_group(group).is_some()
             }
         }
     };
@@ -1112,7 +1112,11 @@ define_state_access! {
 
 }
 
-impl StateAccess for State {}
+impl StateAccess for State {
+    fn begin_event(&mut self) {}
+    fn commit_event(&mut self) {}
+    fn rollback_event(&mut self) {}
+}
 
 impl StateAccess for OverlayState<'_> {
     fn begin_event(&mut self) {

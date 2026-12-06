@@ -28,11 +28,8 @@ where
     {
         return Err("an approval must name a connected server".to_owned());
     }
-    if state.approvals().any(|view| view.approval == data.approval) {
-        return Err("an approval is recorded once".to_owned());
-    }
     let run = required(
-        state.run_mut(&data.run),
+        state.run(&data.run),
         "an approval must belong to a started run",
     )?;
     if !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
@@ -48,6 +45,13 @@ where
     if data.ambiguous && data.rule.is_some() {
         return Err("an ambiguous approval names no rule".to_owned());
     }
+    if state.approvals().any(|view| view.approval == data.approval) {
+        return Err("an approval is recorded once".to_owned());
+    }
+    let run = required(
+        state.run_mut(&data.run),
+        "an approval must belong to a started run",
+    )?;
     run.status = RunStatus::Waiting;
     run.approval = Some(data.approval);
     // The card shows the directory the run works in, so the User answers
@@ -131,7 +135,10 @@ where
     if run.status != RunStatus::Waiting || run.approval != Some(data.approval) {
         return Err("an approval expires only while its run waits for it".to_owned());
     }
-    state.approval_mut(&data.approval).unwrap().expired = true;
+    state
+        .approval_mut(&data.approval)
+        .ok_or("an expired approval must have been requested")?
+        .expired = true;
     let run = required(
         state.run_mut(&data.run),
         "an expired approval must belong to a started run",
@@ -193,8 +200,14 @@ where
     {
         return Err("a one-shot Space management approval cannot last".to_owned());
     }
+    required(
+        state.run(&data.run),
+        "a decided approval must belong to a started run",
+    )?;
     let (allow, reason, bot, acting, computer, scope, chat) = {
-        let approval = state.approval_mut(&data.approval).unwrap();
+        let approval = state
+            .approval_mut(&data.approval)
+            .ok_or("a decided approval must have been requested")?;
         approval.decided = Some(data.allow);
         (
             data.allow,

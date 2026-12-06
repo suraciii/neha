@@ -51,7 +51,11 @@ fn first_difference<'a>(
     }
 }
 
-fn apply_both(direct: &mut State, overlay: &mut OverlayState<'_>, event: &Event) {
+fn apply_both(
+    direct: &mut State,
+    overlay: &mut OverlayState<'_>,
+    event: &Event,
+) -> Result<(), String> {
     let base_before = overlay.base().clone();
     let overlay_before = overlay.materialize();
     let direct_result = apply_event::<State>(direct, event);
@@ -93,6 +97,17 @@ fn apply_both(direct: &mut State, overlay: &mut OverlayState<'_>, event: &Event)
         // compare the same accepted record.
         *direct = overlay.materialize();
     }
+    overlay_result
+}
+
+fn apply_both_ok(direct: &mut State, overlay: &mut OverlayState<'_>, event: &Event) {
+    let result = apply_both(direct, overlay, event);
+    assert!(
+        result.is_ok(),
+        "expected {} at {} to succeed, got {result:?}",
+        event.kind.as_str(),
+        event.seq
+    );
 }
 
 #[test]
@@ -184,12 +199,52 @@ fn a_rejected_event_rolls_back_overlay_but_preserves_legacy_direct_behavior() {
 #[test]
 fn every_event_kind_has_the_same_direct_and_overlay_outcome() {
     let base = State::default();
+    let mut decode_errors = 0;
+    let mut decode_successes = 0;
+    let mut reducer_oks = 0;
+    let mut reducer_errs = 0;
     for kind in EventKind::ALL {
         let event = event(*kind, Author::User(Id::new()), serde_json::json!({}), 1);
-        let mut direct = base.clone();
-        let mut overlay = OverlayState::new(&base, ReadSet::all());
-        apply_both(&mut direct, &mut overlay, &event);
+        if event.kind.decode(&event.data).is_err() {
+            decode_errors += 1;
+            let mut direct = base.clone();
+            let mut overlay = OverlayState::new(&base, ReadSet::all());
+            let direct_result = apply_event::<State>(&mut direct, &event);
+            let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+            assert_eq!(direct_result, overlay_result);
+            assert!(direct_result.is_err());
+            assert_eq!(overlay.materialize(), base);
+        } else {
+            decode_successes += 1;
+            let mut direct = base.clone();
+            let mut overlay = OverlayState::new(&base, ReadSet::all());
+            if apply_both(&mut direct, &mut overlay, &event).is_ok() {
+                reducer_oks += 1;
+            } else {
+                reducer_errs += 1;
+            }
+        }
     }
+    assert_eq!(
+        decode_errors + decode_successes,
+        EventKind::ALL.len(),
+        "every kind is classified"
+    );
+    assert_eq!(
+        reducer_oks + reducer_errs,
+        decode_successes,
+        "decode failures are not reducer coverage"
+    );
+    assert_eq!(
+        decode_successes, 1,
+        "only the empty invitation payload decodes"
+    );
+    assert_eq!(reducer_oks, 1, "the decoded no-op succeeds");
+    assert_eq!(
+        reducer_errs, 0,
+        "empty payloads do not reach reducer validation"
+    );
+    assert_eq!(decode_errors, EventKind::ALL.len() - 1);
 }
 
 #[test]
@@ -438,7 +493,7 @@ fn representative_success_prefixes_match_including_cascades() {
         seq,
     ));
     for event in events {
-        apply_both(&mut direct, &mut overlay, &event);
+        apply_both_ok(&mut direct, &mut overlay, &event);
         if event.kind == EventKind::RunFinished {
             assert_eq!(direct.standing_work[&work].failures, 1);
         }
@@ -541,7 +596,7 @@ fn a_seeded_two_hundred_event_sequence_matches_at_every_prefix() {
                 seq,
             ),
         };
-        apply_both(&mut direct, &mut overlay, &event);
+        apply_both_ok(&mut direct, &mut overlay, &event);
     }
 }
 
@@ -656,7 +711,7 @@ fn entities_created_and_deleted_in_one_batch_match_at_every_prefix() {
         ),
     ];
     for event in events {
-        apply_both(&mut direct, &mut overlay, &event);
+        apply_both_ok(&mut direct, &mut overlay, &event);
     }
     assert!(!direct.bots.contains_key(&bot));
     assert!(!direct.computers.contains_key(&computer));
@@ -674,7 +729,16 @@ fn additional_success_variants_match_between_state_and_overlay() {
     let mut seq = 4;
     let mut events = Vec::new();
     let mut push = |kind, author, data| {
-        events.push(event(kind, author, data, seq));
+        let event = if matches!(author, Author::Bot(_))
+            || matches!(
+                kind,
+                EventKind::RuleAdded | EventKind::RuleRemoved | EventKind::QuestionDecided
+            ) {
+            acted_event(kind, author, owner, data, seq)
+        } else {
+            event(kind, author, data, seq)
+        };
+        events.push(event);
         seq += 1;
     };
 
@@ -783,7 +847,12 @@ fn additional_success_variants_match_between_state_and_overlay() {
     push(
         EventKind::McpServerUpdated,
         Author::User(owner),
-        serde_json::json!({"server": server, "url": "https://example.com/new"}),
+        serde_json::json!({
+            "server": server,
+            "url": "https://example.com/new",
+            "credential": false,
+            "by": owner,
+        }),
     );
     push(
         EventKind::BotMcpEnabled,
@@ -865,8 +934,8 @@ fn additional_success_variants_match_between_state_and_overlay() {
             "note",
             "owner",
             None,
-            owner,
-            false,
+            bot,
+            true,
             owner,
             "note",
             &[],
@@ -898,6 +967,7 @@ fn additional_success_variants_match_between_state_and_overlay() {
             "label": "Updated",
             "hint": "hint",
             "bots": "all",
+            "value_replaced": false,
         }),
     );
     push(
@@ -934,7 +1004,7 @@ fn additional_success_variants_match_between_state_and_overlay() {
     push(
         EventKind::StandingWorkFingerprint,
         Author::Bot(bot),
-        serde_json::json!({"work": work, "fingerprint": "abc"}),
+        serde_json::json!({"work": work, "fingerprint": "a".repeat(64)}),
     );
     push(
         EventKind::StandingWorkAutoPaused,
@@ -1037,6 +1107,553 @@ fn additional_success_variants_match_between_state_and_overlay() {
     );
 
     for event in events {
-        apply_both(&mut direct, &mut overlay, &event);
+        apply_both_ok(&mut direct, &mut overlay, &event);
     }
+}
+
+#[test]
+fn plugin_update_errors_match_for_state_and_overlay_without_panicking() {
+    let owner = Id::new();
+    let installed = Id::new();
+    let other = Id::new();
+    let missing = Id::new();
+    let install = |plugin, name: &str| {
+        event(
+            EventKind::PluginInstalled,
+            Author::User(owner),
+            serde_json::json!({
+                "plugin": plugin,
+                "name": name,
+                "version": "1.0.0",
+                "digest": "a".repeat(64),
+                "source": "https://example.com/plugin",
+                "servers": [],
+                "skills": [],
+            }),
+            1,
+        )
+    };
+    let mut base = State::default();
+    base.apply(&install(installed, "installed")).unwrap();
+    base.apply(&install(other, "other")).unwrap();
+
+    for (plugin, name, expected) in [
+        (missing, "unique-name", "an updated package must exist"),
+        (missing, "other", "an updated package must exist"),
+        (
+            installed,
+            "other",
+            "a Space holds one package under each name",
+        ),
+    ] {
+        let event = event(
+            EventKind::PluginUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "plugin": plugin,
+                "name": name,
+                "version": "2.0.0",
+                "digest": "b".repeat(64),
+                "source": "https://example.com/plugin",
+                "servers": [],
+                "skills": [],
+            }),
+            2,
+        );
+        let mut direct = base.clone();
+        let mut overlay = OverlayState::new(&base, ReadSet::all());
+        let overlay_before = overlay.materialize();
+        let direct_result = apply_event::<State>(&mut direct, &event);
+        let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+        assert_eq!(direct_result, Err(expected.to_owned()));
+        assert_eq!(overlay_result, Err(expected.to_owned()));
+        assert_eq!(direct, base);
+        assert_eq!(overlay.materialize(), overlay_before);
+        assert_eq!(overlay.base(), &base);
+    }
+}
+
+#[test]
+fn selective_read_set_rejects_unloaded_history_through_the_reducer() {
+    let (mut base, owner, bot, chat) = vault_state();
+    let page = Id::new();
+    base.apply(&acted_event(
+        EventKind::PageCreated,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "page": page,
+            "owner": owner,
+            "bot": bot,
+            "source_chat": chat,
+            "title": "Report",
+        }),
+        4,
+    ))
+    .unwrap();
+    base.apply(&acted_event(
+        EventKind::PageSaved,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "page": page,
+            "version": 1,
+            "media_type": "text/html",
+            "size": 5,
+            "sha256": "a".repeat(64),
+        }),
+        5,
+    ))
+    .unwrap();
+    let event = event(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({
+            "message": Id::new(),
+            "chat": chat,
+            "text": "",
+            "card": {"kind": "page", "input": {"page": page, "version": 1}},
+        }),
+        6,
+    );
+
+    let mut direct = base.clone();
+    assert!(apply_event::<State>(&mut direct, &event).is_ok());
+    let mut unloaded = OverlayState::new(&base, ReadSet::default());
+    let error = apply_event::<OverlayState<'_>>(&mut unloaded, &event).unwrap_err();
+    assert!(error.contains("reducer read set omitted Pages"), "{error}");
+    assert_eq!(unloaded.materialize(), base);
+
+    let mut loaded = OverlayState::new(&base, ReadSet::default().with_page(page));
+    assert!(apply_event::<OverlayState<'_>>(&mut loaded, &event).is_ok());
+    assert_eq!(&direct, &loaded.materialize());
+}
+
+#[test]
+fn a_rejected_event_preserves_earlier_overlay_deltas() {
+    let (base, owner, _bot, _chat) = vault_state();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::NotificationMuted,
+            Author::User(owner),
+            serde_json::json!({
+                "user": owner,
+                "scope": {"kind": "space"},
+                "muted": true,
+            }),
+            4,
+        ),
+    );
+    let prior = overlay.materialize();
+    let rejected = acted_event(
+        EventKind::RunFinished,
+        Author::Bot(Id::new()),
+        owner,
+        serde_json::json!({"run": Id::new(), "status": "succeeded"}),
+        5,
+    );
+    let direct_result = apply_event::<State>(&mut direct, &rejected);
+    let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &rejected);
+    assert_eq!(direct_result, overlay_result);
+    assert!(overlay_result.is_err());
+    assert_eq!(overlay.materialize(), prior);
+    assert_eq!(overlay.base(), &base);
+}
+
+#[test]
+fn deleted_users_and_computers_can_rejoin_with_the_same_id() {
+    let (mut base, owner, _bot, _chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut base, member, 1);
+    let computer = Id::new();
+    base.apply(&event(
+        EventKind::ComputerCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "computer": computer,
+            "owner": owner,
+            "kind": "hosted",
+            "workspace": "/tmp/workspace",
+        }),
+        2,
+    ))
+    .unwrap();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let events = [
+        event(
+            EventKind::UserRemoved,
+            Author::User(member),
+            serde_json::json!({"user": member, "owner": owner}),
+            3,
+        ),
+        event(
+            EventKind::UserJoined,
+            Author::User(member),
+            serde_json::json!({"display_name": "Member", "is_admin": false}),
+            4,
+        ),
+        event(
+            EventKind::ComputerDeleted,
+            Author::User(owner),
+            serde_json::json!({"computer": computer}),
+            5,
+        ),
+        event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            6,
+        ),
+    ];
+    for event in events {
+        apply_both_ok(&mut direct, &mut overlay, &event);
+    }
+    assert_eq!(
+        direct.user_order.iter().filter(|id| **id == member).count(),
+        1
+    );
+    assert_eq!(
+        direct
+            .computer_order
+            .iter()
+            .filter(|id| **id == computer)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn duplicate_ordered_ids_preserve_first_match_and_position_semantics() {
+    let owner = Id::new();
+    let server = Id::new();
+    let add = |name: &str, url: &str| {
+        event(
+            EventKind::McpServerAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "name": name,
+                "url": url,
+                "scope": "space",
+                "by": owner,
+            }),
+            1,
+        )
+    };
+    let mut base = State::default();
+    base.apply(&add("first", "https://first.example")).unwrap();
+    base.apply(&add("second", "https://second.example"))
+        .unwrap();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::McpServerUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "url": "https://updated.example",
+                "credential": false,
+                "by": owner,
+            }),
+            2,
+        ),
+    );
+    assert_eq!(
+        direct.mcps[0].url.as_deref(),
+        Some("https://updated.example")
+    );
+    assert_eq!(
+        direct.mcps[1].url.as_deref(),
+        Some("https://second.example")
+    );
+
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::McpServerRemoved,
+            Author::User(owner),
+            serde_json::json!({"server": server}),
+            3,
+        ),
+    );
+    assert_eq!(direct.mcps.len(), 1);
+    assert_eq!(direct.mcps[0].name, "second");
+
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &add("third", "https://third.example"),
+    );
+    assert_eq!(
+        direct
+            .mcps
+            .iter()
+            .map(|view| view.name.as_str())
+            .collect::<Vec<_>>(),
+        ["second", "third"]
+    );
+    assert_eq!(direct.mcp(server).unwrap().name, "second");
+    assert_eq!(overlay.mcp(&server).unwrap().name, "second");
+
+    let plugin = Id::new();
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::PluginInstalled,
+            Author::User(owner),
+            serde_json::json!({
+                "plugin": plugin,
+                "name": "cleanup",
+                "version": "1.0.0",
+                "digest": "a".repeat(64),
+                "source": "https://example.com/cleanup",
+                "servers": [server],
+                "skills": [],
+            }),
+            5,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::PluginRemoved,
+            Author::User(owner),
+            serde_json::json!({"plugin": plugin}),
+            6,
+        ),
+    );
+    assert!(direct.mcps.is_empty());
+}
+
+#[test]
+fn duplicate_message_id_uses_the_just_pushed_value() {
+    let owner = Id::new();
+    let mut base = State::default();
+    a_user(&mut base, owner, 0);
+    let group = Id::new();
+    base.apply(&event(
+        EventKind::GroupCreated,
+        Author::User(owner),
+        serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+        1,
+    ))
+    .unwrap();
+    let message = Id::new();
+    base.apply(&event(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": message, "chat": group, "text": "first"}),
+        2,
+    ))
+    .unwrap();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": message, "chat": group, "text": "second"}),
+            3,
+        ),
+    );
+    assert_eq!(direct.group_threads[&group][&message].preview, "second");
+}
+
+#[test]
+fn nested_group_remove_is_idempotent() {
+    let owner = Id::new();
+    let mut base = State::default();
+    a_user(&mut base, owner, 0);
+    let group = Id::new();
+    base.apply(&event(
+        EventKind::GroupCreated,
+        Author::User(owner),
+        serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+        1,
+    ))
+    .unwrap();
+    let root = Id::new();
+    base.apply(&event(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": root, "chat": group, "text": "root"}),
+        2,
+    ))
+    .unwrap();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    assert!(overlay.remove_group_threads(group));
+    assert!(!overlay.remove_group_threads(group));
+    assert!(!overlay.materialize().group_threads.contains_key(&group));
+    assert!(base.group_threads.contains_key(&group));
+}
+
+#[test]
+fn approval_requested_rejection_order_matches_for_state_and_overlay() {
+    let (mut base, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    start_run(&mut base, bot, owner, chat, run, 4);
+    let approval = Id::new();
+    let requested = approval_requested(chat, bot, base.bots[&bot].computer, owner, run, approval);
+    base.apply(&acted_event(
+        EventKind::ApprovalRequested,
+        Author::Bot(bot),
+        owner,
+        requested.clone(),
+        6,
+    ))
+    .unwrap();
+
+    for (case, expected) in [
+        ("missing-run", "an approval must belong to a started run"),
+        ("not-working", "an approval must belong to a working run"),
+        (
+            "identity",
+            "an approval must name its run's Bot, Chat, Computer, and User",
+        ),
+    ] {
+        let mut case_base = base.clone();
+        let mut data = requested.clone();
+        match case {
+            "missing-run" => {
+                case_base.runs.remove(&run);
+            }
+            "not-working" => {
+                case_base.runs.get_mut(&run).unwrap().status = RunStatus::Succeeded;
+            }
+            "identity" => {
+                case_base.runs.get_mut(&run).unwrap().status = RunStatus::Running;
+                data["bot"] = serde_json::json!(Id::new());
+            }
+            _ => unreachable!(),
+        }
+        let event = acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            data,
+            7,
+        );
+        let mut direct = case_base.clone();
+        let mut overlay = OverlayState::new(&case_base, ReadSet::all());
+        let direct_result = apply_event::<State>(&mut direct, &event);
+        let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+        assert_eq!(direct_result, Err(expected.to_owned()));
+        assert_eq!(overlay_result, Err(expected.to_owned()));
+        assert_eq!(direct, case_base);
+        assert_eq!(overlay.materialize(), case_base);
+    }
+}
+
+#[test]
+fn approval_decided_with_a_missing_run_does_not_mutate_direct_state() {
+    let (mut base, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    start_run(&mut base, bot, owner, chat, run, 4);
+    let approval = Id::new();
+    let mut requested =
+        approval_requested(chat, bot, base.bots[&bot].computer, owner, run, approval);
+    requested["reason"] = serde_json::json!("first_use_local");
+    base.apply(&acted_event(
+        EventKind::ApprovalRequested,
+        Author::Bot(bot),
+        owner,
+        requested,
+        6,
+    ))
+    .unwrap();
+    base.runs.remove(&run);
+    let event = acted_event(
+        EventKind::ApprovalDecided,
+        Author::User(owner),
+        owner,
+        approval_decided(run, approval, true, owner),
+        7,
+    );
+    let before = base.clone();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let direct_result = apply_event::<State>(&mut direct, &event);
+    let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+    assert_eq!(
+        direct_result,
+        Err("a decided approval must belong to a started run".to_owned())
+    );
+    assert_eq!(direct_result, overlay_result);
+    assert_eq!(direct, before);
+    assert_eq!(overlay.materialize(), before);
+}
+
+#[test]
+fn multiple_tasks_for_one_run_keep_btree_selection_order() {
+    let (mut base, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    start_run(&mut base, bot, owner, chat, run, 4);
+    let mut ids = [Id::new(), Id::new()];
+    ids.sort_unstable();
+    let (small, large) = (ids[0], ids[1]);
+    let group = Id::new();
+    for task in [small, large] {
+        base.tasks.insert(
+            task,
+            TaskView {
+                task,
+                group,
+                root_message: Id::new(),
+                thread: Id::new(),
+                owner,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+                state: TaskState::Claimed,
+                active_run: Some(run),
+                claimed_by: Some(bot),
+                created: Timestamp::from_microseconds(0).unwrap(),
+                changed_seq: Seq::from_i64(0).unwrap(),
+            },
+        );
+    }
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::TaskUpdated,
+            Author::User(owner),
+            serde_json::json!({"task": small, "tags": ["updated"]}),
+            6,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            run_finished(run, "failed"),
+            7,
+        ),
+    );
+    assert_eq!(direct.tasks[&small].state, TaskState::Failed);
+    assert_eq!(direct.tasks[&large].state, TaskState::Claimed);
 }

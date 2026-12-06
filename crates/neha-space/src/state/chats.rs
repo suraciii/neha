@@ -273,7 +273,11 @@ where
         compacted: Some(false),
         compacted_summary: None,
     });
-    let recorded = required(state.message(&data.message), "the Message was pushed above")?.clone();
+    let recorded = state
+        .messages()
+        .last()
+        .expect("the Message was pushed above")
+        .clone();
     apply_thread_message(state, &recorded)?;
     Ok(())
 }

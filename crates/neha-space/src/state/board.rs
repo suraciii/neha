@@ -133,10 +133,7 @@ where
             return Err("a Task's dependencies cannot form a cycle".to_owned());
         }
     }
-    let needs_now = data
-        .needs
-        .clone()
-        .unwrap_or_else(|| state.task(&data.task).expect("checked above").needs.clone());
+    let needs_now = data.needs.clone().unwrap_or_else(|| view.needs.clone());
     let needs_complete = needs_now.iter().all(|need| {
         state
             .task(need)

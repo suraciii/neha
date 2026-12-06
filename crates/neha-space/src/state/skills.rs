@@ -77,7 +77,9 @@ where
     }) {
         return Err("a library holds one skill under each name".to_owned());
     }
-    let skill = state.skill_mut(&data.skill).unwrap();
+    let skill = state
+        .skill_mut(&data.skill)
+        .ok_or("an updated skill must exist")?;
     skill.name = data.name;
     skill.description = data.description;
     skill.body = data.body;

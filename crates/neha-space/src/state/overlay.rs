@@ -316,22 +316,23 @@ where
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.base
-            .iter()
-            .filter(move |(key, _)| {
-                !matches!(
-                    self.changes.get(*key),
-                    Some(EntityDelta::Delete | EntityDelta::Upsert(_))
-                )
-            })
-            .chain(
-                self.changes
-                    .iter()
-                    .filter_map(|(key, change)| match change {
-                        EntityDelta::Upsert(value) => Some((key, value)),
-                        EntityDelta::Delete => None,
-                    }),
+        let mut entries = Vec::new();
+        entries.extend(self.base.iter().filter(|(key, _)| {
+            !matches!(
+                self.changes.get(*key),
+                Some(EntityDelta::Delete | EntityDelta::Upsert(_))
             )
+        }));
+        entries.extend(
+            self.changes
+                .iter()
+                .filter_map(|(key, change)| match change {
+                    EntityDelta::Upsert(value) => Some((key, value)),
+                    EntityDelta::Delete => None,
+                }),
+        );
+        entries.sort_by_key(|(key, _)| *key);
+        entries.into_iter()
     }
 
     pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
@@ -394,12 +395,25 @@ where
     }
 }
 
-/// An ordered Vec overlay. Existing entities keep their base position; new
-/// entities append in insertion order.
+/// One base position in an ordered Vec overlay.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VecSlot {
+    /// The base value is unchanged.
+    Unchanged,
+    /// The base position has a touched after-image.
+    Replace(usize),
+    /// The base position was removed.
+    Removed,
+}
+
+/// An ordered Vec overlay. Slots preserve direct Vec position semantics,
+/// including duplicate identifiers: point access and removal touch the first
+/// match, while retain visits every surviving position in order.
 #[derive(Clone)]
 pub(crate) struct OverlayVec<'a, T, H: EntityKind> {
     base: &'a [T],
-    changes: HashMap<Id, EntityDelta<T>>,
+    slots: Vec<VecSlot>,
+    replacements: HashMap<usize, T>,
     appended: Vec<T>,
     id: fn(&T) -> Id,
     kind: std::marker::PhantomData<H>,
@@ -412,52 +426,82 @@ where
     pub(crate) fn new(base: &'a [T], id: fn(&T) -> Id) -> Self {
         Self {
             base,
-            changes: HashMap::new(),
+            slots: vec![VecSlot::Unchanged; base.len()],
+            replacements: HashMap::new(),
             appended: Vec::new(),
             id,
             kind: std::marker::PhantomData,
         }
     }
 
+    fn base_value(&self, index: usize) -> &T {
+        match self.slots[index] {
+            VecSlot::Unchanged => &self.base[index],
+            VecSlot::Replace(replacement) => &self.replacements[&replacement],
+            VecSlot::Removed => unreachable!("a removed slot has no value"),
+        }
+    }
+
+    fn matches(&self, index: usize, key: Id) -> bool {
+        match self.slots[index] {
+            VecSlot::Unchanged => (self.id)(&self.base[index]) == key,
+            VecSlot::Replace(replacement) => (self.id)(&self.replacements[&replacement]) == key,
+            VecSlot::Removed => false,
+        }
+    }
+
+    fn replace(&mut self, index: usize) -> &mut T {
+        if matches!(self.slots[index], VecSlot::Unchanged) {
+            self.replacements.insert(index, self.base[index].clone());
+            self.slots[index] = VecSlot::Replace(index);
+        }
+        self.replacements
+            .get_mut(&index)
+            .unwrap_or_else(|| unreachable!("a replacement slot has no value"))
+    }
+
     pub(crate) fn get(&self, key: &Id, read_set: &ReadSet) -> Lookup<&T, H> {
-        if let Some(change) = self.changes.get(key) {
-            return match change {
-                EntityDelta::Upsert(value) => Lookup::Loaded(value),
-                EntityDelta::Delete => Lookup::Absent,
-            };
+        for index in 0..self.base.len() {
+            if !self.matches(index, *key) {
+                continue;
+            }
+            if matches!(self.slots[index], VecSlot::Unchanged) && !read_set.contains::<H>(key) {
+                return Lookup::NotLoaded(super::access::EntityKey { key: *key });
+            }
+            return Lookup::Loaded(self.base_value(index));
         }
         if let Some(value) = self.appended.iter().find(|value| (self.id)(value) == *key) {
             return Lookup::Loaded(value);
         }
         if !read_set.contains::<H>(key) {
-            return Lookup::NotLoaded(super::access::EntityKey { key: *key });
+            Lookup::NotLoaded(super::access::EntityKey { key: *key })
+        } else {
+            Lookup::Absent
         }
-        self.base
-            .iter()
-            .find(|value| (self.id)(value) == *key)
-            .map_or(Lookup::Absent, Lookup::Loaded)
     }
 
     pub(crate) fn get_mut(&mut self, key: &Id, read_set: &ReadSet) -> Lookup<&mut T, H> {
-        if !self.changes.contains_key(key) {
-            if !read_set.contains::<H>(key) {
+        for index in 0..self.base.len() {
+            if !self.matches(index, *key) {
+                continue;
+            }
+            if matches!(self.slots[index], VecSlot::Unchanged) && !read_set.contains::<H>(key) {
                 return Lookup::NotLoaded(super::access::EntityKey { key: *key });
             }
-            if let Some(value) = self.base.iter().find(|value| (self.id)(value) == *key) {
-                self.changes
-                    .insert(*key, EntityDelta::Upsert(value.clone()));
-            }
+            return Lookup::Loaded(self.replace(index));
         }
-        if let Some(change) = self.changes.get_mut(key) {
-            return match change {
-                EntityDelta::Upsert(value) => Lookup::Loaded(value),
-                EntityDelta::Delete => Lookup::Absent,
-            };
-        }
-        self.appended
+        if let Some(value) = self
+            .appended
             .iter_mut()
             .find(|value| (self.id)(value) == *key)
-            .map_or(Lookup::Absent, Lookup::Loaded)
+        {
+            return Lookup::Loaded(value);
+        }
+        if !read_set.contains::<H>(key) {
+            Lookup::NotLoaded(super::access::EntityKey { key: *key })
+        } else {
+            Lookup::Absent
+        }
     }
 
     pub(crate) fn get_optional(&self, key: &Id, read_set: &ReadSet) -> Option<&T> {
@@ -477,12 +521,11 @@ where
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
-        self.base
-            .iter()
-            .filter_map(move |value| match self.changes.get(&(self.id)(value)) {
-                Some(EntityDelta::Upsert(value)) => Some(value),
-                Some(EntityDelta::Delete) => None,
-                None => Some(value),
+        (0..self.base.len())
+            .filter_map(move |index| match self.slots[index] {
+                VecSlot::Unchanged => Some(&self.base[index]),
+                VecSlot::Replace(replacement) => Some(&self.replacements[&replacement]),
+                VecSlot::Removed => None,
             })
             .chain(self.appended.iter())
     }
@@ -492,39 +535,43 @@ where
     }
 
     pub(crate) fn remove(&mut self, key: &Id) -> Option<T> {
-        if let Some(position) = self
+        for index in 0..self.base.len() {
+            if !self.matches(index, *key) {
+                continue;
+            }
+            let value = match self.slots[index] {
+                VecSlot::Unchanged => self.base[index].clone(),
+                VecSlot::Replace(replacement) => self
+                    .replacements
+                    .remove(&replacement)
+                    .unwrap_or_else(|| unreachable!("a replacement slot has no value")),
+                VecSlot::Removed => continue,
+            };
+            self.slots[index] = VecSlot::Removed;
+            return Some(value);
+        }
+        let position = self
             .appended
             .iter()
-            .position(|value| (self.id)(value) == *key)
-        {
-            return Some(self.appended.remove(position));
-        }
-        let previous = match self.changes.get(key) {
-            Some(EntityDelta::Upsert(value)) => Some(value.clone()),
-            Some(EntityDelta::Delete) => None,
-            None => self
-                .base
-                .iter()
-                .find(|value| (self.id)(value) == *key)
-                .cloned(),
-        };
-        if self.base.iter().any(|value| (self.id)(value) == *key) {
-            self.changes.insert(*key, EntityDelta::Delete);
-        } else {
-            self.changes.remove(key);
-        }
-        previous
+            .position(|value| (self.id)(value) == *key)?;
+        Some(self.appended.remove(position))
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
-        let removed = self
-            .iter()
-            .filter(|value| !keep(value))
-            .map(|value| (self.id)(value))
-            .collect::<Vec<_>>();
-        for key in removed {
-            self.remove(&key);
+        for index in 0..self.base.len() {
+            let retained = match self.slots[index] {
+                VecSlot::Unchanged => keep(&self.base[index]),
+                VecSlot::Replace(replacement) => keep(&self.replacements[&replacement]),
+                VecSlot::Removed => continue,
+            };
+            if !retained {
+                if let VecSlot::Replace(replacement) = self.slots[index] {
+                    self.replacements.remove(&replacement);
+                }
+                self.slots[index] = VecSlot::Removed;
+            }
         }
+        self.appended.retain(|value| keep(value));
     }
 
     pub(crate) fn update_where(
@@ -532,29 +579,21 @@ where
         mut filter: impl FnMut(&T) -> bool,
         mut update: impl FnMut(&mut T),
     ) {
-        let keys = self
-            .iter()
-            .filter(|value| filter(value))
-            .map(|value| (self.id)(value))
-            .collect::<Vec<_>>();
-        for key in keys {
-            if let Lookup::Loaded(value) = self.get_mut(&key, &ReadSet::all()) {
+        for index in 0..self.base.len() {
+            if self.slots[index] == VecSlot::Removed || !filter(self.base_value(index)) {
+                continue;
+            }
+            update(self.replace(index));
+        }
+        for value in &mut self.appended {
+            if filter(value) {
                 update(value);
             }
         }
     }
 
-    pub(crate) fn materialize(&self, base: &[T]) -> Vec<T> {
-        let mut state = Vec::with_capacity(base.len() + self.appended.len());
-        for value in base {
-            match self.changes.get(&(self.id)(value)) {
-                Some(EntityDelta::Upsert(value)) => state.push(value.clone()),
-                Some(EntityDelta::Delete) => {}
-                None => state.push(value.clone()),
-            }
-        }
-        state.extend(self.appended.iter().cloned());
-        state
+    pub(crate) fn materialize(&self, _base: &[T]) -> Vec<T> {
+        self.iter().cloned().collect()
     }
 }
 
@@ -634,7 +673,7 @@ impl<'a, K: Eq + Hash + Clone> OverlaySet<'a, K> {
 pub(crate) struct OverlayOrder<'a> {
     base: &'a [Id],
     appended: Vec<Id>,
-    removed: HashSet<Id>,
+    removed: HashSet<usize>,
 }
 
 impl<'a> OverlayOrder<'a> {
@@ -651,24 +690,23 @@ impl<'a> OverlayOrder<'a> {
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&Id) -> bool) {
-        for id in self.base.iter().chain(self.appended.iter()) {
+        for (index, id) in self.base.iter().enumerate() {
+            if self.removed.contains(&index) {
+                continue;
+            }
             if !keep(id) {
-                self.removed.insert(*id);
+                self.removed.insert(index);
             }
         }
-        self.appended.retain(|id| !self.removed.contains(id));
+        self.appended.retain(|id| keep(id));
     }
 
     pub(crate) fn materialize(&self, base: &[Id]) -> Vec<Id> {
         base.iter()
-            .copied()
-            .filter(|id| !self.removed.contains(id))
-            .chain(
-                self.appended
-                    .iter()
-                    .copied()
-                    .filter(|id| !self.removed.contains(id)),
-            )
+            .enumerate()
+            .filter(|(index, _)| !self.removed.contains(index))
+            .map(|(_, id)| *id)
+            .chain(self.appended.iter().copied())
             .collect()
     }
 }
@@ -803,9 +841,14 @@ where
     }
 
     pub(crate) fn remove_group(&mut self, group: Id) -> Option<HashMap<Id, V>> {
-        let existed = self.base.contains_key(&group)
-            || matches!(self.groups.get(&group), Some(GroupDelta::Replace(_)))
-            || self.changes.keys().any(|(known, _)| *known == group);
+        let existed = match self.groups.get(&group) {
+            Some(GroupDelta::Delete) => false,
+            Some(GroupDelta::Replace(_)) => true,
+            None => {
+                self.base.contains_key(&group)
+                    || self.changes.keys().any(|(known, _)| *known == group)
+            }
+        };
         if !existed {
             return None;
         }

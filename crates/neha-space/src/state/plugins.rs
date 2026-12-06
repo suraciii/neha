@@ -52,13 +52,18 @@ pub(super) fn apply_updated<S>(
 where
     S: StateAccess,
 {
+    state
+        .plugin(&data.plugin)
+        .ok_or("an updated package must exist")?;
     if state
         .plugins()
         .any(|other| other.plugin != data.plugin && other.name == data.name)
     {
         return Err("a Space holds one package under each name".to_owned());
     }
-    let view = state.plugin_mut(&data.plugin).unwrap();
+    let view = state
+        .plugin_mut(&data.plugin)
+        .ok_or("an updated package must exist")?;
     view.name = data.name;
     view.version = data.version;
     view.digest = data.digest;

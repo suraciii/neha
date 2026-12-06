@@ -389,7 +389,9 @@ where
     if !matches!(event.author, Author::User(author) if author == data.owner) {
         return Err("a Vault update is authored by its owner".to_owned());
     }
-    let entry = state.vault_entry_mut(&data.entry).unwrap();
+    let entry = state
+        .vault_entry_mut(&data.entry)
+        .ok_or("a Vault update names an existing entry")?;
     entry.label = data.label;
     entry.hint = data.hint;
     entry.bots = data.bots;

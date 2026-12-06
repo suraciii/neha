@@ -90,7 +90,9 @@ where
             "only the account that connected a server changes its configuration".to_owned(),
         );
     }
-    let server = state.mcp_mut(&data.server).unwrap();
+    let server = state
+        .mcp_mut(&data.server)
+        .ok_or("an updated server must exist")?;
     if let Some(url) = data.url {
         if server.transport() != McpTransport::StreamableHttp {
             return Err("an MCP server update keeps its transport".to_owned());
