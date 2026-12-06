@@ -1200,12 +1200,29 @@ fn sparse_visibility(state: &State, account: Id, event: &neha::record::Event) ->
             .map(|approval_view| approval_view.chat)
     {
         view.approval_conversations.insert(approval, conversation);
+        if let Some(run) = state
+            .approvals
+            .iter()
+            .find(|approval_view| approval_view.approval == approval)
+            .map(|approval_view| approval_view.run)
+        {
+            view.approval_runs.insert(approval, run);
+        }
         conversations.insert(conversation);
     }
     if let Some(run) = event_id(event, "run")
         && let Some(run_view) = state.runs.get(&run)
     {
         view.run_conversations.insert(run, run_view.chat);
+        if let Some(title) = &run_view.subagent_title {
+            view.run_subagent_titles.insert(run, title.clone());
+        }
+        let thread = state
+            .messages
+            .iter()
+            .find(|message| message.id == run_view.message)
+            .and_then(|message| message.thread_id);
+        view.run_threads.insert(run, thread);
         conversations.insert(run_view.chat);
         if run_view.acting == account
             && (state.reads_chat(run_view.chat, account).is_some()
@@ -2045,6 +2062,39 @@ mod tests {
         assert_eq!(shown.data["conversation"], json!(group));
         // The private action details stay out of the member's copy.
         assert!(shown.data.get("chat").is_none());
+    }
+
+    #[test]
+    fn sparse_visibility_carries_the_subagent_source() {
+        let mut fixture = fixture();
+        fixture
+            .state
+            .runs
+            .get_mut(&fixture.group_run)
+            .unwrap()
+            .subagent_title = Some("Research".to_owned());
+        let event = event(
+            EventKind::ApprovalRequested,
+            Author::Bot(fixture.bot),
+            json!({
+                "approval": fixture.approval,
+                "run": fixture.group_run,
+                "bot": fixture.bot,
+                "chat": fixture.group,
+            }),
+        );
+        let view = sparse_visibility(&fixture.state, fixture.member, &event);
+        assert_eq!(
+            view.run_subagent_titles
+                .get(&fixture.group_run)
+                .map(String::as_str),
+            Some("Research")
+        );
+        assert_eq!(
+            view.approval_runs.get(&fixture.approval).copied(),
+            Some(fixture.group_run)
+        );
+        assert!(view.run_threads.contains_key(&fixture.group_run));
     }
 
     #[test]

@@ -425,7 +425,6 @@ impl RunQueue {
                 }
             }
         }
-        self.release_first_use_for_run(run);
     }
 
     /// Clears the marker of a Run whatever lane it was in.
@@ -1021,6 +1020,23 @@ fn working_directory_refusal(
 }
 
 /// Works the runs of one Bot, one at a time.
+/// Releases first-use claims once a Run has a recorded terminal state.
+///
+/// A Waiting Run keeps its claim: its first-use card is still unanswered.
+fn release_first_use_if_terminal(deps: &RunDeps, run: Id) {
+    let terminal = deps.state.lock().is_ok_and(|state| {
+        state.runs.get(&run).is_some_and(|view| {
+            matches!(
+                view.status,
+                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+            )
+        })
+    });
+    if terminal {
+        deps.runs.release_first_use_for_run(run);
+    }
+}
+
 /// Wakes the queued Subagent lanes after a child terminal transition.
 fn wake_child_slot(deps: &RunDeps, bot: Id, lane: Lane) {
     if lane != Lane::Main {
@@ -1221,6 +1237,7 @@ async fn work(
                         }
                         Err(error) => {
                             deps.runs.clear_active(bot, lane, run.id);
+                            deps.runs.release_first_use_for_run(run.id);
                             if lane != Lane::Main {
                                 deps.runs.wake_queued_subagents(&deps, bot, run.subagent);
                             }
@@ -1238,6 +1255,7 @@ async fn work(
                             return;
                         }
                     }
+                    release_first_use_if_terminal(&deps, run.id);
                     deps.runs.clear_active(bot, lane, run.id);
                     if lane != Lane::Main
                         && let Err(error) = enqueue_delivery(&deps, bot, &run).await
@@ -1618,6 +1636,7 @@ async fn work(
                         }
                         Err(error) => {
                             deps.runs.clear_active(bot, lane, run.id);
+                            deps.runs.release_first_use_for_run(run.id);
                             if lane != Lane::Main {
                                 deps.runs.wake_queued_subagents(&deps, bot, run.subagent);
                             }
@@ -1635,6 +1654,7 @@ async fn work(
                             return;
                         }
                     }
+                    release_first_use_if_terminal(&deps, run.id);
                     deps.runs.clear_active(bot, lane, run.id);
                     if lane != Lane::Main
                         && let Err(error) = enqueue_delivery(&deps, bot, &run).await
