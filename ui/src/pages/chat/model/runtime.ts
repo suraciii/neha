@@ -1623,7 +1623,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     ) {
       const run = typeof data.run === "string" ? data.run : null;
       const owner = chat ?? (run ? runChats.get(run) : null);
-      applyBackground(event, data, chat, run);
+      applyBackground(event, data, owner ?? null, run);
       if (owner && isGroupConversation(owner)) void refreshGroups();
     }
     if (
