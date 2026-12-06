@@ -117,7 +117,6 @@ const SPACE_SCHEMA: &[&str] = &[
 const V37_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_entities (space_id UUID NOT NULL, kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, kind, entity_id))",
     "CREATE INDEX IF NOT EXISTS space_entities_kind_seq ON space_entities(space_id, kind, updated_seq)",
-    "CREATE INDEX IF NOT EXISTS space_entities_entity_c ON space_entities(space_id, kind, entity_id COLLATE \"C\")",
     "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, PRIMARY KEY(space_id, message_id))",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq ON proj_messages(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq ON proj_messages(space_id, chat_id, thread_id, seq DESC)",
@@ -162,6 +161,8 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_group ON proj_group_bot_activity(space_id, bot_id, group_id)",
     "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_seq ON proj_group_bot_activity(space_id, bot_id, last_seq DESC)",
 ];
+
+const V37_ENTITY_INDEX: &str = "CREATE INDEX IF NOT EXISTS space_entities_entity_c ON space_entities(space_id, kind, entity_id COLLATE \"C\")";
 
 const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_schema (version BIGINT PRIMARY KEY)",
@@ -234,6 +235,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
                         .into(),
                 )));
             }
+            ensure_v37_entity_index(&mut transaction).await?;
         } else {
             ensure_v37_schema(&mut transaction).await?;
             sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
@@ -256,6 +258,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
+    ensure_v37_entity_index(&mut transaction).await?;
     for statement in HOST_SCHEMA {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
@@ -275,6 +278,19 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
     for statement in V37_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
+    ensure_v37_entity_index(connection).await?;
+    Ok(())
+}
+
+/// Adds the entity prefix index to an already expanded v37 table without
+/// changing either schema baseline. This runs on the owner connection; RLS and
+/// runtime-role DDL privileges are irrelevant to index creation.
+pub(super) async fn ensure_v37_entity_index(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    sqlx::query(V37_ENTITY_INDEX)
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 
@@ -607,7 +623,7 @@ pub(super) async fn enable_space_security(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_SCHEMA};
+    use super::{HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_SCHEMA};
     use crate::schema::{V37_TABLES, VERSION_THIRTY_SEVEN_STATEMENTS};
 
     #[test]
@@ -808,6 +824,7 @@ mod tests {
             .collect::<Vec<_>>();
         let postgres_indexes = V37_SCHEMA
             .iter()
+            .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter_map(|statement| index_shape(statement))
             .filter(|index| {
                 !index
@@ -819,6 +836,7 @@ mod tests {
         assert_eq!(sqlite_indexes, postgres_indexes);
         let prefix_indexes = V37_SCHEMA
             .iter()
+            .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter_map(|statement| index_shape(statement))
             .filter(|index| {
                 index
@@ -840,6 +858,7 @@ mod tests {
         );
         for statement in V37_SCHEMA
             .iter()
+            .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter(|statement| statement.starts_with("CREATE INDEX"))
         {
             assert_eq!(

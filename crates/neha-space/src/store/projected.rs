@@ -1413,21 +1413,33 @@ mod tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
-        let delete_sql = crate::entities::run_children_delete_sql(
-            space,
-            crate::entities::EntityKindName::RunStep,
-            run,
-        );
-        let plan_rows =
-            crate::postgres::space_raw_query(space, &format!("EXPLAIN (FORMAT TEXT) {delete_sql}"))
-                .fetch_all(&mut *transaction)
-                .await
-                .unwrap();
-        let plan = plan_rows
-            .iter()
-            .map(|row| row.get::<String, _>("QUERY PLAN"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        crate::postgres::space_raw_query(space, "SET LOCAL plan_cache_mode = force_generic_plan")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let upper = format!("[\"{run}\"-");
+        let mut plan = String::new();
+        for _ in 0..5 {
+            let plan_rows = crate::postgres::space_raw_query(
+                space,
+                &format!(
+                    "EXPLAIN (FORMAT TEXT) {}",
+                    crate::entities::RUN_CHILDREN_DELETE_SQL
+                ),
+            )
+            .bind(*space.as_uuid())
+            .bind("run_step")
+            .bind(&prefix)
+            .bind(&upper)
+            .fetch_all(&mut *transaction)
+            .await
+            .unwrap();
+            plan = plan_rows
+                .iter()
+                .map(|row| row.get::<String, _>("QUERY PLAN"))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
         assert!(plan.contains("space_entities_entity_c"), "{plan}");
         let index_cond = plan
             .lines()

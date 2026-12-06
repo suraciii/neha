@@ -17,7 +17,7 @@ pub(crate) use dto::EntityKindName;
 pub(crate) use dto::EntityPayload;
 pub(crate) use materialize::EntityMaterializer;
 #[cfg(all(test, feature = "postgres"))]
-pub(crate) use postgres::run_children_delete_sql;
+pub(crate) use postgres::RUN_CHILDREN_DELETE_SQL;
 #[cfg(feature = "postgres")]
 pub(crate) use postgres::write_entities as write_postgres_entities;
 pub(crate) use sqlite::write_entities as write_sqlite_entities;

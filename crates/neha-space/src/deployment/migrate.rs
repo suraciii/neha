@@ -2794,6 +2794,33 @@ mod tests {
         .await
         .unwrap();
         assert!(definition.contains("COLLATE \"C\""), "{definition}");
+
+        // An already expanded v36 Space keeps its v37 tables but may predate
+        // the additive index. Startup must repair it on the owner connection
+        // without bumping either baseline.
+        sqlx::query("DROP INDEX space_entities_entity_c")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 36, min_reader_version = 36")
+            .execute(&admin)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let expanded_version: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(expanded_version, (36, 36));
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT to_regclass('space_entities_entity_c') IS NOT NULL",
+            )
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+        );
         admin.close().await;
     }
 
