@@ -11,7 +11,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
@@ -41,6 +41,9 @@ pub(crate) struct WakeupState {
     /// Quiet Runs may be recorded before their Standing Work in legacy logs.
     /// Keep only the small identity needed to backfill or cascade them.
     orphan_quiet: HashMap<Id, BTreeSet<OrphanQuiet>>,
+    /// Known private Chats. An absent entry means unknown metadata, not a Chat
+    /// owned by the Run's acting User.
+    chats: HashMap<Id, ChatWakeup>,
     expiries: HashMap<ExpiryKey, PendingExpiry>,
     groups: HashMap<Id, Option<GroupRole>>,
     standing_work_paused: bool,
@@ -133,7 +136,6 @@ struct RunWakeup {
     chat: Id,
     bot: Id,
     acting: Id,
-    private_owner: Option<Id>,
     origin: RunOrigin,
     status: RunStatus,
     started: bool,
@@ -173,8 +175,14 @@ struct RevivableRequest {
 struct OrphanQuiet {
     run: Id,
     bot: Id,
-    private_owner: Option<Id>,
+    chat: Id,
     at: Timestamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChatWakeup {
+    owner: Id,
+    bot: Id,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -212,6 +220,15 @@ impl WakeupState {
         };
         for (id, group) in &state.groups {
             wakeup.groups.insert(*id, group.everyone);
+        }
+        for (id, chat) in &state.chats {
+            wakeup.chats.insert(
+                *id,
+                ChatWakeup {
+                    owner: chat.owner,
+                    bot: chat.bot,
+                },
+            );
         }
         for approval in &state.approvals {
             if approval.decided.is_none()
@@ -314,7 +331,7 @@ impl WakeupState {
                         OrphanQuiet {
                             run: run.id,
                             bot: run.bot,
-                            private_owner: state.chats.get(&run.chat).map(|chat| chat.owner),
+                            chat: run.chat,
                             at,
                         },
                     )?;
@@ -343,7 +360,6 @@ impl WakeupState {
                 chat: run.chat,
                 bot: run.bot,
                 acting: run.acting,
-                private_owner: state.chats.get(&run.chat).map(|chat| chat.owner),
                 origin: run.origin,
                 status: run.status,
                 started: run.started.is_some(),
@@ -401,14 +417,18 @@ impl WakeupState {
     /// Applies one already-validated event to the cache.
     ///
     /// The production wakeup predicate deliberately keeps its existing shape.
-    /// Group creation and grant changes also update the small amount of Group
-    /// metadata needed by later member removals, without causing an extra
-    /// durable wakeup-index write on their own.
+    /// Group and Chat metadata also updates the small amount of identity needed
+    /// by later cascades, without causing an extra durable wakeup-index write.
+    ///
+    /// This is an incremental cache update, not a transaction: a late capacity
+    /// error can leave earlier metadata changes in place. `CommitPlan::build`
+    /// calls it only on a cloned cache, so rejection leaves the caller's cache
+    /// unchanged. Direct callers must likewise clone or discard on error.
     pub(crate) fn apply_event(&mut self, event: &Event) -> Result<(), String> {
         if !event_affects_wakeup(event.kind)
             && !matches!(
                 event.kind,
-                EventKind::GroupCreated | EventKind::GroupGrantSet
+                EventKind::ChatCreated | EventKind::GroupCreated | EventKind::GroupGrantSet
             )
         {
             return Ok(());
@@ -418,6 +438,15 @@ impl WakeupState {
             .decode(&event.data)
             .map_err(|error| error.to_string())?;
         match data {
+            EventData::ChatCreated(data) => {
+                self.chats.insert(
+                    data.chat,
+                    ChatWakeup {
+                        owner: data.owner,
+                        bot: data.bot,
+                    },
+                );
+            }
             EventData::GroupCreated(data) => {
                 self.groups.insert(data.group, None);
             }
@@ -611,7 +640,6 @@ impl WakeupState {
             }
             EventData::StandingWorkFingerprint(_) | EventData::StandingWorkStopped(_) => {}
             EventData::RunQueued(data) => {
-                let private_owner = self.private_owner(data.chat, event.acting);
                 if data.quiet
                     && let (Some(work), Some(at)) = (data.standing_work, data.standing_scheduled_at)
                 {
@@ -623,7 +651,7 @@ impl WakeupState {
                             OrphanQuiet {
                                 run: data.run,
                                 bot: data.bot,
-                                private_owner,
+                                chat: data.chat,
                                 at,
                             },
                         )?;
@@ -635,7 +663,6 @@ impl WakeupState {
                         chat: data.chat,
                         bot: data.bot,
                         acting: event.acting.ok_or("a run names the User it acts for")?,
-                        private_owner,
                         origin: data.origin,
                         status: RunStatus::Queued,
                         started: false,
@@ -661,12 +688,10 @@ impl WakeupState {
                     run.started_at = Some(event.at);
                     self.runs.insert(data.run, run);
                 } else {
-                    let private_owner = self.private_owner(data.chat, event.acting);
                     let run = self.runs.entry(data.run).or_insert_with(|| RunWakeup {
                         chat: data.chat,
                         bot: data.bot,
                         acting: event.acting.expect("validated start names its User"),
-                        private_owner,
                         origin: RunOrigin::User,
                         status: RunStatus::Running,
                         started: true,
@@ -905,6 +930,11 @@ impl WakeupState {
                 run.status = RunStatus::Running;
             }
             EventData::BotDeleted(data) => {
+                let bot_chats = self
+                    .chats
+                    .iter()
+                    .filter_map(|(id, chat)| (chat.bot == data.bot).then_some(*id))
+                    .collect::<HashSet<_>>();
                 let works = self
                     .works
                     .iter()
@@ -918,30 +948,40 @@ impl WakeupState {
                     .runs
                     .iter()
                     .chain(self.terminal_runs.iter())
-                    .filter_map(|(id, run)| (run.bot == data.bot).then_some(*id))
+                    .filter_map(|(id, run)| {
+                        (run.bot == data.bot || bot_chats.contains(&run.chat)).then_some(*id)
+                    })
                     .collect::<Vec<_>>();
                 for run in runs {
                     self.remove_run(run);
                 }
                 self.expiries.retain(|_, expiry| expiry.bot != data.bot);
+                self.chats.retain(|id, _| !bot_chats.contains(id));
                 self.orphan_quiet.retain(|_, entries| {
-                    entries.retain(|quiet| quiet.bot != data.bot);
+                    entries
+                        .retain(|quiet| quiet.bot != data.bot && !bot_chats.contains(&quiet.chat));
                     !entries.is_empty()
                 });
                 self.revivable.retain(|_, request| request.bot != data.bot);
             }
             EventData::UserRemoved(data) => {
+                let user_chats = self
+                    .chats
+                    .iter()
+                    .filter_map(|(id, chat)| (chat.owner == data.user).then_some(*id))
+                    .collect::<HashSet<_>>();
                 let runs = self
                     .runs
                     .iter()
                     .chain(self.terminal_runs.iter())
-                    .filter_map(|(id, run)| (run.private_owner == Some(data.user)).then_some(*id))
+                    .filter_map(|(id, run)| user_chats.contains(&run.chat).then_some(*id))
                     .collect::<Vec<_>>();
                 for run in runs {
                     self.remove_run(run);
                 }
+                self.chats.retain(|id, _| !user_chats.contains(id));
                 self.orphan_quiet.retain(|_, entries| {
-                    entries.retain(|quiet| quiet.private_owner != Some(data.user));
+                    entries.retain(|quiet| !user_chats.contains(&quiet.chat));
                     !entries.is_empty()
                 });
             }
@@ -1097,14 +1137,6 @@ impl WakeupState {
         for work in self.works.values_mut().filter(|work| keep(work)) {
             work.paused = true;
             work.next_due = None;
-        }
-    }
-
-    fn private_owner(&self, chat: Id, acting: Option<Id>) -> Option<Id> {
-        if self.groups.contains_key(&chat) {
-            None
-        } else {
-            acting
         }
     }
 

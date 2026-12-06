@@ -4,6 +4,11 @@
 //! State. The plan owns only the events and the small wakeup cache; applying it
 //! after COMMIT runs the same validated events over the real State and swaps the
 //! cache. It never clones or materializes the full State.
+//!
+//! PR-2 integration still owns three policy decisions outside this core slice:
+//! capacity errors must map to an explicit fail-fast policy, post-COMMIT apply
+//! must be serialized with watermark advancement, and the caller must define
+//! the clock window used for `next_wakeup_at`.
 
 #![allow(dead_code)]
 
@@ -355,6 +360,9 @@ mod tests {
 
     #[test]
     fn build_source_has_no_full_state_clone_or_materialize() {
+        // This source guard catches only explicit full-State clone/materialize
+        // calls in `build`; it cannot see inside helpers. The test-only
+        // `OverlayState::materialize` gate is the compile-time backstop.
         let source = include_str!("plan.rs");
         let start = source.find("pub(crate) fn build(").expect("build function");
         let rest = &source[start..];

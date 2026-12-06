@@ -329,6 +329,160 @@ fn user_removal_drops_private_expiries_but_keeps_group_history() {
 }
 
 #[test]
+fn a_legacy_run_without_chat_metadata_survives_user_removal() {
+    let (mut state, owner, bot, _chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut state, member, 1);
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    let run = Id::new();
+    let unknown_chat = Id::new();
+    let started = acted_event(
+        EventKind::RunStarted,
+        Author::Bot(bot),
+        member,
+        run_data(unknown_chat, bot, run),
+        2,
+    );
+    state.apply(&started).unwrap();
+    wakeup.apply_event(&started).unwrap();
+    assert!(wakeup.has_active_run(run));
+
+    let removed = event(
+        EventKind::UserRemoved,
+        Author::User(member),
+        serde_json::json!({"user": member, "owner": owner}),
+        3,
+    );
+    apply_commit(&mut state, &mut wakeup, removed);
+    assert!(state.runs.contains_key(&run));
+    assert!(wakeup.has_active_run(run));
+}
+
+#[test]
+fn a_legacy_run_without_chat_metadata_matches_bot_deletion() {
+    let (mut state, owner, bot, _chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut state, member, 1);
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    let run = Id::new();
+    let unknown_chat = Id::new();
+    let started = acted_event(
+        EventKind::RunStarted,
+        Author::Bot(bot),
+        member,
+        run_data(unknown_chat, bot, run),
+        2,
+    );
+    state.apply(&started).unwrap();
+    wakeup.apply_event(&started).unwrap();
+
+    let deleted = event(
+        EventKind::BotDeleted,
+        Author::User(owner),
+        serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+        3,
+    );
+    let before = state.clone();
+    let direct_error = state.apply(&deleted).unwrap_err();
+    assert_eq!(state, before);
+    assert_eq!(
+        CommitPlan::build(
+            &before,
+            Seq::from_i64(2).unwrap(),
+            vec![deleted],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        ),
+        Err(CommitPlanError::Event {
+            kind: EventKind::BotDeleted,
+            seq: Seq::from_i64(3).unwrap(),
+            message: direct_error,
+        })
+    );
+    assert!(wakeup.has_active_run(run));
+
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            member,
+            run_finished(run, "succeeded"),
+            4,
+        ),
+    );
+    assert!(!wakeup.has_active_run(run));
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            5,
+        ),
+    );
+    assert!(!state.bots.contains_key(&bot));
+    assert!(!state.runs.contains_key(&run));
+}
+
+#[test]
+fn bot_deletion_removes_a_foreign_bot_run_from_its_known_private_chat() {
+    let (mut state, owner, bot, _chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut state, member, 1);
+    let deleted_bot = a_bot(&mut state, owner, 2);
+    state
+        .apply(&event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            serde_json::json!({"bot": deleted_bot, "access": {"kind": "everyone"}}),
+            4,
+        ))
+        .unwrap();
+    let private_chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(member),
+            chat_created(private_chat, member, deleted_bot),
+            5,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    let run = Id::new();
+    let started = acted_event(
+        EventKind::RunStarted,
+        Author::Bot(bot),
+        member,
+        run_data(private_chat, bot, run),
+        6,
+    );
+    state.apply(&started).unwrap();
+    wakeup.apply_event(&started).unwrap();
+    assert!(wakeup.has_active_run(run));
+
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": deleted_bot,
+                "deleted_by": owner,
+                "groups": [],
+            }),
+            7,
+        ),
+    );
+    assert!(!state.chats.contains_key(&private_chat));
+    assert!(!state.runs.contains_key(&run));
+    assert!(!wakeup.has_active_run(run));
+}
+
+#[test]
 fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
     let (mut state, owner, bot, chat) = vault_state();
     let run = Id::new();
