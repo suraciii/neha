@@ -67,7 +67,7 @@ impl ProjectedStore {
             ProjectionTrust::Fresh => Self::from_state(record, State::default(), Seq::ZERO),
             ProjectionTrust::Trusted => {
                 let mut state = State::default();
-                let seq = record.replay(&mut state).await?;
+                let seq = record.replay_trusted(&mut state).await?;
                 if seq != metadata.last_seq {
                     return Err(StoreError::Corrupt(
                         "the certified projection cursor does not match record replay".to_owned(),

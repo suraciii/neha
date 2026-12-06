@@ -240,3 +240,80 @@ impl SpaceBackend for PgSpaceBackend {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::AppendRequest;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn postgres_cold_reads_tolerate_concurrent_appends() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let owner = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "cold-read:owner".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    serde_json::json!({"display_name":"Owner","is_admin":true}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let backend = PgSpaceBackend::new((*pool).clone(), control_pool);
+        let writer = {
+            let projected = projected.clone();
+            tokio::spawn(async move {
+                for batch in 0..20 {
+                    let drafts = (0..25)
+                        .map(|index| {
+                            let user = Id::new();
+                            EventDraft::new(
+                                EventKind::UserJoined,
+                                Author::User(user),
+                                serde_json::json!({
+                                    "display_name":format!("Cold {batch}-{index}"),
+                                    "is_admin":false,
+                                }),
+                            )
+                        })
+                        .collect();
+                    projected
+                        .append(AppendRequest::new(
+                            Id::new(),
+                            format!("cold-read:batch:{batch}"),
+                            drafts,
+                        ))
+                        .await
+                        .unwrap();
+                }
+            })
+        };
+        for _ in 0..100 {
+            backend.read_directory(space).await.unwrap();
+            backend
+                .departure_impact(space, "missing-subject")
+                .await
+                .unwrap();
+        }
+        writer.await.unwrap();
+        let directory = backend.read_directory(space).await.unwrap();
+        assert_eq!(directory.roles.len(), 501);
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+    }
+}

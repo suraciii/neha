@@ -389,6 +389,12 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         &'a self,
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>>;
+    /// Replays a leased record with the strict physical-continuity proof used
+    /// by startup. Cold readers use `replay` and its best-effort snapshot.
+    fn replay_trusted<'a>(
+        &'a self,
+        projection: &'a mut dyn Projection,
+    ) -> BoxFuture<'a, Result<Seq, StoreError>>;
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
     fn vault_values_for<'a>(
         &'a self,
@@ -660,6 +666,14 @@ impl Store {
     /// Replays the whole record into a projection.
     pub async fn replay(&self, projection: &mut impl Projection) -> Result<Seq, StoreError> {
         self.backend.replay(projection).await
+    }
+
+    /// Replays a leased record with startup's strict continuity checks.
+    pub(crate) async fn replay_trusted(
+        &self,
+        projection: &mut impl Projection,
+    ) -> Result<Seq, StoreError> {
+        self.backend.replay_trusted(projection).await
     }
 
     /// Returns a recorded command, if the record holds it.

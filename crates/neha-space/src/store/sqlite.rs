@@ -649,8 +649,30 @@ impl SqliteStore {
         answer.await.map_err(|_| StoreError::WriterGone)?
     }
 
-    /// Replays the whole record into a projection.
+    /// Replays a cold record from one consistent SQLite read snapshot. This is
+    /// deliberately best-effort: a concurrent append may commit after the
+    /// snapshot and is simply observed on the next read.
     pub async fn replay(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
+        let mut connection = self.reader.acquire().await?;
+        let mut transaction = connection.begin().await?;
+        let mut cursor = Seq::ZERO;
+        loop {
+            let page = read_events_from(&mut transaction, cursor, PAGE_SIZE).await?;
+            for event in &page.events {
+                projection.apply(event).map_err(StoreError::Corrupt)?;
+            }
+            if page.next <= cursor {
+                break;
+            }
+            cursor = page.next;
+        }
+        transaction.commit().await?;
+        Ok(cursor)
+    }
+
+    /// Replays a leased record with startup's strict cursor and physical
+    /// continuity checks.
+    pub async fn replay_trusted(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
         let last = self.last_seq().await?;
         let mut cursor = Seq::ZERO;
         while cursor < last {
@@ -2061,6 +2083,12 @@ impl RecordBackend for SqliteStore {
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>> {
         Box::pin(self.replay(projection))
+    }
+    fn replay_trusted<'a>(
+        &'a self,
+        projection: &'a mut dyn Projection,
+    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
+        Box::pin(self.replay_trusted(projection))
     }
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(self.command(command))

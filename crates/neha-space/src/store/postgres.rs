@@ -1047,8 +1047,28 @@ impl PostgresStore {
         Ok((state, last))
     }
 
-    /// Restores a snapshot or replays the record into a projection.
+    /// Restores a cold snapshot or replays a best-effort consistent snapshot.
     pub async fn replay(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
+        let (state, seq) = read_projection_with_cursor(&self.pool, self.space_id).await?;
+        if projection.restore_snapshot(&state).is_ok() {
+            return Ok(seq);
+        }
+        let mut cursor = Seq::ZERO;
+        loop {
+            let page = self.events_from(cursor, PAGE_SIZE).await?;
+            for event in &page.events {
+                projection.apply(event).map_err(StoreError::Corrupt)?;
+            }
+            if page.next <= cursor {
+                return Ok(cursor);
+            }
+            cursor = page.next;
+        }
+    }
+
+    /// Restores a leased snapshot and enforces startup's strict continuity
+    /// proof over the complete physical record.
+    pub async fn replay_trusted(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
         let (state, seq) = load_projection(&self.pool, self.space_id).await?;
         if projection.restore_snapshot(&state).is_ok() {
             return Ok(seq);
@@ -1461,6 +1481,41 @@ async fn initialize_metadata(
     Ok(scope)
 }
 
+fn restore_snapshot(row: Option<PgRow>) -> Result<(State, Seq), StoreError> {
+    let mut state = State::default();
+    let mut cursor = Seq::ZERO;
+    if let Some(row) = row {
+        let schema_version: i64 = row.try_get("schema_version")?;
+        let format_version: i32 = row.try_get("state_format_version")?;
+        let seq: i64 = row.try_get("seq")?;
+        let blob: Vec<u8> = row.try_get("state_blob")?;
+        if schema_version <= crate::schema::build_schema_version()
+            && format_version == STATE_FORMAT_VERSION
+        {
+            match snapshot::decode(&blob) {
+                Ok(decoded) => {
+                    state = decoded;
+                    cursor = Seq::from_i64(seq).ok_or_else(|| corrupt("snapshot cursor"))?;
+                }
+                Err(reason) => {
+                    tracing::warn!(target: "neha::startup", reason, "discarding an incompatible Space snapshot");
+                }
+            }
+        } else {
+            tracing::warn!(
+                target: "neha::startup",
+                schema_version,
+                format_version,
+                "discarding an incompatible Space snapshot"
+            );
+        }
+    }
+    Ok((state, cursor))
+}
+
+/// Loads a leased Space projection with startup's strict physical-continuity
+/// proof. Cold readers use `read_projection` and its single best-effort
+/// snapshot instead.
 pub(crate) async fn load_projection(
     pool: &PgPool,
     space_id: Id,
@@ -1496,34 +1551,7 @@ pub(crate) async fn load_projection(
     )
     .fetch_optional(pool)
     .await?;
-    let mut state = State::default();
-    let mut cursor = Seq::ZERO;
-    if let Some(row) = row {
-        let schema_version: i64 = row.try_get("schema_version")?;
-        let format_version: i32 = row.try_get("state_format_version")?;
-        let seq: i64 = row.try_get("seq")?;
-        let blob: Vec<u8> = row.try_get("state_blob")?;
-        if schema_version <= crate::schema::build_schema_version()
-            && format_version == STATE_FORMAT_VERSION
-        {
-            match snapshot::decode(&blob) {
-                Ok(decoded) => {
-                    state = decoded;
-                    cursor = Seq::from_i64(seq).ok_or_else(|| corrupt("snapshot cursor"))?;
-                }
-                Err(reason) => {
-                    tracing::warn!(target: "neha::startup", reason, "discarding an incompatible Space snapshot");
-                }
-            }
-        } else {
-            tracing::warn!(
-                target: "neha::startup",
-                schema_version,
-                format_version,
-                "discarding an incompatible Space snapshot"
-            );
-        }
-    }
+    let (mut state, mut cursor) = restore_snapshot(row)?;
     if cursor > last {
         return Err(corrupt("snapshot cursor is ahead of last_seq"));
     }
@@ -1547,9 +1575,43 @@ pub(crate) async fn load_projection(
     Ok((state, last))
 }
 
+/// Reads a cold Space projection from one consistent PostgreSQL snapshot.
+/// Concurrent appends may commit after this snapshot; they are observed on the
+/// next cold read rather than being misclassified as record corruption.
+pub(crate) async fn read_projection_with_cursor(
+    pool: &PgPool,
+    space_id: Id,
+) -> Result<(State, Seq), StoreError> {
+    let mut connection = pool.acquire().await?;
+    let mut transaction = connection.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *transaction)
+        .await?;
+    let row = space_query(
+        space_id,
+        "SELECT schema_version, state_format_version, seq, state_blob FROM space_snapshots",
+    )
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let (mut state, mut cursor) = restore_snapshot(row)?;
+    loop {
+        let page = read_events_from(&mut transaction, space_id, cursor, PAGE_SIZE).await?;
+        for event in &page.events {
+            state.apply(event).map_err(StoreError::Corrupt)?;
+        }
+        if page.next <= cursor {
+            break;
+        }
+        cursor = page.next;
+    }
+    transaction.commit().await?;
+    state.prune_finished_replay_state();
+    Ok((state, cursor))
+}
+
 /// Reads a cold Space projection without taking its writer lease.
 pub(crate) async fn read_projection(pool: &PgPool, space_id: Id) -> Result<State, StoreError> {
-    load_projection(pool, space_id)
+    read_projection_with_cursor(pool, space_id)
         .await
         .map(|(state, _)| state)
 }
@@ -2036,6 +2098,12 @@ impl RecordBackend for PostgresStore {
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>> {
         Box::pin(self.replay(projection))
+    }
+    fn replay_trusted<'a>(
+        &'a self,
+        projection: &'a mut dyn Projection,
+    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
+        Box::pin(self.replay_trusted(projection))
     }
 
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
