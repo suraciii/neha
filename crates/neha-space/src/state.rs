@@ -1912,7 +1912,7 @@ pub struct State {
     pub(crate) handoff_observed: HashSet<Id>,
     /// The cursor of each recorded reply, by run and step, so a recovery can
     /// place a reply before or after the handoff it must respect.
-    reply_seqs: HashMap<(Id, u32), Seq>,
+    pub(crate) reply_seqs: HashMap<(Id, u32), Seq>,
     /// The calls of each run's in-flight step that a wait already recorded as
     /// skipped, by run. A completed step's own record replaces the entry, so
     /// this holds only the skips a resume has to read before its step ends.

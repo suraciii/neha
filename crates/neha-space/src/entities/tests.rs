@@ -73,6 +73,23 @@ fn mcp(id: Id) -> McpServerView {
     }
 }
 
+fn skill(id: Id, name: &str) -> crate::state::SkillView {
+    crate::state::SkillView {
+        id,
+        library: neha::record::SkillLibrary::Space,
+        bot: None,
+        name: name.to_owned(),
+        description: "description".to_owned(),
+        body: "body".to_owned(),
+        scripts: Vec::new(),
+        references: Vec::new(),
+        assets: Vec::new(),
+        by: Id::new(),
+        plugin: None,
+        seq: seq(1),
+    }
+}
+
 fn run(id: Id) -> RunView {
     RunView {
         id,
@@ -469,6 +486,327 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
 }
 
 #[test]
+fn missing_security_fields_fail_closed_instead_of_widening_access() {
+    let id = Id::new();
+    let bot = Id::new();
+    for (kind, json) in [
+        (
+            EntityKindName::VaultEntry,
+            json!({"entity":"vault_entry","entry":id}),
+        ),
+        (
+            EntityKindName::McpServer,
+            json!({"entity":"mcp_server","server":id}),
+        ),
+        (
+            EntityKindName::RemovedMcp,
+            json!({"entity":"removed_mcp","server":id}),
+        ),
+        (EntityKindName::Skill, json!({"entity":"skill","id":id})),
+    ] {
+        assert!(
+            EntityPayload::decode(kind, &id.to_string(), 1, &json.to_string()).is_err(),
+            "{kind:?} accepted a missing security field"
+        );
+    }
+
+    for (kind, json) in [
+        (
+            EntityKindName::VaultEntry,
+            json!({"entity":"vault_entry","entry":id,"bots":{"chosen":[]}}),
+        ),
+        (
+            EntityKindName::McpServer,
+            json!({"entity":"mcp_server","server":id,"scope":"space","user":bot}),
+        ),
+        (
+            EntityKindName::RemovedMcp,
+            json!({"entity":"removed_mcp","server":id,"scope":"user","user":null}),
+        ),
+        (
+            EntityKindName::Skill,
+            json!({"entity":"skill","id":id,"library":"space","bot":bot}),
+        ),
+    ] {
+        assert!(
+            EntityPayload::decode(kind, &id.to_string(), 1, &json.to_string()).is_err(),
+            "{kind:?} accepted contradictory security fields"
+        );
+    }
+
+    for (kind, json) in [
+        (
+            EntityKindName::VaultEntry,
+            json!({"entity":"vault_entry","entry":id,"bots":{"chosen":[bot]}}),
+        ),
+        (
+            EntityKindName::McpServer,
+            json!({"entity":"mcp_server","server":id,"scope":"user","user":bot}),
+        ),
+        (
+            EntityKindName::RemovedMcp,
+            json!({"entity":"removed_mcp","server":id,"scope":"user","user":bot}),
+        ),
+        (
+            EntityKindName::Skill,
+            json!({"entity":"skill","id":id,"library":"bot","bot":bot}),
+        ),
+    ] {
+        assert!(
+            EntityPayload::decode(kind, &id.to_string(), 1, &json.to_string()).is_ok(),
+            "{kind:?} rejected an explicit narrow security shape"
+        );
+    }
+}
+
+#[test]
+fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
+    macro_rules! roundtrip {
+        ($variant:ident, $dto:ty, $value:expr, $id:expr) => {{
+            let dto: $dto = serde_json::from_value($value).unwrap();
+            let payload = EntityPayload::$variant(dto);
+            let encoded = payload.encode($id).unwrap();
+            assert_eq!(
+                EntityPayload::decode(EntityKindName::$variant, $id, 1, &encoded).unwrap(),
+                payload,
+                "{} did not round-trip",
+                EntityKindName::$variant.as_str()
+            );
+            assert!(payload.encode("not-an-entity-identity").is_err());
+        }};
+    }
+
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let server = Id::new();
+    let run = Id::new();
+    let action = Id::new();
+    let entry = Id::new();
+    let skill = Id::new();
+
+    roundtrip!(SpaceSettings, SpaceSettingsDto, json!({}), "singleton");
+    roundtrip!(User, UserDto, json!({"id":user}), &user.to_string());
+    roundtrip!(Bot, BotDto, json!({"id":bot}), &bot.to_string());
+    roundtrip!(
+        Computer,
+        ComputerDto,
+        json!({"id":computer}),
+        &computer.to_string()
+    );
+    roundtrip!(Chat, ChatDto, json!({"id":user}), &user.to_string());
+    roundtrip!(Group, GroupDto, json!({"id":user}), &user.to_string());
+    roundtrip!(
+        Provider,
+        ProviderDto,
+        json!({"id":server}),
+        &server.to_string()
+    );
+    roundtrip!(
+        Model,
+        ModelDto,
+        json!({"id":server,"provider":user}),
+        &server.to_string()
+    );
+    roundtrip!(Rule, RuleDto, json!({"rule":server}), &server.to_string());
+    roundtrip!(
+        Skill,
+        SkillDto,
+        json!({"id":skill,"library":"bot","bot":bot}),
+        &skill.to_string()
+    );
+    roundtrip!(
+        McpServer,
+        McpServerDto,
+        json!({"server":server,"scope":"user","user":user}),
+        &server.to_string()
+    );
+    roundtrip!(
+        RemovedMcp,
+        RemovedMcpDto,
+        json!({"server":server,"scope":"user","user":user}),
+        &server.to_string()
+    );
+    roundtrip!(
+        Plugin,
+        PluginDto,
+        json!({"plugin":server}),
+        &server.to_string()
+    );
+    roundtrip!(
+        VaultEntry,
+        VaultEntryDto,
+        json!({"entry":entry,"bots":{"chosen":[bot]}}),
+        &entry.to_string()
+    );
+    roundtrip!(
+        Memory,
+        MemoryDto,
+        json!({"memory":server}),
+        &server.to_string()
+    );
+    roundtrip!(
+        Board,
+        BoardDto,
+        json!({"board":server}),
+        &server.to_string()
+    );
+    roundtrip!(Task, TaskDto, json!({"task":server}), &server.to_string());
+    roundtrip!(
+        PageAcl,
+        PageAclDto,
+        json!({"page":server}),
+        &server.to_string()
+    );
+    roundtrip!(ActiveRun, ActiveRunDto, json!({"id":run}), &run.to_string());
+    roundtrip!(
+        RunStep,
+        StepDto,
+        json!({"run":run,"index":1}),
+        &tuple_json(&[json!(run), json!(1)])
+    );
+    roundtrip!(
+        RunAction,
+        ActionDto,
+        json!({"id":action,"run":run}),
+        &action.to_string()
+    );
+    roundtrip!(
+        RunReply,
+        RunReplyDto,
+        json!({"run":run,"ordinal":0,"reply":{"run":run,"step":1,"calls":[]}}),
+        &tuple_json(&[json!(run), json!(0)])
+    );
+    roundtrip!(
+        RunSteer,
+        RunSteerDto,
+        json!({"run":run,"ordinal":0,"message":user}),
+        &tuple_json(&[json!(run), json!(0)])
+    );
+    roundtrip!(
+        RunAnswer,
+        RunAnswerDto,
+        json!({"run":run,"step":1,"call":"call","kind":"vault","value":"answer"}),
+        &tuple_json(&[json!(run), json!(1), json!("call")])
+    );
+    roundtrip!(
+        ReplySeq,
+        ReplySeqDto,
+        json!({"run":run,"step":1,"seq":seq(1)}),
+        &tuple_json(&[json!(run), json!(1)])
+    );
+    roundtrip!(
+        WaitSkip,
+        WaitSkipDto,
+        json!({"run":run,"ordinal":0,"skipped":{"call":"call","text":"skipped"}}),
+        &tuple_json(&[json!(run), json!(0)])
+    );
+    roundtrip!(
+        Approval,
+        ApprovalDto,
+        json!({"approval":server}),
+        &server.to_string()
+    );
+    roundtrip!(
+        Question,
+        QuestionDto,
+        json!({"question":server}),
+        &server.to_string()
+    );
+    roundtrip!(
+        VaultRequest,
+        VaultRequestDto,
+        json!({"request":server}),
+        &server.to_string()
+    );
+    roundtrip!(
+        NotificationMute,
+        NotificationMuteDto,
+        json!({"user":user,"scope":{"kind":"space"}}),
+        &tuple_json(&[json!(user), json!({"kind":"space"})])
+    );
+    roundtrip!(
+        InFlightMode,
+        InFlightModeDto,
+        json!({"user":user}),
+        &user.to_string()
+    );
+    roundtrip!(
+        PrimaryBot,
+        PrimaryBotDto,
+        json!({"user":user,"bot":bot}),
+        &user.to_string()
+    );
+    roundtrip!(
+        PrimaryBotInitialized,
+        UserIdDto,
+        json!({"user":user}),
+        &user.to_string()
+    );
+    roundtrip!(
+        VaultUse,
+        VaultUseDto,
+        json!({"entry":entry,"computer":computer}),
+        &tuple_json(&[json!(entry), json!(computer)])
+    );
+    roundtrip!(
+        VaultLastUse,
+        VaultLastUseDto,
+        json!({"entry":entry,"bot":bot}),
+        &entry.to_string()
+    );
+    roundtrip!(
+        FirstUse,
+        FirstUseDto,
+        json!({"bot":bot,"user":user,"computer":computer}),
+        &tuple_json(&[json!(bot), json!(user), json!(computer)])
+    );
+    roundtrip!(
+        ScriptRun,
+        ScriptRunDto,
+        json!({"bot":bot,"user":user,"skill":skill,"script":"run.sh"}),
+        &tuple_json(&[json!(bot), json!(user), json!(skill), json!("run.sh")])
+    );
+    roundtrip!(
+        McpCall,
+        McpCallDto,
+        json!({"bot":bot,"user":user,"server":server,"tool":"read"}),
+        &tuple_json(&[json!(bot), json!(user), json!(server), json!("read")])
+    );
+    roundtrip!(ScreenRun, RunIdDto, json!({"run":run}), &run.to_string());
+    roundtrip!(
+        AppControlRun,
+        RunIdDto,
+        json!({"run":run}),
+        &run.to_string()
+    );
+    roundtrip!(
+        ScreenGeneration,
+        ScreenGenerationDto,
+        json!({"computer":computer,"bot":null,"generation":1}),
+        &tuple_json(&[json!(computer), Value::Null])
+    );
+    roundtrip!(
+        ScreenMove,
+        ScreenMoveDto,
+        json!({"bot":bot,"from_computer":computer}),
+        &bot.to_string()
+    );
+    roundtrip!(
+        StandingAdmission,
+        StandingAdmissionDto,
+        json!({"run":run}),
+        &run.to_string()
+    );
+    roundtrip!(
+        StandingWork,
+        StandingWorkDto,
+        json!({"work":server}),
+        &server.to_string()
+    );
+}
+
+#[test]
 fn materializer_coalesces_maps_and_rewrites_vec_suffix_ordinals() {
     let id = Id::new();
     let mut base = State::default();
@@ -516,6 +854,144 @@ fn materializer_coalesces_maps_and_rewrites_vec_suffix_ordinals() {
         panic!("wrong payload");
     };
     assert_eq!(dto.ordinal, 0);
+}
+
+#[test]
+fn vec_suffix_rewrite_uses_the_latest_point_touch_and_matches_incremental_writes() {
+    let first = skill(Id::new(), "first");
+    let second = skill(Id::new(), "second");
+    let mut base = State::default();
+    base.skills = vec![first.clone(), second.clone()];
+
+    let mut batch = OverlayState::new(&base, ReadSet::all());
+    batch.begin_event(seq(1));
+    batch.remove_skill(&first.id);
+    batch.commit_event();
+    batch.begin_event(seq(2));
+    batch.skill_mut(&second.id).unwrap().name = "second-updated".to_owned();
+    batch.commit_event();
+    let batch_mutations = EntityMaterializer::mutations(&batch.into_delta(), &base).unwrap();
+    let batch_row = find(
+        &batch_mutations,
+        EntityKindName::Skill,
+        &second.id.to_string(),
+    );
+    assert!(matches!(
+        batch_row.change,
+        EntityChange::Upsert { updated_seq, .. } if updated_seq == seq(2)
+    ));
+
+    let mut state = base.clone();
+    let mut incremental = Vec::new();
+    for event_seq in [1, 2] {
+        let delta = {
+            let mut overlay = OverlayState::new(&state, ReadSet::all());
+            overlay.begin_event(seq(event_seq));
+            if event_seq == 1 {
+                overlay.remove_skill(&first.id);
+            } else {
+                overlay.skill_mut(&second.id).unwrap().name = "second-updated".to_owned();
+            }
+            overlay.commit_event();
+            overlay.into_delta()
+        };
+        incremental.extend(EntityMaterializer::mutations(&delta, &state).unwrap());
+        delta.apply_to(&mut state);
+    }
+    let incremental_row = incremental
+        .iter()
+        .rev()
+        .find(|mutation| {
+            mutation.kind == EntityKindName::Skill && mutation.entity_id == second.id.to_string()
+        })
+        .unwrap();
+    assert_eq!(batch_row, incremental_row);
+}
+
+#[test]
+fn batched_and_incremental_entity_rows_match_across_deletes_and_run_cascades() {
+    let first = skill(Id::new(), "first");
+    let second = skill(Id::new(), "second");
+    let run = run(Id::new());
+    let mut base = State::default();
+    base.skills = vec![first.clone(), second.clone()];
+    base.runs.insert(run.id, run.clone());
+    base.replies.insert(
+        run.id,
+        vec![RunReply {
+            run: run.id,
+            step: 1,
+            consumed_steers: Vec::new(),
+            content: Some("working".to_owned()),
+            calls: Vec::new(),
+            usage: None,
+            decision: None,
+        }],
+    );
+    base.run_steers.insert(run.id, vec![Id::new()]);
+    base.vault_answers
+        .insert((run.id, 1, "call".to_owned()), "answer".to_owned());
+    base.reply_seqs.insert((run.id, 1), seq(0));
+    base.wait_skips.insert(run.id, run.steps[0].skipped.clone());
+
+    let apply_step = |overlay: &mut OverlayState<'_>, step: i64| match step {
+        1 => {
+            overlay.remove_skill(&first.id);
+        }
+        2 => {
+            overlay.skill_mut(&second.id).unwrap().name = "second-updated".to_owned();
+        }
+        3 => {
+            let active = run_mut(overlay, run.id);
+            active.status = RunStatus::Succeeded;
+            active.approval = None;
+            active.vault_request = None;
+            active.question = None;
+            overlay.remove_reply(&run.id);
+            overlay.remove_run_steer(&run.id);
+            overlay.retain_vault_answers(|(known, _, _), _| *known != run.id);
+            overlay.retain_reply_seqs(|(known, _), _| *known != run.id);
+            overlay.remove_wait_skip(&run.id);
+        }
+        _ => unreachable!(),
+    };
+    let normalize = |mutations: &[EntityMutation]| {
+        mutations
+            .iter()
+            .map(|mutation| {
+                let key = match &mutation.change {
+                    EntityChange::DeleteRunChildren { run, .. } => {
+                        ("run_children".to_owned(), run.to_string())
+                    }
+                    _ => (format!("{:?}", mutation.kind), mutation.entity_id.clone()),
+                };
+                (key, mutation.clone())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+
+    let mut batch = OverlayState::new(&base, ReadSet::all());
+    for step in 1..=3 {
+        batch.begin_event(seq(step));
+        apply_step(&mut batch, step);
+        batch.commit_event();
+    }
+    let batch_rows = normalize(&EntityMaterializer::mutations(&batch.into_delta(), &base).unwrap());
+
+    let mut state = base.clone();
+    let mut incremental = Vec::new();
+    for step in 1..=3 {
+        let delta = {
+            let mut overlay = OverlayState::new(&state, ReadSet::all());
+            overlay.begin_event(seq(step));
+            apply_step(&mut overlay, step);
+            overlay.commit_event();
+            overlay.into_delta()
+        };
+        incremental.extend(EntityMaterializer::mutations(&delta, &state).unwrap());
+        delta.apply_to(&mut state);
+    }
+    assert_eq!(batch_rows, normalize(&incremental));
 }
 
 #[test]

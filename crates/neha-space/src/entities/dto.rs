@@ -61,7 +61,7 @@ fn empty_question_input() -> QuestionInput {
 }
 
 fn default_mcp_scope() -> McpScope {
-    McpScope::Space
+    McpScope::User
 }
 
 fn default_notification_scope() -> NotificationScope {
@@ -77,7 +77,7 @@ fn default_rule_effect() -> RuleEffect {
 }
 
 fn default_skill_library() -> SkillLibrary {
-    SkillLibrary::Space
+    SkillLibrary::Bot
 }
 
 fn default_vault_kind() -> VaultKind {
@@ -85,7 +85,7 @@ fn default_vault_kind() -> VaultKind {
 }
 
 fn default_vault_bots() -> VaultBots {
-    VaultBots::All
+    VaultBots::Chosen(Vec::new())
 }
 
 fn default_memory_kind() -> MemoryKind {
@@ -382,10 +382,10 @@ pub(crate) struct RemovedMcpDto {
     pub(crate) user: Option<Id>,
 }
 
-impl From<&RemovedMcpView> for RemovedMcpDto {
-    fn from(source: &RemovedMcpView) -> Self {
+impl RemovedMcpDto {
+    pub(crate) fn new(source: &RemovedMcpView, server: Id) -> Self {
         Self {
-            server: Id::default(),
+            server,
             name: source.name.clone(),
             scope: source.scope,
             user: source.user,
@@ -1184,6 +1184,7 @@ impl EntityPayload {
     /// Encodes compact JSON with recursively sorted object keys.
     pub(crate) fn encode(&self, entity_id: &str) -> Result<String, EntityDtoError> {
         self.validate_identity(entity_id)?;
+        self.validate_security(entity_id)?;
         let value = serde_json::to_value(self).map_err(|error| EntityDtoError::Json {
             kind: self.kind(),
             entity_id: entity_id.to_owned(),
@@ -1206,52 +1207,78 @@ impl EntityPayload {
             });
         }
         let payload = match kind {
-            EntityKindName::SpaceSettings => Self::SpaceSettings(decode_json(data_json)?),
-            EntityKindName::User => Self::User(decode_json(data_json)?),
-            EntityKindName::Bot => Self::Bot(decode_json(data_json)?),
-            EntityKindName::Computer => Self::Computer(decode_json(data_json)?),
-            EntityKindName::Chat => Self::Chat(decode_json(data_json)?),
-            EntityKindName::Group => Self::Group(decode_json(data_json)?),
-            EntityKindName::Provider => Self::Provider(decode_json(data_json)?),
-            EntityKindName::Model => Self::Model(decode_json(data_json)?),
-            EntityKindName::Rule => Self::Rule(decode_json(data_json)?),
-            EntityKindName::Skill => Self::Skill(decode_json(data_json)?),
-            EntityKindName::McpServer => Self::McpServer(decode_json(data_json)?),
-            EntityKindName::RemovedMcp => Self::RemovedMcp(decode_json(data_json)?),
-            EntityKindName::Plugin => Self::Plugin(decode_json(data_json)?),
-            EntityKindName::VaultEntry => Self::VaultEntry(decode_json(data_json)?),
-            EntityKindName::Memory => Self::Memory(decode_json(data_json)?),
-            EntityKindName::Board => Self::Board(decode_json(data_json)?),
-            EntityKindName::Task => Self::Task(decode_json(data_json)?),
-            EntityKindName::PageAcl => Self::PageAcl(decode_json(data_json)?),
-            EntityKindName::ActiveRun => Self::ActiveRun(decode_json(data_json)?),
-            EntityKindName::RunStep => Self::RunStep(decode_json(data_json)?),
-            EntityKindName::RunAction => Self::RunAction(decode_json(data_json)?),
-            EntityKindName::RunReply => Self::RunReply(decode_json(data_json)?),
-            EntityKindName::RunSteer => Self::RunSteer(decode_json(data_json)?),
-            EntityKindName::RunAnswer => Self::RunAnswer(decode_json(data_json)?),
-            EntityKindName::ReplySeq => Self::ReplySeq(decode_json(data_json)?),
-            EntityKindName::WaitSkip => Self::WaitSkip(decode_json(data_json)?),
-            EntityKindName::Approval => Self::Approval(decode_json(data_json)?),
-            EntityKindName::Question => Self::Question(decode_json(data_json)?),
-            EntityKindName::VaultRequest => Self::VaultRequest(decode_json(data_json)?),
-            EntityKindName::NotificationMute => Self::NotificationMute(decode_json(data_json)?),
-            EntityKindName::InFlightMode => Self::InFlightMode(decode_json(data_json)?),
-            EntityKindName::PrimaryBot => Self::PrimaryBot(decode_json(data_json)?),
-            EntityKindName::PrimaryBotInitialized => {
-                Self::PrimaryBotInitialized(decode_json(data_json)?)
+            EntityKindName::SpaceSettings => {
+                Self::SpaceSettings(decode_json(kind, entity_id, data_json)?)
             }
-            EntityKindName::VaultUse => Self::VaultUse(decode_json(data_json)?),
-            EntityKindName::VaultLastUse => Self::VaultLastUse(decode_json(data_json)?),
-            EntityKindName::FirstUse => Self::FirstUse(decode_json(data_json)?),
-            EntityKindName::ScriptRun => Self::ScriptRun(decode_json(data_json)?),
-            EntityKindName::McpCall => Self::McpCall(decode_json(data_json)?),
-            EntityKindName::ScreenRun => Self::ScreenRun(decode_json(data_json)?),
-            EntityKindName::AppControlRun => Self::AppControlRun(decode_json(data_json)?),
-            EntityKindName::ScreenGeneration => Self::ScreenGeneration(decode_json(data_json)?),
-            EntityKindName::ScreenMove => Self::ScreenMove(decode_json(data_json)?),
-            EntityKindName::StandingAdmission => Self::StandingAdmission(decode_json(data_json)?),
-            EntityKindName::StandingWork => Self::StandingWork(decode_json(data_json)?),
+            EntityKindName::User => Self::User(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Bot => Self::Bot(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Computer => Self::Computer(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Chat => Self::Chat(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Group => Self::Group(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Provider => Self::Provider(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Model => Self::Model(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Rule => Self::Rule(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Skill => Self::Skill(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::McpServer => Self::McpServer(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::RemovedMcp => {
+                Self::RemovedMcp(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::Plugin => Self::Plugin(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::VaultEntry => {
+                Self::VaultEntry(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::Memory => Self::Memory(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Board => Self::Board(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Task => Self::Task(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::PageAcl => Self::PageAcl(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::ActiveRun => Self::ActiveRun(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::RunStep => Self::RunStep(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::RunAction => Self::RunAction(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::RunReply => Self::RunReply(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::RunSteer => Self::RunSteer(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::RunAnswer => Self::RunAnswer(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::ReplySeq => Self::ReplySeq(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::WaitSkip => Self::WaitSkip(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Approval => Self::Approval(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::Question => Self::Question(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::VaultRequest => {
+                Self::VaultRequest(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::NotificationMute => {
+                Self::NotificationMute(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::InFlightMode => {
+                Self::InFlightMode(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::PrimaryBot => {
+                Self::PrimaryBot(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::PrimaryBotInitialized => {
+                Self::PrimaryBotInitialized(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::VaultUse => Self::VaultUse(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::VaultLastUse => {
+                Self::VaultLastUse(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::FirstUse => Self::FirstUse(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::ScriptRun => Self::ScriptRun(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::McpCall => Self::McpCall(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::ScreenRun => Self::ScreenRun(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::AppControlRun => {
+                Self::AppControlRun(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::ScreenGeneration => {
+                Self::ScreenGeneration(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::ScreenMove => {
+                Self::ScreenMove(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::StandingAdmission => {
+                Self::StandingAdmission(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::StandingWork => {
+                Self::StandingWork(decode_json(kind, entity_id, data_json)?)
+            }
         };
         if payload.kind() != kind {
             return Err(identity_error(
@@ -1261,7 +1288,45 @@ impl EntityPayload {
             ));
         }
         payload.validate_identity(entity_id)?;
+        payload.validate_security(entity_id)?;
         Ok(payload)
+    }
+
+    fn validate_security(&self, entity_id: &str) -> Result<(), EntityDtoError> {
+        let invalid = |message: &str| EntityDtoError::Security {
+            kind: self.kind(),
+            entity_id: entity_id.to_owned(),
+            message: message.to_owned(),
+        };
+        match self {
+            Self::VaultEntry(dto) => match &dto.bots {
+                VaultBots::All => Ok(()),
+                VaultBots::Chosen(bots)
+                    if !bots.is_empty()
+                        && bots
+                            .iter()
+                            .copied()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                            == bots.len() =>
+                {
+                    Ok(())
+                }
+                VaultBots::Chosen(_) => Err(invalid(
+                    "a Vault entry must allow all Bots or a nonempty unique Bot list",
+                )),
+            },
+            Self::McpServer(dto) => validate_mcp_scope(self.kind(), dto.scope, dto.user, entity_id),
+            Self::RemovedMcp(dto) => {
+                validate_mcp_scope(self.kind(), dto.scope, dto.user, entity_id)
+            }
+            Self::Skill(dto) => match dto.library {
+                SkillLibrary::Space if dto.bot.is_none() => Ok(()),
+                SkillLibrary::Bot if dto.bot.is_some() => Ok(()),
+                _ => Err(invalid("a Skill library and Bot identity must agree")),
+            },
+            _ => Ok(()),
+        }
     }
 
     fn validate_identity(&self, entity_id: &str) -> Result<(), EntityDtoError> {
@@ -1382,10 +1447,14 @@ impl EntityPayload {
 }
 
 #[allow(dead_code)]
-fn decode_json<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, EntityDtoError> {
+fn decode_json<T: for<'de> Deserialize<'de>>(
+    kind: EntityKindName,
+    entity_id: &str,
+    text: &str,
+) -> Result<T, EntityDtoError> {
     serde_json::from_str(text).map_err(|error| EntityDtoError::Json {
-        kind: EntityKindName::SpaceSettings,
-        entity_id: String::new(),
+        kind,
+        entity_id: entity_id.to_owned(),
         message: error.to_string(),
     })
 }
@@ -1512,6 +1581,27 @@ fn identity_error(kind: EntityKindName, entity_id: &str, message: &str) -> Entit
     }
 }
 
+fn validate_mcp_scope(
+    kind: EntityKindName,
+    scope: McpScope,
+    user: Option<Id>,
+    entity_id: &str,
+) -> Result<(), EntityDtoError> {
+    let valid = match scope {
+        McpScope::Space => user.is_none(),
+        McpScope::User => user.is_some(),
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(EntityDtoError::Security {
+            kind,
+            entity_id: entity_id.to_owned(),
+            message: "an MCP scope and User identity must agree".to_owned(),
+        })
+    }
+}
+
 /// A DTO could not be encoded or decoded as trustworthy cache data.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub(crate) enum EntityDtoError {
@@ -1531,6 +1621,12 @@ pub(crate) enum EntityDtoError {
     },
     #[error("entity {kind:?} {entity_id} has an invalid identity: {message}")]
     Identity {
+        kind: EntityKindName,
+        entity_id: String,
+        message: String,
+    },
+    #[error("entity {kind:?} {entity_id} has invalid security fields: {message}")]
+    Security {
         kind: EntityKindName,
         entity_id: String,
         message: String,

@@ -312,9 +312,11 @@ fn collect_simple_maps(
     for (id, change) in &delta.removed_mcps.changes {
         match change {
             Change::Upsert(touch) => {
-                let mut dto = RemovedMcpDto::from(&touch.value);
-                dto.server = *id;
-                output.upsert(&EntityPayload::RemovedMcp(dto), id.to_string(), touch.seq)?;
+                output.upsert(
+                    &EntityPayload::RemovedMcp(RemovedMcpDto::new(&touch.value, *id)),
+                    id.to_string(),
+                    touch.seq,
+                )?;
             }
             Change::Delete { seq } => {
                 output.delete(EntityKindName::RemovedMcp, id.to_string(), *seq)
@@ -680,7 +682,10 @@ fn collect_vec<T>(
             if removed.contains(&index) {
                 continue;
             }
-            let value = replacements.get(&index).map_or(value, |touch| &touch.value);
+            let (value, touched_seq) = replacements
+                .get(&index)
+                .map_or((value, None), |touch| (&touch.value, Some(touch.seq)));
+            let seq = touched_seq.map_or(seq, |touched| seq.max(touched));
             emit_vec_value(
                 kind,
                 &id(value),
@@ -1118,7 +1123,6 @@ fn collect_runs(
             continue;
         }
         let mut dto = ActiveRunDto::from(run);
-        dto.access = run.access.as_ref().map(AccessDto::from);
         dto.resume_note =
             changed_value(state.resume_notes.get(id), &delta.resume_notes.changes, id);
         dto.handoff = set_contains(&state.handoff_runs, &delta.handoff_runs.changes, id);
@@ -1235,6 +1239,7 @@ fn collect_pending_and_run_references(
     }
     // A run tombstone also expires references that were already decided in an
     // earlier batch. Pending cards keep their independent pending lifetime.
+    let mut approval_refs = BTreeMap::<Id, Seq>::new();
     for (run, change) in &delta.runs.changes {
         if is_active_run(state, &delta.runs.changes, *run) {
             continue;
@@ -1247,14 +1252,10 @@ fn collect_pending_and_run_references(
             continue;
         };
         if let Some(id) = base.approval {
-            let retained = state
-                .approvals
-                .iter()
-                .find(|approval| approval.approval == id)
-                .is_some_and(|approval| approval_retained(state, &delta.runs.changes, approval));
-            if !retained {
-                output.delete(EntityKindName::Approval, id.to_string(), seq);
-            }
+            approval_refs
+                .entry(id)
+                .and_modify(|known| *known = (*known).max(seq))
+                .or_insert(seq);
         }
         if let Some(id) = base.question {
             let retained = state
@@ -1272,6 +1273,16 @@ fn collect_pending_and_run_references(
                 .is_some_and(|request| vault_request_retained(state, &delta.runs.changes, request));
             if !retained {
                 output.delete(EntityKindName::VaultRequest, id.to_string(), seq);
+            }
+        }
+    }
+    if !approval_refs.is_empty() {
+        for approval in &state.approvals {
+            let Some(seq) = approval_refs.get(&approval.approval).copied() else {
+                continue;
+            };
+            if !approval_retained(state, &delta.runs.changes, approval) {
+                output.delete(EntityKindName::Approval, approval.approval.to_string(), seq);
             }
         }
     }

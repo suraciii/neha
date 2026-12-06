@@ -117,14 +117,18 @@ async fn delete_run_children(
 ) -> Result<(), StoreError> {
     let prefix = format!("[\"{run}\",");
     let upper = format!("[\"{run}\"-");
+    let pattern = format!("{prefix}%");
     for kind in RUN_TUPLE_KINDS {
         space_raw_query(
             space_id,
             "DELETE FROM space_entities WHERE space_id = $1 AND kind = $2 \
-             AND entity_id >= $3 AND entity_id < $4",
+             AND entity_id LIKE $3 \
+             AND entity_id COLLATE \"C\" >= $4 COLLATE \"C\" \
+             AND entity_id COLLATE \"C\" < $5 COLLATE \"C\"",
         )
         .bind(*space_id.as_uuid())
         .bind(kind.as_str())
+        .bind(&pattern)
         .bind(&prefix)
         .bind(&upper)
         .execute(&mut *transaction)

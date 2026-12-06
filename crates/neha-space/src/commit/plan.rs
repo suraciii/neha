@@ -204,16 +204,6 @@ pub(crate) enum CommitPlanError {
     /// Entity materialization rejected an unrepresentable cache row.
     #[error("entity materialization failed: {message}")]
     Entity { message: String },
-    /// A validated event failed while being applied after COMMIT.
-    #[error("committed event {kind:?} at sequence {seq} failed projection: {message}")]
-    Apply {
-        /// The event that failed after COMMIT.
-        kind: EventKind,
-        /// The event sequence.
-        seq: Seq,
-        /// The reducer's error.
-        message: String,
-    },
 }
 
 #[cfg(test)]

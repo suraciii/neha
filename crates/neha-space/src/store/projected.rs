@@ -16,7 +16,7 @@ use neha::time::Timestamp;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::commit::{CommitPlan, CommitPlanError};
+use crate::commit::CommitPlan;
 use crate::server::FanoutRouter;
 use crate::state::{State, WakeupState};
 
@@ -370,10 +370,7 @@ impl ProjectedStoreInner {
                 StoreError::FatalProjection("the projection cache is locked".to_owned())
             })?;
             plan.apply(cache.seq, &mut state, &mut cache.wakeup)
-                .map_err(|error| match error {
-                    CommitPlanError::Apply { message, .. } => StoreError::FatalProjection(message),
-                    other => StoreError::FatalProjection(other.to_string()),
-                })?;
+                .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
             cache.seq = seq;
             let snapshot = (seq.as_i64() / SNAPSHOT_EVENTS
                 > previous_seq.as_i64() / SNAPSHOT_EVENTS)
@@ -724,6 +721,254 @@ mod tests {
         pool.close().await;
     }
 
+    #[tokio::test]
+    async fn sqlite_entity_delete_failure_rolls_back_the_whole_append() {
+        let (directory, record, projected) = sqlite_store().await;
+        let owner = Id::new();
+        let skill = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:delete-setup".to_owned(),
+                vec![
+                    joined(owner, "Owner"),
+                    EventDraft::new(
+                        EventKind::SkillAdded,
+                        Author::User(owner),
+                        json!({
+                            "skill": skill,
+                            "library": "space",
+                            "name": "sample-skill",
+                            "description": "A sample skill",
+                            "body": "Do the sample work."
+                        }),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let url = format!(
+            "sqlite://{}",
+            directory
+                .path()
+                .join("db")
+                .join(crate::SPACE_DATABASE_FILE)
+                .display()
+        );
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let before_state =
+            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_entity_delete BEFORE DELETE ON space_entities \
+             BEGIN SELECT RAISE(ABORT, 'injected entity delete failure'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let failing = AppendRequest::new(
+            Id::new(),
+            "entity:delete-rollback".to_owned(),
+            vec![EventDraft::new(
+                EventKind::SkillRemoved,
+                Author::User(owner),
+                json!({"skill":skill}),
+            )],
+        );
+        assert!(projected.append(failing.clone()).await.is_err());
+        assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(2).unwrap());
+        assert_eq!(
+            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+            before_state
+        );
+        for table in ["events", "commands", "space_entities"] {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let expected = match table {
+                "events" => 2,
+                "commands" => 1,
+                _ => 3,
+            };
+            assert_eq!(count, expected, "{table} changed across delete rollback");
+        }
+        sqlx::query("DROP TRIGGER reject_entity_delete")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let appended = projected.append(failing).await.unwrap();
+        assert_eq!(appended.events[0].seq, Seq::from_i64(3).unwrap());
+        let skill_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities WHERE kind = 'skill' AND entity_id = ?",
+        )
+        .bind(skill.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(skill_rows, 0);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
+        async fn count(pool: &sqlx::sqlite::SqlitePool, kind: &str) -> i64 {
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = ?")
+                .bind(kind)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        }
+
+        let (directory, _record, projected) = sqlite_store().await;
+        let owner = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:cascade-owner".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name":"Owner","is_admin":true}),
+                )],
+            ))
+            .await
+            .unwrap();
+
+        let bot = Id::new();
+        let chat = Id::new();
+        let bot_computer = Id::new();
+        let bot_skill = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:cascade-bot".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer":bot_computer,"owner":owner,"kind":"hosted","workspace":"/tmp/bot"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot":bot,"owner":owner,"name":"Scout","computer":bot_computer,"chat":chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat":chat,"owner":owner,"bot":bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::SkillAdded,
+                        Author::User(owner),
+                        json!({"skill":bot_skill,"library":"bot","bot":bot,"name":"bot-skill","description":"Bot skill","body":"Body"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotDeleted,
+                        Author::User(owner),
+                        json!({"bot":bot,"deleted_by":owner,"groups":[]}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let member = Id::new();
+        let member_computer = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:cascade-user".to_owned(),
+                vec![
+                    joined(member, "Member"),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(member),
+                        json!({"computer":member_computer,"owner":member,"kind":"hosted","workspace":"/tmp/member"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::NotificationMuted,
+                        Author::User(member),
+                        json!({"user":member,"scope":{"kind":"space"},"muted":true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserInFlightMode,
+                        Author::User(member),
+                        json!({"user":member,"in_flight_mode":"queue"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserRemoved,
+                        Author::User(member),
+                        json!({"user":member,"owner":owner}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let group = Id::new();
+        let root = Id::new();
+        let task = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:cascade-group".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group":group,"owner":owner,"name":"Team"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message":root,"chat":group,"text":"Task root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({"task":task,"group":group,"root_message":root,"owner":owner,"state":"ready"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupDeleted,
+                        Author::User(owner),
+                        json!({"group":group,"deleted_by":owner,"members":[owner],"was_public":false}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let url = format!(
+            "sqlite://{}",
+            directory
+                .path()
+                .join("db")
+                .join(crate::SPACE_DATABASE_FILE)
+                .display()
+        );
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        for kind in ["bot", "chat", "skill"] {
+            assert_eq!(count(&pool, kind).await, 0, "{kind} survived BotDeleted");
+        }
+        assert_eq!(count(&pool, "computer").await, 1);
+        assert_eq!(count(&pool, "user").await, 1);
+        assert_eq!(count(&pool, "notification_mute").await, 0);
+        assert_eq!(count(&pool, "in_flight_mode").await, 0);
+        assert_eq!(count(&pool, "group").await, 0);
+        assert_eq!(count(&pool, "task").await, 1);
+        pool.close().await;
+    }
+
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_projected_append_orders_work_and_refuses_before_commit() {
@@ -930,6 +1175,253 @@ mod tests {
             .unwrap();
         let appended = projected.append(failing).await.unwrap();
         assert_eq!(appended.events[0].seq, Seq::from_i64(2).unwrap());
+        admin.close().await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn postgres_run_finished_deletes_children_under_non_c_collation() {
+        use sqlx::Acquire as _;
+
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let command = Id::new();
+        let message = Id::new();
+        let run = Id::new();
+        let action = Id::new();
+        let steer = Id::new();
+        let run_data = json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": command,
+            "message": message,
+        });
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:run-children".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name":"Owner","is_admin":true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat":chat,"owner":owner,"bot":bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message":message,"chat":chat,"text":"Start"}),
+                    ),
+                    EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone())
+                        .acting(owner),
+                    EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data)
+                        .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message":steer,"chat":chat,"text":"Steer"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunSteered,
+                        Author::User(owner),
+                        json!({"run":run,"message":steer}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunReply,
+                        Author::Bot(bot),
+                        json!({"run":run,"step":1,"content":"Working","calls":[]}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStep,
+                        Author::Bot(bot),
+                        json!({"run":run,"step":1,"tool_calls":1}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run":run,
+                            "step":1,
+                            "action":action,
+                            "tool":"shell",
+                            "arguments":{"command":"true"},
+                            "skipped":[{"call":"skip","text":"skipped","index":0}]
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run":run,"step":1,"action":action,"tool":"shell","status":"succeeded","output":"ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MemoryAnswered,
+                        Author::Bot(bot),
+                        json!({"run":run,"step":1,"call":"memory-call","answer":"remembered"}),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let tuple_kinds = [
+            "run_step",
+            "run_reply",
+            "run_steer",
+            "run_answer",
+            "reply_seq",
+            "wait_skip",
+        ];
+        let prefix = format!("[\"{run}\",");
+        let pattern = format!("{prefix}%");
+        for kind in tuple_kinds {
+            let count: i64 = crate::postgres::space_raw_query_scalar(
+                space,
+                "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id LIKE $2",
+            )
+            .bind(kind)
+            .bind(&pattern)
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 1, "{kind} child was not materialized");
+        }
+        let action_count: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            "SELECT COUNT(*) FROM space_entities WHERE kind = 'run_action' AND entity_id = $1",
+        )
+        .bind(action.to_string())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(action_count, 1);
+
+        sqlx::query(sqlx::AssertSqlSafe(
+            "CREATE COLLATION neha_test_en_us (provider = icu, locale = 'en-US')",
+        ))
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "ALTER TABLE space_entities ALTER COLUMN entity_id TYPE TEXT COLLATE neha_test_en_us",
+        ))
+        .execute(&admin)
+        .await
+        .unwrap();
+        let collation: String = sqlx::query_scalar(
+            "SELECT collation_name FROM information_schema.columns \
+             WHERE table_schema = $1 AND table_name = 'space_entities' AND column_name = 'entity_id'",
+        )
+        .bind(&schema)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(collation, "neha_test_en_us");
+
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        crate::postgres::space_raw_query(space, "SET LOCAL enable_seqscan = off")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let upper = format!("[\"{run}\"-");
+        let plan_rows = crate::postgres::space_raw_query(
+            space,
+            "EXPLAIN (FORMAT TEXT) SELECT 1 FROM space_entities \
+             WHERE space_id = $1 AND kind = $2 AND entity_id LIKE $3 \
+             AND entity_id COLLATE \"C\" >= $4 COLLATE \"C\" \
+             AND entity_id COLLATE \"C\" < $5 COLLATE \"C\"",
+        )
+        .bind(*space.as_uuid())
+        .bind("run_step")
+        .bind(&pattern)
+        .bind(&prefix)
+        .bind(&upper)
+        .fetch_all(&mut *transaction)
+        .await
+        .unwrap();
+        let plan = plan_rows
+            .iter()
+            .map(|row| row.get::<String, _>("QUERY PLAN"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(plan.contains("space_entities_pkey"), "{plan}");
+        assert!(plan.contains("Index Cond"), "{plan}");
+        transaction.commit().await.unwrap();
+
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "entity:run-finished".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run":run,"status":"succeeded"}),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        for kind in tuple_kinds {
+            let count: i64 = crate::postgres::space_raw_query_scalar(
+                space,
+                "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id LIKE $2",
+            )
+            .bind(kind)
+            .bind(&pattern)
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 0, "{kind} child survived RunFinished");
+        }
+        for (kind, id) in [
+            ("run_action", action.to_string()),
+            ("active_run", run.to_string()),
+        ] {
+            let count: i64 = crate::postgres::space_raw_query_scalar(
+                space,
+                "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id = $2",
+            )
+            .bind(kind)
+            .bind(id)
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 0, "{kind} survived RunFinished");
+        }
         admin.close().await;
     }
 
