@@ -45,6 +45,7 @@ pub(super) fn list(
             "title": latest.subagent_title,
             "status": latest.status,
             "runs": runs.len(),
+            "can_stop": may_stop_run(&state, latest, account.id).is_ok(),
         }));
     }
     Ok(Outcome {
@@ -87,6 +88,7 @@ pub(super) fn show(
             "error": error,
             "steps": latest.steps.len(),
             "plan": latest.plan.len(),
+            "can_stop": may_stop_run(&state, &latest, account.id).is_ok(),
             "output": output,
         }),
         queued: Vec::new(),

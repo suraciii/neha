@@ -38,6 +38,7 @@ import type {
   ResponseMode,
   Rule,
   RunActivity,
+  RunStatus,
   RunStopResult,
   RunView,
   RunWait,
@@ -191,6 +192,61 @@ export interface WrittenScreen {
 // Record events and Settings share the runtime's request generation, so an old
 // answer cannot overwrite either source's newer data.
 export type VaultRefreshResult = "ready" | "error" | "superseded";
+
+// The Subagent command answers. `show` omits work content for a reader who is
+// not the Acting User; the UI keeps that summary boundary instead of treating
+// missing output as an empty result.
+export interface SubagentItem {
+  subagent: string;
+  title: string;
+  status: RunStatus;
+  run?: string;
+  can_stop?: boolean;
+}
+
+export interface SubagentDetail extends SubagentItem {
+  run: string;
+  acting: string;
+  chat: string;
+  started_at?: string | null;
+  error?: string | null;
+  steps: number;
+  plan: number;
+  can_stop?: boolean;
+  output?: string | null;
+}
+
+export interface SubagentListItem {
+  subagent: string;
+  title: string;
+  status: RunStatus;
+  runs: number;
+  can_stop?: boolean;
+}
+
+export interface SubagentStopResult {
+  subagent: string;
+  status: RunStatus;
+  runs: string[];
+}
+
+export async function readSubagent(commands: Commands, subagent: string): Promise<SubagentDetail> {
+  return commands.command<SubagentDetail>("subagent_show", { subagent });
+}
+
+export async function stopSubagent(
+  commands: Commands,
+  subagent: string,
+): Promise<SubagentStopResult> {
+  return commands.command<SubagentStopResult>("subagent_stop", { subagent });
+}
+
+export async function listSubagents(commands: Commands, chat: string): Promise<SubagentListItem[]> {
+  const answer = await commands.command<{ subagents: SubagentListItem[] }>("subagent_list", {
+    chat,
+  });
+  return answer.subagents;
+}
 
 // What the shell hands the runtime.
 export interface ChatRuntimeDeps {
@@ -795,7 +851,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const existing = items.find((item) => item.subagent === subagent);
       // A started event carries no title: keep the one its queued event or the
       // snapshot gave it instead of falling back to a bare "Subagent".
-      const kept = title ?? existing?.title ?? runTitles.get(run) ?? "Subagent";
+      const kept = title ?? existing?.title ?? runTitles.get(run) ?? t("chat.subagent.label");
       // A newer queued turn waits behind the Run the line already names: it
       // neither downgrades the state nor takes the line over.
       const keeps =
@@ -4859,6 +4915,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setStandingPaused: standingWork.setPaused,
     setScreenOpen,
     setTakeoverClaim,
+    subagentShow: (subagent: string) => readSubagent(commands, subagent),
+    subagentStop: (subagent: string) => stopSubagent(commands, subagent),
+    subagentList: (chat: string) => listSubagents(commands, chat),
     shownActivity,
     shownActivities,
     startFollowing,

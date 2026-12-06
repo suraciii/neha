@@ -1635,7 +1635,7 @@ describe("App Groups", () => {
     flush(() => fireEvent.click(element(view, ".group-thread-root")));
     await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
     const thread = element(view, ".thread-view");
-    expect(thread.querySelector(".thread-view__background")).toBeNull();
+    expect(thread.querySelector(".thread-view__head .chat__background")).toBeNull();
 
     // The Space projects the Thread's background from both its Group and its
     // Thread summaries; the live event alone changes the Group the page holds.
@@ -1661,7 +1661,8 @@ describe("App Groups", () => {
     });
     await waitFor(() =>
       expect(
-        element(view, ".thread-view").querySelector(".thread-view__background")?.textContent,
+        element(view, ".thread-view").querySelector(".thread-view__head .chat__background")
+          ?.textContent,
       ).toContain("Research"),
     );
   });
@@ -1798,11 +1799,12 @@ describe("App Groups", () => {
     await waitFor(() => expect(button(view, "Allow once")).toBeTruthy());
   });
 
-  it("keeps the Chat Computer panel out of a wide Group", async () => {
+  it("keeps the Chat Computer panel out of a wide Group but shows its Subagents", async () => {
     desktop();
     flush(() => setViewWidth(1280));
     const view = await openGroup();
-    expect(view.container.querySelector(".computer")).toBeNull();
+    expect(view.container.querySelector(".computer:not(.computer--group)")).toBeNull();
+    expect(view.container.querySelector(".computer--group")).not.toBeNull();
   });
 
   it("shows a spectator a read-only Group Approval with no private action details", async () => {

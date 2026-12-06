@@ -1,0 +1,139 @@
+import { cleanup, render } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Account, Bot, Chat, Group } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { GroupRow } from "./Groups";
+import Roster from "./Roster";
+
+const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
+const bot = { id: "b1", owner: "u1", name: "Scout", picture: null } as unknown as Bot;
+const chat = {
+  id: "h1",
+  owner: "u1",
+  bot: "b1",
+  bot_name: "Scout",
+  bot_picture: null,
+  bot_usable: true,
+  status: "idle",
+  active_run: null,
+  plan: null,
+  background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
+} as Chat;
+const group = {
+  id: "g1",
+  owner: "u1",
+  name: "Team",
+  created: "2026-01-01T00:00:00.000Z",
+  members: [],
+  status: "idle",
+  active_runs: [],
+  background: chat.background,
+} as Group;
+
+const base = {
+  account,
+  bots: [bot],
+  chats: [chat],
+  activeChat: null,
+  previews: {},
+  statuses: { h1: "idle" as const },
+  progress: {},
+  unread: {},
+  attention: [],
+  libraryOpen: false,
+  computers: [],
+  canCreateBot: false,
+  mobile: false,
+  onCreateBot: async () => null,
+  onChat: () => {},
+  onDetails: () => {},
+  onDelete: () => {},
+  onStart: () => {},
+  onNameBot: () => {},
+  onSearch: () => {},
+  searchOpen: false,
+  newBotRequest: 0,
+  onPlugins: () => {},
+  onSettings: () => {},
+  onSignOut: () => {},
+  notificationBusy: () => false,
+  notificationMuted: () => false,
+  onNotificationMute: async () => true,
+  workspaceFailed: false,
+  readFailed: false,
+  onRetryWorkspace: () => {},
+};
+
+function groupRow(overrides: Partial<Parameters<typeof GroupRow>[0]> = {}) {
+  return (
+    <GroupRow
+      group={group}
+      account={account}
+      bots={[bot]}
+      users={[]}
+      active={false}
+      status="idle"
+      unread={false}
+      waitingOn={undefined}
+      onOpen={() => {}}
+      {...overrides}
+    />
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  flush(() => setLocale("en-US"));
+});
+
+describe("roster Subagent status", () => {
+  it("keeps an idle Chat idle while its secondary line counts background work", () => {
+    const view = render(() => <Roster {...base} />);
+    const row = view.container.querySelector(".roster__row");
+    expect(row?.querySelector(".roster__preview")?.textContent).toBe("1 Subagent");
+    expect(row?.querySelector(".roster__state--working")).toBeNull();
+  });
+
+  it("raises a waiting Subagent above Working and Unread", () => {
+    const waitingChat = {
+      ...chat,
+      background: [{ subagent: "s1", title: "Research", status: "waiting", run: "sub1" }],
+    } as Chat;
+    const view = render(() => (
+      <Roster {...base} chats={[waitingChat]} statuses={{ h1: "working" }} unread={{ h1: true }} />
+    ));
+    const row = view.container.querySelector(".roster__row");
+    expect(row?.querySelector(".roster__state--waiting")?.textContent).toBe("Waiting on you");
+    expect(row?.querySelector(".roster__state--working")).toBeNull();
+    expect(row?.querySelector(".roster__state--unread")).toBeNull();
+  });
+
+  it("keeps Unread above idle background work", () => {
+    const view = render(() => <Roster {...base} unread={{ h1: true }} />);
+    const row = view.container.querySelector(".roster__row");
+    expect(row?.querySelector(".roster__state--unread")?.textContent).toBe("Unread activity");
+    expect(row?.textContent).not.toContain("1 Subagent");
+  });
+
+  it("uses the same precedence and plural count for Groups", () => {
+    const idle = render(groupRow);
+    expect(idle.container.querySelector(".roster__preview")?.textContent).toBe("1 Subagent");
+    idle.unmount();
+
+    const waitingGroup = {
+      ...group,
+      background: [
+        { subagent: "s1", title: "Research", status: "waiting", run: "sub1" },
+        { subagent: "s2", title: "Review", status: "running", run: "sub2" },
+      ],
+    } as Group;
+    const waiting = render(() =>
+      groupRow({ group: waitingGroup, status: "working", unread: true }),
+    );
+    expect(waiting.container.querySelector(".roster__state--waiting")?.textContent).toBe(
+      "Waiting for another member",
+    );
+    expect(waiting.container.textContent).not.toContain("2 Subagents");
+  });
+});

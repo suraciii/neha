@@ -353,13 +353,41 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 A Subagent belongs to a Chat or Group Thread and to the parent Bot. The CLI reads and stops it; the User never sends work to a Subagent directly.
 
-| Command | Behavior |
+| Command | What it does |
 | --- | --- |
-| `neha subagent list --chat <id>` | Lists the Subagents in one Conversation with their title, status, and Run count |
-| `neha subagent show <id>` | Prints one Subagent's title, status, and, for its Acting User, its latest output; another reader gets the summary |
+| `neha subagent list` | Lists one Conversation's Subagents with their status, Run count, and title |
+| `neha subagent show <id>` | Prints one Subagent's title, status, latest Run, start time, Plan and step counts, and, for its Acting User, its output or failure |
 | `neha subagent stop <id>` | Ends the Subagent's active Run; the Chat stays responsive |
 
-`neha subagent show` never prints the raw output to a reader other than the Subagent's Acting User. Stopping a Subagent does not stop the parent Bot.
+`list` reads `--chat <id>`, `--bot <name|id>`, or `--group <name|id>`, and the three options are mutually exclusive. Without one it reads the Primary Bot's Chat, or the caller's only Chat as `neha chat read` does; a Bot the caller has no Chat with has no Subagents.
+
+Each list line is the Subagent's identifier, its status, its Run count, and its title:
+
+```text
+<subagent>  succeeded  2 runs  Research the three options
+```
+
+A Conversation with no Subagents prints `No Subagents.`
+
+`neha subagent show <id>` prints the Subagent's title, status, Acting User, Conversation, latest Run, when that Run started, its Plan and step counts, and, for its Acting User, its latest output or its failure:
+
+```text
+Subagent <subagent>: failed
+  title Research the three options
+  acting <user>
+  chat <chat>
+  run <run>
+  started_at <timestamp>
+  plan 2 entries
+  steps 3
+  error the Provider rejected the request: ...
+```
+
+A line break or control character in a title, output, or error prints escaped. The Run identifier lets the caller read the same work's steps and actions with `neha run show <run>`.
+
+`neha subagent list --json` and `neha subagent show --json` print the Space's answer as JSON instead of that text. The list answers `{"subagents": [...]}` with each item's `subagent`, `title`, `status`, and `runs`; the show answers the object holding `subagent`, `title`, `status`, `acting`, `chat`, `run`, `started_at`, `plan`, `steps`, `output`, and `error`.
+
+`neha subagent show` never prints the raw output or failure to a reader other than the Subagent's Acting User; that reader gets the summary, with `output` and `error` null. Stopping a Subagent does not stop the parent Bot.
 
 ## Chat
 
