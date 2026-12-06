@@ -5,10 +5,9 @@
 //! after COMMIT runs the same validated events over the real State and swaps the
 //! cache. It never clones or materializes the full State.
 //!
-//! PR-2 integration still owns three policy decisions outside this core slice:
-//! capacity errors must map to an explicit fail-fast policy, post-COMMIT apply
-//! must be serialized with watermark advancement, and the caller must define
-//! the clock window used for `next_wakeup_at`.
+//! `ProjectedStore` maps capacity errors to an explicit pre-commit refusal,
+//! serializes post-COMMIT apply and watermark advancement under its write lock,
+//! and uses the append's assigned timestamp as the `next_wakeup_at` clock.
 
 #![allow(dead_code)]
 

@@ -24,7 +24,7 @@ use crate::conversation::drafts::file_added;
 use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::{ChatListEntry, ChatStatus, ChatView, ConversationView, State};
-use crate::store::Store;
+use crate::store::ProjectedStore;
 
 use super::{
     CommandContext, FileUpload, Outcome, append, append_confirming, can_use_bot_or_not_found,
@@ -799,7 +799,7 @@ pub(crate) async fn prepare_file(
 /// The caller holds the Chat's upload lock and, for a Group or Bot Chat, the
 /// corresponding Group or Bot lock across this permission check and append.
 pub(crate) async fn record_prepared_file(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     owner: Id,
     author: Author,

@@ -1,8 +1,9 @@
 //! The running Space and its background task lifecycle.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -25,15 +26,60 @@ pub struct Running {
     pub(crate) home_root: PathBuf,
     storage: Storage,
     pub(crate) server: Arc<SpaceServer>,
-    task: Option<JoinHandle<()>>,
-    push_task: Option<JoinHandle<()>>,
-    expiry_task: Option<JoinHandle<()>>,
-    standing_task: Option<JoinHandle<()>>,
-    worker_task: Option<JoinHandle<()>>,
-    fencing_task: Option<JoinHandle<()>>,
+    tasks: RuntimeTasks,
+}
+
+/// The listener and background tasks one normal shutdown already owns.
+#[derive(Clone, Default)]
+struct RuntimeTasks(Arc<Mutex<Vec<JoinHandle<()>>>>);
+
+impl RuntimeTasks {
+    fn track(&self, task: JoinHandle<()>) {
+        self.0.lock().expect("runtime tasks").push(task);
+    }
+
+    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
+        self.track(tokio::spawn(future));
+    }
+
+    fn abort_all(&self) {
+        let tasks = self.0.lock().expect("runtime tasks");
+        for task in tasks.iter() {
+            task.abort();
+        }
+    }
+
+    async fn shutdown(&self) {
+        let tasks = std::mem::take(&mut *self.0.lock().expect("runtime tasks"));
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
+    }
 }
 
 impl Running {
+    /// Returns how many listener/background tasks are still running.
+    #[cfg(feature = "test-support")]
+    pub fn background_tasks_running_for_test(&self) -> usize {
+        self.tasks
+            .0
+            .lock()
+            .expect("runtime tasks")
+            .iter()
+            .filter(|task| !task.is_finished())
+            .count()
+    }
+
+    /// Joins listener/background tasks without aborting them again.
+    #[cfg(feature = "test-support")]
+    pub async fn join_background_tasks_for_test(&self) {
+        let tasks = std::mem::take(&mut *self.tasks.0.lock().expect("runtime tasks"));
+        for task in tasks {
+            let _ = task.await;
+        }
+    }
+
     /// Starts the background tasks and the listener for an opened Space.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn spawn(
@@ -46,29 +92,35 @@ impl Running {
         storage: Storage,
         home_root: PathBuf,
     ) -> Result<Self, ServerError> {
+        let tasks = RuntimeTasks::default();
+        server.store.add_fatal_handler({
+            let tasks = tasks.clone();
+            Arc::new(move || tasks.abort_all())
+        });
         // Start after recovery so the follower catches up through the ordered store
         // and can notify the runs recovery just failed. `wake_all` runs after this
         // spawn, and the task's catch-up covers the window before its subscription.
-        let push_task = crate::push::spawn(Arc::clone(&server), push_cursor);
+        tasks.track(crate::push::spawn(Arc::clone(&server), push_cursor));
         let expiry_task = crate::expiry::spawn(Arc::clone(&server))
             .await
             .map_err(ServerError::Expiry)?;
+        tasks.track(expiry_task);
         let standing_task = crate::standing::spawn(Arc::clone(&server))
             .await
             .map_err(ServerError::Standing)?;
-        let worker_task = server
-            .worker_runtime
-            .clone()
-            .map(|runtime| crate::workers::spawn(Arc::clone(&server), runtime));
+        tasks.track(standing_task);
+        if let Some(runtime) = server.worker_runtime.clone() {
+            tasks.track(crate::workers::spawn(Arc::clone(&server), runtime));
+        }
         let fencing_server = Arc::clone(&server);
-        let fencing_task = Some(tokio::spawn(async move {
+        tasks.spawn(async move {
             loop {
                 if fencing_server.fence_local().await {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
-        }));
+        });
         server.runs.wake_all_deps(&server.run_deps());
         let invite_base = server
             .public_url
@@ -77,7 +129,7 @@ impl Running {
         let invite = server
             .invite_secret()
             .map(|secret| format!("{invite_base}/invite#{secret}"));
-        let task = tokio::spawn(async move {
+        tasks.spawn(async move {
             let _ = axum::serve(
                 listener,
                 router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -93,12 +145,7 @@ impl Running {
             home_root,
             storage,
             server,
-            task: Some(task),
-            push_task: Some(push_task),
-            expiry_task: Some(expiry_task),
-            standing_task: Some(standing_task),
-            worker_task,
-            fencing_task,
+            tasks,
         })
     }
 
@@ -160,34 +207,11 @@ impl Running {
     /// without racing the previous Space's teardown. A handler that is still
     /// running after the deadline is logged and the stop returns anyway: the OS
     /// releases the lock when the process exits.
-    pub async fn shutdown(mut self) {
+    pub async fn shutdown(self) {
         self.server.begin_drain().await;
         self.server.close();
         self.server.runs.shutdown().await;
-        if let Some(push) = self.push_task.take() {
-            push.abort();
-            let _ = push.await;
-        }
-        if let Some(expiry) = self.expiry_task.take() {
-            expiry.abort();
-            let _ = expiry.await;
-        }
-        if let Some(standing) = self.standing_task.take() {
-            standing.abort();
-            let _ = standing.await;
-        }
-        if let Some(worker) = self.worker_task.take() {
-            worker.abort();
-            let _ = worker.await;
-        }
-        if let Some(fencing) = self.fencing_task.take() {
-            fencing.abort();
-            let _ = fencing.await;
-        }
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
-        }
+        self.tasks.shutdown().await;
         self.server.wait_for_accepted_sockets().await;
         // Other request handlers (a streaming response, an HTTP call in flight)
         // hold a server handle without being counted above: give them the old
@@ -205,6 +229,15 @@ impl Running {
             );
         }
     }
+
+    /// Waits until the runtime closes itself or a fatal projection fault fires.
+    pub async fn wait_closed(&self) {
+        let mut stopping = self.server.subscribe_stopping();
+        if self.server.is_closed() {
+            return;
+        }
+        let _ = stopping.recv().await;
+    }
 }
 
 impl Drop for Running {
@@ -213,24 +246,7 @@ impl Drop for Running {
         // for `shutdown`. The push task holds the server, so leaving it alive
         // would also keep the record's event sender open.
         self.server.close();
-        if let Some(task) = &self.task {
-            task.abort();
-        }
-        if let Some(push) = &self.push_task {
-            push.abort();
-        }
-        if let Some(expiry) = &self.expiry_task {
-            expiry.abort();
-        }
-        if let Some(standing) = &self.standing_task {
-            standing.abort();
-        }
-        if let Some(worker) = &self.worker_task {
-            worker.abort();
-        }
-        if let Some(fencing) = &self.fencing_task {
-            fencing.abort();
-        }
+        self.tasks.abort_all();
     }
 }
 
@@ -243,5 +259,14 @@ impl Running {
     /// Returns the command context a test executes commands through.
     pub fn command_context(&self) -> crate::commands::CommandContext<'_> {
         self.server.command_context()
+    }
+
+    /// Appends through the production projection, State, wakeup, and publish path.
+    #[cfg(feature = "test-support")]
+    pub async fn append_for_test(
+        &self,
+        request: crate::store::AppendRequest,
+    ) -> Result<crate::store::AppendResult, crate::store::StoreError> {
+        self.server.plane.store.append(request).await
     }
 }

@@ -121,7 +121,7 @@ pub(crate) fn task_transition_for_run(
 
 /// The capabilities a bot-side Board write needs from the Run it works.
 pub(crate) struct BoardWrite<'a> {
-    pub(crate) store: &'a crate::store::Store,
+    pub(crate) store: &'a crate::store::ProjectedStore,
     pub(crate) state: &'a std::sync::Mutex<crate::state::State>,
     pub(crate) groups: &'a crate::commands::GroupLocks,
     pub(crate) runs: &'a crate::runs::RunQueue,
@@ -1232,7 +1232,7 @@ async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<I
 
 /// Claims ready Tasks for one Group; the Run pump calls it after a Run ends.
 pub(crate) async fn schedule_group(
-    store: &crate::store::Store,
+    store: &crate::store::ProjectedStore,
     state: &std::sync::Mutex<crate::state::State>,
     groups: &crate::commands::GroupLocks,
     runs: &crate::runs::RunQueue,
@@ -1244,7 +1244,7 @@ pub(crate) async fn schedule_group(
 
 /// Claims ready Tasks while the caller already holds the Group lock.
 async fn schedule_group_locked(
-    store: &crate::store::Store,
+    store: &crate::store::ProjectedStore,
     state: &std::sync::Mutex<crate::state::State>,
     runs: &crate::runs::RunQueue,
     group: Id,

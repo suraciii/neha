@@ -36,7 +36,7 @@ use crate::runs::{
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::state::{RunStatus, State};
-use crate::store::Store;
+use crate::store::ProjectedStore;
 
 use super::recovery::CommandRecovery;
 use super::runtime::RedactingRuntime;
@@ -70,7 +70,7 @@ pub(crate) async fn finish_quiet_run(
         plane,
         ..
     } = deps;
-    let store: &Store = store;
+    let store: &ProjectedStore = store;
     let state: &Mutex<State> = state;
     let blobs: &Blobs = blobs;
     let local: Option<&LocalSandboxRoot> = local.as_ref();
@@ -384,7 +384,7 @@ fn quiet_error(error: LoopError) -> ApiError {
 }
 
 async fn finish_quiet_terminal(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     pending: &PendingRun,
     runs: &RunQueue,
@@ -421,7 +421,7 @@ async fn finish_quiet_terminal(
 }
 
 async fn finish_quiet_cancelled(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     pending: &PendingRun,
     runs: &RunQueue,
@@ -482,7 +482,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         plane,
         ..
     } = deps;
-    let store: &Store = store;
+    let store: &ProjectedStore = store;
     let state: &Mutex<State> = state;
     let blobs: &Blobs = blobs;
     let local: Option<&LocalSandboxRoot> = local.as_ref();
@@ -616,7 +616,7 @@ pub(super) async fn finish_run_with(
         plane,
         ..
     } = deps;
-    let store: &Store = store;
+    let store: &ProjectedStore = store;
     let state: &Mutex<State> = state;
     let blobs: &Blobs = blobs;
     let local: Option<&LocalSandboxRoot> = local.as_ref();

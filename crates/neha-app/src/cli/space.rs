@@ -295,17 +295,27 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     }
     println!("Press Ctrl-C to stop.");
 
-    let reason = stop
-        .wait()
-        .await
-        .context("cannot listen for a stop signal")?;
-    tracing::info!(
-        target: "neha::space",
-        event = "space.stop",
-        reason = %reason,
-        uptime_s = running_since.elapsed().as_secs(),
-        "the Space is stopping"
-    );
+    tokio::select! {
+        reason = stop.wait() => {
+            let reason = reason.context("cannot listen for a stop signal")?;
+            tracing::info!(
+                target: "neha::space",
+                event = "space.stop",
+                reason = %reason,
+                uptime_s = running_since.elapsed().as_secs(),
+                "the Space is stopping"
+            );
+        }
+        _ = running.wait_closed() => {
+            tracing::info!(
+                target: "neha::space",
+                event = "space.stop",
+                reason = "runtime_closed",
+                uptime_s = running_since.elapsed().as_secs(),
+                "the Space is stopping"
+            );
+        }
+    }
     running.shutdown().await;
 
     Ok(())

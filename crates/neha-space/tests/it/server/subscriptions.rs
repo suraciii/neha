@@ -217,18 +217,10 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
             )
         })
         .collect();
-    let appended = running
-        .test_fields()
-        .store
-        .append(AppendRequest::new(Id::new(), "seed", drafts))
+    running
+        .append_for_test(AppendRequest::new(Id::new(), "seed", drafts))
         .await
         .unwrap();
-    {
-        let mut state = running.test_fields().state.lock().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
     let last = running.test_fields().store.last_seq().await.unwrap();
     let allowed = neha::seq::Seq::from_i64(last.as_i64() - 2000).unwrap();
     let expired = neha::seq::Seq::from_i64(last.as_i64() - 2001).unwrap();

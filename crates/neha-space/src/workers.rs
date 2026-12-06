@@ -1160,14 +1160,23 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
             resetting.sort_unstable();
             resetting.dedup();
             for computer in resetting {
+                if server.is_closed() {
+                    return;
+                }
                 runtime.reconcile_reset(&server, computer).await;
             }
             let (computers, active) = snapshot(&server);
             for (computer, workspace) in computers {
+                if server.is_closed() {
+                    return;
+                }
                 let mut created_now = false;
                 if !provisioned.contains(&computer) {
                     match token_for(&server, computer).await {
                         Ok(token) => {
+                            if server.is_closed() {
+                                return;
+                            }
                             match supervised(
                                 computer,
                                 "create",
@@ -1184,6 +1193,9 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                         }
                         Err(error) => warn_once(&mut warned, computer, &error),
                     }
+                }
+                if server.is_closed() {
+                    return;
                 }
                 if !provisioned.contains(&computer) {
                     continue;
@@ -1206,6 +1218,9 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                     if !created_now && (pending || !running.contains(&computer)) {
                         match token_for(&server, computer).await {
                             Ok(token) => {
+                                if server.is_closed() {
+                                    return;
+                                }
                                 if let Err(error) = supervised(
                                     computer,
                                     "ensure",
@@ -1217,6 +1232,9 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                                     warn_once(&mut warned, computer, &error);
                                     continue;
                                 }
+                                if server.is_closed() {
+                                    return;
+                                }
                                 runtime.reconciled(computer);
                             }
                             Err(error) => {
@@ -1227,6 +1245,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                         }
                     }
                     match supervised(computer, "start", runtime.start(computer)).await {
+                        _ if server.is_closed() => return,
                         Ok(()) => {
                             running.insert(computer);
                             runtime.set_phase(
@@ -1253,6 +1272,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                     let since = *last_active.entry(computer).or_insert(now);
                     if !stopped.contains(&computer) && now.duration_since(since) >= config.idle {
                         match supervised(computer, "stop", runtime.stop(computer)).await {
+                            _ if server.is_closed() => return,
                             Ok(()) => {
                                 stopped.insert(computer);
                                 running.remove(&computer);

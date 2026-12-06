@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::oauth::{OAuthClient, SignInPlan};
 use crate::secrets::Secrets;
 use crate::state::State;
-use crate::store::Store;
+use crate::store::ProjectedStore;
 
 use super::{
     Account, ApiError, CommandContext, Outcome, mcp_reader_reachable, replay_owned, store_error,
@@ -239,7 +239,7 @@ pub(crate) fn sweep_sign_ins(signins: &mut HashMap<Id, PendingSignIn>) {
 /// it appends under a fresh id and keeps nothing. The caller broadcasts the
 /// returned events to the open clients.
 pub(crate) async fn record_sign_in(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     drafts: Vec<EventDraft>,
 ) -> Result<Vec<Event>, super::ApiError> {
@@ -334,7 +334,7 @@ pub(crate) struct PendingExchange {
 /// The record, projection, Vault, and library lock a finished sign-in writes.
 pub(crate) struct SignInWrites<'a> {
     /// The record.
-    pub store: &'a Store,
+    pub store: &'a ProjectedStore,
     /// The in-process projection.
     pub state: &'a Mutex<State>,
     /// The Vault.

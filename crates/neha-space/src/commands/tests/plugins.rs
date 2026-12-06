@@ -3496,12 +3496,11 @@ async fn a_package_part_the_space_already_holds_is_skipped() {
             }),
         ),
     ];
-    let appended = space
+    space
         .store
         .append(AppendRequest::new(Id::new(), "existing".to_owned(), drafts))
         .await
         .unwrap();
-    super::super::apply(&space.state, &appended.events).unwrap();
 
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
@@ -5308,7 +5307,7 @@ async fn a_member_gets_the_same_index_refusal_as_an_admin() {
 
 /// Gives one User a private MCP server no other account should see named.
 async fn add_private_server(space: &TestSpace, user: Id, name: &str) {
-    let appended = space
+    space
         .store
         .append(AppendRequest::new(
             Id::new(),
@@ -5328,7 +5327,6 @@ async fn add_private_server(space: &TestSpace, user: Id, name: &str) {
         ))
         .await
         .unwrap();
-    super::super::apply(&space.state, &appended.events).unwrap();
 }
 
 #[tokio::test]

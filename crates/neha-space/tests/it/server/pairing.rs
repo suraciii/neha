@@ -237,23 +237,14 @@ async fn a_machine_sees_approved_only_after_its_computer_is_recorded() {
             "workspace": MACHINE_WORKSPACE,
         }),
     );
-    let appended = running
-        .test_fields()
-        .store
-        .append(AppendRequest::new(
+    running
+        .append_for_test(AppendRequest::new(
             Id::new(),
             format!("window:{computer}"),
             vec![draft],
         ))
         .await
         .unwrap();
-    {
-        use neha_space::store::Projection as _;
-        let mut state = running.test_fields().state.lock().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
 
     let approved: Value = poll_pairing(&running, &device, &machine_poll())
         .await
@@ -457,23 +448,14 @@ async fn a_start_keeps_a_recorded_and_finalized_pairing() {
             "workspace": MACHINE_WORKSPACE,
         }),
     );
-    let appended = running
-        .test_fields()
-        .store
-        .append(AppendRequest::new(
+    running
+        .append_for_test(AppendRequest::new(
             Id::new(),
             format!("crash:{computer}"),
             vec![draft],
         ))
         .await
         .unwrap();
-    {
-        use neha_space::store::Projection as _;
-        let mut state = running.test_fields().state.lock().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
     running.shutdown().await;
 
     let restarted = crate::start(home, 0).await.unwrap();
@@ -526,23 +508,14 @@ async fn a_start_finishes_a_claim_that_recorded_its_computer() {
             "workspace": MACHINE_WORKSPACE,
         }),
     );
-    let appended = running
-        .test_fields()
-        .store
-        .append(AppendRequest::new(
+    running
+        .append_for_test(AppendRequest::new(
             Id::new(),
             format!("crash:{computer}"),
             vec![draft],
         ))
         .await
         .unwrap();
-    {
-        use neha_space::store::Projection as _;
-        let mut state = running.test_fields().state.lock().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
     running.shutdown().await;
 
     let restarted = crate::start(home, 0).await.unwrap();
@@ -597,23 +570,14 @@ async fn a_start_finishes_a_claim_whose_code_already_expired() {
             "workspace": MACHINE_WORKSPACE,
         }),
     );
-    let appended = running
-        .test_fields()
-        .store
-        .append(AppendRequest::new(
+    running
+        .append_for_test(AppendRequest::new(
             Id::new(),
             format!("crash:{computer}"),
             vec![draft],
         ))
         .await
         .unwrap();
-    {
-        use neha_space::store::Projection as _;
-        let mut state = running.test_fields().state.lock().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
     // The claim's code expires in the crash window: the expiry sweeper
     // must leave a claimed row alone, and the reconciliation finishes it.
     running

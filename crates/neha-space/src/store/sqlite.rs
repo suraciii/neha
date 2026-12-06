@@ -27,8 +27,9 @@ use crate::schema;
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::{
-    AppendRequest, AppendResult, CommandRecord, EventPage, Projection, ReadBackend, RecordBackend,
-    StoreError, StoredPushSubscription, StoredSecret, StoredVaultValue, VaultValueWrite,
+    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, PlannedAppend,
+    Projection, ReadBackend, RecordBackend, StoreError, StoredPushSubscription, StoredSecret,
+    StoredVaultValue, VaultValueWrite,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
@@ -79,8 +80,9 @@ enum WriteRequest {
     },
     Append {
         request: Box<AppendRequest>,
+        planner: Option<AppendPlanner>,
         refuse_before_commit: bool,
-        reply: oneshot::Sender<Result<AppendResult, StoreError>>,
+        reply: oneshot::Sender<Result<PlannedAppend, StoreError>>,
     },
     RecordCommand {
         command: Id,
@@ -427,6 +429,23 @@ impl SqliteStore {
 
     /// Appends the events of one command, or returns the ones it wrote before.
     pub async fn append(&self, request: AppendRequest) -> Result<AppendResult, StoreError> {
+        Ok(self.append_inner(request, None).await?.result)
+    }
+
+    /// Appends after the caller validates a plan in the writer's transaction.
+    pub async fn append_planned(
+        &self,
+        request: AppendRequest,
+        planner: AppendPlanner,
+    ) -> Result<PlannedAppend, StoreError> {
+        self.append_inner(request, Some(planner)).await
+    }
+
+    async fn append_inner(
+        &self,
+        request: AppendRequest,
+        planner: Option<AppendPlanner>,
+    ) -> Result<PlannedAppend, StoreError> {
         #[cfg(feature = "test-support")]
         if let Ok(mut refused) = self.refused_appends.lock()
             && let Some(index) = refused
@@ -454,6 +473,7 @@ impl SqliteStore {
         self.writer
             .send(WriteRequest::Append {
                 request: Box::new(request),
+                planner,
                 refuse_before_commit,
                 reply,
             })
@@ -1111,11 +1131,13 @@ fn spawn_writer(
                 }
                 WriteRequest::Append {
                     request,
+                    planner,
                     refuse_before_commit,
                     reply,
                 } => {
-                    let _ =
-                        reply.send(append(&mut connection, *request, refuse_before_commit).await);
+                    let _ = reply.send(
+                        append(&mut connection, *request, planner, refuse_before_commit).await,
+                    );
                 }
                 WriteRequest::RecordCommand {
                     command,
@@ -1284,8 +1306,9 @@ async fn settle_command(
 async fn append(
     connection: &mut SqliteConnection,
     request: AppendRequest,
+    planner: Option<AppendPlanner>,
     refuse_before_commit: bool,
-) -> Result<AppendResult, StoreError> {
+) -> Result<PlannedAppend, StoreError> {
     if request.events.is_empty() {
         return Err(StoreError::EmptyCommand);
     }
@@ -1330,10 +1353,13 @@ async fn append(
         let events = load_range(&mut transaction, first, last).await?;
         transaction.commit().await?;
 
-        return Ok(AppendResult {
-            events,
-            existing: true,
-            result,
+        return Ok(PlannedAppend {
+            result: AppendResult {
+                events,
+                existing: true,
+                result,
+            },
+            plan: None,
         });
     }
 
@@ -1343,9 +1369,11 @@ async fn append(
     let mut last: i64 = last_text
         .parse()
         .map_err(|_| corrupt("last_seq is not a number"))?;
-    let mut events = Vec::with_capacity(request.events.len());
-    let finished_runs: Vec<String> = request
-        .events
+    let expected_seq = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+    let at = request.at.unwrap_or_else(Timestamp::now);
+    let drafts = request.events;
+    let mut events = Vec::with_capacity(drafts.len());
+    let finished_runs: Vec<String> = drafts
         .iter()
         .filter(|draft| draft.kind == EventKind::RunFinished)
         .filter_map(|draft| {
@@ -1357,11 +1385,9 @@ async fn append(
         })
         .collect();
 
-    for draft in request.events {
+    for draft in &drafts {
         last += 1;
         let seq = Seq::from_i64(last).ok_or_else(|| corrupt("sequence exhausted"))?;
-        let at = request.at.unwrap_or_else(Timestamp::now);
-        insert_event(&mut transaction, seq, &draft, at, request.command).await?;
         events.push(Event {
             seq,
             kind: draft.kind,
@@ -1370,8 +1396,23 @@ async fn append(
             author: draft.author,
             acting: draft.acting,
             command: Some(request.command),
-            data: draft.data,
+            data: draft.data.clone(),
         });
+    }
+    let plan = if let Some(planner) = planner {
+        Some(planner(expected_seq, &events, at)?)
+    } else {
+        None
+    };
+    for (draft, event) in drafts.into_iter().zip(&events) {
+        insert_event(
+            &mut transaction,
+            event.seq,
+            &draft,
+            event.at,
+            request.command,
+        )
+        .await?;
     }
 
     sqlx::query("UPDATE meta SET value = ? WHERE key = 'last_seq'")
@@ -1477,13 +1518,23 @@ async fn append(
             "a test refused this append before commit".to_owned(),
         ));
     }
-    transaction.commit().await?;
+    if plan.is_some() {
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::CommitUnknown(format!("SQLite COMMIT failed: {error}")))?;
+    } else {
+        transaction.commit().await?;
+    }
 
     crate::runs::observe_recorded_events(&events);
-    Ok(AppendResult {
-        events,
-        existing: false,
-        result: request.result,
+    Ok(PlannedAppend {
+        result: AppendResult {
+            events,
+            existing: false,
+            result: request.result,
+        },
+        plan,
     })
 }
 
@@ -1705,6 +1756,14 @@ impl RecordBackend for SqliteStore {
     }
     fn append(&self, request: AppendRequest) -> BoxFuture<'_, Result<AppendResult, StoreError>> {
         Box::pin(self.append(request))
+    }
+
+    fn append_planned(
+        &self,
+        request: AppendRequest,
+        planner: AppendPlanner,
+    ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>> {
+        Box::pin(self.append_planned(request, planner))
     }
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>> {
         Box::pin(self.last_seq())

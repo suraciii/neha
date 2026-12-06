@@ -1,6 +1,7 @@
 //! The shared command authority used by client commands and Bot tools.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
@@ -23,7 +24,7 @@ use crate::secrets::Secrets;
 use crate::server::{ApiError, AuthMode, FanoutRouter, PairingAttempts, identity_error};
 use crate::standing::StandingControl;
 use crate::state::State;
-use crate::store::Store;
+use crate::store::ProjectedStore;
 use crate::workers::WorkerRuntime;
 
 use super::{CommandContext, GroupLocks, McpToolsCache, PendingSignIn};
@@ -142,8 +143,9 @@ impl DepartureImpact {
 /// tool therefore calls the real command handlers instead of duplicating their
 /// validation, locks, or event writes.
 pub struct CommandPlane {
-    pub(crate) store: Arc<Store>,
+    pub(crate) store: Arc<ProjectedStore>,
     pub(crate) state: Arc<Mutex<State>>,
+    pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
     pub(crate) local: Option<LocalSandboxRoot>,
     pub(crate) blobs: Arc<Blobs>,
@@ -182,9 +184,14 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
+    /// Returns whether the owning Space has stopped accepting work.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Publishes recorded events to internal consumers and live connections.
     pub(crate) fn publish(&self, events: &[neha::record::Event]) {
-        crate::server::fanout::publish(&self.events, &self.state, &self.fanout, events);
+        self.store.publish_recorded(events);
     }
 
     /// Returns whether a local Account still belongs to this delegated Space.
@@ -236,7 +243,6 @@ impl CommandPlane {
             expiry: self.expiry.clone(),
             standing: &self.standing,
             events: &self.events,
-            fanout: &self.fanout,
             revocations: &self.revocations,
             catalog: &self.catalog,
             plugin_indexes: &self.package_indexes,
@@ -288,7 +294,7 @@ impl CommandPlane {
 impl CommandContext<'_> {
     /// Publishes recorded events to internal consumers and live connections.
     pub(crate) fn publish(&self, events: &[neha::record::Event]) {
-        crate::server::fanout::publish(self.events, self.state, self.fanout, events);
+        self.store.publish_recorded(events);
     }
 
     /// Returns whether one local Account still belongs to this delegated Space.

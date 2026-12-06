@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 use crate::diagnostics::scrub_error;
 use crate::server::SpaceServer;
 use crate::state::{RunStatus, RunView, State};
-use crate::store::{AppendRequest, Store};
+use crate::store::{AppendRequest, ProjectedStore};
 
 /// How often the expiry cycle checks for a Run whose pump disappeared.
 const STALE_SCAN_INTERVAL: Duration = Duration::from_secs(30);
@@ -371,7 +371,7 @@ pub(crate) fn expiry_draft(request: DueRequest) -> EventDraft {
 
 /// Writes a due request's expiry event. The caller holds the Bot gate.
 pub(crate) async fn expire_request(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     expiry: &Expiry,
     kind: ExpiryKind,
@@ -388,8 +388,8 @@ pub(crate) async fn expire_request(
 }
 
 async fn append_expiry(
-    store: &Store,
-    state: &Mutex<State>,
+    store: &ProjectedStore,
+    _state: &Mutex<State>,
     request: DueRequest,
 ) -> Result<Vec<neha::record::Event>, String> {
     let kind = request.kind.event_kind();
@@ -401,9 +401,6 @@ async fn append_expiry(
         ))
         .await
         .map_err(|error| error.to_string())?;
-    // An existing deterministic command means a previous attempt committed
-    // before its projection landed. Replay those events into this state.
-    crate::commands::apply(state, &appended.events).map_err(|error| error.to_string())?;
     Ok(appended.events)
 }
 
@@ -480,9 +477,13 @@ fn next_backoff(current: Duration) -> Duration {
 /// The returned future resolves only after the first scan has committed its
 /// events, so the listener never serves a Space with an unscanned backlog.
 pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
+    if server.is_closed() {
+        return Ok(tokio::spawn(async {}));
+    }
     // Subscribe before the task first runs: a request committed between the
     // startup scan and the first receive is already in this receiver's backlog.
     let mut events = server.events.subscribe();
+    let mut stopping = server.subscribe_stopping();
     let pending = {
         let state = server.state.lock().map_err(|_| "state lock".to_owned())?;
         pending_expiries(&state)
@@ -500,7 +501,13 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
     if !due.is_empty() {
         let _answers = server.approvals.lock().await;
         for request in due {
+            if server.is_closed() {
+                return Ok(tokio::spawn(async {}));
+            }
             let _gate = server.runs.gate(request.bot).await;
+            if server.is_closed() {
+                return Ok(tokio::spawn(async {}));
+            }
             if let Some(events) = expire_request(
                 &server.store,
                 &server.state,
@@ -519,12 +526,18 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
         let mut backoff = Duration::ZERO;
         let mut next_stale_scan = server.expiry.clock().now();
         loop {
+            if server.is_closed() {
+                return;
+            }
             let now = server.expiry.clock().now();
             let due = take_due(&mut deadlines, now);
             let mut failed = false;
             if !due.is_empty() {
                 let _answers = server.approvals.lock().await;
                 for (kind, id) in due {
+                    if server.is_closed() {
+                        return;
+                    }
                     let request = {
                         let Ok(state) = server.state.lock() else {
                             return;
@@ -545,6 +558,9 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                         continue;
                     };
                     let _gate = server.runs.gate(bot).await;
+                    if server.is_closed() {
+                        return;
+                    }
                     match expire_request(&server.store, &server.state, &server.expiry, kind, id)
                         .await
                     {
@@ -578,7 +594,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     backoff = Duration::ZERO;
                 }
             }
-            if now >= next_stale_scan {
+            if !server.is_closed() && now >= next_stale_scan {
                 fail_stale_runs(&server).await;
                 next_stale_scan = timestamp_after(now, STALE_SCAN_INTERVAL);
             }
@@ -595,8 +611,12 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                 .min();
             let clock = server.expiry.clock();
             tokio::select! {
+                _ = stopping.recv() => return,
                 result = events.recv() => match result {
                     Ok(event) => {
+                        if server.is_closed() {
+                            return;
+                        }
                         if let Some((kind, id)) = request_from_event(&event) {
                             let Ok(state) = server.state.lock() else {
                                 return;
@@ -652,6 +672,9 @@ async fn fail_stale_runs(server: &SpaceServer) {
     };
     for run in candidates {
         let _gate = server.runs.gate(run.bot).await;
+        if server.is_closed() {
+            return;
+        }
         let current = {
             let Ok(state) = server.state.lock() else {
                 return;

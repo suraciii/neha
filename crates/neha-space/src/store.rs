@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{OnceLock, Weak};
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
@@ -14,16 +16,21 @@ use neha::record::{Event, EventDraft};
 use neha::seq::Seq;
 use thiserror::Error;
 
+use crate::commit::CommitPlan;
 use crate::home::Home;
 #[cfg(feature = "postgres")]
 use crate::ownership::OwnershipGuard;
 #[cfg(feature = "postgres")]
 use crate::postgres::lease::SpaceLease;
 use crate::schema::SchemaError;
+use crate::state::State;
 
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
+pub(crate) mod projected;
 pub(crate) mod sqlite;
+
+pub use projected::ProjectedStore;
 
 /// A projection of the record, rebuilt by replaying events in order.
 pub trait Projection: Send {
@@ -204,6 +211,18 @@ pub struct AppendResult {
     pub result: Option<serde_json::Value>,
 }
 
+/// A backend append that also returns the plan validated before COMMIT.
+pub(crate) struct PlannedAppend {
+    /// The recorded events, or the events a repeated command already wrote.
+    pub(crate) result: AppendResult,
+    /// The validated plan for a new append; idempotent hits have none.
+    pub(crate) plan: Option<CommitPlan>,
+}
+
+/// Builds a commit plan after the backend allocates the batch's sequences.
+pub(crate) type AppendPlanner =
+    Box<dyn FnOnce(Seq, &[Event], neha::time::Timestamp) -> Result<CommitPlan, StoreError> + Send>;
+
 /// A recorded command.
 #[derive(Clone, Debug)]
 pub struct CommandRecord {
@@ -289,6 +308,11 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     #[cfg(feature = "test-support")]
     fn refuse_next_append_matching_for_test(&self, prefix: String);
     fn append(&self, request: AppendRequest) -> BoxFuture<'_, Result<AppendResult, StoreError>>;
+    fn append_planned(
+        &self,
+        request: AppendRequest,
+        planner: AppendPlanner,
+    ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>>;
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>>;
     fn replay<'a>(
         &'a self,
@@ -330,18 +354,28 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         Box::pin(async { Ok(None) })
     }
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Releases backend resources without writing another checkpoint.
-    fn close_without_checkpoint(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+    /// Checkpoints a caller-owned projection and closes the backend.
+    fn close_projected<'a>(
+        &'a self,
+        _state: &'a State,
+        _seq: Seq,
+        _next_wakeup_at: Option<neha::time::Timestamp>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(self.close())
+    }
+    /// Writes a periodic snapshot without holding the event transaction open.
+    fn write_snapshot<'a>(
+        &'a self,
+        _state: &'a State,
+        _seq: Seq,
+        _next_wakeup_at: Option<neha::time::Timestamp>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
     }
     /// Releases the writer lease without deleting its monotonic row.
     #[cfg(feature = "test-support")]
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async { Ok(()) })
-    }
-    /// Persists passivation state and releases backend resources.
-    fn prepare_passivation(&self) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.close())
     }
     /// Writes a wakeup deadline through the normal fenced transaction path.
     #[cfg(feature = "test-support")]
@@ -383,6 +417,8 @@ impl StoreReader {
 pub struct Store {
     backend: Arc<dyn RecordBackend>,
     database_path: Option<PathBuf>,
+    #[cfg(any(test, feature = "test-support"))]
+    projected: OnceLock<Weak<ProjectedStore>>,
 }
 
 impl Store {
@@ -445,6 +481,8 @@ impl Store {
         Self {
             backend,
             database_path,
+            #[cfg(any(test, feature = "test-support"))]
+            projected: OnceLock::new(),
         }
     }
 
@@ -493,7 +531,35 @@ impl Store {
 
     /// Appends the events of one command, or returns the ones it wrote before.
     pub async fn append(&self, request: AppendRequest) -> Result<AppendResult, StoreError> {
-        self.backend.append(request).await
+        let appended = self.backend.append(request).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        if !appended.existing
+            && let Some(projected) = self.projected_for_test()
+        {
+            projected.advance_raw_append_for_test(&appended.events);
+        }
+        Ok(appended)
+    }
+
+    /// Attaches the live projection for test-support callers that hold a Record.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn attach_projected_for_test(&self, projected: &Arc<ProjectedStore>) {
+        let _ = self.projected.set(Arc::downgrade(projected));
+    }
+
+    /// Returns the live projection for test-support callers that hold a Record.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn projected_for_test(&self) -> Option<Arc<ProjectedStore>> {
+        self.projected.get().and_then(Weak::upgrade)
+    }
+
+    /// Appends through a backend transaction after validating a commit plan.
+    pub(crate) async fn append_planned(
+        &self,
+        request: AppendRequest,
+        planner: AppendPlanner,
+    ) -> Result<PlannedAppend, StoreError> {
+        self.backend.append_planned(request, planner).await
     }
 
     /// Reads up to `limit` events after a cursor.
@@ -709,26 +775,34 @@ impl Store {
         self.backend.close().await
     }
 
+    /// Writes a final snapshot for the caller-owned projection and closes.
+    pub(crate) async fn close_projected(
+        &self,
+        state: &State,
+        seq: Seq,
+        next_wakeup_at: Option<neha::time::Timestamp>,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .close_projected(state, seq, next_wakeup_at)
+            .await
+    }
+
+    /// Writes a periodic snapshot and wakeup index in an independent transaction.
+    pub(crate) async fn write_snapshot(
+        &self,
+        state: &State,
+        seq: Seq,
+        next_wakeup_at: Option<neha::time::Timestamp>,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .write_snapshot(state, seq, next_wakeup_at)
+            .await
+    }
+
     /// Releases this Store's ownership proof after its runtime unloaded.
     #[cfg(feature = "test-support")]
     pub(crate) async fn release(&self) -> Result<(), StoreError> {
         self.backend.release().await
-    }
-
-    /// Checkpoints and releases backend resources while keeping the handle.
-    pub(crate) async fn checkpoint(&self) -> Result<(), StoreError> {
-        self.backend.close().await
-    }
-
-    /// Releases this backend without serializing another checkpoint.
-    pub(crate) async fn close_without_checkpoint(&self) -> Result<(), StoreError> {
-        self.backend.close_without_checkpoint().await
-    }
-
-    /// Persists the snapshot and wakeup index, then releases without another checkpoint.
-    pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
-        self.backend.prepare_passivation().await?;
-        self.close_without_checkpoint().await
     }
 
     /// Writes a wakeup deadline through the normal fenced transaction path.
@@ -783,9 +857,31 @@ pub enum StoreError {
     /// An event does not fit its kind's schema.
     #[error("invalid event: {0}")]
     InvalidEvent(String),
+    /// The commit plan refused the batch before anything was written.
+    #[error("the event batch was refused before commit: {0}")]
+    ProjectionRejected(String),
+    /// The committed batch could not be applied to the live projection.
+    #[error("the committed event batch could not be applied: {0}")]
+    FatalProjection(String),
+    /// COMMIT failed and the database outcome is unknown.
+    #[error("the commit outcome is unknown: {0}")]
+    CommitUnknown(String),
+    /// The Space no longer accepts appends.
+    #[error("this Space is closed")]
+    Closed,
     /// The database schema cannot be created or is newer than this build.
     #[error("schema error: {0}")]
     Schema(#[from] SchemaError),
+}
+
+impl StoreError {
+    /// Whether callers must not compensate external effects for this failure.
+    pub(crate) const fn is_fatal(&self) -> bool {
+        matches!(
+            self,
+            Self::FatalProjection(_) | Self::CommitUnknown(_) | Self::Closed
+        )
+    }
 }
 
 #[cfg(test)]

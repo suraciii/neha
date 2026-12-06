@@ -58,7 +58,7 @@ pub(crate) use crate::runs::memory_pause;
 use crate::secrets::Secrets;
 use crate::server::{ApiError, PairingAttempts};
 use crate::state::{BotView, ComputerView, ModelView, ProviderView, RuleView, RunStatus, State};
-use crate::store::{CommandRecord, Store};
+use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
 
 pub(crate) use crate::commit::{append, append_confirming, append_with_vault, apply, store_error};
@@ -334,7 +334,7 @@ pub struct FileUpload {
 /// The Space connections one command handler reads and writes through.
 pub struct CommandContext<'a> {
     /// The record.
-    pub store: &'a Store,
+    pub store: &'a ProjectedStore,
     /// The in-process projection.
     pub state: &'a Mutex<State>,
     /// The configuration values this running Space uses.
@@ -416,8 +416,6 @@ pub struct CommandContext<'a> {
     pub(crate) standing: &'a crate::standing::StandingControl,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
-    /// The per-connection live queues this command publishes to.
-    pub(crate) fanout: &'a crate::server::FanoutRouter,
     /// Tells the sockets a command ended their session.
     pub revocations: &'a tokio::sync::broadcast::Sender<Id>,
     /// The models.dev catalog and its cache.
@@ -1550,7 +1548,7 @@ pub struct PageSave {
 /// written before the record names it; an append that fails leaves only an
 /// unreferenced, content-addressed blob.
 pub async fn bot_page_save(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     blobs: &Blobs,
     token: &crate::state::BotToken,
@@ -1746,7 +1744,7 @@ fn check_page_replay(result: &Value, token: &crate::state::BotToken) -> Result<(
 /// The Message names the Run whose token posted it, so a client can show the
 /// File with that Run's work.
 pub async fn bot_message(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     token: &crate::state::BotToken,
     chat: Id,
@@ -2782,17 +2780,16 @@ pub mod test_support {
         state: &std::sync::Mutex<crate::state::State>,
         drafts: Vec<neha::record::EventDraft>,
     ) -> Result<(), ApiError> {
-        super::append(
-            store,
-            state,
+        let request = crate::store::AppendRequest::new(
             Id::new(),
             format!("test-fixture:{}", Id::new()),
             drafts,
-            None,
-            None,
-        )
-        .await
-        .map(|_| ())
+        );
+        let appended = store.append(request).await.map_err(super::store_error)?;
+        if !appended.existing {
+            super::apply(state, &appended.events)?;
+        }
+        Ok(())
     }
 
     /// A test seam: pauses the next User send with one command id after its

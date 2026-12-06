@@ -24,7 +24,7 @@ use neha::record::{Author, EventDraft, EventKind};
 use crate::commands;
 use crate::diagnostics::sanitize_value;
 use crate::identity::{Account, IdentityError, Login, SessionClient, normalize_passkey_name};
-use crate::store::{AppendRequest, Projection};
+use crate::store::AppendRequest;
 
 use super::{
     ApiError, Authed, SpaceServer, browser_request, identity_error, publish, session_client,
@@ -110,7 +110,7 @@ pub(super) async fn append_join(server: &SpaceServer, account: &Account) -> Resu
             "is_admin": account.is_admin,
         }),
     );
-    let appended = server
+    server
         .store
         .append(AppendRequest::new(
             Id::new(),
@@ -118,24 +118,7 @@ pub(super) async fn append_join(server: &SpaceServer, account: &Account) -> Resu
             vec![joined],
         ))
         .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-    // The projection holds the people a row can name by their display name.
-    // The join has to reach it now, not only when a later start replays the
-    // record.
-    {
-        let mut state = server
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("the Space state is locked"))?;
-        for event in &appended.events {
-            state
-                .apply(event)
-                .map_err(|error| ApiError::internal(error.to_string()))?;
-        }
-    }
-    // A join is a space-level event: open clients must see the new User
-    // without a reload, exactly as a command's events reach them.
-    publish(server, &appended.events);
+        .map_err(crate::commands::store_error)?;
 
     Ok(())
 }
@@ -206,7 +189,9 @@ async fn join_invited(
         if let Err(error) = append_join(server, &account).await {
             // The invitation was not consumed and the record took nothing, so
             // the account is rolled back and the link admits the User again.
-            let _ = server.identity.forget_account(account.id).await;
+            if !server.is_closed() {
+                let _ = server.identity.forget_account(account.id).await;
+            }
             return Err(error);
         }
         server.consume_invite();
@@ -236,8 +221,10 @@ async fn join_invited(
             }
         };
         if let Err(error) = append_join(server, &account).await {
-            let _ = server.identity.forget_account(account.id).await;
-            let _ = server.identity.release_invitation(account.id).await;
+            if !server.is_closed() {
+                let _ = server.identity.forget_account(account.id).await;
+                let _ = server.identity.release_invitation(account.id).await;
+            }
             return Err(error);
         }
         if let Err(error) = server.identity.finalize_invitation(account.id).await {

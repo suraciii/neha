@@ -950,8 +950,6 @@ pub(super) async fn space_update(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
-    super::apply(context.state, &appended.events)?;
-
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

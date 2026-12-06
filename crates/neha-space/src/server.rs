@@ -210,7 +210,7 @@ impl Deref for SpaceServer {
 
 /// Publishes recorded events to internal consumers and live WebSocket queues.
 pub(crate) fn publish(server: &SpaceServer, events: &[neha::record::Event]) {
-    fanout::publish(&server.events, &server.state, &server.fanout, events);
+    server.plane.publish(events);
 }
 
 /// Counts one accepted upgrade from its response until its task ends.
@@ -620,6 +620,24 @@ pub mod test_support {
         super::SpaceServer::fail_next_open_for_test(space_id);
     }
 
+    /// Fails the next projected append after COMMIT and State application.
+    #[cfg(feature = "test-support")]
+    pub fn fail_next_append_after_apply_for_test(running: &crate::Running) {
+        running.server.store.fail_after_apply_for_test();
+    }
+
+    /// Returns whether one Run still has a live pump task.
+    #[cfg(feature = "test-support")]
+    pub fn run_is_active_for_test(running: &crate::Running, run: neha::id::Id) -> bool {
+        running.server.runs.has_active_run(run)
+    }
+
+    /// Joins pumps after a fatal stop without sending another stop.
+    #[cfg(feature = "test-support")]
+    pub async fn join_run_pumps_for_test(running: &crate::Running) {
+        running.server.runs.join_pumps_for_test().await;
+    }
+
     /// Opens a PostgreSQL test runtime with an injected expiry clock.
     #[cfg(feature = "postgres")]
     pub async fn open_postgres_with_clock(
@@ -656,6 +674,15 @@ pub mod test_support {
     /// Returns the runtime's Record.
     pub fn store(server: &SpaceServer) -> &Store {
         &server.store
+    }
+
+    /// Appends through the production projection, State, wakeup, and publish path.
+    #[cfg(feature = "test-support")]
+    pub async fn append_for_test(
+        server: &SpaceServer,
+        request: crate::store::AppendRequest,
+    ) -> Result<crate::store::AppendResult, crate::store::StoreError> {
+        server.plane.store.append(request).await
     }
 
     /// Returns the runtime's Identity tables.

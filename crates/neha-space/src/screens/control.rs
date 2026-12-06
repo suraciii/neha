@@ -19,12 +19,11 @@ use neha::record::{Author, EventDraft, EventKind, RunResumeReason, RunWaitReason
 use neha_computer::channel::HostFrame;
 use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::broadcast;
 
 use crate::screens::{Closed, Inner, ScreenEvent, Screens};
-use crate::server::{FanoutRouter, SpaceServer};
+use crate::server::SpaceServer;
 use crate::state::{AFTER_CONTROL_NOTE, State};
-use crate::store::{AppendRequest, Projection, Store, StoreError};
+use crate::store::{AppendRequest, ProjectedStore, StoreError};
 
 /// How long control survives its viewer's disconnect: two minutes.
 ///
@@ -985,9 +984,7 @@ pub(crate) fn resumed_bots(drafts: &[EventDraft]) -> Vec<Id> {
 pub(crate) struct ControlResume<'a> {
     pub(crate) state: &'a Mutex<State>,
     pub(crate) screens: &'a Screens,
-    pub(crate) store: &'a Store,
-    pub(crate) events: &'a broadcast::Sender<neha::record::Event>,
-    pub(crate) fanout: &'a FanoutRouter,
+    pub(crate) store: &'a ProjectedStore,
 }
 
 /// Resumes the runs whose wait for control one freed screen ends, and
@@ -998,12 +995,11 @@ pub(crate) struct ControlResume<'a> {
 /// look at the screen the Bot went to. The Bot's current assignment is the
 /// fallback for a record that pinned no Computer.
 ///
-/// From the control check through the broadcast the settlement holds the
-/// screen's guard: a release or claim that races the run's wait is ordered
-/// before or after it, so two of them can never append two resumes for one
-/// wait. A projection that refuses an event is reported and the broadcast
-/// still goes out, as every screen record does; an append that fails wakes
-/// nothing.
+/// From the control check through the commit the settlement holds the screen's
+/// guard: a release or claim that races the run's wait is ordered before or
+/// after it, so two of them can never append two resumes for one wait. The
+/// projected store publishes only after a successful commit; an append that
+/// fails wakes nothing.
 pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option<Vec<Id>> {
     let (bot, computer) = {
         let state = resume.state.lock().ok()?;
@@ -1024,7 +1020,7 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
         return None;
     }
     let bots = resumed_bots(&drafts);
-    let appended = match resume
+    match resume
         .store
         .append(AppendRequest::new(
             Id::new(),
@@ -1033,20 +1029,12 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
         ))
         .await
     {
-        Ok(appended) => appended,
+        Ok(_) => {}
         Err(error) => {
             eprintln!("neha: cannot record a run's resume: {error}");
             return None;
         }
     };
-    if let Ok(mut state) = resume.state.lock() {
-        for event in &appended.events {
-            if let Err(error) = state.apply(event) {
-                eprintln!("neha: cannot project a screen change: {error}");
-            }
-        }
-    }
-    crate::server::fanout::publish(resume.events, resume.state, resume.fanout, &appended.events);
     drop(ordering);
     Some(bots)
 }
@@ -1441,18 +1429,10 @@ pub(crate) async fn record_events(
     if drafts.is_empty() {
         return Ok(());
     }
-    let appended = server
+    server
         .store
         .append(AppendRequest::new(Id::new(), key, drafts))
         .await?;
-    if let Ok(mut state) = server.state.lock() {
-        for event in &appended.events {
-            if let Err(error) = state.apply(event) {
-                eprintln!("neha: cannot project a screen change: {error}");
-            }
-        }
-    }
-    crate::server::publish(server, &appended.events);
 
     Ok(())
 }

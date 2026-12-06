@@ -37,7 +37,7 @@ use crate::server::ApiError;
 #[cfg(test)]
 use crate::server::FanoutRouter;
 use crate::state::State;
-use crate::store::Store;
+use crate::store::ProjectedStore;
 
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
@@ -68,7 +68,7 @@ pub(crate) async fn resume_run(
         plane,
         ..
     } = deps;
-    let store: &Store = store;
+    let store: &ProjectedStore = store;
     let state: &Mutex<State> = state;
     let blobs: &Blobs = blobs;
     let local: Option<&LocalSandboxRoot> = local.as_ref();
@@ -415,7 +415,7 @@ pub(crate) fn prepare_recovery(
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_recovered_action(
-    store: &Store,
+    store: &ProjectedStore,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
     fanout: &FanoutRouter,

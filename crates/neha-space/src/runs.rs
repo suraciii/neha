@@ -99,7 +99,7 @@ use crate::model::ModelClient;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
 use crate::state::{RunStatus, RunView};
-use crate::store::Store;
+use crate::store::ProjectedStore;
 
 /// How long a queued Run waits before retrying a failed start query.
 const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
@@ -113,7 +113,7 @@ const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 pub(crate) struct RunDeps {
     /// Keeps the home exclusive until the last pump ends.
     pub(crate) _home_lock: Arc<crate::home::HomeLock>,
-    pub(crate) store: Arc<Store>,
+    pub(crate) store: Arc<ProjectedStore>,
     pub(crate) state: Arc<Mutex<crate::state::State>>,
     pub(crate) config: Arc<SpaceConfig>,
     pub(crate) local: Option<LocalSandboxRoot>,
@@ -135,7 +135,7 @@ pub(crate) struct RunDeps {
 }
 
 impl RunDeps {
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
 }
@@ -308,7 +308,7 @@ impl RunQueue {
     pub(crate) fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
         let mut bots = self.bots.lock().expect("run queue lock");
         // A shutdown that began before this call must not see a new pump.
-        if deps.is_closed() {
+        if *self.stop.borrow() || deps.is_closed() {
             return;
         }
         let pump = bots.entry(bot).or_insert_with(Pump::new);
@@ -329,6 +329,9 @@ impl RunQueue {
     /// pumps then work the record in its own order, so no wake-up has to be
     /// remembered.
     pub(crate) fn wake_all_deps(&self, deps: &RunDeps) {
+        if *self.stop.borrow() || deps.is_closed() {
+            return;
+        }
         let bots: Vec<Id> = {
             let Ok(state) = deps.state.lock() else {
                 return;
@@ -359,13 +362,41 @@ impl RunQueue {
 
     /// Stops every pump without waiting for the run it works to finish.
     pub async fn shutdown(&self) {
-        let _ = self.stop.send(true);
+        self.stop();
         let workers: Vec<JoinHandle<()>> = {
             let mut bots = self.bots.lock().expect("run queue lock");
             bots.drain().filter_map(|(_, pump)| pump.worker).collect()
         };
         for worker in workers {
             worker.abort();
+            let _ = worker.await;
+        }
+    }
+
+    /// Stops admission and aborts every current pump without waiting.
+    ///
+    /// Fatal close calls this from a synchronous handler. The normal shutdown
+    /// path still joins the same handles after they have been aborted.
+    pub(crate) fn stop(&self) {
+        let _ = self.stop.send_replace(true);
+        let bots = self.bots.lock().expect("run queue lock");
+        for pump in bots.values() {
+            if let Some(worker) = &pump.worker {
+                worker.abort();
+            }
+        }
+    }
+
+    /// Joins existing pumps without sending another stop, for fatal-path tests.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn join_pumps_for_test(&self) {
+        let workers: Vec<JoinHandle<()>> = {
+            let mut bots = self.bots.lock().expect("run queue lock");
+            bots.values_mut()
+                .filter_map(|pump| pump.worker.take())
+                .collect()
+        };
+        for worker in workers {
             let _ = worker.await;
         }
     }
@@ -693,6 +724,9 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
         // holds work of this Bot. A waiting run does not hold the pump: it is
         // skipped until the acting User answers.
         loop {
+            if deps.is_closed() || *stop.borrow() {
+                return;
+            }
             // The Bot's admit lock covers choosing the work, snapshotting the
             // Computer it starts on, and recording `RunStarted`. A `bot_moved`
             // takes the same lock, so the record's order decides which Computer
@@ -1452,8 +1486,6 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
             state: &deps.state,
             screens: &deps.screens,
             store: &deps.store,
-            events: &deps.events,
-            fanout: &deps.plane.fanout,
         },
         run,
     )

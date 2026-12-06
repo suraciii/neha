@@ -1,7 +1,7 @@
 //! PostgreSQL implementation of the Record storage seam.
 //!
 //! A per-Space cursor row serializes sequence allocation. The same transaction
-//! writes commands, events, Vault values, and periodic State snapshots.
+//! writes commands, events, Vault values, and the durable wakeup index.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,17 +28,18 @@ use crate::postgres::{
     verify_runtime_role, verify_schema_versions,
 };
 use crate::state::State;
+#[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
 
 use super::{
-    AppendRequest, AppendResult, CommandRecord, EventPage, Projection, ReadBackend, RecordBackend,
-    StoreError, StoredPushSubscription, StoredSecret, StoredVaultValue, VaultValueWrite,
+    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, PlannedAppend,
+    Projection, ReadBackend, RecordBackend, StoreError, StoredPushSubscription, StoredSecret,
+    StoredVaultValue, VaultValueWrite,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
                         FROM events";
 const PAGE_SIZE: usize = 256;
-const SNAPSHOT_EVENTS: i64 = 5_000;
 
 /// The PostgreSQL Record backend.
 ///
@@ -53,7 +54,6 @@ pub(crate) struct PostgresStore {
     write_lock: Mutex<()>,
     semaphore: Arc<Semaphore>,
     lease: SpaceLease,
-    projection: Mutex<ProjectionState>,
     closed: AtomicBool,
     #[cfg(feature = "test-support")]
     refused_appends: std::sync::Mutex<Vec<String>>,
@@ -61,12 +61,6 @@ pub(crate) struct PostgresStore {
     refused_appends_before_commit: std::sync::Mutex<Vec<String>>,
     #[cfg(feature = "test-support")]
     refused_push_saves: AtomicU32,
-}
-
-struct ProjectionState {
-    state: State,
-    seq: Seq,
-    valid: bool,
 }
 
 /// A reader that survives the writer and never releases its lease.
@@ -96,7 +90,7 @@ impl ReadBackend for PostgresStore {
 }
 
 impl PostgresStore {
-    /// Opens a Space, takes its PostgreSQL lease, and restores its projection.
+    /// Opens a Space and takes its PostgreSQL lease.
     #[cfg(test)]
     pub async fn open(pool: PgPool, space_id: Id) -> Result<Self, StoreError> {
         let control_pool = crate::postgres::control_pool_from(&pool)
@@ -130,7 +124,6 @@ impl PostgresStore {
         let lease = SpaceLease::acquire(control_pool, space_id, node).await?;
         let opened = async {
             let space_scope = initialize_metadata(&pool, space_id, &lease).await?;
-            let (state, seq) = load_projection(&pool, space_id).await?;
             Ok::<Self, StoreError>(Self {
                 pool,
                 space_id,
@@ -138,11 +131,6 @@ impl PostgresStore {
                 write_lock: Mutex::new(()),
                 semaphore: space_semaphore(space_id),
                 lease: lease.clone(),
-                projection: Mutex::new(ProjectionState {
-                    state,
-                    seq,
-                    valid: true,
-                }),
                 closed: AtomicBool::new(false),
                 #[cfg(feature = "test-support")]
                 refused_appends: std::sync::Mutex::new(Vec::new()),
@@ -527,6 +515,23 @@ impl PostgresStore {
 
     /// Appends one command atomically.
     pub async fn append(&self, request: AppendRequest) -> Result<AppendResult, StoreError> {
+        Ok(self.append_inner(request, None).await?.result)
+    }
+
+    /// Appends one command after its caller validates a commit plan in this transaction.
+    pub async fn append_planned(
+        &self,
+        request: AppendRequest,
+        planner: AppendPlanner,
+    ) -> Result<PlannedAppend, StoreError> {
+        self.append_inner(request, Some(planner)).await
+    }
+
+    async fn append_inner(
+        &self,
+        request: AppendRequest,
+        planner: Option<AppendPlanner>,
+    ) -> Result<PlannedAppend, StoreError> {
         if request.events.is_empty() {
             return Err(StoreError::EmptyCommand);
         }
@@ -566,7 +571,6 @@ impl PostgresStore {
 
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let mut projection = self.projection.lock().await;
         let (mut transaction, last) = self.begin_write().await?;
         let existing = space_query(
             self.space_id,
@@ -589,16 +593,22 @@ impl PostgresStore {
                 .transpose()?;
             let events = load_range(&mut transaction, self.space_id, first, last).await?;
             transaction.commit().await?;
-            return Ok(AppendResult {
-                events,
-                existing: true,
-                result,
+            return Ok(PlannedAppend {
+                result: AppendResult {
+                    events,
+                    existing: true,
+                    result,
+                },
+                plan: None,
             });
         }
 
-        let mut events = Vec::with_capacity(request.events.len());
-        let finished_runs: Vec<String> = request
-            .events
+        let expected_seq =
+            Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+        let at = request.at.unwrap_or_else(Timestamp::now);
+        let drafts = request.events;
+        let mut events = Vec::with_capacity(drafts.len());
+        let finished_runs: Vec<String> = drafts
             .iter()
             .filter(|draft| draft.kind == EventKind::RunFinished)
             .filter_map(|draft| {
@@ -609,19 +619,9 @@ impl PostgresStore {
                     .map(str::to_owned)
             })
             .collect();
-        for (index, draft) in request.events.into_iter().enumerate() {
+        for (index, draft) in drafts.iter().enumerate() {
             let seq = Seq::from_i64(last + index as i64 + 1)
                 .ok_or_else(|| corrupt("sequence exhausted"))?;
-            let at = request.at.unwrap_or_else(Timestamp::now);
-            insert_event(
-                &mut transaction,
-                self.space_id,
-                seq,
-                &draft,
-                at,
-                request.command,
-            )
-            .await?;
             events.push(Event {
                 seq,
                 kind: draft.kind,
@@ -630,8 +630,24 @@ impl PostgresStore {
                 author: draft.author,
                 acting: draft.acting,
                 command: Some(request.command),
-                data: draft.data,
+                data: draft.data.clone(),
             });
+        }
+        let plan = if let Some(planner) = planner {
+            Some(planner(expected_seq, &events, at)?)
+        } else {
+            None
+        };
+        for (draft, event) in drafts.into_iter().zip(&events) {
+            insert_event(
+                &mut transaction,
+                self.space_id,
+                event.seq,
+                &draft,
+                event.at,
+                request.command,
+            )
+            .await?;
         }
         let last = events.last().map_or(last, |event| event.seq.as_i64());
         space_query(self.space_id, "UPDATE space_cursors SET last_seq = ?")
@@ -742,71 +758,30 @@ impl PostgresStore {
             }
         }
 
-        let next_snapshot = (projection.seq.as_i64() / SNAPSHOT_EVENTS + 1) * SNAPSHOT_EVENTS;
-        let mut snapshot_state = if projection.valid && last >= next_snapshot {
-            let mut state = projection.state.clone();
-            let count = usize::try_from(next_snapshot - projection.seq.as_i64()).unwrap_or(0);
-            let applied = (|| {
-                for event in events.iter().take(count) {
-                    state.apply(event).map_err(StoreError::Corrupt)?;
-                }
-                Ok::<(), StoreError>(())
-            })();
-            if let Err(error) = applied {
-                tracing::warn!(target: "neha::startup", %error, "snapshot projection is unavailable; keeping full replay");
-                projection.valid = false;
-                None
-            } else {
-                Some((
-                    state,
-                    Seq::from_i64(next_snapshot).ok_or_else(|| corrupt("snapshot cursor"))?,
-                ))
-            }
-        } else {
-            None
-        };
-        if let Some((state, seq)) = &snapshot_state {
-            write_snapshot(&mut transaction, self.space_id, *seq, state).await?;
-        }
-        if events.iter().any(|event| event_affects_wakeup(event.kind)) {
-            if !projection.valid {
-                return Err(corrupt(
-                    "the projection needed for the wakeup index is unavailable",
-                ));
-            }
-            let mut projected = projection.state.clone();
-            for event in &events {
-                projected.apply(event).map_err(StoreError::Corrupt)?;
-            }
-            let next = crate::standing::next_wakeup_at(&projected, Timestamp::now());
-            cluster::write_next_wakeup(&mut transaction, self.space_id, next).await?;
+        if let Some(plan) = &plan {
+            cluster::write_next_wakeup(&mut transaction, self.space_id, plan.next_wakeup_at())
+                .await?;
         }
         if refuse_before_commit {
             return Err(StoreError::Corrupt(
                 "a test refused this append before commit".to_owned(),
             ));
         }
-        transaction.commit().await?;
-        if let Some((state, seq)) = snapshot_state.take() {
-            projection.state = state;
-            projection.seq = seq;
-            projection.valid = true;
-        }
-        for event in &events {
-            if event.seq <= projection.seq {
-                continue;
-            }
-            if let Err(error) = projection.state.apply(event) {
-                projection.valid = false;
-                tracing::warn!(target: "neha::startup", %error, "live snapshot projection is unavailable; keeping full replay");
-            }
-            projection.seq = event.seq;
+        if plan.is_some() {
+            transaction.commit().await.map_err(|error| {
+                StoreError::CommitUnknown(format!("PostgreSQL COMMIT failed: {error}"))
+            })?;
+        } else {
+            transaction.commit().await?;
         }
         crate::runs::observe_recorded_events(&events);
-        Ok(AppendResult {
-            events,
-            existing: false,
-            result: request.result,
+        Ok(PlannedAppend {
+            result: AppendResult {
+                events,
+                existing: false,
+                result: request.result,
+            },
+            plan,
         })
     }
 
@@ -825,11 +800,10 @@ impl PostgresStore {
 
     /// Restores a snapshot or replays the record into a projection.
     pub async fn replay(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
-        let stored = self.projection.lock().await;
-        if stored.valid && projection.restore_snapshot(&stored.state).is_ok() {
-            return Ok(stored.seq);
+        let (state, seq) = load_projection(&self.pool, self.space_id).await?;
+        if projection.restore_snapshot(&state).is_ok() {
+            return Ok(seq);
         }
-        drop(stored);
         let mut cursor = Seq::ZERO;
         loop {
             let page = self.events_from(cursor, PAGE_SIZE).await?;
@@ -1114,30 +1088,51 @@ impl PostgresStore {
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let projection = self.projection.lock().await;
-        let (mut transaction, _) = self.begin_write().await?;
-        if projection.valid {
-            write_snapshot(
-                &mut transaction,
-                self.space_id,
-                projection.seq,
-                &projection.state,
-            )
-            .await?;
-        }
-        transaction.commit().await?;
-        drop(projection);
         self.close_without_checkpoint_locked().await
     }
 
-    /// Releases only this Space's lease without writing a snapshot.
-    pub async fn close_without_checkpoint(&self) -> Result<(), StoreError> {
+    /// Writes the final snapshot and wakeup index for a caller-owned projection.
+    pub(crate) async fn close_projected(
+        &self,
+        state: &State,
+        seq: Seq,
+        next_wakeup_at: Option<Timestamp>,
+    ) -> Result<(), StoreError> {
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let (mut transaction, _) = self.begin_write().await?;
+        write_snapshot(&mut transaction, self.space_id, seq, state).await?;
+        cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup_at).await?;
+        transaction.commit().await?;
         self.close_without_checkpoint_locked().await
+    }
+
+    /// Writes a periodic snapshot and wakeup index in an independent transaction.
+    pub(crate) async fn write_snapshot(
+        &self,
+        state: &State,
+        seq: Seq,
+        next_wakeup_at: Option<Timestamp>,
+    ) -> Result<(), StoreError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let (mut transaction, _) = self.begin_write().await?;
+        write_snapshot(&mut transaction, self.space_id, seq, state).await?;
+        cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup_at).await?;
+        transaction.commit().await?;
+        Ok(())
     }
 
     async fn close_without_checkpoint_locked(&self) -> Result<(), StoreError> {
@@ -1147,37 +1142,6 @@ impl PostgresStore {
         self.lease.release().await?;
         self.closed.store(true, Ordering::SeqCst);
         Ok(())
-    }
-
-    /// Writes the final snapshot and wakeup deadline, then releases ownership.
-    pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        if self.closed.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let projection = self.projection.lock().await;
-        if !projection.valid {
-            return Err(corrupt(
-                "the projection needed for passivation is unavailable",
-            ));
-        }
-        let (mut transaction, _) = self.begin_write().await?;
-        write_snapshot(
-            &mut transaction,
-            self.space_id,
-            projection.seq,
-            &projection.state,
-        )
-        .await?;
-        let next = crate::standing::next_wakeup_at(&projection.state, Timestamp::now());
-        cluster::write_next_wakeup(&mut transaction, self.space_id, next).await?;
-        transaction.commit().await?;
-        drop(projection);
-        self.close_without_checkpoint_locked().await
     }
 }
 
@@ -1670,6 +1634,14 @@ impl RecordBackend for PostgresStore {
         Box::pin(self.append(request))
     }
 
+    fn append_planned(
+        &self,
+        request: AppendRequest,
+        planner: AppendPlanner,
+    ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>> {
+        Box::pin(self.append_planned(request, planner))
+    }
+
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>> {
         Box::pin(self.last_seq())
     }
@@ -1746,17 +1718,27 @@ impl RecordBackend for PostgresStore {
         Box::pin(self.close())
     }
 
-    fn close_without_checkpoint(&self) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.close_without_checkpoint())
+    fn close_projected<'a>(
+        &'a self,
+        state: &'a State,
+        seq: Seq,
+        next_wakeup_at: Option<Timestamp>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(self.close_projected(state, seq, next_wakeup_at))
+    }
+
+    fn write_snapshot<'a>(
+        &'a self,
+        state: &'a State,
+        seq: Seq,
+        next_wakeup_at: Option<Timestamp>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(self.write_snapshot(state, seq, next_wakeup_at))
     }
 
     #[cfg(feature = "test-support")]
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.lease.release())
-    }
-
-    fn prepare_passivation(&self) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.prepare_passivation())
     }
 
     #[cfg(feature = "test-support")]
@@ -1947,10 +1929,20 @@ mod tests {
         .unwrap();
 
         let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        append_events(&store, 1).await;
+        let record = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        append_events(&record, 1).await;
+        let mut state = State::default();
+        assert_eq!(
+            record.replay(&mut state).await.unwrap(),
+            Seq::from_i64(1).unwrap()
+        );
+        let store = crate::store::ProjectedStore::from_state(
+            Arc::new(crate::store::Store::from_backend(Arc::new(record), None)),
+            state,
+            Seq::from_i64(1).unwrap(),
+        )
+        .unwrap();
         store.prepare_passivation().await.unwrap();
-        store.close().await.unwrap();
 
         let writes: i64 =
             sqlx::query_scalar("SELECT writes FROM snapshot_write_count WHERE space_id = $1")
@@ -2062,7 +2054,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let record = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let user = Id::new();
         let bot = Id::new();
         let chat = Id::new();
@@ -2114,12 +2106,12 @@ mod tests {
                 waiting: None,
             },
         );
-        {
-            let mut projection = store.projection.lock().await;
-            projection.state = state;
-            projection.seq = Seq::ZERO;
-            projection.valid = true;
-        }
+        let store = crate::store::ProjectedStore::from_state(
+            Arc::new(crate::store::Store::from_backend(Arc::new(record), None)),
+            state,
+            Seq::ZERO,
+        )
+        .unwrap();
         let now = Timestamp::now();
         let day = 86_400_000_000;
         let due = Timestamp::from_microseconds(now.as_microseconds() + 2 * day).unwrap();
@@ -2237,7 +2229,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cluster::next_wakeup(&pool, space).await.unwrap(), None);
-        store.close().await.unwrap();
+        store.checkpoint().await.unwrap();
     }
 
     #[test]
@@ -2367,7 +2359,18 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let expected = serde_json::to_value(full_replay(&store).await).unwrap();
+        let expected_state = full_replay(&store).await;
+        let expected = serde_json::to_value(&expected_state).unwrap();
+        let mut transaction = (*pool).clone().begin().await.unwrap();
+        write_snapshot(
+            &mut transaction,
+            space,
+            Seq::from_i64(5_001).unwrap(),
+            &expected_state,
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
         store.close().await.unwrap();
 
         let restored = PostgresStore::open((*pool).clone(), space).await.unwrap();
@@ -2460,30 +2463,37 @@ mod tests {
         // Simulate a snapshot written before finished Runs released these
         // recovery inputs. The format stays compatible and must be pruned on
         // load rather than invalidated cluster-wide.
-        {
-            let mut projection = store.projection.lock().await;
-            projection.state.replies.insert(
+        let mut snapshot_state = expected.clone();
+        snapshot_state.replies.insert(
+            run,
+            vec![neha::record::RunReply {
                 run,
-                vec![neha::record::RunReply {
-                    run,
-                    step: 1,
-                    consumed_steers: Vec::new(),
-                    content: Some("done".to_owned()),
-                    calls: Vec::new(),
-                    usage: Some(usage),
-                    decision: None,
-                }],
-            );
-            projection.state.run_steers.insert(run, vec![Id::new()]);
-            projection
-                .state
-                .vault_answers
-                .insert((run, 1, "vault-call".to_owned()), "vault answer".to_owned());
-            projection.state.memory_answers.insert(
-                (run, 1, "memory-call".to_owned()),
-                "memory answer".to_owned(),
-            );
-        }
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: Some("done".to_owned()),
+                calls: Vec::new(),
+                usage: Some(usage),
+                decision: None,
+            }],
+        );
+        snapshot_state.run_steers.insert(run, vec![Id::new()]);
+        snapshot_state
+            .vault_answers
+            .insert((run, 1, "vault-call".to_owned()), "vault answer".to_owned());
+        snapshot_state.memory_answers.insert(
+            (run, 1, "memory-call".to_owned()),
+            "memory answer".to_owned(),
+        );
+        let mut transaction = (*pool).clone().begin().await.unwrap();
+        write_snapshot(
+            &mut transaction,
+            space,
+            Seq::from_i64(3).unwrap(),
+            &snapshot_state,
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
         store.close().await.unwrap();
 
         let (loaded, cursor) = load_projection(&pool, space).await.unwrap();
@@ -2540,39 +2550,44 @@ mod tests {
             ))
             .await
             .unwrap();
-        {
-            let mut projection = store.projection.lock().await;
-            projection
-                .state
-                .resume_notes
-                .insert(run, "resume".to_owned());
-            projection.state.recovered_runs.insert(run);
-            projection.state.final_recovered_runs.insert(user);
-            projection.state.standing_work.insert(
+        let mut snapshot_state = full_replay(&store).await;
+        snapshot_state.resume_notes.insert(run, "resume".to_owned());
+        snapshot_state.recovered_runs.insert(run);
+        snapshot_state.final_recovered_runs.insert(user);
+        snapshot_state.standing_work.insert(
+            work,
+            crate::state::StandingWorkView {
                 work,
-                crate::state::StandingWorkView {
-                    work,
-                    bot: user,
-                    conversation: user,
-                    creator: user,
-                    name: "watch".to_owned(),
-                    trigger: neha::record::StandingTrigger::Watch(neha::record::StandingWatch {
-                        command: "true".to_owned(),
-                        every_seconds: 900,
-                    }),
-                    prompt: "check".to_owned(),
-                    time_zone: "UTC".to_owned(),
-                    paused: false,
-                    done: false,
-                    next_due: None,
-                    failures: 2,
-                    seq: Seq::from_i64(1).unwrap(),
-                    trigger_generation: 9,
-                    last_failed_run: Some(run),
-                    fingerprint: Some("f".repeat(64)),
-                },
-            );
-        }
+                bot: user,
+                conversation: user,
+                creator: user,
+                name: "watch".to_owned(),
+                trigger: neha::record::StandingTrigger::Watch(neha::record::StandingWatch {
+                    command: "true".to_owned(),
+                    every_seconds: 900,
+                }),
+                prompt: "check".to_owned(),
+                time_zone: "UTC".to_owned(),
+                paused: false,
+                done: false,
+                next_due: None,
+                failures: 2,
+                seq: Seq::from_i64(1).unwrap(),
+                trigger_generation: 9,
+                last_failed_run: Some(run),
+                fingerprint: Some("f".repeat(64)),
+            },
+        );
+        let mut transaction = (*pool).clone().begin().await.unwrap();
+        write_snapshot(
+            &mut transaction,
+            space,
+            Seq::from_i64(1).unwrap(),
+            &snapshot_state,
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
         store.close().await.unwrap();
 
         let restored = PostgresStore::open((*pool).clone(), space).await.unwrap();

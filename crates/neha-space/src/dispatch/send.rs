@@ -40,7 +40,7 @@ use crate::run::admission::{self, NewRun};
 use crate::runs::RunQueue;
 use crate::server::ApiError;
 use crate::state::{QuestionView, RunStatus, RunView, State};
-use crate::store::{CommandRecord, Store};
+use crate::store::{CommandRecord, ProjectedStore};
 
 /// Sends one User Message to its Chat or Group and starts the Runs it names.
 pub(crate) async fn message_send(
@@ -757,7 +757,7 @@ fn pending_question_candidates(
 
 /// The services a Bot's handoff writes through.
 pub(crate) struct HandoffDeps<'a> {
-    pub(crate) store: &'a Store,
+    pub(crate) store: &'a ProjectedStore,
     pub(crate) state: &'a Mutex<State>,
     pub(crate) groups: &'a GroupLocks,
     pub(crate) runs: &'a RunQueue,
