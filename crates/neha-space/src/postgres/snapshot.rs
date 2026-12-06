@@ -63,6 +63,9 @@ struct SnapshotRun {
     standing_instruction: Option<String>,
     session_time_zone: Option<String>,
     budget_deadline: Option<Timestamp>,
+    /// The parent Run of a Subagent Run. Older snapshots have none.
+    #[serde(default)]
+    subagent_parent: Option<Id>,
     started: Option<Seq>,
     started_at: Option<Timestamp>,
     cwd_writable: bool,
@@ -88,6 +91,7 @@ pub fn encode(state: &State) -> Result<Vec<u8>, String> {
                 standing_instruction: run.standing_instruction.clone(),
                 session_time_zone: run.session_time_zone.clone(),
                 budget_deadline: run.budget_deadline,
+                subagent_parent: run.subagent_parent,
                 started: run.started,
                 started_at: run.started_at,
                 cwd_writable: run.cwd_writable,
@@ -205,6 +209,7 @@ fn apply_run(run: &mut RunView, runtime: SnapshotRun) {
     run.standing_instruction = runtime.standing_instruction;
     run.session_time_zone = runtime.session_time_zone;
     run.budget_deadline = runtime.budget_deadline;
+    run.subagent_parent = runtime.subagent_parent;
     run.started = runtime.started;
     run.started_at = runtime.started_at;
     run.cwd_writable = runtime.cwd_writable;
@@ -286,5 +291,65 @@ mod tests {
         };
         let bytes = serde_cbor_2::to_vec(&document).unwrap();
         assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_keeps_a_subagent_result_and_delivery() {
+        use crate::state::RunView;
+        use serde_json::json;
+
+        let run_id = neha::id::Id::new();
+        let chat = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let owner = neha::id::Id::new();
+        let message = neha::id::Id::new();
+        let command = neha::id::Id::new();
+        let parent = neha::id::Id::new();
+        let subagent = neha::id::Id::new();
+        let mut state = State::default();
+        let run: RunView = serde_json::from_value(json!({
+            "id": run_id,
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "command": command,
+            "message": message,
+            "seq": "1",
+            "status": "running",
+            "usage": null,
+            "reply": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "once_grant": null,
+            "computer": null,
+            "access": null,
+            "started": null,
+            "started_at": null,
+            "budget_deadline": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "waiting": null,
+            "subagent": subagent,
+            "subagent_title": "Research",
+            "input": "Find X",
+            "result": "42",
+            "delivered": true,
+        }))
+        .unwrap();
+        state.runs.insert(run_id, run);
+        {
+            let run = state.runs.get_mut(&run_id).unwrap();
+            run.subagent_parent = Some(parent);
+        }
+        let decoded = decode(&encode(&state).unwrap()).unwrap();
+        let run = &decoded.runs[&run_id];
+        assert_eq!(run.input.as_deref(), Some("Find X"));
+        assert_eq!(run.result.as_deref(), Some("42"));
+        assert!(run.delivered);
+        assert_eq!(run.subagent_parent, Some(parent));
     }
 }

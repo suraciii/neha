@@ -436,11 +436,17 @@ A Subagent is a Run whose `origin` is `subagent` and whose `neha.run.queued` nam
 
 The parent's Subagent tool call records the child's `neha.run.queued` in the same append as its answer. The child Run identifier is derived from the parent Run, step, and call, so a replay of that call finds the existing child instead of spawning another. No creation event or parallel history table exists.
 
-A Subagent Run reads only its `input`: the prompt builder returns that text as its history and writes a Subagent instruction that reports to the parent, omits the Handoff and Page instructions, and keeps only `neha file get` from the File guidance. The child's completion is silent: it writes no reply Message, and its final text stays in `neha.run.reply` and the parent's delivery data.
+A Subagent Run reads only its `input`. The prompt builder returns that text as its history and writes a Subagent instruction that reports to the parent. It omits the Handoff and Page instructions and keeps only `neha file get` from the File guidance.
 
-The queue has one main lane per Bot and one lane per Subagent. `active_run`, `ChatRuns`, `ChatView.active_run`, `ChatView.plan`, `admission::queue_position`, and Board scheduling follow the main lane only. A child Run writes under the Bot's gate but has its own lane marker; the main Stop never targets it. The Bot's `active_runs` used for Roster and Board also excludes it.
+The child's completion is silent: it writes no reply Message. Its final text stays in `neha.run.reply` and the parent's delivery data.
 
-The parent's `Recorder::deliveries` returns every finished child Run that no main Run has read, taken from the projection; `neha.run.reply.consumed_deliveries` records the child Run identifiers the request read. `can_finish_run` holds a successful main Run until both its unconsumed steers and its unconsumed deliveries are empty. When no main Run is working the Conversation, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
+The queue has one main lane per Bot and one lane per Subagent. `active_run`, `ChatRuns`, `ChatView.active_run`, `ChatView.plan`, `admission::queue_position`, and Board scheduling follow the main lane only.
+
+A child Run writes under the Bot's gate but has its own lane marker; the main Stop never targets it. The Bot's `active_runs` used for Roster and Board also excludes it.
+
+The parent's `Recorder::deliveries` returns every finished child Run that no main Run has read, taken from the projection. `neha.run.reply.consumed_deliveries` records the child Run identifiers the request read.
+
+When no main Run is working the Conversation, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
 
 The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `thread_reply`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `forget_credential`, the Standing Work tools, and the Space management tools. It keeps `list_memories`, `list_vault`, `plan`, `skill`, and `run_skill_script`.
 

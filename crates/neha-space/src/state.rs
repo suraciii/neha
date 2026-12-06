@@ -1201,15 +1201,18 @@ pub struct RunView {
     /// The parent Run that spawned the Subagent. Not part of the wire view.
     #[serde(skip)]
     pub subagent_parent: Option<Id>,
-    /// The delegated input this Run's Model reads. Not part of the wire view.
-    #[serde(skip)]
+    /// The delegated input this Run's Model reads.
+    ///
+    /// It is serialized so a snapshot restore keeps a Subagent's request; the
+    /// acting User may already read the parent's tool call that names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
     /// The last answer a Subagent Run produced, kept after its reply history
     /// is pruned so the parent can still read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
     /// Whether a main Run has read this Subagent Run's result.
-    #[serde(skip)]
+    #[serde(default)]
     pub delivered: bool,
     /// The cursor of the event that queued it.
     pub seq: Seq,

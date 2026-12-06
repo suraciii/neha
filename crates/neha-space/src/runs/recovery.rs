@@ -295,13 +295,7 @@ pub(crate) fn append_replay(
     pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
     append_steers(state, run, history, step, &reply.consumed_steers)?;
-    for child in &reply.consumed_deliveries {
-        let view = state
-            .runs
-            .get(child)
-            .ok_or_else(|| format!("step {step} consumed a Subagent the record lost"))?;
-        history.push(neha_loop::Message::user(super::prompt::delivery_text(view)));
-    }
+    append_deliveries(state, step, history, &reply.consumed_deliveries)?;
     history.push(neha_loop::Message::assistant_with_calls(
         reply.content.clone(),
         reply
@@ -359,6 +353,23 @@ fn append_steers(
             .find(|view| view.id == *message)
             .ok_or_else(|| format!("step {step} consumed a Message the record lost"))?;
         history.push(neha_loop::Message::user(state.model_text(view)));
+    }
+    Ok(())
+}
+
+/// Appends the finished Subagent results one reply consumed.
+fn append_deliveries(
+    state: &State,
+    step: u32,
+    history: &mut Vec<neha_loop::Message>,
+    consumed: &[Id],
+) -> Result<(), String> {
+    for child in consumed {
+        let view = state
+            .runs
+            .get(child)
+            .ok_or_else(|| format!("step {step} consumed a Subagent the record lost"))?;
+        history.push(neha_loop::Message::user(super::prompt::delivery_text(view)));
     }
     Ok(())
 }
@@ -734,6 +745,16 @@ pub(crate) fn prepare_resume(
                     after_wait = true;
                     continue;
                 }
+            } else if is_subagent_call(call) {
+                if subagent_call_finished(state, run.id, recorded.step, call) {
+                    after_wait = true;
+                    continue;
+                }
+                if after_wait {
+                    from = index;
+                    break;
+                }
+                return Err(ApiError::internal("a Subagent call has no recorded result"));
             } else if let Some(action) = remaining_actions.next() {
                 if !call_matches_action(action, call, mcp) {
                     return Err(ApiError::internal(
@@ -835,6 +856,8 @@ pub(crate) fn prepare_resume(
         &reply.consumed_steers,
     )
     .map_err(ApiError::internal)?;
+    append_deliveries(state, reply.step, &mut messages, &reply.consumed_deliveries)
+        .map_err(ApiError::internal)?;
     append_results(
         state,
         run.id,
@@ -1221,6 +1244,7 @@ pub(crate) fn prepare_recovery(
         next_step,
         &reply.consumed_steers,
     )?;
+    append_deliveries(state, next_step, &mut history, &reply.consumed_deliveries)?;
     append_results(
         state,
         run.id,

@@ -847,7 +847,7 @@ fn next_work(
     if let Some(run) = next_resumable(state, links, bot, lane) {
         return Some(Work::Resume(run));
     }
-    if let Some(run) = state.denied_run(bot).filter(|run| lane.holds(run)) {
+    if let Some(run) = state.denied_run_in(bot, |run| lane.holds(run)) {
         return Some(Work::Deny(run.clone()));
     }
     next_queued(state, bot, links, lane).map(Work::Queued)
@@ -899,6 +899,12 @@ async fn work(
         loop {
             if deps.is_closed() || *stop.borrow() {
                 return;
+            }
+            // A child pump that ends a Run -- including one that fails before
+            // it starts -- wakes the main pump so the delivery sweep can see
+            // the terminal child even when no inline enqueue ran.
+            if lane != Lane::Main {
+                deps.runs.enqueue_deps(&deps, bot);
             }
             if lane == Lane::Main
                 && let Err(error) = reconcile_deliveries(&deps, bot).await
@@ -1772,7 +1778,11 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        delivery_needed(&state, bot, child) && !delivery_budget_exhausted(&state, deps, bot, child)
+        let Some(current) = state.runs.get(&child.id) else {
+            return Ok(());
+        };
+        delivery_needed(&state, bot, current)
+            && !delivery_budget_exhausted(&state, deps, bot, current)
     };
     if !needs {
         return Ok(());

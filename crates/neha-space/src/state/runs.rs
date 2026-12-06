@@ -1389,9 +1389,16 @@ impl State {
     /// Returns a run of one Bot that waits on a denied approval.
     #[must_use]
     pub fn denied_run(&self, bot: Id) -> Option<&RunView> {
+        self.denied_run_in(bot, |_| true)
+    }
+
+    /// Returns the earliest Run of one Bot whose approval was denied and that
+    /// the caller's lane accepts.
+    #[must_use]
+    pub fn denied_run_in(&self, bot: Id, keep: impl Fn(&RunView) -> bool) -> Option<&RunView> {
         self.runs
             .values()
-            .filter(|run| run.bot == bot && run.status == RunStatus::Waiting)
+            .filter(|run| run.bot == bot && run.status == RunStatus::Waiting && keep(run))
             .filter(|run| {
                 self.latest_approval(run.id)
                     .is_some_and(|approval| approval.decided == Some(false))
