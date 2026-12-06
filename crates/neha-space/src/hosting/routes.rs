@@ -287,6 +287,11 @@ impl From<HostingError> for HostApiError {
                 code: "freeze_incomplete",
                 message,
             },
+            HostingError::UnfreezeIncomplete(message) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "unfreeze_incomplete",
+                message,
+            },
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
             HostingError::DirectoryUnavailable => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,

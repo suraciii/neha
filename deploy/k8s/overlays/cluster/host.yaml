@@ -71,11 +71,6 @@ spec:
                 secretKeyRef:
                   name: neha-operator-token
                   key: token
-            - name: NEHA_KEK
-              valueFrom:
-                secretKeyRef:
-                  name: neha-kek
-                  key: kek
             - name: NEHA_GATEWAY_URL
               value: http://neha-gateway.neha-system.svc.cluster.local:7337
             - name: NEHA_GATEWAY_SECRET

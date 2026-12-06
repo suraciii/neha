@@ -1,17 +1,17 @@
 //! PostgreSQL offline Space access for Hosting.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::role::Role;
 use sqlx::PgPool;
+use sqlx::Row;
 
 use crate::identity::Identity;
 use crate::identity::postgres::PostgresIdentity;
 use crate::postgres::cluster::ClusterNode;
-use crate::postgres::space_query_scalar;
+use crate::postgres::{space_query, space_query_scalar, space_semaphore};
 use crate::store::Store;
 use crate::store::postgres::{purge, read_projection};
 use neha::record::{Author, EventDraft, EventKind};
@@ -22,20 +22,11 @@ use super::{OfflineDirectory, SpaceBackend, SpaceBackendError};
 pub(crate) struct PgSpaceBackend {
     pool: PgPool,
     control_pool: PgPool,
-    cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
 }
 
 impl PgSpaceBackend {
-    pub(crate) fn new(
-        pool: PgPool,
-        control_pool: PgPool,
-        cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
-    ) -> Self {
-        Self {
-            pool,
-            control_pool,
-            cluster_node,
-        }
+    pub(crate) fn new(pool: PgPool, control_pool: PgPool) -> Self {
+        Self { pool, control_pool }
     }
 }
 
@@ -47,7 +38,8 @@ impl PgSpaceBackend {
         subject: &str,
         display_name: &str,
     ) -> Result<(), SpaceBackendError> {
-        let node = ClusterNode::start(self.control_pool.clone(), String::new()).await?;
+        let node =
+            ClusterNode::start_without_override(self.control_pool.clone(), String::new()).await?;
         let mut store = None;
         let result = async {
             let opened = Store::open_postgres_with_node(
@@ -139,22 +131,85 @@ impl SpaceBackend for PgSpaceBackend {
         })
     }
 
-    fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
+    fn departure_impact(
+        &self,
+        space_id: Id,
+        subject: &str,
+    ) -> BoxFuture<'static, Result<crate::commands::plane::DepartureImpact, SpaceBackendError>>
+    {
         let pool = self.pool.clone();
-        let control_pool = self.control_pool.clone();
-        let cluster_node = self.cluster_node.clone();
+        let subject = subject.to_owned();
         Box::pin(async move {
-            let Some(cluster_node) = cluster_node else {
-                return Err(SpaceBackendError::DirectoryUnavailable);
+            let state = read_projection(&pool, space_id).await?;
+            let identity = PostgresIdentity::open_read_only(pool, space_id);
+            let Some(account) = identity
+                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .await?
+            else {
+                return Ok(crate::commands::plane::DepartureImpact::default());
             };
-            let store =
-                Store::open_postgres_with_node(pool, control_pool, space_id, Some(cluster_node))
-                    .await?;
-            let invalidated = store.invalidate_restored_credentials().await;
-            let closed = store.close().await;
-            invalidated?;
-            closed?;
-            Ok(())
+            Ok(crate::commands::plane::DepartureImpact::for_state(
+                &state, account.id,
+            ))
+        })
+    }
+
+    fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>> {
+        let pool = self.pool.clone();
+        Box::pin(async move {
+            let _permit = space_semaphore(space_id)
+                .clone()
+                .acquire_owned()
+                .await
+                .unwrap();
+            let mut transaction = pool.begin().await?;
+            let lease = space_query(
+                space_id,
+                "SELECT fencing_token, owner_pod_id, \
+                 EXISTS(SELECT 1 FROM cluster_nodes owner \
+                       WHERE owner.pod_id = space_leases.owner_pod_id \
+                         AND owner.last_heartbeat >= now() - interval '15 seconds') AS live \
+                 FROM space_leases FOR UPDATE OF space_leases",
+            )
+            .fetch_optional(&mut *transaction)
+            .await?;
+            let epoch: i64 = if let Some(lease) = lease {
+                let live: bool = lease.try_get("live")?;
+                if live {
+                    return Err(crate::store::StoreError::AlreadyOwned.into());
+                }
+                space_query_scalar(
+                    space_id,
+                    "UPDATE space_leases SET owner_id = NULL, owner_pod_id = NULL, \
+                     heartbeat_at = NULL, draining = true, \
+                     fencing_token = fencing_token + 1 \
+                     RETURNING fencing_token",
+                )
+                .fetch_one(&mut *transaction)
+                .await?
+            } else {
+                space_query_scalar(
+                    space_id,
+                    "INSERT INTO space_leases (fencing_token, draining) \
+                     VALUES (1, true) RETURNING fencing_token",
+                )
+                .fetch_one(&mut *transaction)
+                .await?
+            };
+            crate::postgres::cluster::record_worker_cleanup_in(
+                &mut transaction,
+                space_id,
+                u64::try_from(epoch).unwrap_or(0),
+                true,
+            )
+            .await?;
+            crate::store::postgres::PostgresStore::invalidate_restored_credentials_in(
+                &mut transaction,
+                space_id,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(u64::try_from(epoch).unwrap_or(0))
         })
     }
 
@@ -177,7 +232,6 @@ impl SpaceBackend for PgSpaceBackend {
         let this = Self {
             pool: self.pool.clone(),
             control_pool: self.control_pool.clone(),
-            cluster_node: self.cluster_node.clone(),
         };
         Box::pin(async move {
             this.provision_cold_inner(space_id, &subject, &display_name)

@@ -97,6 +97,18 @@ pub fn validate_startup_config(
     deployment: DeploymentMode,
     storage: Option<&Storage>,
 ) -> Result<(), ConfigError> {
+    validate_startup_config_with_resources(deployment, storage, true)
+}
+
+/// Validates startup for a Hosting request plane.
+///
+/// A stateless Host never opens a Space, so it needs neither the Space File
+/// store, its KEK, nor a Worker subsystem mode. PostgreSQL remains required.
+pub fn validate_startup_config_with_resources(
+    deployment: DeploymentMode,
+    storage: Option<&Storage>,
+    space_resources: bool,
+) -> Result<(), ConfigError> {
     let database = std::env::var("NEHA_DATABASE_URL").ok();
     let database = database.as_deref().map(str::trim);
     let postgres = match database {
@@ -157,7 +169,62 @@ pub fn validate_startup_config(
     match deployment {
         DeploymentMode::Local => {}
         DeploymentMode::Standalone => validate_kek(deployment)?,
-        DeploymentMode::Cluster => validate_cluster_storage(storage)?,
+        DeploymentMode::Cluster => {
+            if space_resources {
+                validate_cluster_storage(storage)?;
+                validate_cluster_workers()?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Requires Cluster Workers to be explicitly enabled or explicitly disabled.
+fn validate_cluster_workers() -> Result<(), ConfigError> {
+    validate_cluster_workers_values(
+        std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok().as_deref(),
+        std::env::var("NEHA_WORKERS_DISABLED").ok().as_deref(),
+    )
+}
+
+fn validate_cluster_workers_values(
+    supervisor: Option<&str>,
+    disabled_value: Option<&str>,
+) -> Result<(), ConfigError> {
+    let supervisor = supervisor.map(str::trim).filter(|value| !value.is_empty());
+    let disabled = match disabled_value.map(str::trim) {
+        Some(value) if value.eq_ignore_ascii_case("true") => true,
+        Some(value) if value.eq_ignore_ascii_case("false") => false,
+        Some(_) => {
+            return Err(ConfigError::Invalid(
+                "NEHA_WORKERS_DISABLED must be \"true\" or \"false\"".to_owned(),
+            ));
+        }
+        None => false,
+    };
+    if supervisor.is_some() && disabled {
+        return Err(ConfigError::Invalid(
+            "NEHA_WORKER_SUPERVISOR_URL and NEHA_WORKERS_DISABLED=true are mutually exclusive"
+                .to_owned(),
+        ));
+    }
+    if supervisor.is_none() && !disabled {
+        return Err(ConfigError::Invalid(
+            "a Cluster deployment requires NEHA_WORKER_SUPERVISOR_URL or NEHA_WORKERS_DISABLED=true"
+                .to_owned(),
+        ));
+    }
+    if let Some(supervisor) = supervisor {
+        let parsed = reqwest::Url::parse(supervisor).map_err(|_| {
+            ConfigError::Invalid(
+                "NEHA_WORKER_SUPERVISOR_URL must be an http or https URL".to_owned(),
+            )
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(ConfigError::Invalid(
+                "NEHA_WORKER_SUPERVISOR_URL must be an http or https URL".to_owned(),
+            ));
+        }
     }
     Ok(())
 }

@@ -27,6 +27,13 @@ The Gateway buffers no request body. It retries a `421 Misdirected Request`
 once only when the request is replayable. A client reconnects from its last
 cursor after a connection ends.
 
+Host Pods are stateless: they need no S3 credentials, KEK, or Supervisor token,
+and they never open a Space runtime. Cold Worker cleanup is delegated to a live
+Space Pod. Every Cluster Space-owning process declares the Worker subsystem
+explicitly: set `NEHA_WORKER_SUPERVISOR_URL`, or set
+`NEHA_WORKERS_DISABLED=true` when no Worker lifecycle is available. Setting both
+or neither refuses startup. The Host role is exempt.
+
 Only one Space process owns a Space. Each Pod renews one `cluster_nodes` row
 every three seconds. A claim waits for the previous Owner's 15-second heartbeat
 window to expire. A draining Pod keeps its Spaces until it releases them. The
@@ -41,7 +48,7 @@ heartbeat, before the database lease expires.
 - If a later release adds Chinese trigram acceleration, use a UTF-8 database
   with a compatible `LC_CTYPE`.
 - An S3-compatible bucket and endpoint reachable from Space Pods.
-- A 32-byte KEK, stored as 64 hexadecimal characters or base64url.
+- A 32-byte KEK for Space Pods, stored as 64 hexadecimal characters or base64url.
 - A 64-character hexadecimal Host key.
 - A wildcard TLS certificate and an Ingress or load balancer that preserves the
   `Host` header. WebSocket idle timeouts must be at least 300 seconds.

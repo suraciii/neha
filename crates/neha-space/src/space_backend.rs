@@ -46,6 +46,9 @@ pub(crate) enum SpaceBackendError {
     /// The Identity tables cannot be read.
     #[error(transparent)]
     Identity(#[from] crate::identity::IdentityError),
+    /// A PostgreSQL transaction failed.
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
     /// Legacy Worker state cannot be removed.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -65,8 +68,15 @@ pub(crate) trait SpaceBackend: Send + Sync {
         space_id: Id,
     ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>>;
 
+    /// Counts one delegated Member's departure effects without a runtime.
+    fn departure_impact(
+        &self,
+        space_id: Id,
+        subject: &str,
+    ) -> BoxFuture<'static, Result<crate::commands::plane::DepartureImpact, SpaceBackendError>>;
+
     /// Clears credentials that must not survive an offline restore.
-    fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>>;
+    fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>>;
 
     /// Removes persistent Space state before the hosting row is purged.
     fn purge(&self, _space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
@@ -168,7 +178,33 @@ impl SpaceBackend for SqliteSpaceBackend {
         })
     }
 
-    fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
+    fn departure_impact(
+        &self,
+        space_id: Id,
+        subject: &str,
+    ) -> BoxFuture<'static, Result<crate::commands::plane::DepartureImpact, SpaceBackendError>>
+    {
+        let path = self.space_path(space_id);
+        let subject = subject.to_owned();
+        Box::pin(async move {
+            let home = Home::resolve(path)?;
+            let store = Store::open_with_space(&home, Some(&space_id.to_string())).await?;
+            let mut state = State::default();
+            store.replay(&mut state).await?;
+            let identity = Identity::open(&home).await?;
+            let Some(account) = identity
+                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .await?
+            else {
+                return Ok(crate::commands::plane::DepartureImpact::default());
+            };
+            Ok(crate::commands::plane::DepartureImpact::for_state(
+                &state, account.id,
+            ))
+        })
+    }
+
+    fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>> {
         let path = self.space_path(space_id);
         Box::pin(async move {
             let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
@@ -188,7 +224,7 @@ impl SpaceBackend for SqliteSpaceBackend {
             )
             .await?;
             remove_worker_tokens(home.root()).await?;
-            Ok(())
+            Ok(0)
         })
     }
 }

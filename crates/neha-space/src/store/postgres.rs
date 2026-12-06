@@ -1031,6 +1031,20 @@ impl PostgresStore {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
+        Self::invalidate_restored_credentials_in(&mut transaction, self.space_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Clears every credential that belongs to a deleted Space generation.
+    ///
+    /// The caller owns the transaction and its fencing assertion. Keeping the
+    /// table list here lets runtime restore and stateless Host restore use the
+    /// same authoritative cleanup.
+    pub(crate) async fn invalidate_restored_credentials_in(
+        transaction: &mut sqlx::PgConnection,
+        space_id: Id,
+    ) -> Result<(), StoreError> {
         for table in [
             "sessions",
             "computer_tokens",
@@ -1041,17 +1055,16 @@ impl PostgresStore {
             "invitation_notices",
             "tokens",
         ] {
-            space_query(self.space_id, &format!("DELETE FROM {table}"))
+            space_query(space_id, &format!("DELETE FROM {table}"))
                 .execute(&mut *transaction)
                 .await?;
         }
         space_query(
-            self.space_id,
+            space_id,
             "DELETE FROM space_secrets WHERE substr(name, 1, 7) = 'worker:'",
         )
         .execute(&mut *transaction)
         .await?;
-        transaction.commit().await?;
         Ok(())
     }
 

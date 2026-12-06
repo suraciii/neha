@@ -108,6 +108,23 @@ fn s3_storage(home: &Home) -> super::S3Storage {
 }
 
 #[test]
+fn cluster_workers_require_an_explicit_mode() {
+    let error = super::validate_cluster_workers_values(None, None).unwrap_err();
+    assert!(error.to_string().contains("NEHA_WORKER_SUPERVISOR_URL"));
+    assert!(super::validate_cluster_workers_values(None, Some("true")).is_ok());
+    assert!(super::validate_cluster_workers_values(Some("http://supervisor:8787"), None).is_ok());
+}
+
+#[test]
+fn cluster_workers_reject_ambiguous_or_invalid_modes() {
+    let both = super::validate_cluster_workers_values(Some("http://supervisor:8787"), Some("true"))
+        .unwrap_err();
+    assert!(both.to_string().contains("mutually exclusive"));
+    assert!(super::validate_cluster_workers_values(None, Some("yes")).is_err());
+    assert!(super::validate_cluster_workers_values(Some("file:///supervisor"), None).is_err());
+}
+
+#[test]
 fn an_absent_file_is_the_local_store() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();

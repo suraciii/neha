@@ -896,6 +896,7 @@ impl State {
     /// Calling this after snapshot and tail replay makes an old snapshot agree
     /// with a full replay without changing the snapshot format. Active Runs
     /// keep their recovery inputs, and repeated calls are harmless.
+    #[cfg(any(test, feature = "postgres"))]
     pub(crate) fn prune_finished_replay_state(&mut self) {
         let finished = self
             .runs

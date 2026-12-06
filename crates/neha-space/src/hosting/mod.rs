@@ -248,6 +248,8 @@ pub struct Hosting {
     directory_sync: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
     shared_transport: Arc<SharedTransport>,
+    workers_disabled: bool,
+    unfreeze_timeout: Duration,
     max_spaces: Option<u32>,
     #[cfg(feature = "postgres")]
     cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
@@ -264,6 +266,14 @@ type Opening = HashMap<Id, OpeningCell>;
 type OpenPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 #[cfg(feature = "test-support")]
 static OPEN_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> = std::sync::Mutex::new(None);
+#[cfg(feature = "test-support")]
+type UnfreezePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(feature = "test-support")]
+static UNFREEZE_PAUSES: std::sync::Mutex<Option<HashMap<Id, UnfreezePause>>> =
+    std::sync::Mutex::new(None);
+#[cfg(feature = "test-support")]
+static UNFREEZE_DONE: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notify>>>> =
+    std::sync::Mutex::new(None);
 
 struct SpaceRuntime {
     server: Arc<SpaceServer>,
@@ -298,6 +308,64 @@ fn pause_open_for_test(id: Id) -> OpenPause {
         .get_or_insert_with(HashMap::new)
         .insert(id, pause.clone());
     pause
+}
+
+/// Pauses the next synchronous unfreeze cleanup for integration assertions.
+#[cfg(feature = "test-support")]
+pub fn pause_unfreeze_cleanup_for_test(id: Id) -> UnfreezePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let mut pauses = UNFREEZE_PAUSES.lock().expect("unfreeze pause lock");
+    pauses
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_unfreeze_cleanup(id: Id) {
+    let pause = UNFREEZE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Returns a notification fired when one unfreeze handler leaves.
+#[cfg(feature = "test-support")]
+pub fn unfreeze_done_for_test(id: Id) -> Arc<tokio::sync::Notify> {
+    let done = Arc::new(tokio::sync::Notify::new());
+    let mut completions = UNFREEZE_DONE.lock().expect("unfreeze completion lock");
+    completions
+        .get_or_insert_with(HashMap::new)
+        .insert(id, Arc::clone(&done));
+    done
+}
+
+#[cfg(feature = "test-support")]
+fn take_unfreeze_done(id: Id) -> Option<Arc<tokio::sync::Notify>> {
+    UNFREEZE_DONE.lock().ok().and_then(|mut completions| {
+        completions
+            .as_mut()
+            .and_then(|completions| completions.remove(&id))
+    })
+}
+
+#[cfg(feature = "test-support")]
+struct UnfreezeDoneGuard(Option<Arc<tokio::sync::Notify>>);
+
+#[cfg(feature = "test-support")]
+impl Drop for UnfreezeDoneGuard {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            done.notify_one();
+        }
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -339,6 +407,18 @@ impl RunningHosting {
             .open_runtime(address)
             .await
             .map(|runtime| runtime.server.clone())
+    }
+
+    /// Runs one expired-Space purge round for integration assertions.
+    #[cfg(feature = "test-support")]
+    pub async fn purge_expired_spaces_for_test(&self) -> Result<Vec<(Id, String)>, HostingError> {
+        self.hosting.purge_expired_spaces().await
+    }
+
+    /// Runs one maintenance round for durable-cleanup integration assertions.
+    #[cfg(feature = "test-support")]
+    pub async fn maintenance_round_for_test(&self) -> Result<(), HostingError> {
+        self.hosting.maintenance_round().await
     }
 
     /// Stops the listener and every Space this deployment opened.
@@ -426,6 +506,8 @@ impl Hosting {
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
             shared_transport,
+            workers_disabled: false,
+            unfreeze_timeout: Duration::from_secs(10),
             max_spaces: None,
             #[cfg(feature = "postgres")]
             cluster_node: None,
@@ -530,13 +612,25 @@ impl Hosting {
         }
         let deployment = crate::config::DeploymentMode::from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
-        let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
         let storage = config.storage.clone();
-        Self::check_deployment_storage(&storage).await?;
+        crate::config::validate_startup_config_with_resources(
+            deployment,
+            Some(&storage),
+            role != Role::Host,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
+        if role != Role::Host {
+            Self::check_deployment_storage(&storage).await?;
+        }
         #[cfg(feature = "postgres")]
-        let database = crate::postgres::startup_database(deployment, Some(&storage))
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let database = crate::postgres::startup_database_with_resources(
+            deployment,
+            Some(&storage),
+            role != Role::Host,
+        )
+        .await
+        .map_err(|error| HostingError::Message(error.to_string()))?;
         #[cfg(not(feature = "postgres"))]
         if deployment.is_cluster()
             || std::env::var("NEHA_DATABASE_URL").is_ok_and(|value| value.starts_with("postgres"))
@@ -546,7 +640,7 @@ impl Hosting {
                     .to_owned(),
             ));
         }
-        let key = key::HostKeyStore::from_env(&config.root)?.load_or_create()?;
+        let key = key::HostKeyStore::from_env(&config.root, deployment)?.load_or_create()?;
         #[cfg(feature = "postgres")]
         let mut cluster_node = None;
         #[cfg(feature = "postgres")]
@@ -574,7 +668,6 @@ impl Hosting {
                     Arc::new(crate::space_backend::postgres::PgSpaceBackend::new(
                         (*pools.business).clone(),
                         (*pools.control).clone(),
-                        cluster_node.clone(),
                     ));
                 (store, space_backend)
             }
@@ -607,6 +700,7 @@ impl Hosting {
         let shared_transport = Arc::new(SharedTransport::new().map_err(|error| {
             HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
         })?);
+        let workers_disabled = crate::workers::workers_disabled_from_env();
         let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
             Ok(value) if !value.trim().is_empty() => {
                 let parsed = value.trim().parse::<u32>().map_err(|_| {
@@ -639,6 +733,8 @@ impl Hosting {
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
             shared_transport,
+            workers_disabled,
+            unfreeze_timeout: Duration::from_secs(10),
             max_spaces,
             #[cfg(feature = "postgres")]
             cluster_node,
@@ -770,7 +866,9 @@ impl Hosting {
     ) -> Result<RunningHosting, HostingError> {
         apply_multi_space_policy(&config);
         let addr = listener.local_addr()?;
-        Self::check_deployment_storage(&config.storage).await?;
+        if role != Role::Host {
+            Self::check_deployment_storage(&config.storage).await?;
+        }
         let proxy = ProxyConfig::cluster_for_test(gateway_secret, trusted_proxies)
             .map_err(HostingError::Message)?;
         let node = if role == Role::Host {
@@ -782,12 +880,9 @@ impl Hosting {
             )
         };
         let store = HostStore::open_postgres_with_control(pool.clone(), control.clone()).await?;
-        let space_backend: Arc<dyn SpaceBackend> =
-            Arc::new(crate::space_backend::postgres::PgSpaceBackend::new(
-                pool.clone(),
-                control.clone(),
-                node.clone(),
-            ));
+        let space_backend: Arc<dyn SpaceBackend> = Arc::new(
+            crate::space_backend::postgres::PgSpaceBackend::new(pool.clone(), control.clone()),
+        );
         let mail_http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
@@ -796,6 +891,7 @@ impl Hosting {
         let shared_transport = Arc::new(SharedTransport::new().map_err(|error| {
             HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
         })?);
+        let workers_disabled = crate::workers::workers_disabled_from_env();
         let hosting = Arc::new(Self {
             storage: config.storage.clone(),
             config,
@@ -817,6 +913,8 @@ impl Hosting {
             directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
             shared_transport,
+            workers_disabled,
+            unfreeze_timeout: Duration::from_secs(2),
             max_spaces: None,
             cluster_node: node,
             cluster_pool: Some(pool.clone()),
@@ -1431,6 +1529,24 @@ impl Hosting {
                 };
                 return match hosting.wake_space_local(id).await {
                     Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
+                    Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+            }
+            if request.method() == axum::http::Method::POST
+                && let Some(id) = request
+                    .uri()
+                    .path()
+                    .strip_prefix("/internal/spaces/")
+                    .and_then(|path| path.strip_suffix("/unfreeze"))
+            {
+                let Ok(id) = id.parse::<Id>() else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                return match hosting.unfreeze_space_local(id).await {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
+                    Err(HostingError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
                     Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
             }
@@ -1528,6 +1644,28 @@ impl Hosting {
         match runtime.router().oneshot(request).await {
             Ok(response) => response,
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+
+    /// Builds the canonical 421 answer for an internal activation request.
+    async fn owner_moved_response(&self, space_id: Id) -> Response {
+        #[cfg(feature = "postgres")]
+        match self.owner_address(space_id).await {
+            Some(address) => (
+                StatusCode::MISDIRECTED_REQUEST,
+                [(
+                    "x-neha-owner-addr",
+                    axum::http::HeaderValue::from_str(&address)
+                        .unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
+                )],
+            )
+                .into_response(),
+            None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = space_id;
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
 
@@ -2597,6 +2735,9 @@ pub enum HostingError {
     /// its Runs; the disable request can be retried.
     #[error("{0}")]
     FreezeIncomplete(String),
+    /// The Host restored the row, but no Space Pod could finish activation.
+    #[error("{0}")]
+    UnfreezeIncomplete(String),
     /// The Membership is already left; only idempotent Space cleanup remains.
     #[error("你已离开，清理将在后台完成")]
     CleanupPending,
@@ -2649,6 +2790,9 @@ impl From<SpaceBackendError> for HostingError {
             SpaceBackendError::Home(error) => Self::Home(error),
             SpaceBackendError::Store(error) => Self::Store(error),
             SpaceBackendError::Identity(error) => Self::Identity(error),
+            SpaceBackendError::Database(error) => {
+                Self::Store(crate::store::StoreError::Database(error))
+            }
             SpaceBackendError::Io(error) => Self::Io(error),
         }
     }

@@ -147,6 +147,7 @@ async fn cluster_gateway_policy_is_enforced_at_public_entry() {
             .env("NEHA_DEPLOYMENT_MODE", "cluster")
             .env("NEHA_TRUSTED_PROXIES", proxies)
             .env_remove("NEHA_WORKER_SUPERVISOR_URL")
+            .env("NEHA_WORKERS_DISABLED", "true")
             .env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1");
         if let Some(secret) = secret {
             command.env("NEHA_GATEWAY_SECRET", secret);
