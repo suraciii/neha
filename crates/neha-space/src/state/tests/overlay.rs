@@ -3,8 +3,9 @@
 use neha::record::{QuestionInput, RunStatus, TaskState};
 
 use super::*;
+use crate::commit::{CommitPlan, CommitPlanError};
 use crate::state::access::StateCollections;
-use crate::state::{QuestionView, StateAccess, TaskView};
+use crate::state::{QuestionView, StateAccess, TaskView, WakeupState};
 
 fn first_difference<'a>(
     left: &'a serde_json::Value,
@@ -56,6 +57,7 @@ fn apply_both(
     overlay: &mut OverlayState<'_>,
     event: &Event,
 ) -> Result<(), String> {
+    let direct_before = direct.clone();
     let base_before = overlay.base().clone();
     let overlay_before = overlay.materialize();
     let direct_result = apply_event::<State>(direct, event);
@@ -68,6 +70,52 @@ fn apply_both(
         event.seq
     );
     assert_eq!(overlay.base(), &base_before, "the immutable base changed");
+    let wakeup = WakeupState::from_state(&direct_before);
+    let base_seq = Seq::from_i64(event.seq.as_i64().checked_sub(1).unwrap()).unwrap();
+    match CommitPlan::build(
+        &direct_before,
+        base_seq,
+        vec![event.clone()],
+        &wakeup,
+        event.at,
+    ) {
+        Ok(plan) => {
+            assert!(
+                direct_result.is_ok(),
+                "CommitPlan accepted {} at {} that the reducer rejected: {direct_result:?}",
+                event.kind.as_str(),
+                event.seq
+            );
+            let mut planned = direct_before;
+            let mut planned_wakeup = wakeup;
+            plan.apply(base_seq, &mut planned, &mut planned_wakeup)
+                .unwrap();
+            assert_eq!(
+                &planned,
+                direct,
+                "CommitPlan differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_eq!(
+                planned_wakeup.next_wakeup_at(event.at),
+                crate::standing::next_wakeup_at(direct, event.at),
+                "CommitPlan wakeup differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+        }
+        Err(error) => {
+            assert!(direct_result.is_err(), "CommitPlan rejected {error:?}");
+            assert_eq!(direct_result, overlay_result);
+            match error {
+                CommitPlanError::Event { message, .. } => {
+                    assert_eq!(message, *direct_result.as_ref().unwrap_err());
+                }
+                other => panic!("unexpected plan rejection: {other:?}"),
+            }
+        }
+    }
     if overlay_result.is_ok() {
         let materialized = overlay.materialize();
         if direct != &materialized {
@@ -265,6 +313,15 @@ fn every_event_kind_has_the_same_direct_and_overlay_outcome() {
             let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
             assert_eq!(direct_result, overlay_result);
             assert!(direct_result.is_err());
+            let wakeup = WakeupState::from_state(&base);
+            assert_eq!(
+                CommitPlan::build(&base, Seq::ZERO, vec![event.clone()], &wakeup, event.at,),
+                Err(CommitPlanError::Event {
+                    kind: event.kind,
+                    seq: event.seq,
+                    message: direct_result.unwrap_err(),
+                })
+            );
             assert_eq!(overlay.materialize(), base);
         } else {
             decode_successes += 1;
