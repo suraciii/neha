@@ -72,6 +72,19 @@ pub(super) struct FrameContext<'a> {
 /// How long a daemon waits for the Space to acknowledge its greeting.
 const HELLO_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A reader, writer, or action task panicked. The payload is deliberately not
+/// carried: Supervisor gets a nonzero exit and diagnostics gets the location.
+#[derive(Debug)]
+pub(super) struct ChannelPanic;
+
+impl std::fmt::Display for ChannelPanic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the Computer channel task panicked")
+    }
+}
+
+impl std::error::Error for ChannelPanic {}
+
 /// How long a cancelled action may take to end before its task is dropped.
 pub(super) const CANCEL_GRACE: Duration = Duration::from_secs(2);
 /// How many frames may wait in one direction of one channel.
@@ -188,6 +201,10 @@ pub(super) async fn connect_and_serve(
     let frame_limit = WebSocketConfig::default()
         .max_message_size(Some(MAX_CHANNEL_FRAME_BYTES))
         .max_frame_size(Some(MAX_CHANNEL_FRAME_BYTES));
+    let mut stopped = stop.subscribe();
+    if *stopped.borrow_and_update() {
+        return Ok(());
+    }
     // Finish discovery before the Space starts its greeting deadline.
     let local_apps = make_local_apps(worker);
     let (apps, permissions) = if worker {
@@ -200,46 +217,53 @@ pub(super) async fn connect_and_serve(
     } else {
         local_screen_available().await
     };
-    let (mut socket, _) =
+    let connecting = async move {
         tokio_tungstenite::connect_async_with_config(request, Some(frame_limit), true)
             .await
-            .context(SPACE_UNREACHABLE)?;
+            .context(SPACE_UNREACHABLE)
+    };
+    let Some((mut socket, _)) = channel_step(&mut stopped, connecting).await? else {
+        return Ok(());
+    };
 
-    send(
-        &mut socket,
-        &DeviceFrame::Hello {
-            version: CHANNEL_VERSION,
-            computer: config.computer.clone(),
-            workspace: config.workspace.to_string_lossy().into_owned(),
-            // Local Windows commands run under the restricted-token write
-            // fence; a worker's container is its fence.
-            sandbox: true,
-            // A worker's container is the fence; a Hosted Computer serves no
-            // granted folders or full access either way.
-            supports_grants: Some(!worker),
-            supports_full_access: Some(!worker),
-            supports_cwd: Some(!worker),
-            supports_screen: Some(supports_screen),
-            supports_local_viewing: !worker && supports_screen,
-            supports_local_control: local_control,
-            supports_app_control: apps,
-            permissions,
-            path_style: Some(if cfg!(windows) {
-                neha::folder::PathStyle::Windows
-            } else {
-                neha::folder::PathStyle::Posix
-            }),
-            // A worker reaches the Space on a private deployment address and
-            // keeps the deployment variable for its Bot environment; a Local
-            // Computer reports the origin it actually serves.
-            origin: (!worker).then(|| config.space_url.clone()),
-        },
-    )
-    .await?;
+    let hello_frame = DeviceFrame::Hello {
+        version: CHANNEL_VERSION,
+        computer: config.computer.clone(),
+        workspace: config.workspace.to_string_lossy().into_owned(),
+        // Local Windows commands run under the restricted-token write
+        // fence; a worker's container is its fence.
+        sandbox: true,
+        // A worker's container is the fence; a Hosted Computer serves no
+        // granted folders or full access either way.
+        supports_grants: Some(!worker),
+        supports_full_access: Some(!worker),
+        supports_cwd: Some(!worker),
+        supports_screen: Some(supports_screen),
+        supports_local_viewing: !worker && supports_screen,
+        supports_local_control: local_control,
+        supports_app_control: apps,
+        permissions,
+        path_style: Some(if cfg!(windows) {
+            neha::folder::PathStyle::Windows
+        } else {
+            neha::folder::PathStyle::Posix
+        }),
+        // A worker reaches the Space on a private deployment address and
+        // keeps the deployment variable for its Bot environment; a Local
+        // Computer reports the origin it actually serves.
+        origin: (!worker).then(|| config.space_url.clone()),
+    };
+    let hello = send(&mut socket, &hello_frame);
+    if channel_step(&mut stopped, hello).await?.is_none() {
+        return Ok(());
+    }
     // The greeting is not a connection until the Space says it accepted it:
     // an old Space, a proxy answering for it, or a Space that registered a
     // different Computer must not reset the retry pace.
-    wait_for_welcome(&mut socket).await?;
+    let welcome = wait_for_welcome(&mut socket);
+    if channel_step(&mut stopped, welcome).await?.is_none() {
+        return Ok(());
+    }
     acknowledged.store(true, Ordering::Relaxed);
     println!("Connected to {}.", config.space_url);
     if !worker {
@@ -264,6 +288,20 @@ pub(super) async fn connect_and_serve(
             computer_id = %config.computer, "Local Computer disconnected");
     }
     result
+}
+
+/// Cancels one in-flight connection step when the daemon stops. The caller
+/// awaits this function before the Tokio runtime shuts down, so a DNS future
+/// cannot be left for a shutdown callback to poll without a runtime context.
+async fn channel_step<T>(
+    stopped: &mut watch::Receiver<bool>,
+    step: impl std::future::Future<Output = Result<T>>,
+) -> Result<Option<T>> {
+    tokio::select! {
+        biased;
+        _ = stopped.changed() => Ok(None),
+        result = step => result.map(Some),
+    }
 }
 
 /// Waits for the Space's acknowledgement, ignoring heartbeats.
@@ -360,7 +398,7 @@ pub(super) async fn serve_channel(
     // that owns the child process; the reader only signals it.
     let current: Arc<Mutex<Option<Arc<LocalRuntime>>>> = Arc::new(Mutex::new(None));
 
-    let reader = tokio::spawn({
+    let mut reader = tokio::spawn({
         let answers = answers.clone();
         let frames = frames.clone();
         let inbound_bytes = Arc::clone(&inbound_bytes);
@@ -629,32 +667,102 @@ pub(super) async fn serve_channel(
         }
     });
 
-    let reader_result = match reader.await {
-        Ok(result) => result,
-        Err(error) => Err(anyhow::anyhow!("the channel reader failed: {error}")),
+    // Observe every task, not only the reader. A panicking action task used to
+    // sit unnoticed while the reader waited forever; a panicking writer could
+    // leave the reader blocked on a socket nobody would close.
+    let (completed_result, mut panic, index) = tokio::select! {
+        biased;
+        result = &mut reader => {
+            let panic = matches!(&result, Err(error) if error.is_panic());
+            let result = match result {
+                Ok(result) => result,
+                Err(error) => Err(channel_join_error(error)),
+            };
+            (result, panic, 0)
+        }
+        result = &mut worker => {
+            let panic = matches!(&result, Err(error) if error.is_panic());
+            let result = match result {
+                Ok(()) => Ok(()),
+                Err(error) => Err(channel_join_error(error)),
+            };
+            (result, panic, 1)
+        }
+        result = &mut writer => {
+            let panic = matches!(&result, Err(error) if error.is_panic());
+            let result = match result {
+                Ok(()) => Ok(()),
+                Err(error) => Err(channel_join_error(error)),
+            };
+            (result, panic, 2)
+        }
     };
-    // The reader already told the worker to stop; wait for it to end and for
-    // its shells to be killed before the next connection starts.
     let _ = stop.send(true);
-    if tokio::time::timeout(CANCEL_GRACE, &mut worker)
-        .await
-        .is_err()
-    {
-        worker.abort();
-        let _ = worker.await;
+    let mut completed_result = Some(completed_result);
+    let mut reader_result = if index == 0 {
+        completed_result.take()
+    } else {
+        None
+    };
+    if index != 0 {
+        let joined = finish_channel_task(&mut reader).await;
+        if matches!(&joined, Err(error) if error.is_panic()) {
+            panic = true;
+        }
+        reader_result = Some(joined_reader_result(joined));
+    }
+    if index != 1 {
+        let joined = finish_channel_task(&mut worker).await;
+        if matches!(&joined, Err(error) if error.is_panic()) {
+            panic = true;
+        }
+    }
+    if index != 2 {
+        let joined = finish_channel_task(&mut writer).await;
+        if matches!(&joined, Err(error) if error.is_panic()) {
+            panic = true;
+        }
     }
     drop(answers);
-    if tokio::time::timeout(CANCEL_GRACE, &mut writer)
-        .await
-        .is_err()
-    {
-        writer.abort();
-        let _ = writer.await;
-    }
 
     shutdown_screens(&desktops, &screens, &draining, &controls).await;
 
-    reader_result
+    if panic {
+        return Err(ChannelPanic.into());
+    }
+    if let Some(result) = reader_result {
+        return result;
+    }
+    completed_result.expect("a non-reader channel task completed")
+}
+
+async fn finish_channel_task<T>(
+    task: &mut tokio::task::JoinHandle<T>,
+) -> Result<T, tokio::task::JoinError> {
+    match tokio::time::timeout(CANCEL_GRACE, &mut *task).await {
+        Ok(joined) => joined,
+        Err(_) => {
+            task.abort();
+            task.await
+        }
+    }
+}
+
+fn joined_reader_result(
+    result: Result<Result<(), anyhow::Error>, tokio::task::JoinError>,
+) -> Result<(), anyhow::Error> {
+    match result {
+        Ok(result) => result,
+        Err(error) => Err(channel_join_error(error)),
+    }
+}
+
+fn channel_join_error(error: tokio::task::JoinError) -> anyhow::Error {
+    if error.is_panic() {
+        ChannelPanic.into()
+    } else {
+        anyhow::anyhow!("the channel task failed: {error}")
+    }
 }
 
 /// The failure an action reports when its picture cannot be queued.
@@ -1110,6 +1218,31 @@ mod tests {
         );
         assert_eq!(wire.media_type, "image/jpeg");
         assert_eq!((wire.width, wire.height), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_panicked_channel_task_is_typed_without_its_payload() {
+        let task = tokio::spawn(async { panic!("a private payload") });
+        let joined = task.await.unwrap_err();
+        let error = super::channel_join_error(joined);
+        assert!(error.downcast_ref::<super::ChannelPanic>().is_some());
+        assert!(!error.to_string().contains("private payload"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_cancels_an_in_flight_connection_step_before_runtime_shutdown() {
+        let (stop, _) = tokio::sync::watch::channel(false);
+        let mut stopped = stop.subscribe();
+        let task = tokio::spawn(async move {
+            super::channel_step(
+                &mut stopped,
+                std::future::pending::<Result<(), anyhow::Error>>(),
+            )
+            .await
+        });
+        stop.send_replace(true);
+        let result = task.await.unwrap().unwrap();
+        assert!(result.is_none());
     }
 
     #[cfg(all(windows, feature = "test-support"))]

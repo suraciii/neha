@@ -111,6 +111,58 @@ fn apply_both_ok(direct: &mut State, overlay: &mut OverlayState<'_>, event: &Eve
 }
 
 #[test]
+fn run_activity_is_updated_by_the_shared_reducer_for_state_and_overlay() {
+    let (mut base, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    queue_run(&mut base, owner, bot, chat, run, 4);
+    let mut started = acted_event(
+        EventKind::RunStarted,
+        Author::Bot(bot),
+        owner,
+        run_data(chat, bot, run),
+        5,
+    );
+    started.at = Timestamp::from_microseconds(100).unwrap();
+    base.apply(&started).unwrap();
+    assert_eq!(
+        base.run_activity.get(&run),
+        Some(&Timestamp::from_microseconds(100).unwrap())
+    );
+
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut step = acted_event(
+        EventKind::RunStep,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({"run": run, "step": 1, "tool_calls": 1}),
+        6,
+    );
+    step.at = Timestamp::from_microseconds(200).unwrap();
+    apply_both_ok(&mut direct, &mut overlay, &step);
+    assert_eq!(
+        direct.run_activity.get(&run),
+        overlay.materialize().run_activity.get(&run)
+    );
+    assert_eq!(
+        direct.run_activity.get(&run),
+        Some(&Timestamp::from_microseconds(200).unwrap())
+    );
+
+    let mut finished = acted_event(
+        EventKind::RunFinished,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({"run": run, "status": "failed", "error": "boom"}),
+        7,
+    );
+    finished.at = Timestamp::from_microseconds(300).unwrap();
+    apply_both_ok(&mut direct, &mut overlay, &finished);
+    assert!(direct.run_activity.is_empty());
+    assert!(overlay.materialize().run_activity.is_empty());
+}
+
+#[test]
 fn read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
     let (mut base, owner, bot, chat) = vault_state();
     let run = Id::new();

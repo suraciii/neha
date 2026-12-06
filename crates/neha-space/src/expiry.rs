@@ -22,9 +22,17 @@ use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
+use crate::diagnostics::scrub_error;
 use crate::server::SpaceServer;
 use crate::state::{RunStatus, RunView, State};
 use crate::store::{AppendRequest, Store};
+
+/// A dead pump gets a short grace after the Run's recorded budget deadline.
+const STALE_GRACE: Duration = Duration::from_secs(60);
+/// How often the expiry cycle checks for a Run whose pump disappeared.
+const STALE_SCAN_INTERVAL: Duration = Duration::from_secs(30);
+/// The minimum age of a Run's last event before a missing pump can close it.
+const RUN_STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// The clock the expiry scheduler reads and sleeps against.
 pub trait Clock: Send + Sync {
@@ -190,6 +198,24 @@ impl Expiry {
         let micros = i64::try_from(micros).ok()?;
         Timestamp::from_microseconds(self.clock.now().as_microseconds().checked_add(micros)?)
     }
+}
+
+fn timestamp_after(at: Timestamp, duration: Duration) -> Timestamp {
+    let micros = i64::try_from(duration.as_micros()).unwrap_or(i64::MAX);
+    Timestamp::from_microseconds(at.as_microseconds().saturating_add(micros)).unwrap_or(at)
+}
+
+fn stale_candidate(
+    run: &RunView,
+    last_activity: Option<Timestamp>,
+    now: Timestamp,
+    stale_after: Duration,
+) -> bool {
+    run.status == RunStatus::Running
+        && run
+            .budget_deadline
+            .is_some_and(|deadline| timestamp_after(deadline, STALE_GRACE) <= now)
+        && last_activity.is_some_and(|at| timestamp_after(at, stale_after) <= now)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -490,6 +516,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
     }
     Ok(tokio::spawn(async move {
         let mut backoff = Duration::ZERO;
+        let mut next_stale_scan = server.expiry.clock().now();
         loop {
             let now = server.expiry.clock().now();
             let due = take_due(&mut deadlines, now);
@@ -550,12 +577,21 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     backoff = Duration::ZERO;
                 }
             }
+            if now >= next_stale_scan {
+                fail_stale_runs(&server).await;
+                next_stale_scan = timestamp_after(now, STALE_SCAN_INTERVAL);
+            }
             if failed {
                 // Retry persistent store failures without holding the answer
                 // lock or spinning on the expired deadline.
                 tokio::time::sleep(backoff).await;
             }
-            let next = deadlines.first().map(|(at, _, _)| *at);
+            let next = deadlines
+                .first()
+                .map(|(at, _, _)| *at)
+                .into_iter()
+                .chain(std::iter::once(next_stale_scan))
+                .min();
             let clock = server.expiry.clock();
             tokio::select! {
                 result = events.recv() => match result {
@@ -585,6 +621,89 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
             }
         }
     }))
+}
+
+/// Closes Running runs whose pump is gone, budget is exhausted, and last event
+/// is old. The active-pump recheck happens under the Bot gate, the same gate
+/// that starts a Run, so a newly live pump cannot be failed by this sweep.
+async fn fail_stale_runs(server: &SpaceServer) {
+    let now = server.expiry.clock().now();
+    let candidates: Vec<RunView> = {
+        let Ok(state) = server.state.lock() else {
+            return;
+        };
+        state
+            .runs
+            .values()
+            .filter(|run| !state.is_recovering(run))
+            .filter(|run| {
+                stale_candidate(
+                    run,
+                    state.run_activity.get(&run.id).copied().or(run.started_at),
+                    now,
+                    RUN_STALE_AFTER,
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    for run in candidates {
+        let _gate = server.runs.gate(run.bot).await;
+        let current = {
+            let Ok(state) = server.state.lock() else {
+                return;
+            };
+            state.runs.get(&run.id).cloned()
+        };
+        let Some(current) = current else {
+            continue;
+        };
+        if server.runs.has_active_run(current.id)
+            || !stale_candidate(
+                &current,
+                server
+                    .state
+                    .lock()
+                    .ok()
+                    .and_then(|state| state.run_activity.get(&current.id).copied())
+                    .or(current.started_at),
+                server.expiry.clock().now(),
+                RUN_STALE_AFTER,
+            )
+        {
+            continue;
+        }
+        tracing::warn!(
+            target: "neha::runs",
+            event = "run.stale",
+            run_id = %current.id,
+            bot_id = %current.bot,
+            "a Run has no live pump and stopped making progress"
+        );
+        let result = crate::runs::fail_run_locked(
+            &server.store,
+            &server.state,
+            &current,
+            "I could not continue my run: it stopped making progress.",
+            "the Run's pump stopped before the Run finished",
+        )
+        .await
+        .map_err(|error| error.to_string());
+        match result {
+            Ok(events) => {
+                crate::server::publish(server, &events);
+                server.runs.clear_active(current.bot, current.id);
+                server.runs.enqueue_deps(&server.run_deps(), current.bot);
+            }
+            Err(error) => tracing::warn!(
+                target: "neha::runs",
+                event = "run.recover.failed",
+                run_id = %current.id,
+                error_message = scrub_error(&error).as_str(),
+                "cannot record a stale Run's failure"
+            ),
+        }
+    }
 }
 
 pub(crate) fn pending_expiries(state: &State) -> Vec<(Timestamp, DueRequest)> {
@@ -790,5 +909,83 @@ mod tests {
             expiry.expires_at(&state, &run),
             Some(Timestamp::from_microseconds(clock.now().as_microseconds() + 60_000_000).unwrap())
         );
+    }
+
+    fn running_run(now: Timestamp) -> RunView {
+        RunView {
+            id: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            command: Id::new(),
+            settles_command: false,
+            allow_silent: false,
+            origin: neha::record::RunOrigin::User,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: Some(
+                Timestamp::from_microseconds(now.as_microseconds() - 61_000_000).unwrap(),
+            ),
+            message: Id::new(),
+            seq: neha::seq::Seq::ZERO,
+            started: None,
+            started_at: Some(
+                Timestamp::from_microseconds(now.as_microseconds() - 601_000_000).unwrap(),
+            ),
+            status: RunStatus::Running,
+            reply: None,
+            usage: None,
+            usage_seq: neha::seq::Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+        }
+    }
+
+    #[test]
+    fn a_stale_run_needs_both_an_exhausted_budget_and_old_activity() {
+        let now = Timestamp::from_microseconds(2_000_000_000).unwrap();
+        let mut run = running_run(now);
+        let old = Timestamp::from_microseconds(now.as_microseconds() - 601_000_000).unwrap();
+        assert!(stale_candidate(&run, Some(old), now, RUN_STALE_AFTER));
+
+        let recent = Timestamp::from_microseconds(now.as_microseconds() - 599_000_000).unwrap();
+        assert!(!stale_candidate(&run, Some(recent), now, RUN_STALE_AFTER));
+
+        run.budget_deadline =
+            Some(Timestamp::from_microseconds(now.as_microseconds() - 59_000_000).unwrap());
+        assert!(!stale_candidate(&run, Some(old), now, RUN_STALE_AFTER));
+
+        run.budget_deadline =
+            Some(Timestamp::from_microseconds(now.as_microseconds() - 61_000_000).unwrap());
+        run.status = RunStatus::Waiting;
+        assert!(!stale_candidate(&run, Some(old), now, RUN_STALE_AFTER));
+    }
+
+    #[test]
+    fn run_activity_is_derived_and_absent_from_persisted_state() {
+        let mut state = State::default();
+        state.run_activity.insert(Id::new(), Timestamp::UNIX_EPOCH);
+        let value = serde_json::to_value(&state).unwrap();
+        assert!(value.get("run_activity").is_none());
+        let restored: State = serde_json::from_value(value).unwrap();
+        assert!(restored.run_activity.is_empty());
     }
 }

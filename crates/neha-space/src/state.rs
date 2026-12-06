@@ -14,9 +14,9 @@ use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
-    ComputerSharing, Event, EventData, GroupBotSubscription, GroupMemberRef, GroupRole, McpScope,
-    McpTransport, NotificationScope, PageAccess, PlanEntry, QuestionDecision, QuestionInput,
-    RuleEffect, RunReply, RunWaitReason, SkillFile, SkillLibrary, TakeoverAnswer,
+    ComputerSharing, Event, EventData, EventKind, GroupBotSubscription, GroupMemberRef, GroupRole,
+    McpScope, McpTransport, NotificationScope, PageAccess, PlanEntry, QuestionDecision,
+    QuestionInput, RuleEffect, RunReply, RunWaitReason, SkillFile, SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -1763,6 +1763,11 @@ pub struct State {
     pub pages: HashMap<Id, PageRecord>,
     /// The runs, by identifier.
     pub runs: HashMap<Id, RunView>,
+    /// The last record event that named each unfinished run. It is derived on
+    /// replay and omitted from snapshots; a missing entry falls back to the
+    /// recorded start time rather than inventing activity.
+    #[serde(skip)]
+    pub(crate) run_activity: HashMap<Id, Timestamp>,
     /// The usage each Run's recorded Model calls have billed.
     run_usage: HashMap<Id, RunUsage>,
     /// The Messages that steered each Run, in record order. A Message a
@@ -2061,6 +2066,11 @@ impl Projection for State {
 pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), String> {
     state.begin_event();
     let result = (|| {
+        let activity_run = event
+            .data
+            .get("run")
+            .and_then(|value| value.as_str())
+            .and_then(|value| value.parse().ok());
         let data = event
             .kind
             .decode(&event.data)
@@ -2230,6 +2240,13 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
                 standing::apply_auto_paused(state, event, data)?
             }
             EventData::StandingWorkStopped(_) => {}
+        }
+        if let Some(run) = activity_run {
+            if event.kind == EventKind::RunFinished {
+                state.remove_run_activity(&run);
+            } else if matches!(state.run(&run), access::Lookup::Loaded(_)) {
+                state.insert_run_activity(run, event.at);
+            }
         }
         Ok(())
     })();

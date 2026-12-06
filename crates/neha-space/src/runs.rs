@@ -37,7 +37,7 @@ pub(crate) use lifecycle::start_run;
 pub use lifecycle::{
     ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
 };
-pub(crate) use lifecycle::{fail_resume, fail_run, known_usage, run_is_active};
+pub(crate) use lifecycle::{fail_resume, fail_run, fail_run_locked, known_usage, run_is_active};
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
 pub(crate) use prompt::prompt_for;
@@ -249,6 +249,22 @@ impl RunQueue {
             .expect("run queue lock")
             .get(&bot)
             .and_then(|pump| pump.active_run)
+    }
+
+    /// Returns whether this exact run still has a live pump task. A marker left
+    /// by a finished task is not activity.
+    pub(crate) fn has_active_run(&self, run: Id) -> bool {
+        self.bots
+            .lock()
+            .expect("run queue lock")
+            .values()
+            .any(|pump| {
+                pump.active_run == Some(run)
+                    && pump
+                        .worker
+                        .as_ref()
+                        .is_some_and(|worker| !worker.is_finished())
+            })
     }
 
     /// Marks one Run as the Bot's executing Run.

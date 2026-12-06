@@ -4,7 +4,8 @@
 //! `opentelemetry-prometheus` into one [`prometheus::Registry`]. The
 //! instruments are process-wide: a Space process serves one Space, so the
 //! registry a scrape reads is that Space's. Labels are fixed enums; an
-//! identifier, a path, a tool name, or an error string is never a label.
+//! identifier, a path, or an error string is never a label. The tool-failure
+//! counter uses only fixed built-in names, `mcp`, and `other`.
 //!
 //! `NEHA_METRICS_TOKEN` disables the endpoint when unset and must name a
 //! 32-character-or-longer value without whitespace when set; a malformed value
@@ -225,6 +226,10 @@ pub fn install() -> &'static Metrics {
                 .with_description("Action duration")
                 .with_boundaries(ACTION_BUCKETS.to_vec())
                 .build(),
+            tool_failures: meter
+                .u64_counter("neha_tool_failures_total")
+                .with_description("Failed Computer actions")
+                .build(),
             build_info: meter
                 .u64_gauge("neha_build_info")
                 .with_description("Build identity")
@@ -322,6 +327,8 @@ pub struct Metrics {
     pub actions: Counter<u64>,
     /// Action duration, by outcome.
     pub action_duration: Histogram<f64>,
+    /// Failed Computer actions, by bounded tool name and status.
+    pub tool_failures: Counter<u64>,
     /// Build identity.
     pub build_info: Gauge<u64>,
     /// Process uptime.
@@ -340,6 +347,24 @@ pub struct Metrics {
     pub cluster_lease_releases: Counter<u64>,
     /// Lease writes rejected by fencing.
     pub cluster_lease_fences: Counter<u64>,
+}
+
+/// The only statuses the tool-failure counter accepts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolFailureStatus {
+    Failed,
+    TimedOut,
+    Unknown,
+}
+
+impl ToolFailureStatus {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::TimedOut => "timed_out",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 impl Metrics {
@@ -478,6 +503,25 @@ impl Metrics {
         self.action_duration.record(seconds, &labels);
     }
 
+    /// Records one failed action without making an MCP server's user-controlled
+    /// tool name a label.
+    pub fn tool_failure(&self, tool: &str, mcp: bool, status: ToolFailureStatus) {
+        let tool = if neha_loop::tools::is_builtin(tool) {
+            tool
+        } else if mcp {
+            "mcp"
+        } else {
+            "other"
+        };
+        self.tool_failures.add(
+            1,
+            &[
+                KeyValue::new("tool", tool.to_owned()),
+                KeyValue::new("status", status.as_str().to_owned()),
+            ],
+        );
+    }
+
     /// Records one lagged event reader.
     pub fn ws_events_lagged(&self) {
         self.ws_events_lagged.add(1, &[]);
@@ -535,5 +579,28 @@ impl Metrics {
         let mut body = Vec::new();
         TextEncoder::new().encode(&families, &mut body)?;
         Ok(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ToolFailureStatus, install};
+
+    #[test]
+    fn tool_failures_render_with_bounded_labels() {
+        let metrics = install();
+        metrics.tool_failure("shell", false, ToolFailureStatus::Failed);
+        metrics.tool_failure("server-chosen-name", true, ToolFailureStatus::Unknown);
+        let output = String::from_utf8(metrics.render().expect("the metrics registry")).unwrap();
+        assert!(
+            output.contains("neha_tool_failures_total{status=\"failed\",tool=\"shell\"}"),
+            "{output}"
+        );
+        assert!(
+            output.contains("neha_tool_failures_total{status=\"unknown\",tool=\"mcp\"}"),
+            "{output}"
+        );
+        assert!(!output.contains("server-chosen-name"));
+        assert!(!output.contains("reason="));
     }
 }

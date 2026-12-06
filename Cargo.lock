@@ -2601,6 +2601,7 @@ dependencies = [
  "rand 0.10.4",
  "reqwest",
  "rustix",
+ "rustls",
  "sad-web-push",
  "semver",
  "serde",

@@ -145,17 +145,28 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
         let served = tokio::select! {
             reason = &mut wait => {
                 stop(reason);
-                if acknowledged.load(Ordering::Relaxed) {
-                    // The reader and its screens own any injected input. Join
-                    // their ordinary disconnect cleanup before exiting.
-                    channel_stop.send_replace(true);
-                    let _ = serving.await;
-                }
+                // The connect future may already have started DNS on Tokio's
+                // blocking pool. Always join its ordinary cancellation path
+                // before the runtime shuts down; dropping it here used to
+                // detach channel cleanup from the process lifetime.
+                channel_stop.send_replace(true);
+                let _ = serving.await;
                 return Ok(());
             }
             served = &mut serving => served,
         };
         if let Err(error) = served {
+            if worker && error.downcast_ref::<channel::ChannelPanic>().is_some() {
+                tracing::error!(
+                    target: "neha::computer",
+                    event = "computer.connect.failed",
+                    reason = "channel_panic",
+                    error_kind = "channel_panic",
+                    retry_ms = 0,
+                    "the Worker channel panicked; exiting for the Supervisor"
+                );
+                return Err(error);
+            }
             // A Space that rejected this machine's credential will keep
             // rejecting it until the machine pairs again; retrying forever
             // would hide that from the User.

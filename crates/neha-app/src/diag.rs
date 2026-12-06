@@ -445,13 +445,25 @@ fn install_panic_hook() {
             .map(str::to_owned)
             .unwrap_or_else(|| "unnamed".to_owned());
 
-        tracing::error!(
-            target: "neha::diag",
-            event = "diag.panic",
-            location = location.as_deref(),
-            thread = thread.as_str(),
-            "the process panicked"
-        );
+        let frames = backtrace_frames();
+        if let Some(frames) = &frames {
+            tracing::error!(
+                target: "neha::diag",
+                event = "diag.panic",
+                location = location.as_deref(),
+                thread = thread.as_str(),
+                frames = ?frames,
+                "the process panicked"
+            );
+        } else {
+            tracing::error!(
+                target: "neha::diag",
+                event = "diag.panic",
+                location = location.as_deref(),
+                thread = thread.as_str(),
+                "the process panicked"
+            );
+        }
 
         // The default hook prints the payload verbatim. A panic message can
         // carry content, so neither output copies it; a backtrace is printed
@@ -460,8 +472,10 @@ fn install_panic_hook() {
             "thread '{thread}' panicked at {} (the panic message is not recorded by diagnostics)",
             location.as_deref().unwrap_or("an unknown location")
         );
-        if backtrace_enabled() {
-            eprintln!("{}", std::backtrace::Backtrace::force_capture());
+        if let Some(frames) = frames {
+            for (index, frame) in frames.iter().enumerate() {
+                eprintln!("  {index}: {frame}");
+            }
         }
 
         IN_PANIC_HOOK.with(|flag| flag.set(false));
@@ -469,12 +483,90 @@ fn install_panic_hook() {
 }
 
 fn backtrace_enabled() -> bool {
-    std::env::var_os("RUST_BACKTRACE").is_some_and(|value| value != "0")
+    backtrace_enabled_with(
+        std::env::var("NEHA_LOG_BACKTRACE").ok().as_deref(),
+        std::env::var_os("RUST_BACKTRACE").is_some_and(|value| value != "0"),
+    )
+}
+
+fn backtrace_enabled_with(neha: Option<&str>, legacy: bool) -> bool {
+    match neha {
+        Some(value) => value == "1",
+        None => legacy,
+    }
+}
+
+/// Captures at most five symbol/file/line frames. The default backtrace
+/// formatter is never printed: it can include absolute paths and symbol detail
+/// beyond the diagnostic allowlist.
+fn backtrace_frames() -> Option<Vec<String>> {
+    backtrace_enabled().then(captured_frames)
+}
+
+fn captured_frames() -> Vec<String> {
+    let backtrace = std::backtrace::Backtrace::force_capture();
+    let mut frames = Vec::new();
+    let mut symbol: Option<String> = None;
+    for line in backtrace.to_string().lines() {
+        let line = line.trim();
+        if let Some((index, name)) = line.split_once(": ")
+            && !index.is_empty()
+            && index.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            if name.contains("0x") {
+                symbol = None;
+                continue;
+            }
+            if let Some(previous) = symbol.replace(name.to_owned()) {
+                frames.push(sanitize_frame(&previous));
+                if frames.len() == 5 {
+                    return frames;
+                }
+            }
+        } else if let Some(location) = line.strip_prefix("at ")
+            && let Some(symbol) = &mut symbol
+        {
+            let parts: Vec<&str> = location.rsplitn(3, ':').collect();
+            let (file, line) = match parts.as_slice() {
+                [_, line, file] => (*file, Some(*line)),
+                [line, file] => (*file, Some(*line)),
+                _ => (location, None),
+            };
+            if let Some(file) = std::path::Path::new(file).file_name() {
+                symbol.push_str(" at ");
+                symbol.push_str(&sanitize_frame(&file.to_string_lossy()));
+                if let Some(line) = line {
+                    symbol.push(':');
+                    symbol.push_str(line);
+                }
+            }
+        }
+    }
+    if let Some(symbol) = symbol
+        && frames.len() < 5
+    {
+        frames.push(sanitize_frame(&symbol));
+    }
+    frames
+}
+
+fn sanitize_frame(value: &str) -> String {
+    let mut value: String = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(512)
+        .collect();
+    if value.is_empty() {
+        value.push_str("<unknown>");
+    }
+    value
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{directive_filter, plain_directives};
+    use super::{
+        backtrace_enabled_with, captured_frames, directive_filter, plain_directives, sanitize_frame,
+    };
 
     #[test]
     fn plain_directives_use_the_stateless_filter() {
@@ -493,5 +585,36 @@ mod tests {
         assert!(directive_filter("info,").is_err());
         assert!(directive_filter("=debug").is_err());
         assert!(directive_filter("[span=debug").is_err());
+    }
+
+    #[test]
+    fn a_backtrace_keeps_only_five_bounded_symbol_frames() {
+        let frames = captured_frames();
+        assert!(
+            !frames.is_empty(),
+            "the test runtime exposes backtrace symbols"
+        );
+        assert!(frames.len() <= 5);
+        for frame in frames {
+            assert!(frame.len() <= 512);
+            assert!(!frame.contains("/"), "no absolute source path: {frame}");
+            assert!(!frame.contains("0x"), "no frame address: {frame}");
+        }
+    }
+
+    #[test]
+    fn a_frame_drops_control_characters_and_bounds_its_text() {
+        assert_eq!(sanitize_frame("neha::work\nsecret"), "neha::worksecret");
+        assert_eq!(sanitize_frame("").len(), "<unknown>".len());
+        assert_eq!(sanitize_frame(&"x".repeat(600)).len(), 512);
+    }
+
+    #[test]
+    fn the_backtrace_switch_is_explicit_and_the_legacy_setting_is_only_a_fallback() {
+        assert!(!backtrace_enabled_with(None, false));
+        assert!(backtrace_enabled_with(None, true));
+        assert!(backtrace_enabled_with(Some("1"), false));
+        assert!(!backtrace_enabled_with(Some("0"), true));
+        assert!(!backtrace_enabled_with(Some("yes"), true));
     }
 }

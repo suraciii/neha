@@ -28,6 +28,7 @@ credential.
 | `NEHA_LOG` | level names or `target=level` directives | `info` for `serve`, `computer run`, and `computer worker`, `warn` for a one-shot command | the start fails before the home opens |
 | `NEHA_LOG_FORMAT` | `json` or `text` | `json` | the start fails |
 | `NEHA_ENV` | `development`, `staging`, `production`, `test` | `production` | the start fails |
+| `NEHA_LOG_BACKTRACE` | `1` or `0` | `0` | any other value disables the extra frames |
 
 `NEHA_LOG` uses the same directive language as `RUST_LOG`. A plain list of
 levels and targets uses a stateless target filter; a directive that names a
@@ -118,7 +119,7 @@ identifiers that connect it to the record, and no content.
 | --- | --- | --- | --- |
 | `diag.start` | debug | `log_format` | the subscriber is installed |
 | `diag.shutdown` | debug | — | the process stops |
-| `diag.panic` | error | `location`, `thread` | a panic hook runs |
+| `diag.panic` | error | `location`, `thread`, and `frames` when backtraces are enabled | a panic hook runs |
 | `space.start` | info | `version`, `schema_version`, `protocol_version`, `addr`, `public_origin`, `storage_kind`, `worker_mode`, `ui` | the Space serves |
 | `space.stop` | info | `reason`, `uptime_s` | a stop signal arrives |
 | `space.start.failed` | error | `phase`, `error_kind`, `error_message`, and `file` when a report was saved, `write_error` when it could not be, or neither when the home is unknown | the Space cannot start |
@@ -141,7 +142,7 @@ identifiers that connect it to the record, and no content.
 | `computer.control.changed` | info | `viewers`, `controlled` | the Local daemon updates a remote input route |
 | `computer.action` | debug | `bot_id`, `status` | a Computer process finished one Action |
 | `worker.operation` | debug or warn | `computer_id`, `operation`, `outcome` | one Supervisor request ends |
-| `push.delivery` | debug | `endpoint_host`, `status`, `outcome` | one push delivery ends |
+| `push.delivery` | debug | `endpoint_host`, `status`, `outcome`, and `retry_ms` during backoff | one push delivery ends or is skipped during its in-memory cooldown |
 | `security.reject` | warn | `reason` | the Host/Origin guard refused a request |
 | `security.rate_limited` | warn | `operation`, `ip` | sign-in attempts were limited |
 | `security.login_failed` | warn | `ip` | a sign-in credential was wrong |
@@ -157,14 +158,15 @@ identifiers that connect it to the record, and no content.
 | `computer.pairing.release.failed` | error | `computer_id`, `error_message` | a pairing claim cannot be released |
 | `computer.pairing.rollback.failed` | error | `computer_id`, `error_message` | a pairing token cannot be rolled back |
 | `computer.pairing.reconcile.failed` | warn | `computer_id`, `reason` | a recorded Computer's claim vanished at start |
-| `computer.connect.failed` | warn | `error_message`, `retry_ms` | a Local Computer loses its channel |
+| `computer.connect.failed` | warn or error | `error_message`, `retry_ms`, and `reason`/`error_kind` when classified | a Local Computer loses its channel, or a Worker channel panic exits for the Supervisor |
 | `computer.stop` | info or warn | `reason`, or `error_message` when the signal cannot be watched | the Computer process stops |
 | `computer.ticket.cleanup.failed` | warn | `error_message` | a used pairing ticket cannot be removed |
 | `computer.unsandboxed` | warn | `platform`, `reason` | a Windows build runs without an OS sandbox |
 | `worker.disabled` | error or warn | `reason`, `error_kind` | the worker Supervisor cannot be built |
 | `worker.fail` | warn | `computer_id`, `operation`, `error_message` | a worker operation fails |
 | `push.disabled` | warn | `reason`, `error_kind` | Web Push is off for this start |
-| `push.fail` | warn | `endpoint_host`, `status` | a push delivery fails |
+| `push.fail` | warn | `endpoint_host`, `error_kind`, `status`, and `hint` for `dns_non_public` | a push delivery fails |
+| `run.stale` | warn | `run_id`, `bot_id` | the expiry cycle closes a Running Run whose pump is gone and whose budget and inactivity thresholds have passed |
 
 This page never lists an event the code does not emit; a capability adds its
 events and fields here in the change that emits them.
@@ -231,8 +233,11 @@ rest are recorded where the event happens.
 
 Labels are fixed enums: `route` (the matched template or `unmatched`),
 `method` (or `OTHER`), `status_class`, `protocol`, `outcome`, `status`,
-`operation`, `component`, `error_kind`, `code`, `kind`. A run, bot, account,
-computer, message, file, tool name, URL, or raw error is never a label.
+`operation`, `component`, `error_kind`, `code`, `kind`, and `tool`. The
+`neha_tool_failures_total{tool,status}` counter uses only a fixed built-in tool
+name, `mcp`, or `other`; `status` is `failed`, `timed_out`, or `unknown`. A run,
+bot, account, computer, message, file, arbitrary MCP tool name, URL, or raw
+error is never a label.
 
 Histogram boundaries are fixed in code: HTTP, Model, run, and action/MCP
 buckets. Counter names end in `_total`, time uses `_seconds`, and bytes use
@@ -246,9 +251,13 @@ accepts new work, not the health of a dependency.
 
 The panic hook replaces the default hook so the payload is never printed. It
 records `diag.panic` with the source location and the thread name, then writes
-one human line that names the location without copying the payload. A
-backtrace follows only when `RUST_BACKTRACE` is set and not `0`. A thread-local
-guard stops the hook from recursing when formatting itself panics.
+one human line that names the location without copying the payload.
+`NEHA_LOG_BACKTRACE=1` adds at most five frames as symbol names and source file
+basenames with line numbers; the raw backtrace, absolute paths, frame addresses,
+arguments, and memory contents are never printed. The legacy `RUST_BACKTRACE`
+setting enables the same sanitized frames when `NEHA_LOG_BACKTRACE` is unset.
+A thread-local guard stops the hook from recursing when formatting itself
+panics.
 
 ## Startup report
 

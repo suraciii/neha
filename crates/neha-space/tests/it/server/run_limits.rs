@@ -297,6 +297,56 @@ async fn an_ordinary_run_stops_at_its_wall_clock_deadline_before_the_next_reques
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_live_pump_is_kept_but_a_dead_pump_is_closed_after_budget_and_staleness() {
+    let mut fixture = fixture(
+        "",
+        vec![hold_tool("shell", json!({"command": "printf held"}))],
+    )
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "held run", None).await);
+    wait_requests(&fixture.recorded, 1).await;
+
+    // The default budget is 24 hours. Passing it alone must not kill a Run
+    // whose pump is still alive inside a slow Provider request.
+    let observations = fixture.clock.observations();
+    fixture
+        .clock
+        .advance(Duration::from_secs(24 * 60 * 60 + 61 + 601));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fixture.clock.observations() == observations || fixture.clock.sleepers() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the expiry cycle scans the inactive-time condition");
+    assert_eq!(
+        show_run(&mut fixture.socket, run).await["status"],
+        "running"
+    );
+
+    // Abrupt pump loss is the failure the sweep owns. The next expiry tick
+    // reuses the ordinary failed-Run writer and records exactly one end.
+    fixture.running.test_fields().runs.shutdown().await;
+    fixture.clock.advance(Duration::from_secs(31));
+    let finished = wait_finished(&mut fixture.socket, run).await;
+    assert_eq!(finished["status"], "failed");
+    let events = fixture.events().await;
+    let error = event(&events, EventKind::RunFinished, run).data["error"]
+        .as_str()
+        .unwrap();
+    assert!(error.contains("pump stopped"), "{error}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(run))
+            .count(),
+        1
+    );
+
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_smaller_configured_action_limit_stops_after_one_action() {
     let mut fixture = fixture(
         "[limits]\nrun_max_actions = 1\n",
