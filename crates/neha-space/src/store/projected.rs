@@ -243,7 +243,7 @@ impl ProjectedStore {
     /// Writes the final snapshot and wakeup index, then releases the record.
     pub(crate) async fn checkpoint(&self) -> Result<(), StoreError> {
         self.drain().await;
-        let (state, seq, next_wakeup_at) = {
+        let snapshot = (|| {
             let state =
                 self.inner.state.lock().map_err(|_| {
                     StoreError::FatalProjection("the Space state is locked".to_owned())
@@ -265,7 +265,14 @@ impl ProjectedStore {
                 cache.wakeup_dirty = false;
             }
             let next = cache.wakeup.next_wakeup_at(Timestamp::now());
-            (state.clone(), cache.seq, next)
+            Ok::<_, StoreError>((state.clone(), cache.seq, next))
+        })();
+        let (state, seq, next_wakeup_at) = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let _ = self.inner.record.close_without_checkpoint().await;
+                return Err(error);
+            }
         };
         self.inner
             .record

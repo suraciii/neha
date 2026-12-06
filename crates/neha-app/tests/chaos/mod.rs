@@ -174,6 +174,7 @@ impl fmt::Display for FirstStepTiming {
 struct TakeoverTiming {
     round: usize,
     killed_wall: Timestamp,
+    heartbeat_age: Option<Duration>,
     last_heartbeat: Option<Timestamp>,
     lease_expiry: Option<Timestamp>,
     next_due: Option<Timestamp>,
@@ -190,6 +191,7 @@ impl TakeoverTiming {
         Self {
             round,
             killed_wall,
+            heartbeat_age: None,
             last_heartbeat: None,
             lease_expiry: None,
             next_due: None,
@@ -739,7 +741,6 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
         let mut timing = TakeoverTiming::new(round + 1, killed_wall);
         timing.capture_lease(&cluster).await?;
         let rto = wait_for_takeover(&cluster, old_owner, killed_at, &mut timing).await?;
-        timing.first_command = Some(rto);
         // The harness drains each child's log through a separate thread. Give
         // that thread a bounded turn before correlating the routing events.
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -840,6 +841,19 @@ async fn wait_for_takeover(
     killed_at: Instant,
     timing: &mut TakeoverTiming,
 ) -> Result<Duration> {
+    let heartbeat_age: Option<f64> = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM (now() - last_heartbeat))::float8 \
+         FROM cluster_nodes WHERE pod_id = $1",
+    )
+    .bind(old_owner)
+    .fetch_optional(&cluster.admin)
+    .await?;
+    timing.heartbeat_age = heartbeat_age.map(|seconds| Duration::from_secs_f64(seconds.max(0.0)));
+    println!(
+        "takeover_entry,round={},heartbeat_age_ms={}",
+        timing.round,
+        optional_millis(timing.heartbeat_age)
+    );
     let result = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             if let Some(owner) = cluster.owner().await?
@@ -855,6 +869,7 @@ async fn wait_for_takeover(
                     .await
                     .is_ok()
                 {
+                    timing.first_command = Some(killed_at.elapsed());
                     return Ok(killed_at.elapsed());
                 }
             }
@@ -881,7 +896,7 @@ async fn wait_for_takeover(
             .collect::<Vec<_>>()
             .join("\n");
         anyhow::bail!(
-            "takeover deadline\nowner={owner:?}\nnodes={nodes:?}\n{space_logs}\nGATEWAY:\n{}\nWORKER:\n{}\nHOST:\n{}",
+            "takeover deadline\nowner={owner:?}\nnodes={nodes:?}\ntiming={timing:?}\n{space_logs}\nGATEWAY:\n{}\nWORKER:\n{}\nHOST:\n{}",
             cluster._gateway.log(),
             cluster._worker.log(),
             cluster._host.log()

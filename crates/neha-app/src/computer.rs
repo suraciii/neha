@@ -51,6 +51,23 @@ const RECONNECT_MIN: Duration = Duration::from_secs(1);
 /// The longest retry delay; a Space that stays away is retried at this pace.
 const RECONNECT_MAX: Duration = Duration::from_secs(60);
 
+/// Returns this attempt's base delay and the next backoff state.
+fn next_reconnect_delay(
+    worker: bool,
+    consecutive_failures: u32,
+    current: Duration,
+) -> (Duration, Duration) {
+    if worker && consecutive_failures <= 20 {
+        let next = if consecutive_failures == 20 {
+            (current * 2).min(RECONNECT_MAX)
+        } else {
+            current
+        };
+        return (RECONNECT_MIN, next);
+    }
+    (current, (current * 2).min(RECONNECT_MAX))
+}
+
 /// Starts the daemon with the saved pairing.
 pub async fn run(workspace: Option<PathBuf>) -> Result<()> {
     // A session credential left in the working directory by the old resolver
@@ -130,6 +147,7 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
     let mut wait = std::pin::pin!(wait_for_stop(&mut shutdown, worker));
     let mut retry = RECONNECT_MIN;
+    let mut consecutive_failures = 0_u32;
     loop {
         let acknowledged = Arc::new(AtomicBool::new(false));
         let (channel_stop, _) = tokio::sync::watch::channel(false);
@@ -155,43 +173,53 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
             }
             served = &mut serving => served,
         };
-        if let Err(error) = served {
-            if worker && error.downcast_ref::<channel::ChannelPanic>().is_some() {
-                tracing::error!(
-                    target: "neha::computer",
-                    event = "computer.connect.failed",
-                    reason = "channel_panic",
-                    error_kind = "channel_panic",
-                    retry_ms = 0,
-                    "the Worker channel panicked; exiting for the Supervisor"
-                );
-                return Err(error);
+        let served = match served {
+            Ok(()) => None,
+            Err(error) => {
+                if worker && error.downcast_ref::<channel::ChannelPanic>().is_some() {
+                    tracing::error!(
+                        target: "neha::computer",
+                        event = "computer.connect.failed",
+                        reason = "channel_panic",
+                        error_kind = "channel_panic",
+                        retry_ms = 0,
+                        "the Worker channel panicked; exiting for the Supervisor"
+                    );
+                    return Err(error);
+                }
+                // A Space that rejected this machine's credential will keep
+                // rejecting it until the machine pairs again; retrying forever
+                // would hide that from the User.
+                if refused_credential(&error) {
+                    tracing::error!(
+                        target: "neha::computer",
+                        event = "computer.connect.failed",
+                        reason = if refused_by_proxy(&error) { "proxy" } else { "credential" },
+                        error_kind = if refused_by_proxy(&error) { "proxy" } else { "credential" },
+                        "the Local Computer's pairing was refused and will not be retried"
+                    );
+                    return Err(error);
+                }
+                Some(error)
             }
-            // A Space that rejected this machine's credential will keep
-            // rejecting it until the machine pairs again; retrying forever
-            // would hide that from the User.
-            if refused_credential(&error) {
-                tracing::error!(
-                    target: "neha::computer",
-                    event = "computer.connect.failed",
-                    reason = if refused_by_proxy(&error) { "proxy" } else { "credential" },
-                    error_kind = if refused_by_proxy(&error) { "proxy" } else { "credential" },
-                    "the Local Computer's pairing was refused and will not be retried"
-                );
-                return Err(error);
-            }
+        };
+        if acknowledged.load(Ordering::Relaxed) {
+            consecutive_failures = 0;
+            retry = RECONNECT_MIN;
+        } else {
+            consecutive_failures = consecutive_failures.saturating_add(1);
+        }
+        let (base, next_retry) = next_reconnect_delay(worker, consecutive_failures, retry);
+        if let Some(error) = served {
             tracing::warn!(
                 target: "neha::computer",
                 event = "computer.connect.failed",
                 error_message = scrub_error(&format!("{error:#}")).as_str(),
-                retry_ms = u64::try_from(retry.as_millis()).unwrap_or(u64::MAX),
+                retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
                 "the Local Computer lost its channel and will reconnect"
             );
         }
-        if acknowledged.load(Ordering::Relaxed) {
-            retry = RECONNECT_MIN;
-        }
-        let delay = retry + Duration::from_millis(rand::rng().random_range(0..250));
+        let delay = base + Duration::from_millis(rand::rng().random_range(0..250));
         tokio::select! {
             reason = &mut wait => {
                 stop(reason);
@@ -199,7 +227,7 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
             }
             () = tokio::time::sleep(delay) => {}
         }
-        retry = (retry * 2).min(RECONNECT_MAX);
+        retry = next_retry;
     }
 }
 
@@ -786,5 +814,42 @@ pub mod test_support {
     /// The command-socket URL the channel talks to.
     pub fn socket_url(space_url: &str) -> anyhow::Result<String> {
         super::channel::socket_url(space_url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_reconnect_delays_keep_the_exponential_sequence() {
+        let mut current = RECONNECT_MIN;
+        let delays = (0..8)
+            .map(|_| {
+                let (base, next) = next_reconnect_delay(false, 1, current);
+                current = next;
+                base
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            delays,
+            [1, 2, 4, 8, 16, 32, 60, 60].map(Duration::from_secs)
+        );
+    }
+
+    #[test]
+    fn hosted_workers_reconnect_quickly_through_the_lease_window() {
+        let mut current = RECONNECT_MIN;
+        for failure in 1..=20 {
+            let (base, next) = next_reconnect_delay(true, failure, current);
+            assert_eq!(base, Duration::from_secs(1), "failure {failure}");
+            current = next;
+        }
+        assert_eq!(current, Duration::from_secs(2));
+        for (failure, expected) in (21..).zip([2, 4, 8, 16, 32, 60, 60]) {
+            let (base, next) = next_reconnect_delay(true, failure, current);
+            assert_eq!(base, Duration::from_secs(expected));
+            current = next;
+        }
     }
 }

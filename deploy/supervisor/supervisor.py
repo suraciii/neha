@@ -719,15 +719,15 @@ def delete_space_workers(space_id: str, keep_data: bool = True) -> None:
             docker_ignoring_missing("DELETE", f"/containers/{path}?force=1")
         if not keep_data:
             remove_space_workspaces(space_id)
-        with RESET_STATE_LOCK:
-            keys = {
-                key
-                for key in RESET_STATES.keys() | RESET_GENERATIONS.keys()
-                if key[0] == space_id
-            }
-            for key in keys:
-                RESET_STATES.pop(key, None)
-                RESET_GENERATIONS.pop(key, None)
+            with RESET_STATE_LOCK:
+                keys = {
+                    key
+                    for key in RESET_STATES.keys() | RESET_GENERATIONS.keys()
+                    if key[0] == space_id
+                }
+                for key in keys:
+                    RESET_STATES.pop(key, None)
+                    RESET_GENERATIONS.pop(key, None)
 
 
 class Handler(BaseHTTPRequestHandler):

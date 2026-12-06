@@ -183,10 +183,7 @@ impl Hosting {
         }
         #[cfg(feature = "postgres")]
         if self.proxy.deployment().is_cluster()
-            && matches!(
-                self.owner(id).await?,
-                super::control::Owner::Cold { .. } | super::control::Owner::Unavailable
-            )
+            && !matches!(self.owner(id).await?, super::control::Owner::Local { .. })
         {
             return self
                 .space_backend
