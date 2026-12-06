@@ -1419,15 +1419,30 @@ impl Recorder for RunRecorder<'_> {
                 self.spawn_subagent(step, call, title, prompt).await?
             }
             SubagentCall::List { subagent } => self.list_subagents(*subagent)?,
-            SubagentCall::Stop { subagent } => self.stop_subagent(*subagent).await?,
+            SubagentCall::Stop { subagent } => self.stop_subagent(step, call, *subagent).await?,
             SubagentCall::Send { subagent, message } => {
                 self.send_subagent(step, call, *subagent, message).await?
             }
         };
-        // The exact answer is the call's recorded outcome. Recovery reads it
-        // instead of inferring completion from today's child projection.
-        self.record_subagent_answer(step, &call.call, &output.text)
-            .await?;
+        // A Spawn/Send/Stop effect records its answer in the same append as
+        // the effect. A list, refusal, or legacy replay has no effect, so the
+        // answer is recorded here; recovery then reads the exact text.
+        let recorded = self
+            .log
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state
+                    .subagent_answers
+                    .get(&(self.log.run, step, call.call.clone()))
+                    .cloned()
+            })
+            .is_some();
+        if !recorded {
+            self.record_subagent_answer(step, &call.call, &output.text)
+                .await?;
+        }
         Ok(output)
     }
 
@@ -2194,6 +2209,24 @@ impl RunRecorder<'_> {
         ))
     }
 
+    /// Builds the event that records one Subagent call's exact answer.
+    fn subagent_answer_draft(
+        &self,
+        step: u32,
+        call: &str,
+        answer: &str,
+    ) -> Result<EventDraft, LoopError> {
+        let data = neha::record::SubagentAnswered {
+            run: self.log.run,
+            step,
+            call: call.to_owned(),
+            answer: answer.to_owned(),
+        };
+        let data =
+            serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        Ok(self.log.bot_draft(EventKind::SubagentAnswered, data))
+    }
+
     /// Records the exact answer of one Subagent tool call.
     async fn record_subagent_answer(
         &mut self,
@@ -2287,16 +2320,18 @@ impl RunRecorder<'_> {
         };
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
         self.log
-            .append(vec![self.log.bot_draft(EventKind::RunQueued, data)])
+            .append(vec![
+                self.log.bot_draft(EventKind::RunQueued, data),
+                self.subagent_answer_draft(step, &call.call, &answer)?,
+            ])
             .await?;
         if let Some(deps) = &self.log.deps {
             deps.runs.enqueue_deps(deps, self.log.bot);
         }
 
-        Ok(ToolOutput::full(
-            json!({"subagent": subagent, "status": "queued"}).to_string(),
-        ))
+        Ok(ToolOutput::full(answer))
     }
 
     /// Lists the Conversation's Subagents, or reads one in detail.
@@ -2317,7 +2352,12 @@ impl RunRecorder<'_> {
     }
 
     /// Stops one Subagent's latest Run.
-    async fn stop_subagent(&mut self, subagent: Id) -> Result<ToolOutput, LoopError> {
+    async fn stop_subagent(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        subagent: Id,
+    ) -> Result<ToolOutput, LoopError> {
         let run = {
             let state = self
                 .log
@@ -2408,6 +2448,8 @@ impl RunRecorder<'_> {
             )
             .acting(run.acting),
         );
+        let answer = json!({"subagent": subagent, "status": RunStatus::Cancelled}).to_string();
+        drafts.push(self.subagent_answer_draft(step, &call.call, &answer)?);
         self.log.append(drafts).await?;
         // The child may have finished between the read above and the append.
         // A repeated end is ignored by the projection, so report the end the
@@ -2419,9 +2461,8 @@ impl RunRecorder<'_> {
             .ok()
             .and_then(|state| state.runs.get(&run.id).map(|run| run.status))
             .unwrap_or(RunStatus::Cancelled);
-        Ok(ToolOutput::full(
-            json!({"subagent": subagent, "status": status}).to_string(),
-        ))
+        let answer = json!({"subagent": subagent, "status": status}).to_string();
+        Ok(ToolOutput::full(answer))
     }
 }
 

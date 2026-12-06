@@ -9,7 +9,7 @@ use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::{RunStatus, RunView, State};
 
-use super::runs::{may_stop_run, run_stop, stop_end_events};
+use super::runs::{may_stop_run, stop_end_events};
 use super::{CommandContext, Outcome, append, existing, existing_outcome, store_error};
 
 /// Lists the Subagents in one Conversation.
@@ -121,51 +121,51 @@ pub(super) async fn stop(
         may_stop_run(&state, &target, account.id)?;
         target
     };
-    if target.status == RunStatus::Running || target.status == RunStatus::Waiting {
-        return run_stop(context, account, command_id, fingerprint, target.id).await;
-    }
-    if target.status == RunStatus::Queued {
-        let (drafts, confirmation) = stop_end_events(context, &target)?;
-        let result = json!({"subagent": subagent, "status": RunStatus::Cancelled});
-        let recorded_fingerprint = fingerprint.clone();
-        let appended = append(
-            context.store,
-            context.state,
-            command_id,
-            fingerprint,
-            drafts,
-            Some(result.clone()),
-            crate::commands::maybe_settle_legacy_command(
-                target.settles_command,
-                target.command,
-                confirmation,
-            ),
-        )
-        .await?;
-        if appended.existing {
-            let record = existing(context.store, command_id, &recorded_fingerprint)
-                .await?
-                .ok_or_else(|| ApiError::internal("a replayed stop lost its command"))?;
-            return existing_outcome(context.store, command_id, record).await;
-        }
+    if matches!(
+        target.status,
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+    ) {
+        let result = json!({"subagent": subagent, "status": target.status});
+        context
+            .store
+            .record_command_result(command_id, fingerprint, result.clone())
+            .await
+            .map_err(store_error)?;
         return Ok(Outcome {
-            committed: appended.events.last().map(|event| event.seq),
+            committed: None,
             result,
-            queued: vec![target.bot],
-            events: appended.events,
+            queued: Vec::new(),
+            events: Vec::new(),
         });
     }
-    let result = json!({"subagent": subagent, "status": target.status});
-    context
-        .store
-        .record_command_result(command_id, fingerprint, result.clone())
-        .await
-        .map_err(store_error)?;
+    let result = json!({"subagent": subagent, "status": RunStatus::Cancelled});
+    let (drafts, confirmation) = stop_end_events(context, &target)?;
+    let recorded_fingerprint = fingerprint.clone();
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        crate::commands::maybe_settle_legacy_command(
+            target.settles_command,
+            target.command,
+            confirmation,
+        ),
+    )
+    .await?;
+    if appended.existing {
+        let record = existing(context.store, command_id, &recorded_fingerprint)
+            .await?
+            .ok_or_else(|| ApiError::internal("a replayed stop lost its command"))?;
+        return existing_outcome(context.store, command_id, record).await;
+    }
     Ok(Outcome {
-        committed: None,
+        committed: appended.events.last().map(|event| event.seq),
         result,
-        queued: Vec::new(),
-        events: Vec::new(),
+        queued: vec![target.bot],
+        events: appended.events,
     })
 }
 

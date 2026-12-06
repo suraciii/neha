@@ -3942,4 +3942,28 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
         .map(|message| message.content.as_deref().unwrap_or_default())
         .collect();
     assert_eq!(contents, ["Find X", "X is 42.", "Now explain it."]);
+    struct NoMcp;
+    impl crate::runs::RecordedToolNames for NoMcp {
+        fn model_name(&self, _: Id, _: &str) -> Option<&str> {
+            None
+        }
+    }
+    let view = {
+        let state = space.state.lock().unwrap();
+        state.runs[&second].clone()
+    };
+    let recovered = {
+        let state = space.state.lock().unwrap();
+        crate::commands::runs::recovery::recovery_input(&state, &view, &NoMcp)
+    };
+    let recovered: Vec<_> = recovered
+        .history
+        .iter()
+        .map(|message| message.content.as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        recovered,
+        ["Find X", "X is 42.", "Now explain it."],
+        "recovery reads the same private history as the first turn"
+    );
 }

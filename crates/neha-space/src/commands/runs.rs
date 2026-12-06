@@ -8,7 +8,7 @@
 
 mod execution;
 mod mcp;
-mod recovery;
+pub(crate) mod recovery;
 mod redaction;
 mod runtime;
 

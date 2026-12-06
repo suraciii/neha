@@ -41,7 +41,7 @@ pub(crate) use lifecycle::{fail_resume, fail_run, fail_run_locked, known_usage, 
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
 pub(crate) use prompt::prompt_for;
-pub(crate) use prompt::{build_history, history_messages_for_run};
+pub(crate) use prompt::{build_history, history_messages_for_run, subagent_history};
 #[cfg(test)]
 pub(crate) use prompt::{
     compaction_span, history_messages, memory_prompt, memory_prompt_for, model_message,

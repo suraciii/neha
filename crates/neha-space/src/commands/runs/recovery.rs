@@ -30,7 +30,7 @@ use crate::runs::{
     ContinuePlan, Finished, McpCatalog, RecordedToolNames, RecoveryInput, RecoveryPlan, RunQueue,
     RunRecoveryPlanner, fail_resume, fail_run, finish_recovered_final, history_messages_for_run,
     load_resume_continuation, plan_recovery, plan_resume, replay_pictures, resume_pending,
-    screens_offered,
+    screens_offered, subagent_history,
 };
 use crate::secrets::Secrets;
 use crate::server::ApiError;
@@ -371,17 +371,13 @@ pub(crate) async fn resume_run(
 ///
 /// The caller holds the State lock while projecting history and planning, so
 /// the history, replies, and actions all describe the same snapshot.
-fn recovery_input<'a>(
+pub(crate) fn recovery_input<'a>(
     state: &State,
     run: &crate::state::RunView,
     mcp: &'a dyn RecordedToolNames,
 ) -> RecoveryInput<'a> {
     let history = if run.subagent.is_some() {
-        run.input
-            .clone()
-            .map(neha_loop::Message::user)
-            .into_iter()
-            .collect()
+        subagent_history(state, run)
     } else {
         history_messages_for_run(
             state,
