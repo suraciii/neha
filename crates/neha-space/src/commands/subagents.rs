@@ -1,0 +1,186 @@
+//! The Subagent command surface: list, show, and stop.
+
+use std::collections::BTreeMap;
+
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind};
+use serde_json::json;
+
+use crate::identity::Account;
+use crate::server::ApiError;
+use crate::state::{RunStatus, RunView, State};
+
+use super::{CommandContext, Outcome};
+
+/// Lists the Subagents in one Conversation.
+pub(super) fn list(
+    context: &CommandContext<'_>,
+    account: &Account,
+    chat: Id,
+) -> Result<Outcome, ApiError> {
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    if !state.reads_conversation(chat, account.id) {
+        return Err(ApiError::not_found("no such Conversation"));
+    }
+    let mut grouped: BTreeMap<Id, Vec<&RunView>> = BTreeMap::new();
+    for run in state.runs.values() {
+        if run.chat == chat
+            && let Some(subagent) = run.subagent
+        {
+            grouped.entry(subagent).or_default().push(run);
+        }
+    }
+    for runs in grouped.values_mut() {
+        runs.sort_by_key(|run| run.seq);
+    }
+    let mut items = Vec::new();
+    for (subagent, runs) in grouped.iter().rev() {
+        let latest = runs.last().expect("a grouped Subagent has a Run");
+        items.push(json!({
+            "subagent": subagent,
+            "title": latest.subagent_title,
+            "status": latest.status,
+            "runs": runs.len(),
+        }));
+    }
+    Ok(Outcome {
+        committed: None,
+        result: json!({"subagents": items}),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Shows one Subagent; a caller who is not its Acting User reads the summary.
+pub(super) fn show(
+    context: &CommandContext<'_>,
+    account: &Account,
+    subagent: Id,
+) -> Result<Outcome, ApiError> {
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let Some(latest) = latest_run(&state, subagent) else {
+        return Err(ApiError::not_found("no such Subagent"));
+    };
+    if !state.reads_conversation(latest.chat, account.id) {
+        return Err(ApiError::not_found("no such Subagent"));
+    }
+    let output = (latest.acting == account.id).then_some(latest.result.clone());
+    Ok(Outcome {
+        committed: None,
+        result: json!({
+            "subagent": subagent,
+            "title": latest.subagent_title,
+            "status": latest.status,
+            "acting": latest.acting,
+            "chat": latest.chat,
+            "output": output.flatten(),
+        }),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Stops the Subagent's active Run, or reports the end it already has.
+pub(super) async fn stop(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    subagent: Id,
+) -> Result<Outcome, ApiError> {
+    let target = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let Some(latest) = latest_run(&state, subagent) else {
+            return Err(ApiError::not_found("no such Subagent"));
+        };
+        if !state.reads_conversation(latest.chat, account.id) {
+            return Err(ApiError::not_found("no such Subagent"));
+        }
+        if latest.acting != account.id
+            && state
+                .bots
+                .get(&latest.bot)
+                .is_none_or(|bot| bot.owner != account.id)
+        {
+            return Err(ApiError::forbidden(
+                "only the Acting User or the Bot's owner stops this Subagent",
+            ));
+        }
+        latest
+    };
+    let _gate = context.runs.gate(target.bot).await;
+    let current = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.runs.get(&target.id).cloned()
+    };
+    let Some(current) = current else {
+        return Err(ApiError::not_found("no such Subagent"));
+    };
+    if matches!(
+        current.status,
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+    ) {
+        let result = json!({"subagent": subagent, "status": current.status});
+        context
+            .store
+            .record_command_result(command_id, fingerprint, result.clone())
+            .await
+            .map_err(super::store_error)?;
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    let result = json!({"subagent": subagent, "status": RunStatus::Cancelled});
+    let draft = EventDraft::new(
+        EventKind::RunFinished,
+        Author::Bot(current.bot),
+        json!({
+            "run": current.id,
+            "status": RunStatus::Cancelled,
+            "reply": null,
+            "usage": neha::usage::Usage::default(),
+            "error": null,
+        }),
+    )
+    .acting(current.acting);
+    let appended = super::append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: vec![current.bot],
+        events: appended.events,
+    })
+}
+
+fn latest_run(state: &State, subagent: Id) -> Option<RunView> {
+    state
+        .runs
+        .values()
+        .filter(|run| run.subagent == Some(subagent))
+        .max_by_key(|run| run.seq)
+        .cloned()
+}

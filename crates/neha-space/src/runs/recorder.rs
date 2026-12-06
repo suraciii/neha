@@ -1420,6 +1420,9 @@ impl Recorder for RunRecorder<'_> {
             }
             SubagentCall::List { subagent } => self.list_subagents(*subagent),
             SubagentCall::Stop { subagent } => self.stop_subagent(*subagent).await,
+            SubagentCall::Send { subagent, message } => {
+                self.send_subagent(step, call, *subagent, message).await
+            }
         }
     }
 
@@ -2171,6 +2174,91 @@ impl RunRecorder<'_> {
             subagent_title: Some(title.to_owned()),
             subagent_parent: Some(parent),
             input: Some(prompt.to_owned()),
+        };
+        let data =
+            serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        self.log
+            .append(vec![self.log.bot_draft(EventKind::RunQueued, data)])
+            .await?;
+        if let Some(deps) = &self.log.deps {
+            deps.runs.enqueue_deps(deps, self.log.bot);
+        }
+
+        Ok(ToolOutput::full(
+            json!({"subagent": subagent, "status": "queued"}).to_string(),
+        ))
+    }
+
+    /// Continues one Subagent with a follow-up request.
+    async fn send_subagent(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        subagent: Id,
+        message: &str,
+    ) -> Result<ToolOutput, LoopError> {
+        let parent = self.log.run;
+        let child_run = subagent_run_id(parent, step, &call.call);
+        let (chat, bot, anchor, title, session_time_zone) = {
+            let state = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&parent)
+                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+            if run.subagent.is_some() {
+                return Ok(ToolOutput::full(
+                    "A Subagent cannot send to another Subagent.".to_owned(),
+                ));
+            }
+            if let Some(existing) = state.runs.get(&child_run) {
+                return Ok(ToolOutput::full(
+                    json!({"subagent": subagent, "status": existing.status}).to_string(),
+                ));
+            }
+            let Some(latest) =
+                subagent_latest_run(&state, run.bot, run.chat, run.acting, parent, subagent)
+            else {
+                return Ok(ToolOutput::full(
+                    "No such Subagent belongs to this Conversation.".to_owned(),
+                ));
+            };
+            (
+                run.chat,
+                run.bot,
+                latest.message,
+                latest
+                    .subagent_title
+                    .clone()
+                    .unwrap_or_else(|| "Subagent".to_owned()),
+                latest.session_time_zone.clone(),
+            )
+        };
+        let data = neha::record::RunQueued {
+            run: child_run,
+            chat,
+            bot,
+            command: child_run,
+            message: anchor,
+            settles_command: false,
+            allow_silent: true,
+            origin: neha::record::RunOrigin::Subagent,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone,
+            subagent: Some(subagent),
+            subagent_title: Some(title),
+            subagent_parent: Some(parent),
+            input: Some(message.to_owned()),
         };
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;

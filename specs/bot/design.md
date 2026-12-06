@@ -440,6 +440,8 @@ A Subagent Run reads only its `input`. The prompt builder returns that text as i
 
 The child's completion is silent: it writes no reply Message. Its final text stays in `neha.run.reply` and the parent's delivery data.
 
+`subagent_send` records another `neha.run.queued` for the same Subagent with the follow-up as its `input`. The child lane runs it after the current Run. Its prompt rebuilds the private history from the earlier Runs' `input` and `result`, so it continues the work without reading the Chat.
+
 The queue has one main lane per Bot and one lane per Subagent. `active_run`, `ChatRuns`, `ChatView.active_run`, `ChatView.plan`, `admission::queue_position`, and Board scheduling follow the main lane only.
 
 A child Run writes under the Bot's gate but has its own lane marker; the main Stop never targets it. The Bot's `active_runs` used for Roster and Board also excludes it.

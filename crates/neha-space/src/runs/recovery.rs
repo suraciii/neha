@@ -139,6 +139,21 @@ fn replayed_subagent_answer(
                 .to_string(),
             }
         }
+        neha_loop::tools::SubagentCall::Send { subagent, .. } => {
+            let child = super::recorder::subagent_run_id(run, step, &call.call);
+            match state.runs.get(&child) {
+                Some(view) => json!({
+                    "subagent": subagent,
+                    "status": view.status,
+                })
+                .to_string(),
+                None => json!({
+                    "subagent": subagent,
+                    "status": "not sent",
+                })
+                .to_string(),
+            }
+        }
     })
 }
 
@@ -181,6 +196,9 @@ fn subagent_call_finished(
                     | neha::record::RunStatus::Cancelled
             )
         }),
+        neha_loop::tools::SubagentCall::Send { .. } => state
+            .runs
+            .contains_key(&super::recorder::subagent_run_id(run, step, &call.call)),
     }
 }
 

@@ -72,8 +72,10 @@ pub const SUBAGENT_SPAWN: &str = "subagent_spawn";
 pub const SUBAGENT_LIST: &str = "subagent_list";
 /// The tool that stops one Subagent.
 pub const SUBAGENT_STOP: &str = "subagent_stop";
+/// The tool that continues one Subagent with a follow-up request.
+pub const SUBAGENT_SEND: &str = "subagent_send";
 /// Every Subagent tool.
-pub const SUBAGENT_NAMES: &[&str] = &[SUBAGENT_SPAWN, SUBAGENT_LIST, SUBAGENT_STOP];
+pub const SUBAGENT_NAMES: &[&str] = &[SUBAGENT_SPAWN, SUBAGENT_LIST, SUBAGENT_STOP, SUBAGENT_SEND];
 /// The Board tool that creates a Task.
 pub const TASK_CREATE: &str = "task_create";
 /// The Board tool that lists Tasks.
@@ -846,6 +848,31 @@ pub fn subagent_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
+        ToolSpec {
+            name: SUBAGENT_SEND.to_owned(),
+            description: "Give an existing Subagent a follow-up request. It joins the \
+                          Subagent's next turn; a working Subagent finishes its current \
+                          Run first. The Subagent reads its earlier answers and reports back \
+                          to you, never to the User."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "subagent": {
+                        "type": "string",
+                        "description": "The Subagent to continue."
+                    },
+                    "message": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_SUBAGENT_PROMPT_BYTES,
+                        "description": "The follow-up work or question."
+                    }
+                },
+                "required": ["subagent", "message"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -1125,6 +1152,13 @@ pub enum SubagentCall {
         /// The Subagent to stop.
         subagent: Id,
     },
+    /// Give one Subagent a follow-up request.
+    Send {
+        /// The Subagent to continue.
+        subagent: Id,
+        /// The follow-up work.
+        message: String,
+    },
 }
 
 /// The text the Model reads after the User saved a credential request.
@@ -1369,6 +1403,14 @@ struct SubagentStopArguments {
     subagent: Id,
 }
 
+/// Parses the arguments of a `subagent_send` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentSendArguments {
+    subagent: Id,
+    message: String,
+}
+
 /// Parses the arguments of a `task_create` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1606,6 +1648,22 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             Ok(Call::Subagent(SubagentCall::Stop {
                 subagent: arguments.subagent,
+            }))
+        }
+        SUBAGENT_SEND => {
+            let arguments: SubagentSendArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            if arguments.message.trim().is_empty() {
+                return Err("subagent_send needs a message".to_owned());
+            }
+            if arguments.message.len() > MAX_SUBAGENT_PROMPT_BYTES {
+                return Err(format!(
+                    "a Subagent message is at most {MAX_SUBAGENT_PROMPT_BYTES} bytes"
+                ));
+            }
+            Ok(Call::Subagent(SubagentCall::Send {
+                subagent: arguments.subagent,
+                message: arguments.message,
             }))
         }
         REMEMBER => Ok(Call::Memory(remember(arguments)?)),

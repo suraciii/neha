@@ -349,6 +349,18 @@ Plan for run <id>: 3 of 7 done
 
 Each entry prints its state in brackets before its title, and a line break or a control character in a title prints escaped. A Run with no Plan prints `Plan for run <id>: no plan`.
 
+## Subagents
+
+A Subagent belongs to a Chat or Group Thread and to the parent Bot. The CLI reads and stops it; the User never sends work to a Subagent directly.
+
+| Command | Behavior |
+| --- | --- |
+| `neha subagent list --chat <id>` | Lists the Subagents in one Conversation with their title, status, and Run count |
+| `neha subagent show <id>` | Prints one Subagent's title, status, and, for its Acting User, its latest output; another reader gets the summary |
+| `neha subagent stop <id>` | Ends the Subagent's active Run; the Chat stays responsive |
+
+`neha subagent show` never prints the raw output to a reader other than the Subagent's Acting User. Stopping a Subagent does not stop the parent Bot.
+
 ## Chat
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.

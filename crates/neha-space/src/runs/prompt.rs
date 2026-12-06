@@ -622,15 +622,47 @@ pub(crate) fn build_history(
     pending: &PendingRun,
 ) -> Result<Vec<LoopMessage>, ApiError> {
     let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-    // A Subagent has no Chat history of its own: its request is the input the
-    // parent's tool call recorded, and its earlier Runs carry any continuation.
+    // A Subagent has no Chat history of its own: its earlier Runs carry the
+    // continuation, and the new input is the last User turn.
     if pending.subagent.is_some() {
-        return Ok(pending
-            .input
-            .clone()
-            .map(LoopMessage::user)
-            .into_iter()
-            .collect());
+        let current = state
+            .runs
+            .get(&pending.run)
+            .map_or(Seq::ZERO, |run| run.seq);
+        let mut prior: Vec<&crate::state::RunView> = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.subagent == pending.subagent
+                    && run.chat == pending.chat.id()
+                    && run.bot == pending.bot.id
+                    && run.acting == pending.acting
+                    && run.seq < current
+            })
+            .collect();
+        prior.sort_by_key(|run| run.seq);
+        let mut history = Vec::with_capacity(prior.len() * 2 + 1);
+        for run in prior {
+            if let Some(input) = &run.input {
+                history.push(LoopMessage::user(input.clone()));
+            }
+            if let Some(result) = &run.result {
+                history.push(LoopMessage::assistant(result.clone()));
+            } else if matches!(
+                run.status,
+                crate::state::RunStatus::Succeeded
+                    | crate::state::RunStatus::Failed
+                    | crate::state::RunStatus::Cancelled
+            ) {
+                history.push(LoopMessage::assistant(
+                    "(the earlier run ended without a final answer)",
+                ));
+            }
+        }
+        if let Some(input) = &pending.input {
+            history.push(LoopMessage::user(input.clone()));
+        }
+        return Ok(history);
     }
     let cutoff = state
         .runs
