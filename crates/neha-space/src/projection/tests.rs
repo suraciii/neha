@@ -1531,7 +1531,7 @@ fn run_row_with_origin(
         acting_id: Id::new().to_string(),
         command_id: Id::new().to_string(),
         message_id: thread.to_string(),
-        origin: format!("\"{origin}\""),
+        origin: origin.to_owned(),
         quiet: 0,
         standing_work_id: None,
         standing_scheduled_at: None,
@@ -2012,6 +2012,13 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
             .await
             .unwrap();
     assert_eq!(chunked, 6_121);
+
+    // These direct writer rows are not part of State and therefore are not
+    // cascade inputs. Remove them before exercising the real BotDeleted delta.
+    crate::postgres::space_raw_query(space, "DELETE FROM proj_files")
+        .execute(&*pool)
+        .await
+        .unwrap();
 
     projected
         .append(AppendRequest::new(
