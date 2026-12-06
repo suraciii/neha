@@ -972,6 +972,9 @@ define_state_access! {
     map run_usage : RunUsageIndex, Id => RunUsage {
         get run_usage_ledger; entry run_usage_ledger_entry; remove remove_run_usage;
     };
+    map run_activity : RunActivity, Id => Timestamp {
+        get run_activity; insert insert_run_activity; remove remove_run_activity;
+    };
     map run_steers : RunSteers, Id => Vec<Id> {
         get run_steer; entry run_steer_entry; remove remove_run_steer;
     };

@@ -466,12 +466,30 @@ pub(crate) async fn fail_run(
     runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
     let _gate = runs.gate(run.bot).await;
+    fail_run_locked(store, state, run, text, error).await
+}
+
+/// Writes a failed Run while the caller holds the Bot gate.
+///
+/// The stale-run sweep uses this to recheck the pump and the record under the
+/// same gate that starts a Run, so it cannot fail a Run that just became live.
+pub(crate) async fn fail_run_locked(
+    store: &Store,
+    state: &Mutex<State>,
+    run: &RunView,
+    text: &str,
+    error: &str,
+) -> Result<Vec<Event>, ApiError> {
     // A stop recorded the end while this failure was on its way: the run has
     // nothing left to write and the record already says how it ended.
     if !run_is_active(state, run.id)? {
         return Ok(Vec::new());
     }
-    let reply = Id::new();
+    let (reply, text) = if run.quiet {
+        (None, None)
+    } else {
+        (Some(Id::new()), Some(text.to_owned()))
+    };
     let usage = known_usage(state, run.id);
     let result = json!({
         "run": run.id,
@@ -482,16 +500,21 @@ pub(crate) async fn fail_run(
         "usage": usage,
         "error": error,
     });
-    let drafts = vec![
-        MessageDraft::bot_reply(
-            run.bot,
-            run.acting,
-            run.chat,
-            reply,
-            text.to_owned(),
-            run.id,
-        )
-        .into_draft(),
+    let mut drafts = Vec::new();
+    if let Some(reply) = reply {
+        drafts.push(
+            MessageDraft::bot_reply(
+                run.bot,
+                run.acting,
+                run.chat,
+                reply,
+                text.clone().expect("a non-quiet failure has text"),
+                run.id,
+            )
+            .into_draft(),
+        );
+    }
+    drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(run.bot),
@@ -504,7 +527,7 @@ pub(crate) async fn fail_run(
             }),
         )
         .acting(run.acting),
-    ];
+    );
     let appended = append(
         store,
         state,

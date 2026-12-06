@@ -41,7 +41,42 @@ Web Push on iOS and iPadOS works only in an app added to the Home Screen (iOS 16
 
 If you open the Space in Safari instead, Neha shows the Add to Home Screen hint and does not ask for permission.
 
-A Space that is not running cannot send a notification. The Space connects to the push service directly; a mandatory outbound HTTP proxy would block notifications.
+A Space that is not running cannot send a notification. By default the Space connects to the push service directly. An Operator can configure an outbound proxy as described below.
+
+## Self-hosting proxies
+
+Web Push must reach the browser vendor's push service. A network that requires
+an outbound proxy can configure one for the Space:
+
+| Variable | Meaning |
+| --- | --- |
+| `NEHA_PUSH_PROXY` | Explicit proxy URL for Web Push. It takes precedence over the standard proxy variables. |
+| `HTTPS_PROXY` / `ALL_PROXY` | Standard outbound proxy variables, honored when `NEHA_PUSH_PROXY` is not set. Their lowercase forms are also honored. |
+| `NEHA_PUSH_ALLOW_BENCHMARK_IP` | Set to `1` to allow DNS answers in `198.18.0.0/15`, the Fake-IP range used by Clash/Mihomo-style transparent proxies. The default is `0`. |
+
+An explicit proxy resolves the push endpoint itself. Configure only a proxy you
+trust: the proxy sees the endpoint and the encrypted request. Neha still
+resolves the endpoint locally and applies the same public-address policy before
+using a proxy, so a proxy does not turn a subscription into a private-network
+probe. Loopback, private, link-local, unique-local, and cloud-metadata addresses
+are refused, including after DNS resolution. The benchmark exception permits
+only `198.18.0.0/15`; it does not permit `127.0.0.1`,
+`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, IPv6 ULA,
+or metadata addresses.
+
+If a push endpoint resolves only to a refused address, the warning
+`push.fail` carries `error_kind="dns_non_public"`, `status=0`, and a hint pointing
+to this section. Other failures carry a bounded `error_kind` such as `timeout`,
+`connect`, `tls`, `transport`, or `http_status`; an HTTP failure also carries its
+numeric `status`. Diagnostics never record the full endpoint URL, subscription
+keys, authorization header, or payload.
+
+After three consecutive failures for one subscription, Neha cools that device
+down in memory for 1 minute. Further failed attempts after the cooldown use 5
+minutes and then 15 minutes. A successful delivery clears the cooldown. A `404`
+or `410` removes the subscription instead. Cooldowns are not persisted and are
+forgotten on restart; a notification skipped during a cooldown is not queued or
+sent later.
 
 ## Mute and turn off
 
@@ -84,5 +119,8 @@ Subscriptions and the VAPID signing key stay in the Space's database. The key is
 | Add to Home Screen hint on iPhone | Install from Safari's Share menu and open the installed app. |
 | Notifications are blocked | Allow notifications for this site in the browser's settings. |
 | Nothing arrives | Check the Bot, Group, and Space mutes, this device's notification setting, and whether the Space is running. |
+| `push.fail` reports `dns_non_public` | Configure `NEHA_PUSH_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, or set `NEHA_PUSH_ALLOW_BENCHMARK_IP=1` only when the network uses the `198.18.0.0/15` Fake-IP range. |
+| `push.fail` reports `timeout`, `connect`, or `tls` | Check outbound firewall, proxy, DNS, and TLS reachability to the browser vendor's push service. |
+| One device stops trying after repeated failures | Its in-memory cooldown is active. Wait for the cooldown or restart the Space; a successful delivery clears it immediately. |
 | Your phone stays quiet while you work at a desktop | A completion's push is skipped, not deferred, while your desktop lease is fresh; a waiting request or an `@` address still arrives unless you have that Chat or Group open. |
 | The control says notifications are unavailable | The Space could not create its VAPID key or read its push state; check its logs and the Space database. |

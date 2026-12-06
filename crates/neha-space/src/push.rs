@@ -6,7 +6,10 @@
 //! that waits for its User. The VAPID key is sealed with the Space's other
 //! secrets.
 
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::Mutex;
 #[cfg(feature = "test-support")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +40,9 @@ use crate::store::Store as DatabaseStore;
 const MAX_SUBSCRIPTIONS: usize = 10;
 const MAX_ENDPOINT_BYTES: usize = 2_048;
 const PUSH_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const BACKOFF_FAILURES: u32 = 3;
+const BACKOFF_MINUTES: [u64; 3] = [1, 5, 15];
+const MAX_BACKOFF_ENTRIES: usize = 32;
 
 /// One browser's push subscription.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -88,10 +94,115 @@ struct Payload<'a> {
     actor: Option<&'a str>,
 }
 
+/// A bounded classification safe to record in diagnostics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FailureKind {
+    NoVapidKey,
+    Sign,
+    Build,
+    DnsNonPublic,
+    Timeout,
+    Connect,
+    Tls,
+    Transport,
+    HttpStatus(u16),
+}
+
+impl FailureKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoVapidKey => "no_vapid_key",
+            Self::Sign => "sign",
+            Self::Build => "build",
+            Self::DnsNonPublic => "dns_non_public",
+            Self::Timeout => "timeout",
+            Self::Connect => "connect",
+            Self::Tls => "tls",
+            Self::Transport => "transport",
+            Self::HttpStatus(_) => "http_status",
+        }
+    }
+
+    const fn status(self) -> u16 {
+        match self {
+            Self::HttpStatus(status) => status,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Debug)]
 enum Delivery {
     Sent,
     Gone,
-    Failed(u16),
+    Failed(FailureKind),
+    CoolingDown { retry_ms: u64 },
+}
+
+/// The resolver's explicit Operator exceptions. Loopback is a test-only fake
+/// device; the benchmark range is the Fake-IP range used by transparent proxies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AddressPolicy {
+    allow_loopback: bool,
+    allow_benchmark: bool,
+}
+
+impl Default for AddressPolicy {
+    fn default() -> Self {
+        Self {
+            allow_loopback: cfg!(any(test, feature = "test-support")),
+            allow_benchmark: false,
+        }
+    }
+}
+
+impl AddressPolicy {
+    fn from_environment() -> Self {
+        Self {
+            allow_benchmark: std::env::var("NEHA_PUSH_ALLOW_BENCHMARK_IP").as_deref() == Ok("1"),
+            ..Self::default()
+        }
+    }
+
+    fn allows(self, address: IpAddr) -> bool {
+        public_address(address)
+            || (self.allow_loopback && address.is_loopback())
+            || (self.allow_benchmark && benchmark_address(address))
+    }
+}
+
+/// The typed resolver failure that `push.fail` distinguishes from other DNS
+/// errors. It names no host, address, URL, or credential.
+#[derive(Debug)]
+struct NonPublicAddress;
+
+impl std::fmt::Display for NonPublicAddress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the push endpoint has no public address")
+    }
+}
+
+impl std::error::Error for NonPublicAddress {}
+
+/// One subscription's process-local consecutive-failure state.
+#[derive(Debug, Default)]
+struct Backoff {
+    failures: u32,
+    retry_at: Option<tokio::time::Instant>,
+}
+
+impl Backoff {
+    fn record_failure(&mut self, now: tokio::time::Instant) {
+        self.failures = self.failures.saturating_add(1);
+        if self.failures >= BACKOFF_FAILURES {
+            let index = (self.failures - BACKOFF_FAILURES).min(2) as usize;
+            self.retry_at = Some(now + Duration::from_secs(BACKOFF_MINUTES[index] * 60));
+        }
+    }
+
+    fn retry_delay(&self, now: tokio::time::Instant) -> Option<Duration> {
+        self.retry_at.and_then(|at| at.checked_duration_since(now))
+    }
 }
 
 enum Readiness {
@@ -106,26 +217,22 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// loopback for a unit test's fake device. Redirects are disabled separately,
 /// so a public service cannot hand the Space a private target.
 struct PublicResolver {
-    allow_loopback: bool,
+    policy: AddressPolicy,
 }
 
 impl reqwest::dns::Resolve for PublicResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
-        let allow_loopback = self.allow_loopback;
+        let policy = self.policy;
         Box::pin(async move {
             let addresses = tokio::net::lookup_host((host.as_str(), 0))
                 .await
                 .map_err(|error| -> BoxError { Box::new(error) })?;
             let public: Vec<std::net::SocketAddr> = addresses
-                .filter(|address| {
-                    public_address(address.ip()) || (allow_loopback && address.ip().is_loopback())
-                })
+                .filter(|address| policy.allows(address.ip()))
                 .collect();
             if public.is_empty() {
-                return Err(Box::new(std::io::Error::other(
-                    "the push endpoint has no public address",
-                )) as BoxError);
+                return Err(Box::new(NonPublicAddress) as BoxError);
             }
             Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
         })
@@ -144,6 +251,10 @@ pub(crate) struct Push {
     /// The VAPID contact URI: the public origin, or a local placeholder.
     contact: String,
     client: Arc<reqwest::Client>,
+    address_policy: AddressPolicy,
+    /// Consecutive delivery failures by endpoint. This is deliberately not in
+    /// `Store`: a restart forgets cooldowns and never creates a retry queue.
+    backoff: Mutex<HashMap<String, Backoff>>,
     /// The last event whose notifications finished, for deterministic tests.
     pub(crate) processed: AtomicU64,
     /// Forces account cleanup to fail without touching the stored subscriptions.
@@ -271,6 +382,8 @@ impl Push {
             public,
             contact,
             client,
+            address_policy: AddressPolicy::from_environment(),
+            backoff: Mutex::new(HashMap::new()),
             processed: AtomicU64::new(0),
             #[cfg(feature = "test-support")]
             fail_account_cleanup: AtomicBool::new(false),
@@ -307,7 +420,7 @@ impl Push {
         live: Option<&std::collections::HashSet<Id>>,
     ) -> Result<(), SubscribeError> {
         self.writable()?;
-        validate_subscription(&endpoint, &p256dh, &auth)?;
+        validate_subscription_with_policy(&endpoint, &p256dh, &auth, self.address_policy)?;
         let mut store = self.store.lock().await;
         let mut next = store.clone();
         // A row registered before sessions carried identifiers can never be
@@ -328,6 +441,7 @@ impl Push {
         if existing.is_none() && next.subscriptions.len() >= MAX_SUBSCRIPTIONS {
             return Err(SubscribeError::TooMany);
         }
+        let backoff_endpoint = endpoint.clone();
         match existing {
             Some(index) => {
                 next.subscriptions[index] = Subscription {
@@ -348,6 +462,8 @@ impl Push {
         }
         self.save(&next).await.map_err(|_| SubscribeError::Store)?;
         *store = next;
+        self.clear_backoff(&backoff_endpoint);
+        self.prune_backoff(&store);
 
         Ok(())
     }
@@ -369,6 +485,7 @@ impl Push {
         }
         self.save(&next).await.map_err(|_| SubscribeError::Store)?;
         *store = next;
+        self.clear_backoff(endpoint);
 
         Ok(())
     }
@@ -382,6 +499,12 @@ impl Push {
         self.writable()?;
         let mut store = self.store.lock().await;
         let mut next = store.clone();
+        let removed: Vec<String> = next
+            .subscriptions
+            .iter()
+            .filter(|subscription| subscription.account == account)
+            .map(|subscription| subscription.endpoint.clone())
+            .collect();
         next.subscriptions
             .retain(|subscription| subscription.account != account);
         if next.subscriptions.len() == store.subscriptions.len() {
@@ -389,6 +512,9 @@ impl Push {
         }
         self.save(&next).await.map_err(|_| SubscribeError::Store)?;
         *store = next;
+        for endpoint in removed {
+            self.clear_backoff(&endpoint);
+        }
 
         Ok(())
     }
@@ -511,8 +637,19 @@ impl Push {
 
     /// Sends one encrypted push request to one browser.
     async fn deliver(&self, subscription: &Subscription, payload: &[u8]) -> Delivery {
+        if let Some(retry) = self
+            .backoff
+            .lock()
+            .expect("push backoff lock")
+            .get(&subscription.endpoint)
+            .and_then(|backoff| backoff.retry_delay(tokio::time::Instant::now()))
+        {
+            return Delivery::CoolingDown {
+                retry_ms: u64::try_from(retry.as_millis()).unwrap_or(u64::MAX),
+            };
+        }
         let Some(key) = self.key else {
-            return Delivery::Failed(0);
+            return self.failed(subscription, FailureKind::NoVapidKey);
         };
         let private = URL_SAFE_NO_PAD.encode(key);
         let info = SubscriptionInfo::new(
@@ -526,13 +663,13 @@ impl Push {
             && subscription.endpoint.starts_with("http://");
         let mut vapid = match VapidSignatureBuilder::from_base64(&private, &info) {
             Ok(vapid) => vapid,
-            Err(_) => return Delivery::Failed(0),
+            Err(_) => return self.failed(subscription, FailureKind::Sign),
         };
         vapid.add_claim("sub", self.contact.as_str());
         vapid.allow_insecure_endpoint(insecure);
         let signature = match vapid.build() {
             Ok(signature) => signature,
-            Err(_) => return Delivery::Failed(0),
+            Err(_) => return self.failed(subscription, FailureKind::Sign),
         };
         let mut message = WebPushMessageBuilder::new(&info);
         message.set_ttl(PUSH_TTL.as_secs() as u32);
@@ -541,11 +678,11 @@ impl Push {
         message.allow_insecure_endpoint(insecure);
         let message = match message.build() {
             Ok(message) => message,
-            Err(_) => return Delivery::Failed(0),
+            Err(_) => return self.failed(subscription, FailureKind::Build),
         };
         let request = match try_build_request::<Vec<u8>>(message) {
             Ok(request) => request,
-            Err(_) => return Delivery::Failed(0),
+            Err(_) => return self.failed(subscription, FailureKind::Build),
         };
         let (parts, body) = request.into_parts();
         let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
@@ -558,6 +695,11 @@ impl Push {
             .ok()
             .and_then(|url| url.host_str().map(ToOwned::to_owned))
             .unwrap_or_default();
+        if let Err(kind) = ensure_public_endpoint(&subscription.endpoint, self.address_policy).await
+        {
+            crate::metrics::install().push_delivery("failed");
+            return self.failed(subscription, kind);
+        }
         let span = tracing::info_span!(
             target: "neha::push",
             "push.delivery",
@@ -570,7 +712,8 @@ impl Push {
         };
         let response = match response {
             Ok(response) => response,
-            Err(_) => {
+            Err(error) => {
+                let kind = request_failure(&error);
                 crate::metrics::install().push_delivery("failed");
                 span.in_scope(|| {
                     tracing::debug!(
@@ -581,7 +724,7 @@ impl Push {
                         "a push delivery failed"
                     );
                 });
-                return Delivery::Failed(0);
+                return self.failed(subscription, kind);
             }
         };
         let status = response.status().as_u16();
@@ -601,10 +744,50 @@ impl Push {
             );
         });
         match status {
-            200..=299 => Delivery::Sent,
-            404 | 410 => Delivery::Gone,
-            _ => Delivery::Failed(status),
+            200..=299 => {
+                self.clear_backoff(&subscription.endpoint);
+                Delivery::Sent
+            }
+            404 | 410 => {
+                self.clear_backoff(&subscription.endpoint);
+                Delivery::Gone
+            }
+            _ => self.failed(subscription, FailureKind::HttpStatus(status)),
         }
+    }
+
+    fn failed(&self, subscription: &Subscription, kind: FailureKind) -> Delivery {
+        let mut backoff = self.backoff.lock().expect("push backoff lock");
+        if !backoff.contains_key(&subscription.endpoint)
+            && backoff.len() >= MAX_BACKOFF_ENTRIES
+            && let Some(oldest) = backoff.keys().next().cloned()
+        {
+            backoff.remove(&oldest);
+        }
+        backoff
+            .entry(subscription.endpoint.clone())
+            .or_default()
+            .record_failure(tokio::time::Instant::now());
+        Delivery::Failed(kind)
+    }
+
+    fn clear_backoff(&self, endpoint: &str) {
+        self.backoff
+            .lock()
+            .expect("push backoff lock")
+            .remove(endpoint);
+    }
+
+    fn prune_backoff(&self, store: &Store) {
+        self.backoff
+            .lock()
+            .expect("push backoff lock")
+            .retain(|endpoint, _| {
+                store
+                    .subscriptions
+                    .iter()
+                    .any(|subscription| subscription.endpoint == *endpoint)
+            });
     }
 
     async fn remove(&self, sent: &Subscription) {
@@ -620,6 +803,7 @@ impl Push {
         }
         if self.save(&next).await.is_ok() {
             *store = next;
+            self.clear_backoff(&sent.endpoint);
         }
     }
 
@@ -643,17 +827,115 @@ impl Push {
 
 /// Builds the Web Push pool with its public-address resolver.
 pub(crate) fn build_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    let policy = AddressPolicy::from_environment();
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        // A proxy would resolve the endpoint itself, outside the resolver
-        // below; the Space talks to the push service directly.
-        .no_proxy()
-        .dns_resolver(std::sync::Arc::new(PublicResolver {
-            allow_loopback: cfg!(any(test, feature = "test-support")),
-        }))
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(proxy) = explicit_push_proxy() {
+        // An Operator's explicit proxy is authoritative. It resolves the push
+        // service itself, so the public-address resolver is bypassed for that
+        // hop by reqwest.
+        builder = builder.proxy(proxy);
+    } else if !standard_proxy_configured() {
+        // Preserve the direct-by-default behavior without discarding an
+        // explicitly configured standard Operator proxy.
+        builder = builder.no_proxy();
+    }
+    builder
+        .dns_resolver(std::sync::Arc::new(PublicResolver { policy }))
         .build()
         .expect("a push client")
+}
+
+fn explicit_push_proxy() -> Option<reqwest::Proxy> {
+    let value = std::env::var("NEHA_PUSH_PROXY")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())?;
+    Some(reqwest::Proxy::all(value).expect("NEHA_PUSH_PROXY must be a proxy URL"))
+}
+
+fn standard_proxy_configured() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if std::env::var("NEHA_TEST_STANDARD_PROXY").as_deref() != Ok("1") {
+        return false;
+    }
+    ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .any(|value| !value.trim().is_empty())
+}
+
+fn request_failure(error: &reqwest::Error) -> FailureKind {
+    use std::error::Error as _;
+
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if cause.is::<NonPublicAddress>() {
+            return FailureKind::DnsNonPublic;
+        }
+        source = cause.source();
+    }
+    if error.is_timeout() {
+        FailureKind::Timeout
+    } else {
+        let mut source = error.source();
+        while let Some(cause) = source {
+            if cause.is::<rustls::Error>() {
+                return FailureKind::Tls;
+            }
+            source = cause.source();
+        }
+        if error.is_connect() {
+            FailureKind::Connect
+        } else {
+            FailureKind::Transport
+        }
+    }
+}
+
+/// Checks the endpoint locally even when an Operator proxy will make the
+/// request. A proxy resolves the name independently, so reqwest's resolver is
+/// not an SSRF boundary for that hop; the subscription contract still requires
+/// a globally routable destination.
+async fn ensure_public_endpoint(endpoint: &str, policy: AddressPolicy) -> Result<(), FailureKind> {
+    let url = reqwest::Url::parse(endpoint).map_err(|_| FailureKind::Build)?;
+    let host = url.host_str().ok_or(FailureKind::Build)?;
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(address) = bare.parse::<IpAddr>() {
+        return if policy.allows(address) {
+            Ok(())
+        } else {
+            Err(FailureKind::DnsNonPublic)
+        };
+    }
+    let addresses = tokio::net::lookup_host((host, 0))
+        .await
+        .map_err(|_| FailureKind::Transport)?;
+    check_public_addresses(addresses.map(|address| address.ip()), policy)
+}
+
+/// Every answer must be allowed. A mixed public/private answer set is refused:
+/// a proxy may independently choose the private answer after this check.
+fn check_public_addresses(
+    addresses: impl IntoIterator<Item = IpAddr>,
+    policy: AddressPolicy,
+) -> Result<(), FailureKind> {
+    let mut found = false;
+    for address in addresses {
+        found = true;
+        if !policy.allows(address) {
+            return Err(FailureKind::DnsNonPublic);
+        }
+    }
+    if found {
+        Ok(())
+    } else {
+        Err(FailureKind::DnsNonPublic)
+    }
 }
 
 /// Starts the task that turns new record events into notifications.
@@ -785,15 +1067,21 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         match server.push.deliver(&subscription, &payload).await {
             Delivery::Sent => {}
             Delivery::Gone => server.push.remove(&subscription).await,
-            Delivery::Failed(status) => {
+            Delivery::CoolingDown { retry_ms } => {
                 let host = endpoint_host(&subscription.endpoint);
-                tracing::warn!(
+                tracing::debug!(
                     target: "neha::push",
-                    event = "push.fail",
+                    event = "push.delivery",
                     endpoint_host = %host,
-                    status = %status,
-                    "a push could not be delivered"
+                    status = 0,
+                    outcome = "backoff",
+                    retry_ms,
+                    "a push delivery is cooling down"
                 );
+            }
+            Delivery::Failed(kind) => {
+                let host = endpoint_host(&subscription.endpoint);
+                log_failure(&host, kind);
             }
         }
     }
@@ -1101,7 +1389,12 @@ fn mentions(event: &Event, state: &State) -> Vec<Notice> {
         .collect()
 }
 
-fn validate_subscription(endpoint: &str, p256dh: &str, auth: &str) -> Result<(), SubscribeError> {
+fn validate_subscription_with_policy(
+    endpoint: &str,
+    p256dh: &str,
+    auth: &str,
+    policy: AddressPolicy,
+) -> Result<(), SubscribeError> {
     if endpoint.len() > MAX_ENDPOINT_BYTES {
         return Err(SubscribeError::Invalid("the endpoint is too long"));
     }
@@ -1128,7 +1421,7 @@ fn validate_subscription(endpoint: &str, p256dh: &str, auth: &str) -> Result<(),
     // The endpoint comes from a signed-in User, but it must not turn the Space
     // into a probe of its own host or private network. A public https name is
     // still resolved by the machine; redirects are disabled at delivery.
-    if !testing && !public_destination(host, address) {
+    if !testing && !public_destination(host, address, policy) {
         return Err(SubscribeError::Invalid(
             "the endpoint must be a public push service",
         ));
@@ -1152,13 +1445,27 @@ fn validate_subscription(endpoint: &str, p256dh: &str, auth: &str) -> Result<(),
 /// Whether a push destination is a public name or address, not this host or a
 /// private network. A name can still resolve privately; the Space sends only to
 /// an endpoint its signed-in owner registered, and redirects stay disabled.
-fn public_destination(host: &str, address: Option<std::net::IpAddr>) -> bool {
+fn public_destination(
+    host: &str,
+    address: Option<std::net::IpAddr>,
+    policy: AddressPolicy,
+) -> bool {
     if let Some(address) = address {
-        return public_address(address);
+        return public_address(address) || (policy.allow_benchmark && benchmark_address(address));
     }
     !(host.eq_ignore_ascii_case("localhost")
         || host.ends_with(".localhost")
         || host.ends_with(".local"))
+}
+
+fn benchmark_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => {
+            let octets = address.octets();
+            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
+        }
+        IpAddr::V6(_) => false,
+    }
 }
 
 fn public_address(address: std::net::IpAddr) -> bool {
@@ -1222,6 +1529,29 @@ fn endpoint_host(endpoint: &str) -> String {
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_else(|| "the push service".to_owned())
+}
+
+fn log_failure(host: &str, kind: FailureKind) {
+    if kind == FailureKind::DnsNonPublic {
+        tracing::warn!(
+            target: "neha::push",
+            event = "push.fail",
+            endpoint_host = %host,
+            error_kind = kind.as_str(),
+            status = kind.status(),
+            hint = "docs/notifications.md#self-hosting-proxies",
+            "a push endpoint resolved only to a non-public address"
+        );
+    } else {
+        tracing::warn!(
+            target: "neha::push",
+            event = "push.fail",
+            endpoint_host = %host,
+            error_kind = kind.as_str(),
+            status = kind.status(),
+            "a push could not be delivered"
+        );
+    }
 }
 
 /// A subscription, mute, or state request was refused.

@@ -1214,7 +1214,17 @@ impl Recorder for RunRecorder<'_> {
             );
             self.recorded_takeover_wait = true;
         }
-        self.log.append(drafts).await
+        self.log.append(drafts).await?;
+        if !matches!(status, RecordedActionStatus::Succeeded) {
+            let status = match status {
+                RecordedActionStatus::Failed => crate::metrics::ToolFailureStatus::Failed,
+                RecordedActionStatus::TimedOut => crate::metrics::ToolFailureStatus::TimedOut,
+                RecordedActionStatus::Unknown => crate::metrics::ToolFailureStatus::Unknown,
+                RecordedActionStatus::Succeeded => unreachable!("success was excluded above"),
+            };
+            crate::metrics::install().tool_failure(&tool, server.is_some(), status);
+        }
+        Ok(())
     }
 
     async fn memory(
