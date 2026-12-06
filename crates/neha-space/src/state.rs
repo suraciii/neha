@@ -34,7 +34,7 @@ pub use neha::surface::FileSummary as FileView;
 pub use neha::surface::{PageSummary as PageSummaryView, PageView};
 #[cfg(test)]
 pub(crate) use overlay::MaterializeStateDelta;
-pub(crate) use overlay::{Change, OrderDelta, OverlayState, StateDelta, VecDelta};
+pub(crate) use overlay::{Change, GroupChange, OrderDelta, OverlayState, StateDelta, VecDelta};
 pub use standing::{StandingWorkFireView, StandingWorkView};
 
 /// The deterministic command that records a User's one initial Bot offer.

@@ -1,10 +1,10 @@
 //! Pre-commit validation for one contiguous event batch.
 //!
 //! Building a plan runs the sole reducer against an overlay over the committed
-//! State. The plan owns the events, the touched StateDelta, and the small
-//! wakeup cache and entity mutations; applying it after COMMIT applies only the
-//! precomputed touched delta and swaps the cache. It never clones or
-//! materializes the full State.
+//! State. The plan owns the events, the touched StateDelta, the small wakeup
+//! cache, entity mutations, and projection rows. Applying it after COMMIT
+//! applies only the precomputed touched delta and swaps the cache. It never
+//! clones or materializes the full State.
 //!
 //! `ProjectedStore` maps capacity errors to an explicit pre-commit refusal,
 //! serializes post-COMMIT apply and watermark advancement under its write lock,
@@ -19,6 +19,7 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 
 use crate::entities::{EntityMaterializer, EntityMutation};
+use crate::projection::{ProjectionMutation, ProjectionPlanner};
 use crate::state::{OverlayState, ReadSet, State, StateDelta, WakeupState, apply_event};
 #[cfg(test)]
 use crate::store::Projection;
@@ -30,6 +31,7 @@ pub(crate) struct CommitPlan {
     events: Arc<[Event]>,
     state_delta: StateDelta,
     entity_mutations: Vec<EntityMutation>,
+    projection_mutations: Vec<ProjectionMutation>,
     wakeup: WakeupState,
     next_wakeup_at: Option<Timestamp>,
 }
@@ -41,8 +43,8 @@ impl CommitPlan {
     /// event must carry its successor, and every later event must be contiguous.
     /// Events are reduced in order over one overlay, so later events observe
     /// earlier writes. A rejection discards the overlay and cloned wakeup cache.
-    /// Duplicate positional IDs stay in `state_delta`; the entity materializer
-    /// rejects any duplicate that cannot be represented by its primary key.
+    /// Duplicate positional IDs stay in `state_delta`; the entity and projection
+    /// materializers reject any duplicate their primary keys cannot represent.
     pub(crate) fn build(
         base: &State,
         expected_seq: Seq,
@@ -96,11 +98,16 @@ impl CommitPlan {
                     message: error.to_string(),
                 }
             })?;
+        let projection_mutations = ProjectionPlanner::mutations(base, &state_delta, &events)
+            .map_err(|error| CommitPlanError::Projection {
+                message: error.to_string(),
+            })?;
         Ok(Self {
             expected_seq,
             events: events.into(),
             state_delta,
             entity_mutations,
+            projection_mutations,
             wakeup: next_wakeup,
             next_wakeup_at,
         })
@@ -124,6 +131,11 @@ impl CommitPlan {
     /// Returns the coalesced entity cache writes for this batch.
     pub(crate) fn entity_mutations(&self) -> &[EntityMutation] {
         &self.entity_mutations
+    }
+
+    /// Returns the coalesced thirteen-table projection writes for this batch.
+    pub(crate) fn projection_mutations(&self) -> &[ProjectionMutation] {
+        &self.projection_mutations
     }
 
     /// Returns the wakeup deadline computed for `now` during the build.
@@ -204,6 +216,9 @@ pub(crate) enum CommitPlanError {
     /// Entity materialization rejected an unrepresentable cache row.
     #[error("entity materialization failed: {message}")]
     Entity { message: String },
+    /// Projection materialization rejected an unrepresentable read-model row.
+    #[error("projection materialization failed: {message}")]
+    Projection { message: String },
 }
 
 #[cfg(test)]

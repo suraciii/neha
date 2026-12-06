@@ -15,6 +15,7 @@ mod tests;
 pub(crate) use dto::EntityKindName;
 #[cfg(test)]
 pub(crate) use dto::EntityPayload;
+pub(crate) use dto::{AccessDto, ActionDto, ApprovalDto, StepDto};
 pub(crate) use materialize::EntityMaterializer;
 #[cfg(all(test, feature = "postgres"))]
 pub(crate) use postgres::RUN_CHILDREN_DELETE_SQL;
