@@ -32,7 +32,9 @@ pub use neha::record::RunStatus;
 pub use neha::surface::FileSummary as FileView;
 /// A Page, as the projection holds it and a client reads it.
 pub use neha::surface::{PageSummary as PageSummaryView, PageView};
-pub(crate) use overlay::OverlayState;
+#[cfg(test)]
+pub(crate) use overlay::MaterializeStateDelta;
+pub(crate) use overlay::{OverlayState, StateDelta};
 pub use standing::{StandingWorkFireView, StandingWorkView};
 
 /// The deterministic command that records a User's one initial Bot offer.
@@ -2065,7 +2067,7 @@ impl Projection for State {
 
 /// Applies one event through the sole reducer shared by full and overlay state.
 pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), String> {
-    state.begin_event();
+    state.begin_event(event.seq);
     let result = (|| {
         let activity_run = event
             .data

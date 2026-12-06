@@ -1,9 +1,10 @@
 //! Pre-commit validation for one contiguous event batch.
 //!
 //! Building a plan runs the sole reducer against an overlay over the committed
-//! State. The plan owns only the events and the small wakeup cache; applying it
-//! after COMMIT runs the same validated events over the real State and swaps the
-//! cache. It never clones or materializes the full State.
+//! State. The plan owns the events, the touched StateDelta, and the small
+//! wakeup cache; applying it after COMMIT still runs the same validated events
+//! over the real State and swaps the cache. It never clones or materializes
+//! the full State.
 //!
 //! `ProjectedStore` maps capacity errors to an explicit pre-commit refusal,
 //! serializes post-COMMIT apply and watermark advancement under its write lock,
@@ -17,14 +18,15 @@ use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
-use crate::state::{OverlayState, ReadSet, State, WakeupState, apply_event};
+use crate::state::{OverlayState, ReadSet, State, StateDelta, WakeupState, apply_event};
 use crate::store::Projection;
 
-/// A validated event batch and its post-commit wakeup cache.
+/// A validated event batch, its touched StateDelta, and post-commit wakeup cache.
 #[derive(Debug, PartialEq)]
 pub(crate) struct CommitPlan {
     expected_seq: Seq,
     events: Arc<[Event]>,
+    state_delta: StateDelta,
     wakeup: WakeupState,
     next_wakeup_at: Option<Timestamp>,
 }
@@ -82,9 +84,16 @@ impl CommitPlan {
                 })?;
         }
         let next_wakeup_at = next_wakeup.next_wakeup_at(now);
+        let state_delta = overlay
+            .into_delta()
+            .map_err(|error| CommitPlanError::Delta {
+                collection: error.collection,
+                message: error.message,
+            })?;
         Ok(Self {
             expected_seq,
             events: events.into(),
+            state_delta,
             wakeup: next_wakeup,
             next_wakeup_at,
         })
@@ -98,6 +107,11 @@ impl CommitPlan {
     /// Returns the validated events in commit order.
     pub(crate) fn events(&self) -> &[Event] {
         &self.events
+    }
+
+    /// Returns the owned touched-state delta computed during validation.
+    pub(crate) const fn state_delta(&self) -> &StateDelta {
+        &self.state_delta
     }
 
     /// Returns the wakeup deadline computed for `now` during the build.
@@ -183,6 +197,14 @@ pub(crate) enum CommitPlanError {
         /// The event sequence.
         seq: Seq,
         /// The cache invariant error.
+        message: String,
+    },
+    /// The overlay produced an ambiguous or otherwise invalid touched delta.
+    #[error("invalid {collection} delta: {message}")]
+    Delta {
+        /// The State collection that failed validation.
+        collection: &'static str,
+        /// The failed delta invariant.
         message: String,
     },
     /// A validated event failed while being applied after COMMIT.
@@ -372,5 +394,41 @@ mod tests {
         assert!(!build.contains("State::clone"), "{build}");
         assert!(!build.contains("base.clone"), "{build}");
         assert!(!build.contains("materialize"), "{build}");
+    }
+
+    #[test]
+    fn build_rejects_duplicate_ids_in_the_final_delta() {
+        let base = State::default();
+        let wakeup = WakeupState::from_state(&base).unwrap();
+        let author = Id::new();
+        let server = Id::new();
+        let events = ["first", "second"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                event(
+                    EventKind::McpServerAdded,
+                    Author::User(author),
+                    index as i64 + 1,
+                    serde_json::json!({
+                        "server": server,
+                        "name": name,
+                        "url": "https://example.com/mcp",
+                        "scope": "space",
+                        "by": author,
+                    }),
+                )
+            })
+            .collect();
+        let error = CommitPlan::build(&base, Seq::ZERO, events, &wakeup, Timestamp::UNIX_EPOCH)
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            CommitPlanError::Delta {
+                collection: "mcps",
+                ..
+            }
+        ));
+        assert_eq!(base, State::default());
     }
 }

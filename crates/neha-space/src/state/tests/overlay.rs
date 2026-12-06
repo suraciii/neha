@@ -86,8 +86,15 @@ fn apply_both(
                 event.kind.as_str(),
                 event.seq
             );
-            let mut planned = direct_before;
+            let mut planned = direct_before.clone();
             let mut planned_wakeup = wakeup;
+            assert_eq!(
+                plan.state_delta().materialize(&direct_before),
+                direct.clone(),
+                "CommitPlan delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
             plan.apply(base_seq, &mut planned, &mut planned_wakeup)
                 .unwrap();
             assert_eq!(
@@ -106,7 +113,12 @@ fn apply_both(
             );
         }
         Err(error) => {
-            assert!(direct_result.is_err(), "CommitPlan rejected {error:?}");
+            assert!(
+                direct_result.is_err(),
+                "CommitPlan rejected {} at {}: {error:?}",
+                event.kind.as_str(),
+                event.seq
+            );
             assert_eq!(direct_result, overlay_result);
             match error {
                 CommitPlanError::Event { message, .. } => {
@@ -117,6 +129,17 @@ fn apply_both(
         }
     }
     if overlay_result.is_ok() {
+        let delta = overlay
+            .clone()
+            .into_delta()
+            .unwrap_or_else(|error| panic!("invalid delta for {}: {error}", event.kind.as_str()));
+        assert_eq!(
+            delta.materialize(overlay.base()),
+            direct.clone(),
+            "StateDelta differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
         let materialized = overlay.materialize();
         if direct != &materialized {
             let left = serde_json::to_value(direct).unwrap();
@@ -135,6 +158,12 @@ fn apply_both(
             );
         }
     } else {
+        let delta = overlay.clone().into_delta().unwrap();
+        assert_eq!(
+            delta.materialize(overlay.base()),
+            overlay_before,
+            "a rejected event leaked into StateDelta"
+        );
         assert_eq!(
             overlay.materialize(),
             overlay_before,
@@ -148,7 +177,7 @@ fn apply_both(
     overlay_result
 }
 
-fn apply_both_ok(direct: &mut State, overlay: &mut OverlayState<'_>, event: &Event) {
+pub(super) fn apply_both_ok(direct: &mut State, overlay: &mut OverlayState<'_>, event: &Event) {
     let result = apply_both(direct, overlay, event);
     assert!(
         result.is_ok(),
@@ -1538,17 +1567,19 @@ fn duplicate_ordered_ids_preserve_first_match_and_position_semantics() {
             5,
         ),
     );
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &event(
-            EventKind::PluginRemoved,
-            Author::User(owner),
-            serde_json::json!({"plugin": plugin}),
-            6,
-        ),
+    let removed = event(
+        EventKind::PluginRemoved,
+        Author::User(owner),
+        serde_json::json!({"plugin": plugin}),
+        6,
     );
+    let direct_result = apply_event::<State>(&mut direct, &removed);
+    let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &removed);
+    assert_eq!(direct_result, overlay_result);
+    assert!(direct_result.is_ok());
     assert!(direct.mcps.is_empty());
+    assert!(overlay.materialize().mcps.is_empty());
+    assert_eq!(overlay.into_delta().unwrap_err().collection, "mcps");
 }
 
 #[test]
@@ -1827,8 +1858,8 @@ fn ordered_vec_overlay_stores_only_touched_positions() {
     let mut large = OverlayState::new(&large, ReadSet::all());
     assert_eq!(small.message_change_count(), 0);
     assert_eq!(large.message_change_count(), 0);
-    small.begin_event();
-    large.begin_event();
+    small.begin_event(Seq::from_i64(4).unwrap());
+    large.begin_event(Seq::from_i64(4).unwrap());
     assert_eq!(small.checkpoint_message_change_count(), 0);
     assert_eq!(large.checkpoint_message_change_count(), 0);
 

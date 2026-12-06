@@ -10,8 +10,8 @@ use neha::vault::{VaultBots, VaultKind};
 
 use super::{
     AFTER_CONTROL_NOTE, AccessView, BOT_TOKEN_TTL, BotToken, ChatStatus, ChatView,
-    FULL_ACCESS_CONSENT_VERSION, Lookup, OverlayState, PlanProgress, ReadSet, RunStatus, State,
-    TAKEOVER_DECLINED_NOTE, apply_event,
+    FULL_ACCESS_CONSENT_VERSION, Lookup, MaterializeStateDelta, OverlayState, PlanProgress,
+    ReadSet, RunStatus, State, TAKEOVER_DECLINED_NOTE, apply_event,
 };
 use crate::store::Projection as _;
 
@@ -19,6 +19,7 @@ mod legacy_computers;
 
 mod approvals;
 mod compaction;
+mod delta;
 
 mod bots;
 mod memory;
