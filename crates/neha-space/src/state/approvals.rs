@@ -420,6 +420,7 @@ impl State {
                     .map(|message| message.thread_id.unwrap_or(message.id)),
                 bot: view.bot,
                 computer: view.computer,
+                subagent_title: view.subagent_title.clone(),
                 action: view.action,
                 tool: view.tool.clone(),
                 arguments: Some(view.arguments.clone()),

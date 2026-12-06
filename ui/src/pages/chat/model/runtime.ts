@@ -691,6 +691,26 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat({ activeChat: { ...current, background: next } });
   }
 
+  function setBackgroundStatus(run: string, status: "running" | "waiting") {
+    type Background = NonNullable<ChatState["activeChat"]>["background"];
+    const update = <T extends { background?: Background }>(current: T): T | null => {
+      const background = current.background ?? [];
+      if (!background.some((item) => item.run === run)) return null;
+      return {
+        ...current,
+        background: background.map((item) => (item.run === run ? { ...item, status } : item)),
+      } as T;
+    };
+    if (chatState.activeChat) {
+      const next = update(chatState.activeChat);
+      if (next) updateChat({ activeChat: next });
+    }
+    if (chatState.activeGroup) {
+      const next = update(chatState.activeGroup);
+      if (next) updateChat({ activeGroup: next });
+    }
+  }
+
   function noteThreads(messages: Message[]) {
     for (const message of messages) {
       const thread = message.thread_id ?? message.id;
@@ -2054,6 +2074,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const question = questionRequested(event);
       if (!question) return;
       noteRun(question.run, question.chat, question.bot);
+      setBackgroundStatus(question.run, "waiting");
       holdRun(setChatState, question.chat, question.run, "waiting");
       showQuestion(setChatState, question);
       applyQuestionEvents();
@@ -2069,6 +2090,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       questionEvents.set(id, { seq: event.seq, decision });
       recordQuestion(setChatState, id, decision, event.seq);
       applyQuestionEvents();
+      setBackgroundStatus(run, "running");
       if (isFollowing(run)) resumeRun(run);
       return;
     }
@@ -2114,6 +2136,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const title = runTitles.get(approval.run);
       if (title) approval.subagent_title = title;
       noteRun(approval.run, approval.chat, approval.bot);
+      setBackgroundStatus(approval.run, "waiting");
       // A quiet Watcher check still shows an Approval the User must answer, but
       // it does not put the Chat into Working or Waiting state.
       if (!quietRuns.has(approval.run)) {
@@ -2147,6 +2170,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         return;
       }
       if (approval && run) applyDecision(approval, run, data.allow === true, event.seq);
+      if (run && data.allow === true) setBackgroundStatus(run, "running");
       // A granted approval lets its Run work again, wherever it runs; a denied
       // one ends it. Either way the approval no longer waits for the User.
       if (run) {

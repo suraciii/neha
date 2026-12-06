@@ -1424,6 +1424,10 @@ pub struct ApprovalAudienceView {
     #[ts(as = "Option<Id>")]
     #[ts(optional)]
     pub computer: Id,
+    /// The Subagent whose Run asks, when its Run is a Subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subagent_title: Option<String>,
     /// The action that waits.
     #[ts(as = "Option<Id>")]
     #[ts(optional)]

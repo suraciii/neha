@@ -92,6 +92,10 @@ bot: string,
  */
 computer?: string, 
 /**
+ * The Subagent whose Run asks, when its Run is a Subagent.
+ */
+subagent_title?: string, 
+/**
  * The action that waits.
  */
 action?: string, 

@@ -64,7 +64,11 @@ export function mergeApprovals(listed: Approval[], shown: Approval[]): Approval[
       merged.set(approval.approval, approval);
   }
   for (const approval of listed) {
-    const known = merged.get(approval.approval);
+    let known = merged.get(approval.approval);
+    if (known && !known.subagent_title && approval.subagent_title) {
+      known = { ...known, subagent_title: approval.subagent_title };
+      merged.set(approval.approval, known);
+    }
     if (!known) merged.set(approval.approval, approval);
     else if (isWaitingApproval(known) && known.expired !== true && !isWaitingApproval(approval))
       merged.set(approval.approval, approval);

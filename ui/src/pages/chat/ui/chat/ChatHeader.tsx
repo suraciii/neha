@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -8,6 +8,7 @@ import { computerCanControl, localComputerCanWatch } from "../../model/computer"
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
 import type { GroupAction } from "../GroupActionDialog";
+import { backgroundItem } from "./background";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
 
@@ -44,11 +45,15 @@ type ChatHeaderProps = Pick<
 export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
   const background = () => props.group?.background ?? props.chat?.background ?? [];
-  const backgroundStatus = (state: string) => {
-    if (state === "queued") return t("chat.background.status.queued");
-    if (state === "waiting") return t("chat.background.status.waiting");
-    return t("chat.background.status.running");
-  };
+  const [backgroundOpen, setBackgroundOpen] = createSignal(false);
+  // A panel left open through an empty background must not open by itself for
+  // the next Subagent.
+  createEffect(
+    () => background().length,
+    (length) => {
+      if (length === 0) setBackgroundOpen(false);
+    },
+  );
   const [groupMenu, setGroupMenu] = createSignal(false);
   let groupMenuWrap: HTMLDivElement | undefined;
   let groupMenuTrigger: HTMLButtonElement | undefined;
@@ -206,19 +211,30 @@ export default function ChatHeader(props: ChatHeaderProps) {
         </Show>
       </div>
       <Show when={background().length > 0}>
-        <div class="chat__background" aria-live="polite">
-          <span class="chat__background-label">
-            {t("chat.background.count", { count: background().length })}
-          </span>
-          <Show when={background().at(-1)}>
-            {(item) => (
-              <span class="chat__background-item">
-                {t("chat.background.item", {
-                  title: item().title,
-                  status: backgroundStatus(item().status),
-                })}
-              </span>
-            )}
+        <div class="chat__background-wrap" aria-live="polite">
+          <button
+            class="chat__background"
+            type="button"
+            aria-expanded={backgroundOpen() ? "true" : "false"}
+            aria-controls="chat-background-panel"
+            onClick={() => setBackgroundOpen((open) => !open)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setBackgroundOpen(false);
+            }}
+          >
+            <span class="chat__background-label">
+              {t("chat.background.count", { count: background().length })}
+            </span>
+            <Show when={background().at(-1)}>
+              {(item) => <span class="chat__background-item">{backgroundItem(item())}</span>}
+            </Show>
+          </button>
+          <Show when={backgroundOpen()}>
+            <div class="chat__background-panel" id="chat-background-panel">
+              <For each={background()}>
+                {(item) => <p class="chat__background-row">{backgroundItem(item)}</p>}
+              </For>
+            </div>
           </Show>
         </div>
       </Show>
