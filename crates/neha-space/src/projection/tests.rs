@@ -204,7 +204,10 @@ struct RecreatedRunIds {
     new_action: Id,
 }
 
-fn recreated_run_corpus() -> (Vec<EventDraft>, Vec<EventDraft>, RecreatedRunIds) {
+fn recreated_run_corpus(
+    new_action_is_run: bool,
+) -> (Vec<EventDraft>, Vec<EventDraft>, RecreatedRunIds) {
+    let run = Id::new();
     let ids = RecreatedRunIds {
         owner: Id::new(),
         user: Id::new(),
@@ -213,9 +216,9 @@ fn recreated_run_corpus() -> (Vec<EventDraft>, Vec<EventDraft>, RecreatedRunIds)
         chat: Id::new(),
         old_message: Id::new(),
         new_message: Id::new(),
-        run: Id::new(),
+        run,
         old_action: Id::new(),
-        new_action: Id::new(),
+        new_action: if new_action_is_run { run } else { Id::new() },
     };
     let old_run = json!({
         "run":ids.run,"chat":ids.chat,"bot":ids.bot,"command":Id::new(),"message":ids.old_message,
@@ -575,7 +578,7 @@ async fn sqlite_page_delete_recreate_save_replaces_old_versions_in_one_batch() {
 async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remains() {
     let (directory, _record, projected) = sqlite_store().await;
     let pool = pool(&directory).await;
-    let (setup, recreate, ids) = recreated_run_corpus();
+    let (setup, recreate, ids) = recreated_run_corpus(false);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -613,6 +616,61 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
         .append(AppendRequest::new(
             Id::new(),
             "projection:run-recreate-finish".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(ids.bot),
+                    json!({"run":ids.run,"status":"succeeded","usage":null,"reply":null}),
+                )
+                .acting(ids.user),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_action_id_equal_to_run_id_does_not_collide_with_reconcile_key() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, recreate, ids) = recreated_run_corpus(true);
+    assert_eq!(ids.new_action, ids.run);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:collision-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:collision-recreate".to_owned(),
+            recreate,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    let action: String =
+        sqlx::query_scalar("SELECT action_id FROM proj_run_actions WHERE run_id = ?")
+            .bind(ids.run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(action, ids.run.to_string());
+    let old: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE action_id = ?")
+        .bind(ids.old_action.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(old, 0);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:collision-finish".to_owned(),
             vec![
                 EventDraft::new(
                     EventKind::RunFinished,
@@ -1902,7 +1960,7 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-    let (setup, recreate, ids) = recreated_run_corpus();
+    let (setup, recreate, ids) = recreated_run_corpus(true);
     projected
         .append(AppendRequest::new(
             Id::new(),

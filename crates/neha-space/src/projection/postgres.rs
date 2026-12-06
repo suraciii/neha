@@ -270,6 +270,9 @@ async fn delete_one(
                     match part {
                         ProjectionKey::Text(value) => ProjectionValue::Text(value),
                         ProjectionKey::Integer(value) => ProjectionValue::Integer(value),
+                        ProjectionKey::Reconcile(_) => {
+                            unreachable!("reconcile keys have dedicated delete statements")
+                        }
                     },
                 );
             }

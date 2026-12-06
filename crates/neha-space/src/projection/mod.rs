@@ -194,6 +194,8 @@ impl ProjectionTable {
 pub(crate) enum ProjectionKey {
     Text(String),
     Integer(i64),
+    /// Internal cascade keys live outside the real row-key namespace.
+    Reconcile(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -863,7 +865,7 @@ impl ProjectionMutation {
             }
             Self::RunActionsReconcile { run_id, .. } => ProjectionRowKey {
                 table: ProjectionTable::Actions,
-                parts: vec![ProjectionKey::Text(run_id.to_string())],
+                parts: vec![ProjectionKey::Reconcile(run_id.to_string())],
             },
             Self::ActionUpsert(row) => row.key(),
             Self::ApprovalUpsert(row) => row.key(),
