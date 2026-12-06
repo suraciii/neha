@@ -155,7 +155,7 @@ Storage is one seam: above it, no directory name and no bucket name appears.
 
 ### Entity and projection tables
 
-Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`, `proj_tasks`, `proj_standing_firings`, and `proj_group_bot_activity`.
+Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`, `proj_tasks`, `proj_standing_firings`, and `proj_group_bot_activity`. Its expand phase also adds the Subagent Run columns to `proj_runs` idempotently for an existing version-37 database; the physical schema version stays 37.
 
 `space_entities` stores versioned internal entity DTOs. Each projection table stores one read-model row shape. The projection tables MUST NOT become a second authority for the Event record.
 

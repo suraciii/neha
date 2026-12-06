@@ -508,6 +508,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
             if server.is_closed() {
                 return Ok(tokio::spawn(async {}));
             }
+            let first_use = approval_first_use(&server, request.kind, request.id);
             if let Some(events) = expire_request(
                 &server.store,
                 &server.state,
@@ -517,6 +518,9 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
             )
             .await?
             {
+                if let Some(key) = first_use {
+                    server.runs.release_first_use(key);
+                }
                 crate::server::publish(&server, &events);
                 server.runs.enqueue_deps(&server.run_deps(), request.bot);
             }
@@ -561,10 +565,14 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     if server.is_closed() {
                         return;
                     }
+                    let first_use = approval_first_use(&server, kind, id);
                     match expire_request(&server.store, &server.state, &server.expiry, kind, id)
                         .await
                     {
                         Ok(Some(events)) => {
+                            if let Some(key) = first_use {
+                                server.runs.release_first_use(key);
+                            }
                             crate::server::publish(&server, &events);
                             server.runs.enqueue_deps(&server.run_deps(), bot);
                         }
@@ -733,6 +741,20 @@ async fn fail_stale_runs(server: &SpaceServer) {
             ),
         }
     }
+}
+
+/// The first-use key an expiring Approval appeared on, if it was such a card.
+fn approval_first_use(
+    server: &crate::server::SpaceServer,
+    kind: ExpiryKind,
+    id: Id,
+) -> Option<(Id, Id, Id)> {
+    if kind != ExpiryKind::Approval {
+        return None;
+    }
+    let state = server.state.lock().ok()?;
+    let approval = state.approvals.iter().find(|view| view.approval == id)?;
+    Some((approval.bot, approval.acting, approval.computer))
 }
 
 pub(crate) fn pending_expiries(state: &State) -> Vec<(Timestamp, DueRequest)> {

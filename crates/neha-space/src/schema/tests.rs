@@ -28,6 +28,15 @@ const TABLES: [&str; 16] = [
     "space_master_keys",
 ];
 
+type SubagentRunFields = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+
 async fn connection() -> SqliteConnection {
     SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true))
         .await
@@ -197,6 +206,78 @@ async fn upgrades_a_version_thirty_six_database_with_v37_tables_and_fts() {
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
     assert!(table_exists(&mut connection, "proj_messages_fts").await);
+}
+
+#[tokio::test]
+async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query(
+        "INSERT INTO proj_runs (\
+         run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+         status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
+         usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json\
+         ) VALUES ('run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
+         'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    for column in [
+        "delivered",
+        "result",
+        "input",
+        "subagent_parent",
+        "subagent_title",
+        "subagent",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE proj_runs DROP COLUMN {column}"
+        )))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 37")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    for column in [
+        "subagent",
+        "subagent_title",
+        "subagent_parent",
+        "input",
+        "result",
+        "delivered",
+    ] {
+        let present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('proj_runs') WHERE name = ?",
+        )
+        .bind(column)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(present, 1, "missing {column}");
+    }
+    let delivered: (String, i64, Option<String>) = sqlx::query_as(
+        "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_runs') \
+         WHERE name = 'delivered'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(delivered, ("INTEGER".to_owned(), 1, Some("0".to_owned())));
+    let row: SubagentRunFields = sqlx::query_as(
+        "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
+             FROM proj_runs WHERE run_id = 'run'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(row, (None, None, None, None, None, 0));
 }
 
 #[tokio::test]

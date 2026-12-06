@@ -779,6 +779,11 @@ impl LimitsSettings {
         let max_subagent_depth = self
             .max_subagent_depth
             .unwrap_or(default.max_subagent_depth);
+        if max_subagent_depth != 1 {
+            return Err(ConfigError::Invalid(
+                "limits.max_subagent_depth must be 1; Subagents do not nest".to_owned(),
+            ));
+        }
         let max_subagent_deliveries = self
             .max_subagent_deliveries
             .unwrap_or(default.max_subagent_deliveries);

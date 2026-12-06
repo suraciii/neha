@@ -2890,3 +2890,140 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
     assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
     assert!(state.unconsumed_deliveries(parent).is_empty());
 }
+
+#[test]
+fn a_queued_subagent_turn_does_not_hide_a_waiting_one() {
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let (computer, chat) = (Id::new(), Id::new());
+    let (parent, first, second, subagent) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let message = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot_id, chat, computer);
+    let bot = Author::Bot(bot_id);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": parent,
+                "chat": chat,
+                "bot": bot_id,
+                "command": parent,
+                "message": message,
+            }),
+            2,
+        ))
+        .unwrap();
+    for (run, seq) in [(first, 3), (second, 4)] {
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                bot,
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot_id,
+                    "command": run,
+                    "message": message,
+                    "origin": "subagent",
+                    "subagent": subagent,
+                    "subagent_title": "Research",
+                    "subagent_parent": parent,
+                    "input": "Find X",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": first,
+                "chat": chat,
+                "bot": bot_id,
+                "command": first,
+                "message": message,
+                "subagent": subagent,
+            }),
+            5,
+        ))
+        .unwrap();
+    state.runs.get_mut(&first).unwrap().status = RunStatus::Waiting;
+    let background = state.background_for_chat(chat);
+    assert_eq!(background.len(), 1);
+    assert_eq!(background[0].run, first, "waiting outranks the queued turn");
+    assert_eq!(background[0].status, RunStatus::Waiting);
+}
+
+#[test]
+fn a_reply_is_written_by_its_runs_bot_and_acting_user() {
+    let owner = Id::new();
+    let bot = Id::new();
+    let (computer, chat, run, message) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot, chat, computer);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run, "chat": chat, "bot": bot, "command": run, "message": message,
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run, "chat": chat, "bot": bot, "command": run, "message": message,
+            }),
+            3,
+        ))
+        .unwrap();
+    let reply = |author: Author, acting: Id| {
+        acted_event(
+            EventKind::RunReply,
+            author,
+            acting,
+            serde_json::json!({
+                "run": run, "step": 1, "content": "hello", "calls": [], "usage": null,
+            }),
+            4,
+        )
+    };
+    assert!(
+        state.apply(&reply(Author::Bot(Id::new()), owner)).is_err(),
+        "another Bot cannot write this Run's reply"
+    );
+    assert!(
+        state.apply(&reply(Author::Bot(bot), Id::new())).is_err(),
+        "another User cannot act for this Run"
+    );
+    assert!(state.apply(&reply(Author::Bot(bot), owner)).is_ok());
+}

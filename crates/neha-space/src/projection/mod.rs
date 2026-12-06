@@ -177,6 +177,7 @@ impl ProjectionTable {
                     | "usage_cache_write"
                     | "usage_output"
                     | "usage_reasoning"
+                    | "delivered"
             ),
             Self::Actions => matches!(
                 column,
@@ -227,7 +228,7 @@ impl ProjectionRowKey {
     }
 }
 
-/// One typed row. Field names and order exactly match the v37 column catalog.
+/// One typed row. Field names and order exactly match the projection column catalog.
 pub(crate) trait ProjectionRow: Send + Sync {
     fn table(&self) -> ProjectionTable;
     fn columns(&self) -> &'static [&'static str];
@@ -447,6 +448,12 @@ pub(crate) struct RunRow {
     pub(crate) actions_json: String,
     pub(crate) plan_json: String,
     pub(crate) waiting_json: Option<String>,
+    pub(crate) subagent: Option<String>,
+    pub(crate) subagent_title: Option<String>,
+    pub(crate) subagent_parent: Option<String>,
+    pub(crate) input: Option<String>,
+    pub(crate) result: Option<String>,
+    pub(crate) delivered: i64,
 }
 projection_row!(
     RunRow,
@@ -486,7 +493,13 @@ projection_row!(
         steps_json,
         actions_json,
         plan_json,
-        waiting_json
+        waiting_json,
+        subagent,
+        subagent_title,
+        subagent_parent,
+        input,
+        result,
+        delivered
     ]
 );
 

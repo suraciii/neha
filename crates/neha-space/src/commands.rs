@@ -101,7 +101,7 @@ mod runs;
 mod search;
 mod skill;
 mod standing;
-mod subagents;
+pub(crate) mod subagents;
 mod vault;
 #[cfg(test)]
 use crate::plugins::PackageView;

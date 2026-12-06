@@ -533,7 +533,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
     message.mentions.push(fixture.bots[0]);
     let queued = group_send(&mut fixture.owner, message).await;
     let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
-    group_approval(&mut fixture.owner, fixture.group, run).await;
+    let approval = group_approval(&mut fixture.owner, fixture.group, run).await;
     let last = fixture
         .running
         .test_fields()
@@ -547,6 +547,19 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         1,
         "another active Conversation does not hide a wait"
     );
+    // The Chat's first-use gate holds the next Group run until this card is
+    // answered; answer it before moving back to the Group.
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: false,
+            lasting: false,
+        },
+    )
+    .await;
+    group_run(&mut fixture.owner, run, "failed").await;
     // Return to the Group and renew before testing expiry in that same Group.
     delivery_command(
         &fixture,

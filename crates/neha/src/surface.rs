@@ -34,9 +34,6 @@ pub const COMPACTION_CAPABILITY: &str = "compaction";
 /// The capability a caller names to receive the plan event kind.
 pub const PLAN_CAPABILITY: &str = "plan";
 
-/// The capability a caller names to receive Subagent event kinds and fields.
-pub const SUBAGENT_CAPABILITY: &str = "subagent";
-
 /// The capability a caller names to receive a package install's report.
 pub const PACKAGE_REPORT_CAPABILITY: &str = "package_report";
 

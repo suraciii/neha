@@ -44,13 +44,34 @@ export function mergeGroupApprovals(
   }
   for (const card of listed) {
     const known = merged.get(card.approval);
-    if (!known) merged.set(card.approval, card);
-    else if (
+    if (!known) {
+      merged.set(card.approval, card);
+      continue;
+    }
+    if (
       isWaitingApproval(known) &&
       known.expired !== true &&
       (card.expired === true || !isWaitingApproval(card))
-    )
+    ) {
       merged.set(card.approval, card);
+      continue;
+    }
+    // The Space's read may be the first word to carry the Subagent's title or
+    // the Thread that holds its Run, so the Card the record sent before it
+    // keeps the source and the placement the answer names.
+    if (isAudienceApproval(known) && isAudienceApproval(card)) {
+      const title = known.subagent_title ?? card.subagent_title;
+      const thread = known.thread ?? card.thread;
+      if (title !== known.subagent_title || thread !== known.thread) {
+        merged.set(card.approval, {
+          ...known,
+          ...(title ? { subagent_title: title } : {}),
+          ...(thread ? { thread } : {}),
+        });
+      }
+    } else if (known.subagent_title == null && card.subagent_title) {
+      merged.set(card.approval, { ...known, subagent_title: card.subagent_title });
+    }
   }
   return [...merged.values()].sort(byGroupApproval);
 }
@@ -180,7 +201,7 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   const tool = text("tool");
   const waitingOn = text("waiting_on");
   if (!approval || !conversation || !bot || !tool || !waitingOn) return null;
-  return {
+  const view: ApprovalAudienceView = {
     approval,
     conversation,
     bot,
@@ -190,6 +211,13 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
     decided: data.decided === true ? true : data.decided === false ? false : null,
     can_answer: data.can_answer === true,
   };
+  // The Space names the Subagent whose Run asks, and the Thread it waits in,
+  // when it knows them: a Group member reads the source instead of a bare tool.
+  const subagentTitle = text("subagent_title");
+  if (subagentTitle) view.subagent_title = subagentTitle;
+  const thread = text("thread");
+  if (thread) view.thread = thread;
+  return view;
 }
 
 // The tools whose Always allow covers a directory.

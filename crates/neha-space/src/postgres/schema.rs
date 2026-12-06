@@ -128,7 +128,7 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_files_chat_seq ON proj_files(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_files_author_seq ON proj_files(space_id, author, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_files_sha256 ON proj_files(space_id, sha256)",
-    "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, PRIMARY KEY(space_id, run_id))",
+    "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(space_id, run_id))",
     "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(space_id, bot_id, started_at)",
     "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq ON proj_runs(space_id, standing_work_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(space_id, chat_id, seq DESC)",
@@ -160,6 +160,16 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS proj_group_bot_activity (space_id UUID NOT NULL, group_id TEXT NOT NULL, bot_id TEXT NOT NULL, last_message_id TEXT NOT NULL, last_seq BIGINT NOT NULL, PRIMARY KEY(space_id, group_id, bot_id))",
     "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_group ON proj_group_bot_activity(space_id, bot_id, group_id)",
     "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_seq ON proj_group_bot_activity(space_id, bot_id, last_seq DESC)",
+];
+
+/// Additive columns applied to an already expanded schema 37 database.
+const V37_RUN_COLUMN_SCHEMA: [&str; 6] = [
+    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS subagent TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS subagent_title TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS subagent_parent TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS input TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS result TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS delivered INTEGER NOT NULL DEFAULT 0",
 ];
 
 const V37_ENTITY_INDEX: &str = "CREATE INDEX IF NOT EXISTS space_entities_entity_c ON space_entities(space_id, kind, entity_id COLLATE \"C\")";
@@ -235,7 +245,9 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
                         .into(),
                 )));
             }
-            ensure_v37_entity_index(&mut transaction).await?;
+            // The v37 objects were expanded under v36. Bring their additive
+            // Run columns up to this build without advancing the baseline.
+            ensure_v37_schema(&mut transaction).await?;
         } else {
             ensure_v37_schema(&mut transaction).await?;
             sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
@@ -277,6 +289,9 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
 pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     for statement in V37_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
+    }
+    for statement in V37_RUN_COLUMN_SCHEMA {
+        sqlx::query(statement).execute(&mut *connection).await?;
     }
     ensure_v37_entity_index(connection).await?;
     Ok(())
@@ -881,5 +896,72 @@ mod tests {
                 .iter()
                 .all(|statement| !statement.contains("proj_messages_fts"))
         );
+    }
+
+    #[tokio::test]
+    async fn postgres_v37_ensure_adds_subagent_columns_to_existing_runs() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        use sqlx::Connection as _;
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        for column in [
+            "delivered",
+            "result",
+            "input",
+            "subagent_parent",
+            "subagent_title",
+            "subagent",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE proj_runs DROP COLUMN IF EXISTS {column}"
+            )))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        }
+
+        super::ensure_v37_schema(&mut transaction).await.unwrap();
+
+        for column in [
+            "subagent",
+            "subagent_title",
+            "subagent_parent",
+            "input",
+            "result",
+        ] {
+            let (data_type, nullable, default): (String, String, Option<String>) = sqlx::query_as(
+                "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
+                 WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+                 AND column_name = $1",
+            )
+            .bind(column)
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert_eq!(data_type, "text");
+            assert_eq!(nullable, "YES");
+            assert_eq!(default, None);
+        }
+        let (data_type, nullable, default): (String, String, Option<String>) = sqlx::query_as(
+            "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+             AND column_name = 'delivered'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(data_type, "integer");
+        assert_eq!(nullable, "NO");
+        assert_eq!(default.as_deref(), Some("0"));
+        transaction.commit().await.unwrap();
+        drop(connection);
+        pool.close().await;
     }
 }

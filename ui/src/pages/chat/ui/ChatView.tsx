@@ -281,20 +281,32 @@ export default function ChatView(props: ChatViewProps) {
     }
   }
 
+  // The Group the view's own controls were reset for. A refresh replaces the
+  // Group object without the reader leaving it, so an open Thread must survive
+  // the new object: only a different Group resets the view.
+  let groupIdentity: string | null | undefined;
   createEffect(
     () => props.group?.id,
     (group) => {
-      setGroupView(group ? readGroupView(group) : "stream");
+      const known = groupIdentity;
+      groupIdentity = group;
+      const different = known !== group;
+      if (different) {
+        setGroupView(group ? readGroupView(group) : "stream");
+        setPinnedMessage(null);
+        setSummaries([]);
+        setTasks([]);
+        setBoardTasks([]);
+        setBoardTitles({});
+        setBoardActionError(null);
+        setTaskForm(null);
+      }
+      // A deep link records the Thread it opens in history after the Group
+      // arrives, so every answer about the Group offers to restore it. A Group
+      // refreshed in place leaves an open Thread open.
       const overlay = recordedOverlay(props.conversationId);
       if (overlay) restoreRecordedOverlay();
-      else setThreadId(null);
-      setPinnedMessage(null);
-      setSummaries([]);
-      setTasks([]);
-      setBoardTasks([]);
-      setBoardTitles({});
-      setBoardActionError(null);
-      setTaskForm(null);
+      else if (different) setThreadId(null);
     },
   );
   createEffect(
@@ -304,7 +316,15 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   createEffect(
-    () => [props.group?.id, props.messages.at(-1)?.id, props.status] as const,
+    () =>
+      [
+        props.group?.id,
+        props.messages.at(-1)?.id,
+        props.status,
+        // A Subagent changing its Thread's background is a change the Group's
+        // own state may not carry, so the Thread list reads again for it.
+        props.group?.background,
+      ] as const,
     ([group]) => {
       if (group) void loadThreads(group);
     },

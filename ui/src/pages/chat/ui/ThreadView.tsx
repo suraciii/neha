@@ -130,9 +130,17 @@ export default function ThreadView(props: ThreadViewProps) {
         ]),
       ),
   );
+  // The Runs of the Subagents working in this Thread. A Subagent's Run is no
+  // Message's Run, so the Thread's own background read is what places its
+  // Approval card here.
+  const threadSubagentRuns = createMemo(() => new Set(background().map((item) => item.run)));
   const threadApprovals = (): GroupApproval[] =>
     (props.groupApprovals ?? []).filter((approval) => {
-      if ("run" in approval) return runIds().has(approval.run);
+      if ("run" in approval) {
+        // The Acting User's complete Card belongs to the Thread its Run works
+        // in, whether that Run is the parent's own or a Subagent of it.
+        return runIds().has(approval.run) || threadSubagentRuns().has(approval.run);
+      }
       const context = approval as unknown as {
         thread?: unknown;
         thread_id?: unknown;

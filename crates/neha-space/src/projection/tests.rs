@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::{Author, EventDraft, EventKind, RunStatus};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use serde_json::json;
@@ -13,10 +13,11 @@ use sqlx::Acquire as _;
 use sqlx::Row;
 use tempfile::tempdir;
 
+use crate::entities::{EntityKindName, EntityPayload};
 use crate::home::Home;
 use crate::state::{
-    ApprovalView, Change, MessageView, PageRecord, PageView, State, StateDelta, Touch, VecAppend,
-    VecBaseChange,
+    ApprovalView, Change, MessageView, PageRecord, PageView, State, StateCollections, StateDelta,
+    Touch, VecAppend, VecBaseChange,
 };
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
@@ -38,6 +39,15 @@ const PROJECTION_TABLES: [&str; 13] = [
     "proj_standing_firings",
     "proj_group_bot_activity",
 ];
+
+type SubagentRunFields = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
 
 async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
     let directory = tempdir().unwrap();
@@ -1699,6 +1709,179 @@ async fn sqlite_subagent_and_delivery_runs_keep_reducer_thread_status_semantics(
 }
 
 #[tokio::test]
+async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_reload() {
+    let (directory, record, projected) = sqlite_store().await;
+    let legacy_pool = pool(&directory).await;
+    for column in [
+        "delivered",
+        "result",
+        "input",
+        "subagent_parent",
+        "subagent_title",
+        "subagent",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE proj_runs DROP COLUMN {column}"
+        )))
+        .execute(&legacy_pool)
+        .await
+        .unwrap();
+    }
+    legacy_pool.close().await;
+    drop(projected);
+    drop(record);
+
+    let home = Home::open(directory.path()).unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record).await.unwrap();
+    let (setup, ids) = group_setup();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:subagent-roundtrip-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+
+    let child = Id::new();
+    let subagent = Id::new();
+    let answer = "child result".to_owned();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:subagent-roundtrip".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "run":child,"chat":ids.group,"bot":ids.bot,"command":child,
+                        "message":ids.root,"origin":"subagent","subagent":subagent,
+                        "subagent_title":"Research","subagent_parent":ids.run,
+                        "input":"delegated input",
+                    }),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "run":child,"chat":ids.group,"bot":ids.bot,"command":child,
+                        "message":ids.root,"subagent":subagent,
+                    }),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(ids.bot),
+                    json!({"run":child,"status":"succeeded","usage":null,"reply":null}),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "run":child,"step":1,"content":answer,"calls":[],"usage":null,
+                    }),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "run":ids.run,"step":1,"content":"received","calls":[],
+                        "consumed_deliveries":[child],"usage":null,
+                    }),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::SubagentAnswered,
+                    Author::Bot(ids.bot),
+                    json!({"run":ids.run,"step":1,"call":"call-subagent","answer":answer}),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let entity_id = json!([ids.run, 1, "call-subagent"]).to_string();
+    let entity_pool = pool(&directory).await;
+    let (dto_version, data_json): (i64, String) = sqlx::query_as(
+        "SELECT dto_version, data_json FROM space_entities \
+             WHERE kind = 'run_answer' AND entity_id = ?",
+    )
+    .bind(&entity_id)
+    .fetch_one(&entity_pool)
+    .await
+    .unwrap();
+    let EntityPayload::RunAnswer(answer_row) = EntityPayload::decode(
+        EntityKindName::RunAnswer,
+        &entity_id,
+        u16::try_from(dto_version).unwrap(),
+        &data_json,
+    )
+    .unwrap() else {
+        panic!("wrong answer payload");
+    };
+    assert_eq!(answer_row.run, ids.run);
+    assert_eq!(answer_row.step, 1);
+    assert_eq!(answer_row.call, "call-subagent");
+    assert_eq!(
+        serde_json::to_value(answer_row.kind).unwrap(),
+        json!("subagent")
+    );
+    assert_eq!(answer_row.value, json!(answer));
+    entity_pool.close().await;
+    drop(projected);
+
+    let home = Home::open(directory.path()).unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let reloaded = ProjectedStore::open(record).await.unwrap();
+    {
+        let shared = reloaded.shared_state();
+        let state = shared.lock().unwrap();
+        assert_eq!(
+            state
+                .subagent_answer(&(ids.run, 1, "call-subagent".to_owned()))
+                .map(String::as_str),
+            Some(answer.as_str())
+        );
+        let child_run = state.runs.get(&child).unwrap();
+        assert_eq!(child_run.status, RunStatus::Succeeded);
+        assert_eq!(child_run.subagent, Some(subagent));
+        assert_eq!(child_run.subagent_title.as_deref(), Some("Research"));
+        assert_eq!(child_run.subagent_parent, Some(ids.run));
+        assert_eq!(child_run.input.as_deref(), Some("delegated input"));
+        assert_eq!(child_run.result.as_deref(), Some(answer.as_str()));
+        assert!(child_run.delivered);
+    }
+
+    let reloaded_pool = pool(&directory).await;
+    let row: SubagentRunFields = sqlx::query_as(
+        "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
+             FROM proj_runs WHERE run_id = ?",
+    )
+    .bind(child.to_string())
+    .fetch_one(&reloaded_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            Some(subagent.to_string()),
+            Some("Research".to_owned()),
+            Some(ids.run.to_string()),
+            Some("delegated input".to_owned()),
+            Some(answer.clone()),
+            1,
+        )
+    );
+    reloaded_pool.close().await;
+}
+
+#[tokio::test]
 async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_and_wakeup() {
     let (directory, record, projected) = sqlite_store().await;
     let pool = pool(&directory).await;
@@ -1861,6 +2044,12 @@ fn run_row_with_origin(
         actions_json: "[]".to_owned(),
         plan_json: "[]".to_owned(),
         waiting_json: None,
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
+        result: None,
+        delivered: 0,
     }
 }
 

@@ -195,6 +195,11 @@ pub(crate) async fn approval_decide(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    if view.reason == ApprovalReason::FirstUseLocal {
+        context
+            .runs
+            .release_first_use((view.bot, view.acting, view.computer));
+    }
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -374,6 +379,11 @@ async fn record_expiry(
     .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
+    }
+    if view.reason == ApprovalReason::FirstUseLocal {
+        context
+            .runs
+            .release_first_use((view.bot, view.acting, view.computer));
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

@@ -202,6 +202,7 @@ pub(super) async fn run_stop(
                 ),
             )
             .await?;
+            context.runs.release_first_use_for_run(run);
             Ok(Outcome {
                 committed: appended.events.last().map(|event| event.seq),
                 result,

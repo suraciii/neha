@@ -1163,6 +1163,25 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
 }
 
 #[test]
+fn subagent_answers_reuse_the_unique_run_answer_identity() {
+    let run = run(Id::new());
+    let key = (run.id, 1, "call-subagent".to_owned());
+    let mut base = State::default();
+    base.runs.insert(run.id, run);
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.begin_event(seq(10));
+    overlay.insert_vault_answer(key.clone(), "vault".to_owned());
+    overlay.insert_subagent_answer(key, "subagent".to_owned());
+    overlay.commit_event();
+
+    let error = EntityMaterializer::mutations(&overlay.into_delta(), &base).unwrap_err();
+    assert!(matches!(
+        error,
+        super::materialize::EntityMaterializeError::Duplicate { .. }
+    ));
+}
+
+#[test]
 fn materializer_retains_only_pending_or_active_referenced_cards() {
     let run = run(Id::new());
     let card = approval(Id::new(), run.id);
