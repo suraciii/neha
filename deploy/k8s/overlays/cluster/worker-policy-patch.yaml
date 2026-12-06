@@ -22,3 +22,6 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: neha-gateway
+      ports:
+        - protocol: TCP
+          port: 7337

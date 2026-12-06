@@ -126,6 +126,23 @@ async fn the_gateway_role_reads_every_lease_but_cannot_read_space_events() {
             .unwrap();
         transaction.commit().await.unwrap();
     }
+    for (space, address, status, deleted_at) in [
+        (spaces[0], "disabled", "disabled", None),
+        (spaces[1], "deleted", "active", Some(1_i64)),
+    ] {
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at, deleted_at) \
+             VALUES ($1, $2, $2, 'owner', $3, 0, $4)",
+        )
+        .bind(space.to_string())
+        .bind(address)
+        .bind(status)
+        .bind(deleted_at)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
     let options = url
         .parse::<PgConnectOptions>()
         .unwrap()
@@ -180,7 +197,10 @@ async fn the_gateway_role_reads_every_lease_but_cannot_read_space_events() {
     let snapshot = neha_gateway::ClusterDirectory::snapshot(&directory)
         .await
         .unwrap();
-    assert!(snapshot.spaces.is_empty());
+    assert!(snapshot.active.is_empty());
+    assert_eq!(snapshot.by_id.len(), 2);
+    assert!(!snapshot.by_id[&spaces[0]].active);
+    assert!(!snapshot.by_id[&spaces[1]].active);
     assert!(snapshot.nodes.is_empty());
     drop(pool);
 }

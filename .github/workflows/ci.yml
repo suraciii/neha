@@ -60,6 +60,19 @@ jobs:
         with:
           tool: just
 
+      - name: Install Cluster manifest audit tools
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kubectl" \
+            https://dl.k8s.io/release/v1.33.0/bin/linux/amd64/kubectl
+          printf '%s  %s\n' \
+            9efe8d3facb23e1618cba36fb1c4e15ac9dc3ed5a2c2e18109e4a66b2bac12dc \
+            "$RUNNER_TEMP/kubectl" | sha256sum --check
+          sudo install -m 0755 "$RUNNER_TEMP/kubectl" /usr/local/bin/kubectl
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+
       - name: Install cargo-deny
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:

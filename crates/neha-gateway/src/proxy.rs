@@ -45,6 +45,7 @@ use crate::signature::{GatewaySignature, HEADER as SIGNATURE_HEADER};
 
 const OWNER_ADDR_HEADER: &str = "x-neha-owner-addr";
 const MAX_UNKNOWN_KEYS: usize = 4_096;
+const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(5);
 const TUNNEL_BUFFER: usize = 16 * 1024;
 const SNAPSHOT_GRACE: Duration = Duration::from_secs(15);
 type BoxRead = Pin<Box<dyn AsyncRead + Send>>;
@@ -174,11 +175,13 @@ async fn start(
         }
     });
     let refresh_state = Arc::clone(&state);
+    let mut refresh_interval = tokio::time::interval(refresh_state.config.refresh_interval);
+    refresh_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // State::new already read the first snapshot.
+    refresh_interval.tick().await;
     let refresh = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(refresh_state.config.refresh_interval);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            interval.tick().await;
+            refresh_interval.tick().await;
             if let Err(error) = refresh_state.refresh().await {
                 tracing::warn!(
                     target: "neha::gateway",
@@ -225,6 +228,7 @@ struct State {
     owners: Mutex<HashMap<Id, CachedOwner>>,
     root_counter: AtomicUsize,
     unknown: Mutex<UnknownLimiter>,
+    negative: Mutex<NegativeCache>,
     tunnels: Mutex<Option<JoinSet<()>>>,
     #[cfg(feature = "test-support")]
     refresh_paused: AtomicBool,
@@ -258,6 +262,7 @@ impl State {
             owners: Mutex::new(HashMap::new()),
             root_counter: AtomicUsize::new(0),
             unknown: Mutex::new(UnknownLimiter::default()),
+            negative: Mutex::new(NegativeCache::default()),
             tunnels: Mutex::new(Some(JoinSet::new())),
             #[cfg(feature = "test-support")]
             refresh_paused: AtomicBool::new(false),
@@ -272,13 +277,28 @@ impl State {
         Ok(Arc::clone(&cell.snapshot))
     }
 
+    fn snapshot_fetched_at(&self) -> Instant {
+        self.snapshot
+            .read()
+            .expect("Gateway snapshot lock")
+            .fetched_at
+    }
+
     async fn refresh(&self) -> Result<(), DirectoryError> {
         #[cfg(feature = "test-support")]
         if self.refresh_paused.load(Ordering::SeqCst) {
             return Ok(());
         }
+        let before = self.snapshot_fetched_at();
         let _refresh = self.refresh_lock.lock().await;
+        if self.snapshot_fetched_at() > before {
+            return Ok(());
+        }
         let snapshot = Arc::new(self.directory.snapshot().await?);
+        self.negative
+            .lock()
+            .expect("Gateway negative cache")
+            .invalidate_active(&snapshot);
         *self.snapshot.write().expect("Gateway snapshot lock") = SnapshotCell {
             snapshot,
             fetched_at: Instant::now(),
@@ -361,6 +381,54 @@ struct UnknownWindow {
     count: u32,
 }
 
+struct NegativeEntry {
+    expires_at: Instant,
+}
+
+#[derive(Default)]
+struct NegativeCache {
+    entries: HashMap<String, NegativeEntry>,
+}
+
+impl NegativeCache {
+    fn contains(&mut self, address: &str, now: Instant) -> bool {
+        match self.entries.get(address) {
+            Some(entry) if entry.expires_at > now => true,
+            Some(_) => {
+                self.entries.remove(address);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn insert(&mut self, address: String, now: Instant) {
+        self.entries.retain(|_, entry| entry.expires_at > now);
+        if !self.entries.contains_key(&address) && self.entries.len() >= MAX_UNKNOWN_KEYS {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(address, _)| address.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(
+            address,
+            NegativeEntry {
+                expires_at: now + NEGATIVE_CACHE_TTL,
+            },
+        );
+    }
+
+    fn invalidate_active(&mut self, snapshot: &ClusterSnapshot) {
+        for address in snapshot.active.keys() {
+            self.entries.remove(address);
+        }
+    }
+}
+
 impl UnknownLimiter {
     fn allow(&mut self, host: &str, peer: std::net::IpAddr, limit: u32, window: Duration) -> bool {
         let now = Instant::now();
@@ -368,7 +436,14 @@ impl UnknownLimiter {
             .retain(|_, entry| now.duration_since(entry.started_at) < window);
         let key = (host.to_owned(), peer);
         if !self.windows.contains_key(&key) && self.windows.len() >= MAX_UNKNOWN_KEYS {
-            return false;
+            let oldest = self
+                .windows
+                .iter()
+                .min_by_key(|(_, entry)| entry.started_at)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.windows.remove(&oldest);
+            }
         }
         let entry = self.windows.entry(key).or_insert(UnknownWindow {
             started_at: now,
@@ -401,7 +476,12 @@ async fn handle(
     if hostname == state.config.domain {
         if let Some(address) = &state.config.single_space_address {
             return state
-                .space(request, peer, SpaceSelector::Address(address), false)
+                .space(
+                    request,
+                    peer,
+                    SpaceSelector::Address(address),
+                    RouteKind::PublicSingle,
+                )
                 .await;
         }
         let upstream = state.select_root().to_owned();
@@ -415,7 +495,12 @@ async fn handle(
         return StatusCode::NOT_FOUND.into_response();
     }
     state
-        .space(request, peer, SpaceSelector::Address(address), false)
+        .space(
+            request,
+            peer,
+            SpaceSelector::Address(address),
+            RouteKind::Public,
+        )
         .await
 }
 
@@ -423,6 +508,23 @@ async fn handle(
 enum SpaceSelector<'a> {
     Address(&'a str),
     Id(Id),
+}
+
+impl SpaceSelector<'_> {
+    fn lookup(self, snapshot: &ClusterSnapshot) -> Option<&SpacePlacement> {
+        match self {
+            Self::Address(address) => snapshot.space(address),
+            Self::Id(id) => snapshot.space_by_id(id),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RouteKind {
+    Public,
+    PublicSingle,
+    InternalActivation,
+    InternalControl,
 }
 
 impl State {
@@ -459,8 +561,11 @@ impl State {
         if parts.next().is_some() {
             return StatusCode::NOT_FOUND.into_response();
         }
-        let internal_control = action != "wake";
-        self.space(request, peer, SpaceSelector::Id(id), internal_control)
+        let route = match action {
+            "wake" | "unfreeze" => RouteKind::InternalActivation,
+            _ => RouteKind::InternalControl,
+        };
+        self.space(request, peer, SpaceSelector::Id(id), route)
             .await
     }
 
@@ -469,17 +574,19 @@ impl State {
         request: Request<Body>,
         peer: SocketAddr,
         selector: SpaceSelector<'_>,
-        internal_control: bool,
+        route: RouteKind,
     ) -> Response {
         let mut snapshot = match self.snapshot() {
             Ok(snapshot) => snapshot,
             Err(status) => return status.into_response(),
         };
-        let mut placement = match selector {
-            SpaceSelector::Address(address) => snapshot.space(address).cloned(),
-            SpaceSelector::Id(id) => snapshot.space_by_id(id).cloned(),
-        };
-        if placement.is_none() && internal_control {
+        let mut placement = selector.lookup(&snapshot).cloned();
+        if placement.is_none()
+            && matches!(
+                route,
+                RouteKind::InternalActivation | RouteKind::InternalControl
+            )
+        {
             if self.refresh().await.is_err() {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
@@ -487,12 +594,9 @@ impl State {
                 Ok(snapshot) => snapshot,
                 Err(status) => return status.into_response(),
             };
-            placement = match selector {
-                SpaceSelector::Address(address) => snapshot.space(address).cloned(),
-                SpaceSelector::Id(id) => snapshot.space_by_id(id).cloned(),
-            };
+            placement = selector.lookup(&snapshot).cloned();
         }
-        if placement.is_none() && !internal_control {
+        if placement.is_none() && matches!(route, RouteKind::Public | RouteKind::PublicSingle) {
             let client_ip = forwarded(&self.config, peer, request.headers()).0;
             if !self.unknown.lock().expect("Gateway unknown limiter").allow(
                 &state_host(&request),
@@ -502,6 +606,16 @@ impl State {
             ) {
                 return rate_limited();
             }
+            if route == RouteKind::Public
+                && let SpaceSelector::Address(address) = selector
+                && self
+                    .negative
+                    .lock()
+                    .expect("Gateway negative cache")
+                    .contains(address, Instant::now())
+            {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             if self.refresh().await.is_err() {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
@@ -509,19 +623,22 @@ impl State {
                 Ok(snapshot) => snapshot,
                 Err(status) => return status.into_response(),
             };
-            placement = match selector {
-                SpaceSelector::Address(address) => snapshot.space(address).cloned(),
-                SpaceSelector::Id(id) => snapshot.space_by_id(id).cloned(),
-            };
+            placement = selector.lookup(&snapshot).cloned();
+            if placement.is_none()
+                && route == RouteKind::Public
+                && let SpaceSelector::Address(address) = selector
+            {
+                self.negative
+                    .lock()
+                    .expect("Gateway negative cache")
+                    .insert(address.to_owned(), Instant::now());
+            }
         }
         let Some(mut placement) = placement else {
-            if internal_control {
-                return StatusCode::NOT_FOUND.into_response();
-            }
             return StatusCode::NOT_FOUND.into_response();
         };
         let mut owner = self.owner(&placement, &snapshot);
-        if owner.is_none() && internal_control {
+        if owner.is_none() && route == RouteKind::InternalControl {
             if self.refresh().await.is_err() {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
@@ -529,15 +646,19 @@ impl State {
                 Ok(snapshot) => snapshot,
                 Err(status) => return status.into_response(),
             };
-            placement = match selector {
-                SpaceSelector::Address(address) => snapshot.space(address).cloned(),
-                SpaceSelector::Id(id) => snapshot.space_by_id(id).cloned(),
-            }
-            .unwrap_or(placement);
+            placement = selector.lookup(&snapshot).cloned().unwrap_or(placement);
             owner = self.owner(&placement, &snapshot);
             if owner.is_none() {
                 return StatusCode::NO_CONTENT.into_response();
             }
+        }
+        if owner.is_none() && route == RouteKind::InternalActivation {
+            let Some(node) = rendezvous::select(&placement.id.to_string(), &snapshot.nodes) else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            return self
+                .forward_space(request, peer, &placement, node.addr)
+                .await;
         }
         let Some(owner) = owner else {
             let Some(node) = rendezvous::select(&placement.id.to_string(), &snapshot.nodes) else {
@@ -974,7 +1095,7 @@ impl Replay {
                 size_hint,
                 gate: Arc::new(ContinueGate {
                     allowed: AtomicBool::new(false),
-                    notify: tokio::sync::Notify::new(),
+                    notify: Arc::new(tokio::sync::Notify::new()),
                 }),
             }));
         }
@@ -991,16 +1112,20 @@ struct SharedBody {
 
 struct ContinueGate {
     allowed: AtomicBool,
-    notify: tokio::sync::Notify,
+    notify: Arc<tokio::sync::Notify>,
 }
 
 struct ReplayBody {
     shared: Arc<SharedBody>,
+    notified: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
 }
 
 impl ReplayBody {
     fn new(shared: Arc<SharedBody>) -> Self {
-        Self { shared }
+        Self {
+            shared,
+            notified: None,
+        }
     }
 }
 
@@ -1012,18 +1137,29 @@ impl HttpBody for ReplayBody {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        let this = self.get_mut();
         loop {
-            let notified = self.shared.gate.notify.notified();
-            tokio::pin!(notified);
-            if self.shared.gate.allowed.load(Ordering::SeqCst) {
+            if this.shared.gate.allowed.load(Ordering::SeqCst) {
                 break;
             }
-            if notified.as_mut().poll(cx).is_pending() {
+            let polled = {
+                let notified = this.notified.get_or_insert_with(|| {
+                    Box::pin(Arc::clone(&this.shared.gate.notify).notified_owned())
+                });
+                notified.as_mut().enable();
+                if this.shared.gate.allowed.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    notified.as_mut().poll(cx)
+                }
+            };
+            if polled.is_pending() {
                 return Poll::Pending;
             }
+            this.notified = None;
         }
-        self.shared.started.store(true, Ordering::SeqCst);
-        let mut stream = self.shared.stream.lock().expect("replayable request body");
+        this.shared.started.store(true, Ordering::SeqCst);
+        let mut stream = this.shared.stream.lock().expect("replayable request body");
         let stream = stream
             .as_mut()
             .expect("a replayable body is polled only once per attempt");
@@ -1140,9 +1276,51 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{SNAPSHOT_GRACE, snapshot_expired};
+    use super::{
+        Config, MAX_UNKNOWN_KEYS, NEGATIVE_CACHE_TTL, NegativeCache, Replay, ReplayBody,
+        SNAPSHOT_GRACE, State, UnknownLimiter, snapshot_expired,
+    };
+    use crate::directory::{ClusterDirectory, ClusterSnapshot, DirectoryError};
+    use axum::body::Body;
+    use futures_util::future::BoxFuture;
+    use http_body::Body as _;
+    use neha::id::Id;
+    use std::collections::HashMap;
+    use std::future::poll_fn;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Poll;
     use std::time::Duration;
     use tokio::time::Instant;
+
+    struct CountingDirectory {
+        snapshot: Mutex<ClusterSnapshot>,
+        reads: AtomicUsize,
+    }
+
+    impl ClusterDirectory for CountingDirectory {
+        fn snapshot(&self) -> BoxFuture<'_, Result<ClusterSnapshot, DirectoryError>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let snapshot = self.snapshot.lock().expect("directory lock").clone();
+            Box::pin(async move { Ok(snapshot) })
+        }
+    }
+
+    fn config() -> Config {
+        Config {
+            domain: "neha.example".to_owned(),
+            root_upstreams: Vec::new(),
+            single_space_address: None,
+            secret: b"test-secret".to_vec(),
+            trusted_proxies: Vec::new(),
+            connect_timeout: Duration::from_millis(750),
+            refresh_interval: Duration::from_secs(1),
+            websocket_idle_timeout: Duration::from_secs(300),
+            unknown_rate_limit: 20,
+            unknown_rate_window: Duration::from_secs(10),
+        }
+    }
 
     #[test]
     fn a_snapshot_remains_usable_through_the_heartbeat_grace_window() {
@@ -1152,5 +1330,112 @@ mod tests {
             now - SNAPSHOT_GRACE - Duration::from_secs(1),
             now
         ));
+    }
+
+    #[test]
+    fn unknown_limiter_evicts_the_oldest_window_instead_of_rejecting_new_hosts() {
+        let mut limiter = UnknownLimiter::default();
+        let peer = "203.0.113.1".parse().unwrap();
+        for index in 0..MAX_UNKNOWN_KEYS {
+            assert!(limiter.allow(&format!("space-{index}"), peer, 1, Duration::from_secs(10)));
+        }
+        assert_eq!(limiter.windows.len(), MAX_UNKNOWN_KEYS);
+        assert!(limiter.allow("new-space", peer, 1, Duration::from_secs(10)));
+        assert_eq!(limiter.windows.len(), MAX_UNKNOWN_KEYS);
+    }
+
+    #[test]
+    fn negative_cache_is_bounded_expires_and_invalidates_new_active_spaces() {
+        let now = Instant::now();
+        let mut cache = NegativeCache::default();
+        for index in 0..MAX_UNKNOWN_KEYS {
+            cache.insert(
+                format!("space-{index}"),
+                now + Duration::from_nanos(index as u64),
+            );
+        }
+        cache.insert(
+            "new-space".to_owned(),
+            now + Duration::from_nanos(MAX_UNKNOWN_KEYS as u64),
+        );
+        assert!(!cache.contains(
+            "space-0",
+            now + Duration::from_nanos(MAX_UNKNOWN_KEYS as u64)
+        ));
+        assert!(cache.contains(
+            "new-space",
+            now + Duration::from_nanos(MAX_UNKNOWN_KEYS as u64)
+        ));
+        assert!(!cache.contains(
+            "new-space",
+            now + NEGATIVE_CACHE_TTL + Duration::from_nanos(MAX_UNKNOWN_KEYS as u64 + 1),
+        ));
+
+        cache.insert("active-space".to_owned(), now);
+        let snapshot = ClusterSnapshot {
+            active: HashMap::from([(
+                "active-space".to_owned(),
+                crate::directory::SpacePlacement {
+                    id: Id::new(),
+                    owner: None,
+                    active: true,
+                },
+            )]),
+            ..ClusterSnapshot::default()
+        };
+        cache.invalidate_active(&snapshot);
+        assert!(!cache.contains("active-space", now));
+    }
+
+    #[tokio::test]
+    async fn a_refresh_waiter_skips_the_directory_when_the_snapshot_advanced() {
+        let directory = Arc::new(CountingDirectory {
+            snapshot: Mutex::new(ClusterSnapshot::default()),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory.clone()).await.unwrap());
+        let refresh_lock = state.refresh_lock.lock().await;
+        let first_state = Arc::clone(&state);
+        let first = tokio::spawn(async move { first_state.refresh().await });
+        let second_state = Arc::clone(&state);
+        let second = tokio::spawn(async move { second_state.refresh().await });
+        tokio::task::yield_now().await;
+        state.snapshot.write().unwrap().fetched_at = Instant::now() + Duration::from_secs(1);
+        drop(refresh_lock);
+        assert!(first.await.unwrap().is_ok());
+        assert!(second.await.unwrap().is_ok());
+        assert_eq!(directory.reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_separate_task_can_release_a_pending_replay_body() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(axum::http::header::EXPECT, "100-continue".parse().unwrap());
+        let mut body = Body::from(vec![1_u8, 2, 3]);
+        let Replay::Continue(shared) = Replay::new(&headers, &mut body) else {
+            panic!("the Expect header selects the replayable body");
+        };
+        let mut replay = ReplayBody::new(Arc::clone(&shared));
+        poll_fn(|cx| {
+            assert!(std::pin::Pin::new(&mut replay).poll_frame(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let gate = Arc::clone(&shared.gate);
+        let notifier = tokio::spawn(async move {
+            gate.allowed.store(true, Ordering::SeqCst);
+            gate.notify.notify_one();
+        });
+        let frame = tokio::time::timeout(
+            Duration::from_secs(1),
+            poll_fn(|cx| std::pin::Pin::new(&mut replay).poll_frame(cx)),
+        )
+        .await
+        .expect("the cross-task notification wakes the replay body")
+        .unwrap()
+        .unwrap();
+        assert_eq!(frame.into_data().unwrap().as_ref(), &[1_u8, 2, 3]);
+        notifier.await.unwrap();
+        assert!(shared.started.load(Ordering::SeqCst));
     }
 }

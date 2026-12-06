@@ -596,6 +596,28 @@ class ResetTests(unittest.TestCase):
             (200, {"state": "none", "generation": 0}),
         )
 
+    def test_start_refuses_running_or_failed_reset_but_stop_remains_allowed(self) -> None:
+        with (
+            mock.patch.object(supervisor, "worker_id", return_value="worker"),
+            mock.patch.object(supervisor, "docker") as docker,
+        ):
+            supervisor.begin_reset(self.computer)
+            self.assertEqual(
+                self.request("POST", f"/v1/workers/{self.computer}/start")[0],
+                409,
+            )
+            supervisor.finish_reset(self.computer, 1, "failed")
+            self.assertEqual(
+                self.request("POST", f"/v1/workers/{self.computer}/start")[0],
+                409,
+            )
+            docker.assert_not_called()
+            self.assertEqual(
+                self.request("POST", f"/v1/workers/{self.computer}/stop")[0],
+                204,
+            )
+            docker.assert_called_once_with("POST", "/containers/worker/stop")
+
     def test_each_accepted_reset_advances_the_generation(self) -> None:
         for generation in (1, 2):
             self.assertEqual(
@@ -846,6 +868,27 @@ class DeleteSpaceWorkersTests(unittest.TestCase):
                 self.delete(f"/v1/spaces/{self.space}/workers?keep_data=false"), 204
             )
         self.assertFalse(self.workspaces.exists())
+
+    def test_batch_delete_clears_only_that_spaces_reset_state(self) -> None:
+        computer = "01a22191-0000-7000-8000-000000000000"
+        other_space = "01a22192-0000-7000-8000-000000000000"
+        other_computer = "01a22193-0000-7000-8000-000000000000"
+        supervisor.begin_reset(computer, self.space)
+        supervisor.finish_reset(computer, 1, "failed", self.space)
+        supervisor.begin_reset(other_computer, other_space)
+        try:
+            with mock.patch.object(supervisor, "docker", return_value=[]):
+                self.assertEqual(self.delete(f"/v1/spaces/{self.space}/workers"), 204)
+            self.assertEqual(
+                supervisor.reset_snapshot(computer, self.space), ("none", 0)
+            )
+            self.assertEqual(
+                supervisor.reset_snapshot(other_computer, other_space),
+                ("running", 1),
+            )
+        finally:
+            supervisor.forget_reset_state(computer, self.space)
+            supervisor.forget_reset_state(other_computer, other_space)
 
     def test_batch_delete_rejects_blank_and_repeated_keep_data(self) -> None:
         with mock.patch.object(supervisor, "docker") as docker:

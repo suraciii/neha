@@ -186,6 +186,12 @@ The script needs `kubectl` and Python 3 with PyYAML. When `kubeconform` is on
 1.33 schemas and the cert-manager CRD schemas. `KUBECTL`, `KUBECONFORM`, and
 `PYTHON` override tool paths.
 
+`just test-deploy` also runs the rendered Cluster audit in `tests/audit.py`.
+That audit needs `kubectl` (for `kubectl kustomize`) or `kustomize`, plus PyYAML.
+Standalone `just test-deploy` prints an explicit skip when those optional local
+tools are absent; CI installs them and enforces the audit. The rendered-directory
+mode that `validate.sh` invokes remains mandatory.
+
 When a cluster is reachable, the script also runs
 `kubectl apply --dry-run=client --validate=false` for both overlays. The
 production dry-run needs the cert-manager CRDs installed in that cluster.

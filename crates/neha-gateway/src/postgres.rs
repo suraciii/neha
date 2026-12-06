@@ -170,14 +170,14 @@ impl PostgresDirectory {
             nodes.push(node);
         }
         let space_rows = sqlx::query(
-            "SELECT s.id, s.address, l.owner_pod_id FROM host_spaces s \
-             LEFT JOIN space_leases l ON l.space_id::text = s.id \
-             WHERE s.deleted_at IS NULL AND s.status = 'active'",
+            "SELECT s.id, s.address, s.status, s.deleted_at, l.owner_pod_id FROM host_spaces s \
+             LEFT JOIN space_leases l ON l.space_id::text = s.id",
         )
         .fetch_all(&mut *transaction)
         .await
         .map_err(|error| DirectoryError(format!("Gateway space_leases: {error}")))?;
-        let mut spaces = std::collections::HashMap::with_capacity(space_rows.len());
+        let mut active = std::collections::HashMap::with_capacity(space_rows.len());
+        let mut by_id = std::collections::HashMap::with_capacity(space_rows.len());
         for row in space_rows {
             let id: Id = row
                 .try_get::<String, _>("id")
@@ -187,17 +187,35 @@ impl PostgresDirectory {
             let address: String = row
                 .try_get("address")
                 .map_err(|error| DirectoryError(error.to_string()))?;
+            let status: String = row
+                .try_get("status")
+                .map_err(|error| DirectoryError(error.to_string()))?;
+            let deleted_at: Option<i64> = row
+                .try_get("deleted_at")
+                .map_err(|error| DirectoryError(error.to_string()))?;
             let owner_pod: Option<Uuid> = row
                 .try_get("owner_pod_id")
                 .map_err(|error| DirectoryError(error.to_string()))?;
             let owner = owner_pod.and_then(|pod_id| by_pod.get(&pod_id).copied());
-            spaces.insert(address, SpacePlacement { id, owner });
+            let placement = SpacePlacement {
+                id,
+                owner,
+                active: deleted_at.is_none() && status == "active",
+            };
+            if placement.active {
+                active.insert(address, placement.clone());
+            }
+            by_id.insert(id, placement);
         }
         transaction
             .commit()
             .await
             .map_err(|error| DirectoryError(format!("Gateway routing snapshot: {error}")))?;
-        Ok(ClusterSnapshot { spaces, nodes })
+        Ok(ClusterSnapshot {
+            active,
+            by_id,
+            nodes,
+        })
     }
 }
 
