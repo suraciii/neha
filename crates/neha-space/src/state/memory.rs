@@ -6,19 +6,17 @@
 //! same authority rules as the command that wrote them.
 
 use neha::memory::{MemoryKind, MemoryScope};
-use neha::record::{Author, Event, GroupRole, MemoryAdded, MemoryAnswered, MemoryRemoved};
+use neha::record::{Author, Event, MemoryAdded, MemoryAnswered, MemoryRemoved};
 
 use super::*;
 
 /// Adds a Memory entry and supersedes the entries it replaces.
-pub(super) fn apply_added(
-    state: &mut State,
-    event: &Event,
-    data: MemoryAdded,
-) -> Result<(), String> {
+pub(super) fn apply_added<S>(state: &mut S, event: &Event, data: MemoryAdded) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let owner = state
-        .bots
-        .get(&data.bot)
+        .bot(&data.bot)
         .map(|bot| bot.owner)
         .ok_or("a memory entry must belong to an existing Bot")?;
     if !matches!(event.author, Author::Bot(author) if author == data.bot) {
@@ -41,8 +39,7 @@ pub(super) fn apply_added(
                 return Err("a user entry names its Chat".to_owned());
             };
             let chat = state
-                .chats
-                .get(&scope)
+                .chat(&scope)
                 .ok_or("a user entry belongs to one of the Bot's Chats")?;
             if chat.bot != data.bot {
                 return Err("a user entry belongs to one of the Bot's Chats".to_owned());
@@ -55,24 +52,19 @@ pub(super) fn apply_added(
             let Some(scope) = data.scope_id else {
                 return Err("a group entry names its Group".to_owned());
             };
-            if !state.groups.contains_key(&scope) {
+            if state.group(&scope).is_none() {
                 return Err("a group entry belongs to an existing Group".to_owned());
             }
         }
     }
-    if state
-        .memories
-        .iter()
-        .any(|entry| entry.memory == data.memory)
-    {
+    if state.memories().any(|entry| entry.memory == data.memory) {
         return Err("a memory entry is recorded once".to_owned());
     }
     // The write replaces only entries the acting User may remove, so a rule
     // cannot be replaced by someone it does not bind.
     for replaced in &data.replaces {
         let target = state
-            .memories
-            .iter()
+            .memories()
             .find(|entry| entry.memory == *replaced && entry.bot == data.bot)
             .ok_or("a replaced entry must belong to the Bot's memory")?;
         if target.superseded {
@@ -83,16 +75,15 @@ pub(super) fn apply_added(
         }
     }
     for replaced in &data.replaces {
-        if let Some(target) = state
-            .memories
-            .iter_mut()
-            .find(|entry| entry.memory == *replaced)
-        {
-            target.superseded = true;
-            target.superseded_by = Some(data.memory);
-        }
+        state.update_memories_where(
+            |entry| entry.memory == *replaced,
+            |entry| {
+                entry.superseded = true;
+                entry.superseded_by = Some(data.memory);
+            },
+        );
     }
-    state.memories.push(MemoryView {
+    state.push_memory(MemoryView {
         memory: data.memory,
         bot: data.bot,
         kind: data.kind,
@@ -113,24 +104,24 @@ pub(super) fn apply_added(
 }
 
 /// Removes a Memory entry under the Bot or User's authority.
-pub(super) fn apply_removed(
-    state: &mut State,
+pub(super) fn apply_removed<S>(
+    state: &mut S,
     event: &Event,
     data: MemoryRemoved,
-) -> Result<(), String> {
-    let position = state
-        .memories
-        .iter()
-        .position(|entry| entry.memory == data.memory)
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let entry = state
+        .memory(&data.memory)
         .ok_or("a removed memory entry must exist")?;
-    if state.memories[position].superseded {
+    if entry.superseded {
         return Err("a removed memory entry must still apply".to_owned());
     }
-    let entry = state.memories[position].clone();
+    let entry = entry.clone();
     let orphaned = state.memory_orphaned(&entry);
     let owner = state
-        .bots
-        .get(&entry.bot)
+        .bot(&entry.bot)
         .map(|bot| bot.owner)
         .ok_or("a memory entry must belong to an existing Bot")?;
     match event.author {
@@ -157,21 +148,24 @@ pub(super) fn apply_removed(
             }
         }
     }
-    state.memories.remove(position);
+    state.remove_memory(&data.memory);
     Ok(())
 }
 
 /// Records the answer a Run's Memory call received.
-pub(super) fn apply_answered(
-    state: &mut State,
+pub(super) fn apply_answered<S>(
+    state: &mut S,
     event: &Event,
     data: MemoryAnswered,
-) -> Result<(), String> {
-    let (bot, acting) = state
-        .runs
-        .get(&data.run)
-        .map(|run| (run.bot, run.acting))
-        .ok_or("a memory answer must belong to an existing run")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let run = required(
+        state.run(&data.run),
+        "a memory answer must belong to an existing run",
+    )?;
+    let (bot, acting) = (run.bot, run.acting);
     if !matches!(event.author, Author::Bot(author) if author == bot) {
         return Err("a memory answer is written by the run's Bot".to_owned());
     }
@@ -182,8 +176,7 @@ pub(super) fn apply_answered(
         return Err("a memory answer names its call".to_owned());
     }
     if state
-        .memory_answers
-        .insert((data.run, data.step, data.call), data.answer)
+        .insert_memory_answer((data.run, data.step, data.call), data.answer)
         .is_some()
     {
         return Err("a memory answer is recorded once".to_owned());
@@ -199,15 +192,7 @@ impl State {
     /// `MemoryRemoved` or `replaces` still applies; every read filters it out.
     #[must_use]
     pub(crate) fn memory_orphaned(&self, entry: &MemoryView) -> bool {
-        match entry.scope {
-            MemoryScope::Owner => false,
-            MemoryScope::User => entry
-                .scope_id
-                .is_none_or(|chat| !self.chats.contains_key(&chat)),
-            MemoryScope::Group => entry
-                .scope_id
-                .is_none_or(|group| !self.groups.contains_key(&group)),
-        }
+        StateAccess::memory_orphaned(self, entry)
     }
 
     /// Returns whether the Bot's memory tool may clear an entry for one User.
@@ -219,24 +204,7 @@ impl State {
     /// because a User acting alone does not merge another member's Group note.
     #[must_use]
     pub fn may_remove_memory(&self, entry: &MemoryView, acting: Id) -> bool {
-        let Some(bot) = self.bots.get(&entry.bot) else {
-            return false;
-        };
-        if acting == bot.owner {
-            return true;
-        }
-        match entry.kind {
-            MemoryKind::Rule => entry.author == acting,
-            MemoryKind::Note => {
-                entry.author_bot
-                    && (entry.acting == acting
-                        || (entry.scope == MemoryScope::Group
-                            && entry.scope_id.is_some_and(|group| {
-                                self.group_role(group, acting)
-                                    .is_some_and(|role| role.includes(GroupRole::Post))
-                            })))
-            }
-        }
+        StateAccess::may_remove_memory(self, entry, acting)
     }
 
     /// Returns every memory entry of one Bot, a replaced entry included.

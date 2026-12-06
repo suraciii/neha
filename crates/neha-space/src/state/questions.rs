@@ -7,15 +7,18 @@ use neha::record::{
 use super::*;
 
 /// Records a Bot's Question and parks its Run until the acting User answers.
-pub(super) fn apply_requested(
-    state: &mut State,
+pub(super) fn apply_requested<S>(
+    state: &mut S,
     event: &Event,
     data: QuestionRequested,
-) -> Result<(), String> {
-    let run = state
-        .runs
-        .get(&data.run)
-        .ok_or("a Question must belong to an existing run")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let run = required(
+        state.run(&data.run),
+        "a Question must belong to an existing run",
+    )?;
     if !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
         return Err("a Question belongs to a working run".to_owned());
     }
@@ -27,16 +30,15 @@ pub(super) fn apply_requested(
     {
         return Err("a Question is written by its run's Bot".to_owned());
     }
-    if state.questions.contains_key(&data.question) {
+    if present(state.question(&data.question))? {
         return Err("a Question is recorded once".to_owned());
     }
     let input = serde_json::to_value(&data.input)
         .map_err(|error| format!("a Question's input cannot be encoded: {error}"))?;
-    let message = state
-        .messages
-        .iter()
-        .find(|message| message.id == data.message)
-        .ok_or("a Question must name its Bot Message")?;
+    let message = required(
+        state.message(&data.message),
+        "a Question must name its Bot Message",
+    )?;
     if message.chat != data.chat
         || !matches!(message.author, Author::Bot(bot) if bot == data.bot)
         || message.acting != Some(data.acting)
@@ -48,14 +50,14 @@ pub(super) fn apply_requested(
     {
         return Err("a Question's Message must carry its Card".to_owned());
     }
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a Question must belong to an existing run")?;
+    let run = required(
+        state.run_mut(&data.run),
+        "a Question must belong to an existing run",
+    )?;
     run.status = RunStatus::Waiting;
     run.question = Some(data.question);
     super::board::apply_run_waiting(state, data.run, true);
-    state.questions.insert(
+    state.insert_question(
         data.question,
         QuestionView {
             question: data.question,
@@ -76,27 +78,31 @@ pub(super) fn apply_requested(
             seq: event.seq,
         },
     );
-    state.follow_run(data.run);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Records the acting User's answer and resumes the Run.
-pub(super) fn apply_decided(
-    state: &mut State,
+pub(super) fn apply_decided<S>(
+    state: &mut S,
     event: &Event,
     data: QuestionDecided,
-) -> Result<(), String> {
-    let question = state
-        .questions
-        .get(&data.question)
-        .ok_or("a decided Question must have been requested")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let question = required(
+        state.question(&data.question),
+        "a decided Question must have been requested",
+    )?
+    .clone();
     if !question.pending() {
         return Err("a Question is decided once".to_owned());
     }
     if question.run != data.run {
         return Err("a decided Question must name its run".to_owned());
     }
-    let answered = if state.groups.contains_key(&question.chat) {
+    let answered = if state.group(&question.chat).is_some() {
         state
             .group_role(question.chat, data.user)
             .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
@@ -122,11 +128,10 @@ pub(super) fn apply_decided(
         return Err("a Question's option answer names one of its options".to_owned());
     }
     if let Some(answer_id) = data.message {
-        let answer = state
-            .messages
-            .iter()
-            .find(|message| message.id == answer_id)
-            .ok_or("a Question's answer Message must exist")?;
+        let answer = required(
+            state.message(&answer_id),
+            "a Question's answer Message must exist",
+        )?;
         if answer.chat != question.chat
             || !matches!(answer.author, Author::User(user) if user == data.user)
         {
@@ -135,37 +140,44 @@ pub(super) fn apply_decided(
             );
         }
     }
-    let run = state
-        .runs
-        .get(&data.run)
-        .ok_or("a decided Question must belong to a run")?;
+    let run = required(
+        state.run(&data.run),
+        "a decided Question must belong to a run",
+    )?;
     if run.status != RunStatus::Waiting || run.question != Some(data.question) {
         return Err("a Question is decided only while its run waits for it".to_owned());
     }
-    let question = state.questions.get_mut(&data.question).unwrap();
+    let question = required(
+        state.question_mut(&data.question),
+        "a decided Question must have been requested",
+    )?;
     question.decision = Some(data.decision);
     question.answer = data.message;
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a decided Question must belong to a run")?;
+    let run = required(
+        state.run_mut(&data.run),
+        "a decided Question must belong to a run",
+    )?;
     run.question = None;
     run.status = RunStatus::Running;
     super::board::apply_run_waiting(state, data.run, false);
-    state.follow_run(data.run);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Expires one unattended Question and resumes the Run.
-pub(super) fn apply_expired(
-    state: &mut State,
+pub(super) fn apply_expired<S>(
+    state: &mut S,
     event: &Event,
     data: QuestionExpired,
-) -> Result<(), String> {
-    let question = state
-        .questions
-        .get(&data.question)
-        .ok_or("an expired Question must have been requested")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let question = required(
+        state.question(&data.question),
+        "an expired Question must have been requested",
+    )?
+    .clone();
     if !question.pending() {
         return Err("a Question expires only while it is pending".to_owned());
     }
@@ -177,22 +189,26 @@ pub(super) fn apply_expired(
     {
         return Err("a Question expires as its run's Bot".to_owned());
     }
-    let run = state
-        .runs
-        .get(&data.run)
-        .ok_or("an expired Question must belong to a run")?;
+    let run = required(
+        state.run(&data.run),
+        "an expired Question must belong to a run",
+    )?;
     if run.status != RunStatus::Waiting || run.question != Some(data.question) {
         return Err("a Question expires only while its run waits for it".to_owned());
     }
-    state.questions.get_mut(&data.question).unwrap().expired = true;
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("an expired Question must belong to a run")?;
+    required(
+        state.question_mut(&data.question),
+        "an expired Question must have been requested",
+    )?
+    .expired = true;
+    let run = required(
+        state.run_mut(&data.run),
+        "an expired Question must belong to a run",
+    )?;
     run.question = None;
     run.status = RunStatus::Running;
     super::board::apply_run_waiting(state, data.run, false);
-    state.follow_run(data.run);
+    state.follow_run(data.run)?;
     Ok(())
 }
 

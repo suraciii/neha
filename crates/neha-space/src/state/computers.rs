@@ -12,7 +12,10 @@ use neha::record::{
 use super::*;
 
 /// Creates a Computer and its place in the roster.
-pub(super) fn apply_created(state: &mut State, data: ComputerCreated) -> Result<(), String> {
+pub(super) fn apply_created<S: StateAccess>(
+    state: &mut S,
+    data: ComputerCreated,
+) -> Result<(), String> {
     let kind = data.kind.as_str().to_owned();
     let local = kind == "local";
     // A Hosted Computer always runs in the Space's own sandbox; only a real
@@ -36,7 +39,7 @@ pub(super) fn apply_created(state: &mut State, data: ComputerCreated) -> Result<
     } else {
         data.name
     };
-    state.computers.insert(
+    state.insert_computer(
         data.computer,
         ComputerView {
             id: data.computer,
@@ -68,19 +71,21 @@ pub(super) fn apply_created(state: &mut State, data: ComputerCreated) -> Result<
             sandboxed,
         },
     );
-    state.computer_order.push(data.computer);
+    state.push_computer_order(data.computer);
     Ok(())
 }
 
 /// Changes a Hosted Computer's sharing as its owner.
-pub(super) fn apply_updated(
-    state: &mut State,
+pub(super) fn apply_updated<S>(
+    state: &mut S,
     event: &neha::record::Event,
     data: ComputerUpdated,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let computer = state
-        .computers
-        .get(&data.computer)
+        .computer(&data.computer)
         .ok_or("an updated Computer must exist")?;
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
         return Err("a Computer update comes from its owner".to_owned());
@@ -93,8 +98,7 @@ pub(super) fn apply_updated(
     }
     if data.sharing == ComputerSharing::Exclusive
         && state
-            .bots
-            .values()
+            .bots()
             .filter(|bot| bot.computer == data.computer)
             .count()
             > 1
@@ -102,22 +106,23 @@ pub(super) fn apply_updated(
         return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
     }
     let computer = state
-        .computers
-        .get_mut(&data.computer)
+        .computer_mut(&data.computer)
         .ok_or("an updated Computer must exist")?;
     computer.sharing = data.sharing;
     Ok(())
 }
 
 /// Renames a Hosted Desktop as its owner.
-pub(super) fn apply_renamed(
-    state: &mut State,
+pub(super) fn apply_renamed<S>(
+    state: &mut S,
     event: &neha::record::Event,
     data: ComputerRenamed,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let computer = state
-        .computers
-        .get(&data.computer)
+        .computer(&data.computer)
         .ok_or("a renamed Desktop must exist")?;
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
         return Err("a Desktop rename comes from its owner".to_owned());
@@ -129,33 +134,32 @@ pub(super) fn apply_renamed(
         return Err("the Space Computer cannot be renamed".to_owned());
     }
     let computer = state
-        .computers
-        .get_mut(&data.computer)
+        .computer_mut(&data.computer)
         .ok_or("a renamed Desktop must exist")?;
     computer.name = data.name;
     Ok(())
 }
 
 /// Deletes a Computer only after its Bots have moved elsewhere.
-pub(super) fn apply_deleted(
-    state: &mut State,
+pub(super) fn apply_deleted<S>(
+    state: &mut S,
     event: &neha::record::Event,
     data: ComputerDeleted,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let computer = state
-        .computers
-        .get(&data.computer)
+        .computer(&data.computer)
         .ok_or("a deleted Computer must exist")?;
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
         return Err("a Computer deletion comes from its owner".to_owned());
     }
-    if state.bots.values().any(|bot| bot.computer == data.computer) {
+    if state.bots().any(|bot| bot.computer == data.computer) {
         return Err("a Computer with Bots cannot be deleted".to_owned());
     }
-    state.computers.remove(&data.computer);
-    state
-        .computer_order
-        .retain(|computer| *computer != data.computer);
+    state.remove_computer(&data.computer);
+    state.retain_computer_order(|computer| *computer != data.computer);
     Ok(())
 }
 

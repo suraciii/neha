@@ -6,20 +6,19 @@ use neha::record::{
     TaskStateChanged, TaskUpdated,
 };
 
-use super::{BoardView, State, TaskView};
+use super::{BoardView, State, StateAccess, TaskView};
 
 /// Whether every dependency of one Task is complete.
-fn ready(state: &State, task: &TaskView) -> bool {
+fn ready<S: StateAccess>(state: &S, task: &TaskView) -> bool {
     task.needs.iter().all(|need| {
         state
-            .tasks
-            .get(need)
+            .task(need)
             .is_some_and(|task| task.state == TaskState::Completed)
     })
 }
 
-fn depends_on(
-    state: &State,
+fn depends_on<S: StateAccess>(
+    state: &S,
     from: Id,
     target: Id,
     seen: &mut std::collections::HashSet<Id>,
@@ -27,7 +26,7 @@ fn depends_on(
     if !seen.insert(from) {
         return false;
     }
-    let Some(task) = state.tasks.get(&from) else {
+    let Some(task) = state.task(&from) else {
         return false;
     };
     task.needs
@@ -37,17 +36,20 @@ fn depends_on(
 
 /// Whether replacing one Task's needs would make a cycle.
 pub(crate) fn forms_cycle(state: &State, task: Id, needs: &[Id]) -> bool {
+    forms_cycle_access(state, task, needs)
+}
+
+fn forms_cycle_access<S: StateAccess>(state: &S, task: Id, needs: &[Id]) -> bool {
     needs
         .iter()
         .any(|need| depends_on(state, *need, task, &mut std::collections::HashSet::new()))
 }
 
 /// Recomputes the waiting/ready state of downstream Tasks.
-fn unlock(state: &mut State) {
+fn unlock<S: StateAccess>(state: &mut S) {
     loop {
         let unlocked = state
-            .tasks
-            .values()
+            .tasks()
             .filter(|task| task.state == TaskState::Waiting && ready(state, task))
             .map(|task| task.task)
             .collect::<Vec<_>>();
@@ -55,7 +57,7 @@ fn unlock(state: &mut State) {
             break;
         }
         for task in unlocked {
-            if let Some(task) = state.tasks.get_mut(&task) {
+            if let Some(task) = state.task_mut(&task) {
                 task.state = TaskState::Ready;
             }
         }
@@ -63,20 +65,22 @@ fn unlock(state: &mut State) {
 }
 
 /// Applies one `neha.task.created` event.
-pub(super) fn apply_created(
-    state: &mut State,
+pub(super) fn apply_created<S>(
+    state: &mut S,
     event: &Event,
     data: TaskCreated,
-) -> Result<(), String> {
-    if !state.groups.contains_key(&data.group) {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    if state.group(&data.group).is_none() {
         return Err("a Task belongs to a known Group".to_owned());
     }
-    if state.tasks.contains_key(&data.task) {
+    if state.task(&data.task).is_some() {
         return Err("a Task is created once".to_owned());
     }
     let message = state
-        .messages
-        .iter()
+        .messages()
         .find(|message| message.id == data.root_message && message.chat == data.group)
         .ok_or("a Task belongs to a root Message of its Group")?;
     let thread = message.thread_id.unwrap_or(message.id);
@@ -98,20 +102,22 @@ pub(super) fn apply_created(
         created: event.at,
         changed_seq: event.seq,
     };
-    state.tasks.insert(data.task, task);
+    state.insert_task(data.task, task);
     unlock(state);
     Ok(())
 }
 
 /// Applies one `neha.task.updated` event.
-pub(super) fn apply_updated(
-    state: &mut State,
+pub(super) fn apply_updated<S>(
+    state: &mut S,
     event: &Event,
     data: TaskUpdated,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let view = state
-        .tasks
-        .get(&data.task)
+        .task(&data.task)
         .cloned()
         .ok_or("an updated Task must exist")?;
     if let Some(needs) = &data.needs {
@@ -119,31 +125,25 @@ pub(super) fn apply_updated(
             return Err("a Task cannot need itself".to_owned());
         }
         for need in needs {
-            if state
-                .tasks
-                .get(need)
-                .is_none_or(|need| need.group != view.group)
-            {
+            if state.task(need).is_none_or(|need| need.group != view.group) {
                 return Err("a Task depends on a Task in its Group".to_owned());
             }
         }
-        if forms_cycle(state, data.task, needs) {
+        if forms_cycle_access(state, data.task, needs) {
             return Err("a Task's dependencies cannot form a cycle".to_owned());
         }
     }
     let needs_now = data
         .needs
         .clone()
-        .unwrap_or_else(|| state.tasks[&data.task].needs.clone());
+        .unwrap_or_else(|| state.task(&data.task).expect("checked above").needs.clone());
     let needs_complete = needs_now.iter().all(|need| {
         state
-            .tasks
-            .get(need)
+            .task(need)
             .is_some_and(|need| need.state == TaskState::Completed)
     });
     let task = state
-        .tasks
-        .get_mut(&data.task)
+        .task_mut(&data.task)
         .ok_or("an updated Task must exist")?;
     if data.clear_assignee.unwrap_or(false) {
         task.assignee = None;
@@ -169,22 +169,23 @@ pub(super) fn apply_updated(
 }
 
 /// Applies one `neha.task.state_changed` event.
-pub(super) fn apply_state_changed(
-    state: &mut State,
+pub(super) fn apply_state_changed<S>(
+    state: &mut S,
     event: &Event,
     data: TaskStateChanged,
-) -> Result<(), String> {
-    let needs_complete = state.tasks.get(&data.task).is_some_and(|task| {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let needs_complete = state.task(&data.task).is_some_and(|task| {
         task.needs.iter().all(|need| {
             state
-                .tasks
-                .get(need)
+                .task(need)
                 .is_some_and(|need| need.state == TaskState::Completed)
         })
     });
     let task = state
-        .tasks
-        .get_mut(&data.task)
+        .task_mut(&data.task)
         .ok_or("a changed Task must exist")?;
     if task.state == data.state {
         task.changed_seq = event.seq;
@@ -242,15 +243,18 @@ pub(super) fn apply_state_changed(
 }
 
 /// Applies one `neha.board.created` event.
-pub(super) fn apply_board_created(
-    state: &mut State,
+pub(super) fn apply_board_created<S>(
+    state: &mut S,
     event: &Event,
     data: BoardCreated,
-) -> Result<(), String> {
-    if state.boards.contains_key(&data.board) {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    if state.board(&data.board).is_some() {
         return Err("a Board is created once".to_owned());
     }
-    state.boards.insert(
+    state.insert_board(
         data.board,
         BoardView {
             board: data.board,
@@ -265,14 +269,16 @@ pub(super) fn apply_board_created(
 }
 
 /// Applies one `neha.board.updated` event.
-pub(super) fn apply_board_updated(
-    state: &mut State,
+pub(super) fn apply_board_updated<S>(
+    state: &mut S,
     _event: &Event,
     data: BoardUpdated,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let board = state
-        .boards
-        .get_mut(&data.board)
+        .board_mut(&data.board)
         .ok_or("an updated Board must exist")?;
     if let Some(name) = data.name {
         board.name = name;
@@ -287,43 +293,51 @@ pub(super) fn apply_board_updated(
 }
 
 /// Applies one `neha.board.deleted` event.
-pub(super) fn apply_board_deleted(
-    state: &mut State,
+pub(super) fn apply_board_deleted<S>(
+    state: &mut S,
     _event: &Event,
     data: BoardDeleted,
-) -> Result<(), String> {
-    state.boards.remove(&data.board);
-    for group in state.groups.values_mut() {
-        if group.board_id == Some(data.board) {
-            group.board_id = None;
-        }
-    }
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    state.remove_board(&data.board);
+    state.update_groups_where(
+        |_, group| group.board_id == Some(data.board),
+        |_, group| group.board_id = None,
+    );
     Ok(())
 }
 
 /// Applies one `neha.group.board_set` event.
-pub(super) fn apply_group_board_set(
-    state: &mut State,
+pub(super) fn apply_group_board_set<S>(
+    state: &mut S,
     _event: &Event,
     data: GroupBoardSet,
-) -> Result<(), String> {
-    let group = state
-        .groups
-        .get_mut(&data.group)
-        .ok_or("a Group Board change names its Group")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     // A Board that was deleted between the command's check and this apply
     // detaches instead of poisoning the record.
-    group.board_id = data.board.filter(|board| state.boards.contains_key(board));
+    let board = data.board.filter(|board| state.board(board).is_some());
+    let group = state
+        .group_mut(&data.group)
+        .ok_or("a Group Board change names its Group")?;
+    group.board_id = board;
     Ok(())
 }
 
 /// Projects a Run standing aside on a person or resuming from one.
-pub(super) fn apply_run_waiting(state: &mut State, run: Id, waiting: bool) {
+pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting: bool) {
     let Some(task) = state
-        .tasks
-        .values_mut()
+        .tasks()
         .find(|task| task.active_run == Some(run))
+        .map(|task| task.task)
     else {
+        return;
+    };
+    let Some(task) = state.task_mut(&task) else {
         return;
     };
     if waiting && task.state == TaskState::Claimed {
@@ -334,16 +348,19 @@ pub(super) fn apply_run_waiting(state: &mut State, run: Id, waiting: bool) {
 }
 
 /// Settles the Task one finished Run was working.
-pub(super) fn apply_run_finished(
-    state: &mut State,
+pub(super) fn apply_run_finished<S: StateAccess>(
+    state: &mut S,
     run: neha::id::Id,
     status: neha::record::RunStatus,
 ) {
     let Some(task) = state
-        .tasks
-        .values_mut()
+        .tasks()
         .find(|task| task.active_run == Some(run))
+        .map(|task| task.task)
     else {
+        return;
+    };
+    let Some(task) = state.task_mut(&task) else {
         return;
     };
     match status {

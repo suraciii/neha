@@ -13,18 +13,24 @@ use neha::record::{
 
 use neha::time::Timestamp;
 
-use super::{RunStatus, State, VaultRequestView, VaultView};
+use super::{
+    RunStatus, State, StateAccess, StateCollections, VaultRequestView, VaultView, optional,
+    present, required,
+};
 
 /// Records a Bot's request and parks its Run until the User answers.
-pub(super) fn apply_requested(
-    state: &mut State,
+pub(super) fn apply_requested<S>(
+    state: &mut S,
     event: &Event,
     data: VaultRequested,
-) -> Result<(), String> {
-    let run = state
-        .runs
-        .get(&data.run)
-        .ok_or("a Vault request must belong to an existing run")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let run = required(
+        state.run(&data.run),
+        "a Vault request must belong to an existing run",
+    )?;
     if !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
         return Err("a Vault request belongs to a working run".to_owned());
     }
@@ -37,7 +43,7 @@ pub(super) fn apply_requested(
     if event.acting != Some(run.acting) {
         return Err("a Vault request names the User the Bot acts for".to_owned());
     }
-    if state.vault_requests.contains_key(&data.request) {
+    if present(state.vault_request(&data.request))? {
         return Err("a Vault request is recorded once".to_owned());
     }
     // The name identifies an entry to its owner: a request either adds a new
@@ -51,12 +57,13 @@ pub(super) fn apply_requested(
         }
         _ => {}
     }
-    let Some(run) = state.runs.get_mut(&data.run) else {
-        return Err("a Vault request must belong to an existing run".to_owned());
-    };
+    let run = required(
+        state.run_mut(&data.run),
+        "a Vault request must belong to an existing run",
+    )?;
     run.status = RunStatus::Waiting;
     run.vault_request = Some(data.request);
-    state.vault_requests.insert(
+    state.insert_vault_request(
         data.request,
         VaultRequestView {
             request: data.request,
@@ -80,28 +87,27 @@ pub(super) fn apply_requested(
             seq: event.seq,
         },
     );
-    state.follow_run(data.run);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Saves an entry's metadata and resumes the Run that asked for it.
-pub(super) fn apply_saved(
-    state: &mut State,
-    event: &Event,
-    data: VaultSaved,
-) -> Result<(), String> {
-    if !state.users.contains_key(&data.owner) {
+pub(super) fn apply_saved<S>(state: &mut S, event: &Event, data: VaultSaved) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    if state.user(&data.owner).is_none() {
         return Err("a Vault entry must belong to an existing User".to_owned());
     }
-    if state.vault_entry(data.entry).is_some() {
+    if state.vault_entry(&data.entry).is_some() {
         return Err("a Vault entry is recorded once".to_owned());
     }
     let request = match data.request {
         Some(request) => {
-            let view = state
-                .vault_requests
-                .get(&request)
-                .ok_or("a Vault save must answer a recorded request")?;
+            let view = required(
+                state.vault_request(&request),
+                "a Vault save must answer a recorded request",
+            )?;
             if view.saved || view.declined || view.expired {
                 return Err("a Vault request is answered once".to_owned());
             }
@@ -111,10 +117,10 @@ pub(super) fn apply_saved(
             if view.kind != data.kind || view.name != data.name {
                 return Err("a Vault save keeps the entry its request asked for".to_owned());
             }
-            let run = state
-                .runs
-                .get(&view.run)
-                .ok_or("a Vault request must belong to an existing run")?;
+            let run = required(
+                state.run(&view.run),
+                "a Vault request must belong to an existing run",
+            )?;
             if run.acting != data.owner {
                 return Err("a Vault save names the request's User".to_owned());
             }
@@ -131,7 +137,7 @@ pub(super) fn apply_saved(
                 return Err("a Vault save replaces the entry its request named".to_owned());
             }
             let replaced = state
-                .vault_entry(replaced)
+                .vault_entry(&replaced)
                 .ok_or("a replaced Vault entry must exist")?;
             if replaced.owner != data.owner {
                 return Err("a replaced Vault entry belongs to the same User".to_owned());
@@ -145,12 +151,12 @@ pub(super) fn apply_saved(
     }
     // Every check ran before anything changed.
     if let Some(replaced) = data.replaced {
-        state.vault.retain(|entry| entry.entry != replaced);
+        state.retain_vault(|entry| entry.entry != replaced);
         // The replaced entry is gone, and its use goes with it: the
         // replacement entry starts with no last use until a Bot uses it.
-        state.vault_last_uses.remove(&replaced);
+        state.remove_vault_last_use(&replaced);
     }
-    state.vault.push(VaultView {
+    state.push_vault_entry(VaultView {
         entry: data.entry,
         owner: data.owner,
         kind: data.kind,
@@ -162,28 +168,31 @@ pub(super) fn apply_saved(
         seq: event.seq,
     });
     if let Some(request) = request {
-        if let Some(view) = state.vault_requests.get_mut(&request.request) {
+        if let Some(view) = optional(state.vault_request_mut(&request.request))? {
             view.saved = true;
         }
-        if let Some(run) = state.runs.get_mut(&request.run) {
+        if let Some(run) = optional(state.run_mut(&request.run))? {
             run.status = RunStatus::Running;
         }
-        state.follow_run(request.run);
+        state.follow_run(request.run)?;
     }
     Ok(())
 }
 
 /// Records the Bot's answer to a Vault tool call.
-pub(super) fn apply_answered(
-    state: &mut State,
+pub(super) fn apply_answered<S>(
+    state: &mut S,
     event: &Event,
     data: VaultAnswered,
-) -> Result<(), String> {
-    let (bot, acting) = state
-        .runs
-        .get(&data.run)
-        .map(|run| (run.bot, run.acting))
-        .ok_or("a Vault answer must belong to an existing run")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let run = required(
+        state.run(&data.run),
+        "a Vault answer must belong to an existing run",
+    )?;
+    let (bot, acting) = (run.bot, run.acting);
     if !matches!(event.author, Author::Bot(author) if author == bot) {
         return Err("a Vault answer is written by the run's Bot".to_owned());
     }
@@ -193,8 +202,7 @@ pub(super) fn apply_answered(
     // A call the record asked a card for is answered only after the User
     // saved the entry; every other Vault call answers at once.
     let waited = state
-        .vault_requests
-        .values()
+        .vault_requests()
         .find(|view| view.run == data.run && view.step == data.step && view.call == data.call);
     if let Some(view) = waited {
         if view.declined {
@@ -206,17 +214,16 @@ pub(super) fn apply_answered(
     }
     let request = waited.map(|view| view.request);
     if state
-        .vault_answers
-        .insert((data.run, data.step, data.call), data.answer)
+        .insert_vault_answer((data.run, data.step, data.call), data.answer)
         .is_some()
     {
         return Err("a Vault answer is recorded once".to_owned());
     }
     if let Some(request) = request {
-        if let Some(view) = state.vault_requests.get_mut(&request) {
+        if let Some(view) = optional(state.vault_request_mut(&request))? {
             view.answered = true;
         }
-        if let Some(run) = state.runs.get_mut(&data.run)
+        if let Some(run) = optional(state.run_mut(&data.run))?
             && run.vault_request == Some(request)
         {
             run.vault_request = None;
@@ -226,15 +233,19 @@ pub(super) fn apply_answered(
 }
 
 /// Expires one unattended credential request without saving an entry.
-pub(super) fn apply_expired(
-    state: &mut State,
+pub(super) fn apply_expired<S>(
+    state: &mut S,
     event: &Event,
     data: CredentialExpired,
-) -> Result<(), String> {
-    let view = state
-        .vault_requests
-        .get(&data.request)
-        .ok_or("an expired credential request must exist")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let view = required(
+        state.vault_request(&data.request),
+        "an expired credential request must exist",
+    )?
+    .clone();
     if !view.pending() {
         return Err("a credential request expires only while it is pending".to_owned());
     }
@@ -246,34 +257,42 @@ pub(super) fn apply_expired(
     {
         return Err("a credential request expires as its run's Bot".to_owned());
     }
-    let run = state
-        .runs
-        .get(&data.run)
-        .ok_or("an expired credential request must belong to a run")?;
+    let run = required(
+        state.run(&data.run),
+        "an expired credential request must belong to a run",
+    )?;
     if run.status != RunStatus::Waiting || run.vault_request != Some(data.request) {
         return Err("a credential request expires only while its run waits for it".to_owned());
     }
-    state.vault_requests.get_mut(&data.request).unwrap().expired = true;
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("an expired credential request must belong to a run")?;
+    required(
+        state.vault_request_mut(&data.request),
+        "an expired credential request must exist",
+    )?
+    .expired = true;
+    let run = required(
+        state.run_mut(&data.run),
+        "an expired credential request must belong to a run",
+    )?;
     run.vault_request = None;
     run.status = RunStatus::Running;
-    state.follow_run(data.run);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Declines a Vault request as its acting User.
-pub(super) fn apply_declined(
-    state: &mut State,
+pub(super) fn apply_declined<S>(
+    state: &mut S,
     event: &Event,
     data: VaultDeclined,
-) -> Result<(), String> {
-    let view = state
-        .vault_requests
-        .get(&data.request)
-        .ok_or("a declined Vault request must exist")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let view = required(
+        state.vault_request(&data.request),
+        "a declined Vault request must exist",
+    )?
+    .clone();
     if view.saved || view.declined || view.expired {
         return Err("a Vault request is answered once".to_owned());
     }
@@ -286,10 +305,10 @@ pub(super) fn apply_declined(
     {
         return Err("a Vault request is answered by its acting User".to_owned());
     }
-    if let Some(view) = state.vault_requests.get_mut(&data.request) {
+    if let Some(view) = optional(state.vault_request_mut(&data.request))? {
         view.declined = true;
     }
-    if let Some(run) = state.runs.get_mut(&data.run)
+    if let Some(run) = optional(state.run_mut(&data.run))?
         && run.vault_request == Some(data.request)
     {
         run.vault_request = None;
@@ -298,13 +317,16 @@ pub(super) fn apply_declined(
 }
 
 /// Removes a Vault entry as its owner.
-pub(super) fn apply_removed(
-    state: &mut State,
+pub(super) fn apply_removed<S>(
+    state: &mut S,
     event: &Event,
     data: VaultRemoved,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let owner = state
-        .vault_entry(data.entry)
+        .vault_entry(&data.entry)
         .map(|entry| entry.owner)
         .ok_or("a removed Vault entry must exist")?;
     let remover = match event.author {
@@ -316,47 +338,50 @@ pub(super) fn apply_removed(
     if remover != owner {
         return Err("only a Vault entry's owner removes it".to_owned());
     }
-    state.vault.retain(|entry| entry.entry != data.entry);
-    state.vault_last_uses.remove(&data.entry);
+    state.retain_vault(|entry| entry.entry != data.entry);
+    state.remove_vault_last_use(&data.entry);
     Ok(())
 }
 
 /// Records that a Computer may hold a Vault value.
-pub(super) fn apply_used(state: &mut State, event: &Event, data: VaultUsed) -> Result<(), String> {
-    if !state.bots.contains_key(&data.bot) {
+pub(super) fn apply_used<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: VaultUsed,
+) -> Result<(), String> {
+    if state.bot(&data.bot).is_none() {
         return Err("a Vault use must name an existing Bot".to_owned());
     }
-    if !state.computers.contains_key(&data.computer) {
+    if state.computer(&data.computer).is_none() {
         return Err("a Vault use must name an existing Computer".to_owned());
     }
-    state.vault_uses.insert((data.entry, data.computer));
+    state.insert_vault_use((data.entry, data.computer));
     // A use admitted after the entry was removed between the selection and
     // the audit is still audit for the Computer's exposure, but it must not
     // give a non-existent entry a last use. A later use of a live entry
     // replaces an earlier one.
-    if state.vault_entry(data.entry).is_some() {
-        state
-            .vault_last_uses
-            .insert(data.entry, (event.at, data.bot));
+    if state.vault_entry(&data.entry).is_some() {
+        state.insert_vault_last_use(data.entry, (event.at, data.bot));
     }
     Ok(())
 }
 
 /// Updates an entry's metadata or sealed generation as its owner.
-pub(super) fn apply_updated(
-    state: &mut State,
+pub(super) fn apply_updated<S>(
+    state: &mut S,
     event: &Event,
     data: VaultUpdated,
-) -> Result<(), String> {
-    let position = state
-        .vault
-        .iter()
-        .position(|entry| entry.entry == data.entry)
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let entry = state
+        .vault_entry(&data.entry)
         .ok_or("a Vault update names an existing entry")?;
-    if !state.users.contains_key(&data.owner) {
+    if state.user(&data.owner).is_none() {
         return Err("a Vault update names an existing User".to_owned());
     }
-    if state.vault[position].owner != data.owner {
+    if entry.owner != data.owner {
         return Err("a Vault update is its owner's".to_owned());
     }
     // The record's author rule admits any User, so the projection decides
@@ -364,7 +389,7 @@ pub(super) fn apply_updated(
     if !matches!(event.author, Author::User(author) if author == data.owner) {
         return Err("a Vault update is authored by its owner".to_owned());
     }
-    let entry = &mut state.vault[position];
+    let entry = state.vault_entry_mut(&data.entry).unwrap();
     entry.label = data.label;
     entry.hint = data.hint;
     entry.bots = data.bots;
@@ -398,7 +423,7 @@ impl State {
     /// Returns a Vault entry by identifier.
     #[must_use]
     pub fn vault_entry(&self, entry: Id) -> Option<&VaultView> {
-        self.vault.iter().find(|view| view.entry == entry)
+        StateCollections::vault_entry(self, &entry)
     }
 
     /// Returns the credential requests the acting User still has to answer,

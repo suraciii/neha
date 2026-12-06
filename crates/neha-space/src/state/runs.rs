@@ -8,32 +8,29 @@
 
 use neha::record::{
     ActionFinished, ActionStarted, Author, Event, RunAccess, RunContext, RunFinished, RunPlanned,
-    RunQueued, RunReply, RunResumed, RunStarted, RunSteered, RunStep, RunWaiting, ScreenControl,
+    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunSteered, RunStep, RunWaiting,
+    ScreenControl, ScreenControlAction,
 };
 
 use super::*;
 
 /// Projects one `RunQueued` event into its Run and Conversation state.
-pub(super) fn apply_queued(
-    state: &mut State,
-    event: &Event,
-    data: RunQueued,
-) -> Result<(), String> {
+pub(super) fn apply_queued<S>(state: &mut S, event: &Event, data: RunQueued) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let acting = event.acting.ok_or("a run names the User it acts for")?;
-    if !state.bots.contains_key(&data.bot) {
+    if state.bot(&data.bot).is_none() {
         return Err("a queued run must belong to an existing Bot".to_owned());
     }
-    if let Some(chat) = state.chats.get(&data.chat) {
+    if let Some(chat) = state.chat(&data.chat) {
         if chat.bot != data.bot || chat.owner != acting {
             return Err("a queued Chat run acts for its User with its Bot".to_owned());
         }
     } else if !state.can_act_in_conversation(data.chat, data.bot, acting) {
         return Err("a queued Group run needs a member and its Bot Access".to_owned());
     }
-    if let Some(message) = state
-        .messages
-        .iter()
-        .find(|message| message.id == data.message)
+    if let Some(message) = optional(state.message(&data.message))?
         && let Some(handoff) = &message.handoff
         && (data.command != handoff.command
             || !message.runs.contains(&data.run)
@@ -43,22 +40,22 @@ pub(super) fn apply_queued(
     {
         return Err("a handoff Run keeps its Message, target, and command".to_owned());
     }
-    if state.runs.contains_key(&data.run) {
+    if present(state.run(&data.run))? {
         return Err("a run is queued once".to_owned());
     }
     if data.origin == neha::record::RunOrigin::StandingWork {
         let transfers_check_slot = data.standing_work.is_some_and(|work| {
-            state.runs.values().any(|run| {
+            state.runs().any(|run| {
                 run.quiet
                     && run.standing_work == Some(work)
                     && run.standing_scheduled_at == data.standing_scheduled_at
             })
         });
         if !transfers_check_slot {
-            state.standing_admissions.push((data.run, event.at));
+            state.push_standing_admission((data.run, event.at));
         }
     }
-    state.runs.insert(
+    state.insert_run(
         data.run,
         RunView {
             id: data.run,
@@ -102,30 +99,29 @@ pub(super) fn apply_queued(
             waiting: None,
         },
     );
-    state.begin_run(data.run);
+    state.begin_run(data.run)?;
     Ok(())
 }
 
 /// Projects one `RunStarted` event into its Run and Conversation state.
-pub(super) fn apply_started(
-    state: &mut State,
-    event: &Event,
-    data: RunStarted,
-) -> Result<(), String> {
+pub(super) fn apply_started<S>(state: &mut S, event: &Event, data: RunStarted) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let acting = event.acting.ok_or("a run names the User it acts for")?;
-    let computer = state.bots.get(&data.bot).map(|bot| bot.computer);
-    match state.runs.entry(data.run) {
-        Entry::Occupied(mut run) => {
-            run.get_mut().status = RunStatus::Running;
-            run.get_mut().started = Some(event.seq);
-            run.get_mut().started_at = Some(event.at);
-            run.get_mut().computer = computer;
-            run.get_mut().budget_deadline = data.budget_deadline;
-        }
+    let computer = state.bot(&data.bot).map(|bot| bot.computer);
+    if let Some(run) = optional(state.run_mut(&data.run))? {
+        run.status = RunStatus::Running;
+        run.started = Some(event.seq);
+        run.started_at = Some(event.at);
+        run.computer = computer;
+        run.budget_deadline = data.budget_deadline;
+    } else {
         // A record this version wrote before it queued runs holds only
         // the start event; it still creates the run it started.
-        Entry::Vacant(run) => {
-            run.insert(RunView {
+        state.insert_run(
+            data.run,
+            RunView {
                 id: data.run,
                 chat: data.chat,
                 bot: data.bot,
@@ -165,23 +161,26 @@ pub(super) fn apply_started(
                 actions: Vec::new(),
                 plan: Vec::new(),
                 waiting: None,
-            });
-        }
+            },
+        );
     }
-    state.begin_run(data.run);
+    state.begin_run(data.run)?;
     Ok(())
 }
 
 /// Projects one `RunContext` event into its Run and Conversation state.
-pub(super) fn apply_context(
-    state: &mut State,
+pub(super) fn apply_context<S>(
+    state: &mut S,
     _event: &Event,
     data: RunContext,
-) -> Result<(), String> {
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a run context must belong to a queued run")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let run = required(
+        state.run_mut(&data.run),
+        "a run context must belong to a queued run",
+    )?;
     if run.status != RunStatus::Queued {
         return Err("a run context is recorded before the run starts".to_owned());
     }
@@ -191,15 +190,14 @@ pub(super) fn apply_context(
 }
 
 /// Projects one `RunAccess` event into its Run and Conversation state.
-pub(super) fn apply_access(
-    state: &mut State,
-    _event: &Event,
-    data: RunAccess,
-) -> Result<(), String> {
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a run's access must belong to a started run")?;
+pub(super) fn apply_access<S>(state: &mut S, _event: &Event, data: RunAccess) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let run = required(
+        state.run_mut(&data.run),
+        "a run's access must belong to a started run",
+    )?;
     if run.started.is_none() {
         return Err("a run's access is recorded after it starts".to_owned());
     }
@@ -215,26 +213,26 @@ pub(super) fn apply_access(
 }
 
 /// Projects one `RunFinished` event into its Run and Conversation state.
-pub(super) fn apply_finished(
-    state: &mut State,
+pub(super) fn apply_finished<S>(
+    state: &mut S,
     event: &Event,
     data: RunFinished,
-) -> Result<(), String> {
-    state.recovered_runs.remove(&data.run);
-    state.final_recovered_runs.remove(&data.run);
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    state.remove_recovered_run(&data.run);
+    state.remove_final_recovered_run(&data.run);
     // A token lives only while its run does.
-    state.bot_tokens.retain(|_, token| token.run != data.run);
+    state.retain_bot_tokens(|_, token| token.run != data.run);
     // A finished run never resumes, so the per-call plan lists a
     // replay would read are dead weight: the run keeps the newest
     // list for `run_show`.
-    state.plan_writes.retain(|(run, _, _), _| *run != data.run);
+    state.retain_plan_writes(|(run, _, _), _| *run != data.run);
     state.release_finished_replay_state(data.run);
     state.record_run_finished_usage(data.run, data.usage);
     let projected_usage = Some(state.run_usage(data.run));
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a finished run must have started")?;
+    let run = required(state.run_mut(&data.run), "a finished run must have started")?;
     run.status = data.status;
     run.reply = data.reply;
     run.usage = projected_usage;
@@ -245,41 +243,48 @@ pub(super) fn apply_finished(
     run.vault_request = None;
     run.question = None;
     run.waiting = None;
-    for question in state
-        .questions
-        .values_mut()
-        .filter(|question| question.run == data.run && question.pending())
-    {
-        question.closed = true;
-    }
+    state.update_questions_where(
+        |_, question| question.run == data.run && question.pending(),
+        |_, question| question.closed = true,
+    );
     // A finished run never resumes, so its live decision binding
     // and the screenshots it never finished are dead weight.
-    state.run_decisions.remove(&data.run);
-    if let Some(run) = state.runs.get(&data.run) {
-        for action in &run.actions {
-            state.screenshot_generations.remove(&action.id);
-        }
+    state.remove_run_decision(&data.run);
+    let screenshot_actions = optional(state.run(&data.run))?
+        .map(|run| {
+            run.actions
+                .iter()
+                .map(|action| action.id)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for action in screenshot_actions {
+        state.remove_screenshot_generation(&action);
     }
-    state.resume_notes.remove(&data.run);
-    standing::apply_run_finished(state, data.run, data.status, error.as_deref());
+    state.remove_resume_note(&data.run);
+    standing::apply_run_finished(state, data.run, data.status, error.as_deref())?;
     super::board::apply_run_finished(state, data.run, data.status);
-    state.handoff_runs.remove(&data.run);
-    state.handoff_since.remove(&data.run);
-    state.handoff_observed.remove(&data.run);
-    state.observation_required.remove(&data.run);
-    state.wait_skips.remove(&data.run);
-    state.run_observations.remove(&data.run);
-    state.reply_seqs.retain(|(run, _), _| *run != data.run);
-    state.follow_run(data.run);
+    state.remove_handoff_run(&data.run);
+    state.remove_handoff_since(&data.run);
+    state.remove_handoff_observed(&data.run);
+    state.remove_observation_required(&data.run);
+    state.remove_wait_skip(&data.run);
+    state.remove_run_observation(&data.run);
+    state.retain_reply_seqs(|(run, _), _| *run != data.run);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Projects one `RunStep` event into its Run and Conversation state.
-pub(super) fn apply_step(state: &mut State, event: &Event, data: RunStep) -> Result<(), String> {
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a step must belong to a started run")?;
+pub(super) fn apply_step<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: RunStep,
+) -> Result<(), String> {
+    let run = required(
+        state.run_mut(&data.run),
+        "a step must belong to a started run",
+    )?;
     run.steps.push(StepView {
         index: data.step,
         usage: data.usage,
@@ -287,56 +292,68 @@ pub(super) fn apply_step(state: &mut State, event: &Event, data: RunStep) -> Res
         skipped: data.skipped,
     });
     if state.record_run_step_usage(data.run, data.step, data.usage) {
-        state.refresh_run_usage(data.run, event.seq);
+        state.refresh_run_usage(data.run, event.seq)?;
     }
     // The step's own record now holds every skipped call, so the
     // interim list a wait recorded is no longer needed.
-    state.wait_skips.remove(&data.run);
+    state.remove_wait_skip(&data.run);
     // A guarded step that recorded the screenshot it needed is
     // the one step the guard covers: the next Model decision may
     // act on what it sees.
-    if state.handoff_runs.contains(&data.run) && state.handoff_observed.remove(&data.run) {
-        state.handoff_runs.remove(&data.run);
-        state.handoff_since.remove(&data.run);
+    if state.handoff_run_contains(&data.run) && state.remove_handoff_observed(&data.run) {
+        state.remove_handoff_run(&data.run);
+        state.remove_handoff_since(&data.run);
     }
     Ok(())
 }
 
 /// Projects one `ActionStarted` event into its Run and Conversation state.
-pub(super) fn apply_action_started(
-    state: &mut State,
+pub(super) fn apply_action_started<S>(
+    state: &mut S,
     event: &Event,
     data: ActionStarted,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     // A script action carries the identity the Space dispatched,
     // resolved before it started. A call that never runs has none,
     // so it never consumes the first-run consent; a record written
     // before identities existed has none either.
     let acting = event.acting;
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("an action must belong to a started run")?;
-    let group = state.groups.contains_key(&run.chat);
-    run.once_grant = None;
+    let run = required(
+        state.run(&data.run),
+        "an action must belong to a started run",
+    )?;
+    let group = state.group(&run.chat).is_some();
+    let bot = run.bot;
+    let pair = run.computer.map(|computer| (computer, bot));
     // The action start checkpoints the calls the step already
     // skipped before it: a restart before the step completes reads
     // them at their positions instead of matching their tools
     // against later actions.
     if !data.skipped.is_empty() {
-        state.wait_skips.insert(data.run, data.skipped.clone());
+        state.insert_wait_skip(data.run, data.skipped.clone());
     }
     if !group
         && let (Some(skill), Some(script), Some(acting)) = (data.skill, data.script.clone(), acting)
     {
-        state.script_runs.insert((run.bot, acting, skill, script));
+        state.insert_script_run((bot, acting, skill, script));
     }
     if !group && let (Some(server), Some(acting)) = (data.server, acting) {
-        state
-            .mcp_calls
-            .insert((run.bot, acting, server, data.tool.clone()));
+        state.insert_mcp_call((bot, acting, server, data.tool.clone()));
     }
     let screenshot = data.server.is_none() && tools::observes_screen(&data.tool, true);
+    state.insert_run_decision(data.run, data.decision);
+    if screenshot && let Some(pair) = pair {
+        let generation = state.screen_generation(pair.0, pair.1);
+        state.insert_screenshot_generation(data.action, generation);
+    }
+    let run = required(
+        state.run_mut(&data.run),
+        "an action must belong to a started run",
+    )?;
+    run.once_grant = None;
     run.actions.push(ActionView {
         id: data.action,
         step: data.step,
@@ -355,33 +372,22 @@ pub(super) fn apply_action_started(
         error: None,
         image: None,
     });
-    // Every action carries the observation its reply was decided
-    // from: a restart replays the binding the dispatch checks
-    // against.
-    state.run_decisions.insert(data.run, data.decision);
-    // A screenshot shows the screen as it was when the action
-    // started, so the generation it records is the one in force now
-    // and not the one a later result lands at.
-    if screenshot {
-        let pair = run.computer.map(|computer| (computer, run.bot));
-        if let Some(pair) = pair {
-            let generation = state.screen_generation(pair.0, pair.1);
-            state.screenshot_generations.insert(data.action, generation);
-        }
-    }
     Ok(())
 }
 
 /// Projects one `ActionFinished` event into its Run and Conversation state.
-pub(super) fn apply_action_finished(
-    state: &mut State,
+pub(super) fn apply_action_finished<S>(
+    state: &mut S,
     _event: &Event,
     data: ActionFinished,
-) -> Result<(), String> {
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a finished action must belong to a started run")?;
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let run = required(
+        state.run_mut(&data.run),
+        "a finished action must belong to a started run",
+    )?;
     let pair = run.computer.map(|computer| (computer, run.bot));
     let action = run
         .actions
@@ -405,36 +411,37 @@ pub(super) fn apply_action_finished(
     let screenshot = data.server.is_none()
         && tools::observes_screen(&data.tool, recorded_image)
         && data.status == neha::record::ActionStatus::Succeeded;
-    if screenshot && state.handoff_runs.contains(&data.run) {
+    if screenshot && state.handoff_run_contains(&data.run) {
         // The observation is recorded, but the reply that asked
         // the input without it is still running: the guard clears
         // when the step completes.
-        state.handoff_observed.insert(data.run);
+        state.insert_handoff_observed(data.run);
     }
     // The picture shows the screen as the generation it was taken
     // at holds it: a screenshot whose result lands after a control
     // change or resume keeps the look it took, so the change makes
     // it stale.
-    let started_at = state.screenshot_generations.remove(&data.action);
+    let started_at = state.remove_screenshot_generation(&data.action);
     if screenshot && let Some(pair) = pair {
         let generation = started_at.unwrap_or_else(|| state.screen_generation(pair.0, pair.1));
-        state.run_observations.insert(data.run, generation);
+        state.insert_run_observation(data.run, generation);
     }
     // The record says whether this action's refusal left the run
     // owing a fresh look, so a restart refuses every later screen
     // input until a new decision binds a screenshot.
     if data.observation_required {
-        state.observation_required.insert(data.run);
+        state.insert_observation_required(data.run);
     }
     Ok(())
 }
 
 /// Projects one `RunReply` event into its Run and Conversation state.
-pub(super) fn apply_reply(state: &mut State, event: &Event, data: RunReply) -> Result<(), String> {
-    let run = state
-        .runs
-        .get(&data.run)
-        .ok_or("a reply must belong to a started run")?;
+pub(super) fn apply_reply<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: RunReply,
+) -> Result<(), String> {
+    let run = required(state.run(&data.run), "a reply must belong to a started run")?;
     let pair = run.computer.map(|computer| (computer, run.bot));
     // A reply consumes exactly the steered Messages the request read. The
     // record's own list decides the input a replay rebuilds, so a list that
@@ -442,13 +449,11 @@ pub(super) fn apply_reply(state: &mut State, event: &Event, data: RunReply) -> R
     // already consumed, is not a state this Space can replay.
     if !data.consumed_steers.is_empty() {
         let steered = state
-            .run_steers
-            .get(&data.run)
+            .run_steer(&data.run)
             .map(Vec::as_slice)
             .unwrap_or_default();
         let already: std::collections::HashSet<Id> = state
-            .replies
-            .get(&data.run)
+            .reply(&data.run)
             .map(|replies| {
                 replies
                     .iter()
@@ -469,24 +474,24 @@ pub(super) fn apply_reply(state: &mut State, event: &Event, data: RunReply) -> R
     // The reply records the observation the Model decided from, so
     // its dispatch and a replay judge the screen against the same
     // look.
-    state.run_decisions.insert(data.run, data.decision);
+    state.insert_run_decision(data.run, data.decision);
     // A decision that bound the run's last picture while the screen
     // still stood at that picture's generation is the fresh look a
     // refused input asked for. A handoff between that decision and
     // the reply keeps the requirement on: the reply acted on a
     // screen the User changed.
     if let Some(pair) = pair
-        && let Some(observed) = state.run_observations.get(&data.run).copied()
+        && let Some(observed) = state.run_observation(&data.run).copied()
         && data.decision == Some(observed)
         && observed == state.screen_generation(pair.0, pair.1)
     {
-        state.observation_required.remove(&data.run);
+        state.remove_observation_required(&data.run);
     }
-    state.reply_seqs.insert((data.run, data.step), event.seq);
+    state.insert_reply_seq((data.run, data.step), event.seq);
     if state.record_run_reply_usage(data.run, data.step, data.usage) {
-        state.refresh_run_usage(data.run, event.seq);
+        state.refresh_run_usage(data.run, event.seq)?;
     }
-    state.replies.entry(data.run).or_default().push(data);
+    state.reply_entry(data.run).push(data);
     Ok(())
 }
 
@@ -496,33 +501,31 @@ pub(super) fn apply_reply(state: &mut State, event: &Event, data: RunReply) -> R
 /// and still be working, its acting User must be the author, and the Message
 /// must be that User's Message in the Run's Conversation. The write path
 /// checks the same rules against the Bot's one active Run.
-pub(super) fn apply_steered(
-    state: &mut State,
-    event: &Event,
-    data: RunSteered,
-) -> Result<(), String> {
+pub(super) fn apply_steered<S>(state: &mut S, event: &Event, data: RunSteered) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(sender) = event.author else {
         return Err("a steer is written by the User it came from".to_owned());
     };
-    let run = state
-        .runs
-        .get(&data.run)
-        .ok_or("a steer must belong to an existing Run")?;
+    let run = required(
+        state.run(&data.run),
+        "a steer must belong to an existing Run",
+    )?;
     if run.status != RunStatus::Running {
         return Err("a steer joins only a working Run".to_owned());
     }
     if run.acting != sender {
         return Err("a steer names the User its Run acts for".to_owned());
     }
-    let message = state
-        .messages
-        .iter()
-        .find(|message| message.id == data.message)
-        .ok_or("a steer names a recorded Message")?;
+    let message = required(
+        state.message(&data.message),
+        "a steer names a recorded Message",
+    )?;
     if message.chat != run.chat || message.author != Author::User(sender) {
         return Err("a steer's Message belongs to its Run and its User".to_owned());
     }
-    let steers = state.run_steers.entry(data.run).or_default();
+    let steers = state.run_steer_entry(data.run);
     if steers.contains(&data.message) {
         return Err("a Message steers a Run once".to_owned());
     }
@@ -531,16 +534,15 @@ pub(super) fn apply_steered(
 }
 
 /// Projects one `RunWaiting` event into its Run and Conversation state.
-pub(super) fn apply_waiting(
-    state: &mut State,
-    event: &Event,
-    data: RunWaiting,
-) -> Result<(), String> {
+pub(super) fn apply_waiting<S>(state: &mut S, event: &Event, data: RunWaiting) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let (author, acting) = (event.author, event.acting);
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a wait must belong to a started run")?;
+    let run = required(
+        state.run_mut(&data.run),
+        "a wait must belong to a started run",
+    )?;
     let answering = data.answer.is_some();
     // The Bot writes the wait it stood aside with; the acting
     // User writes the answer.
@@ -628,33 +630,30 @@ pub(super) fn apply_waiting(
     // The wait records the calls its step skipped before it, so
     // the resume reads them at their positions.
     if !data.skipped.is_empty() {
-        state.wait_skips.insert(data.run, data.skipped.clone());
+        state.insert_wait_skip(data.run, data.skipped.clone());
     }
     // The Bot's wait parks the reply its screen-input calls belong
     // to, so a resume rechecks the screen against the observation
     // the Model decided from.
     if bot_wait {
-        state.run_decisions.insert(data.run, data.decision);
+        state.insert_run_decision(data.run, data.decision);
     }
-    let waiting = state
-        .runs
-        .get(&data.run)
-        .is_some_and(|run| run.status == RunStatus::Waiting);
+    let waiting =
+        optional(state.run(&data.run))?.is_some_and(|run| run.status == RunStatus::Waiting);
     super::board::apply_run_waiting(state, data.run, waiting);
-    state.follow_run(data.run);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Projects one `RunResumed` event into its Run and Conversation state.
-pub(super) fn apply_resumed(
-    state: &mut State,
-    event: &Event,
-    data: RunResumed,
-) -> Result<(), String> {
-    let run = state
-        .runs
-        .get_mut(&data.run)
-        .ok_or("a resume must belong to a started run")?;
+pub(super) fn apply_resumed<S>(state: &mut S, event: &Event, data: RunResumed) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let run = required(
+        state.run_mut(&data.run),
+        "a resume must belong to a started run",
+    )?;
     if !matches!(event.author, Author::Bot(bot) if bot == run.bot)
         || event.acting != Some(run.acting)
     {
@@ -684,33 +683,36 @@ pub(super) fn apply_resumed(
     // The resumed run continues through the interrupted-run path:
     // the pump must pick it up, and its first request reads the
     // sentence the resume recorded.
-    state.recovered_runs.insert(data.run);
-    state.resume_notes.insert(data.run, data.instruction);
+    state.insert_recovered_run(data.run);
+    state.insert_resume_note(data.run, data.instruction);
     // A User gave a screen back: the run must look again before
     // it acts on what it sees.
     if matches!(
         data.reason,
         RunResumeReason::Control | RunResumeReason::TakeoverAccepted
     ) {
-        state.handoff_runs.insert(data.run);
-        state.handoff_since.insert(data.run, event.seq);
-        state.handoff_observed.remove(&data.run);
+        state.insert_handoff_run(data.run);
+        state.insert_handoff_since(data.run, event.seq);
+        state.remove_handoff_observed(&data.run);
         // A resume moves no generation of its own: the claim,
         // release, expiry, or move that ended the control already
         // counted it, and the Computer heard that count with the
         // control notice. The worker and the Space therefore judge
         // every action against the same number.
     }
-    state.follow_run(data.run);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Records the screen generation change used to assess screenshot freshness.
-pub(super) fn apply_screen_control(
-    state: &mut State,
+pub(super) fn apply_screen_control<S>(
+    state: &mut S,
     _event: &Event,
     data: ScreenControl,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     // Who holds a screen's keyboard and mouse is the live state of
     // the screens, which the Space keeps while a viewer is
     // connected. What a replayed projection needs is how many
@@ -718,35 +720,31 @@ pub(super) fn apply_screen_control(
     // before one shows a screen a User has changed since.
     let pair = match data.action {
         ScreenControlAction::Moved => state
-            .screen_moved_from
-            .get(&data.bot)
+            .screen_moved_from(&data.bot)
             .copied()
             .map(|from| (from, data.bot)),
         ScreenControlAction::Claimed
         | ScreenControlAction::Released
-        | ScreenControlAction::Expired => {
-            state.bots.get(&data.bot).map(|bot| (bot.computer, bot.id))
-        }
+        | ScreenControlAction::Expired => state.bot(&data.bot).map(|bot| (bot.computer, bot.id)),
     };
     if let Some(pair) = pair {
         let key = state.screen_key(pair.0, pair.1);
-        *state.screen_generations.entry(key).or_default() += 1;
+        *state.screen_generation_entry_or_default(key) += 1;
     }
     Ok(())
 }
 
 /// Projects one `RunPlanned` event into its Run and Conversation state.
-pub(super) fn apply_planned(
-    state: &mut State,
-    event: &Event,
-    data: RunPlanned,
-) -> Result<(), String> {
+pub(super) fn apply_planned<S>(state: &mut S, event: &Event, data: RunPlanned) -> Result<(), String>
+where
+    S: StateAccess,
+{
     // Every check runs before anything changes: a refused event
     // leaves the projection exactly as it was.
-    let run = state
-        .runs
-        .get(&data.run)
-        .ok_or("a plan write must belong to an existing run")?;
+    let run = required(
+        state.run(&data.run),
+        "a plan write must belong to an existing run",
+    )?;
     let (bot, acting, status) = (run.bot, run.acting, run.status);
     if status != RunStatus::Running {
         return Err("a plan write belongs to a running run".to_owned());
@@ -761,7 +759,7 @@ pub(super) fn apply_planned(
     // and its list is the one that call asked for: a write for a
     // call that never asked for a plan, a refused call, or a list
     // its arguments do not name is no plan.
-    let asked = state.replies.get(&data.run).is_some_and(|replies| {
+    let asked = state.reply(&data.run).is_some_and(|replies| {
         replies.iter().any(|reply| {
             reply.step == data.step
                 && reply.calls.iter().any(|call| {
@@ -774,20 +772,18 @@ pub(super) fn apply_planned(
         return Err("a plan write answers a recorded plan call".to_owned());
     }
     if state
-        .plan_writes
-        .contains_key(&(data.run, data.step, data.call.clone()))
+        .plan_write(&(data.run, data.step, data.call.clone()))
+        .is_some()
     {
         return Err("a plan write is recorded once".to_owned());
     }
-    state
-        .plan_writes
-        .insert((data.run, data.step, data.call), data.entries.clone());
-    let Some(run) = state.runs.get_mut(&data.run) else {
+    state.insert_plan_write((data.run, data.step, data.call), data.entries.clone());
+    let Some(run) = optional(state.run_mut(&data.run))? else {
         return Err("a plan write must belong to an existing run".to_owned());
     };
     run.plan = data.entries;
     let chat = run.chat;
-    state.project_chat_view(chat);
+    state.project_chat_view(chat)?;
     Ok(())
 }
 
@@ -802,71 +798,49 @@ impl State {
 
     /// Records one billed Model reply. Retries are distinct calls even when
     /// they share a step number.
+    #[cfg(test)]
     pub(crate) fn record_run_reply_usage(
         &mut self,
         run: Id,
         step: u32,
         usage: Option<Usage>,
     ) -> bool {
-        let Some(usage) = usage else {
-            return false;
-        };
-        let recorded = self.run_usage.entry(run).or_default();
-        recorded.total += usage;
-        recorded.replies.insert(step);
-        true
+        StateAccess::record_run_reply_usage(self, run, step, usage)
     }
 
     /// Records a legacy RunStep that has no billed reply of its own.
+    #[cfg(test)]
     pub(crate) fn record_run_step_usage(
         &mut self,
         run: Id,
         step: u32,
         usage: Option<Usage>,
     ) -> bool {
-        let Some(usage) = usage else {
-            return false;
-        };
-        let recorded = self.run_usage.entry(run).or_default();
-        if recorded.replies.contains(&step) || !recorded.steps.insert(step) {
-            return false;
-        }
-        recorded.total += usage;
-        true
+        StateAccess::record_run_step_usage(self, run, step, usage)
     }
 
     /// Adds usage a terminal event reports for calls with no reply or step event,
     /// such as a Provider stream that failed before its reply was recorded.
+    #[cfg(test)]
     pub(crate) fn record_run_finished_usage(&mut self, run: Id, usage: Option<Usage>) -> bool {
-        let total = self.finished_usage(run, usage);
-        let changed = total != self.run_usage(run);
-        self.run_usage.entry(run).or_default().total = total;
-        changed
+        StateAccess::record_run_finished_usage(self, run, usage)
     }
 
     /// Returns the authoritative total a terminal event should report.
     pub(crate) fn finished_usage(&self, run: Id, terminal: Option<Usage>) -> Usage {
-        let Some(terminal) = terminal else {
-            return self.run_usage(run);
-        };
-        self.run_usage(run) + unrecorded_usage(terminal, self.run_usage(run))
+        StateAccess::finished_usage(self, run, terminal)
     }
 
     /// Returns the deduplicated usage of one Run's recorded Model calls.
     #[must_use]
     pub fn run_usage(&self, run: Id) -> Usage {
-        self.run_usage
-            .get(&run)
-            .map_or_else(Usage::default, |usage| usage.total)
+        StateAccess::run_usage(self, run)
     }
 
     /// Refreshes the Run view's usage from the same deduplicated ledger.
-    pub(crate) fn refresh_run_usage(&mut self, run: Id, seq: Seq) {
-        let usage = self.run_usage(run);
-        if let Some(view) = self.runs.get_mut(&run) {
-            view.usage = Some(usage);
-            view.usage_seq = seq;
-        }
+    #[cfg(test)]
+    pub(crate) fn refresh_run_usage(&mut self, run: Id, seq: Seq) -> Result<(), String> {
+        StateAccess::refresh_run_usage(self, run, seq)
     }
 
     /// Aggregates every Bot's usage in one pass over retained Runs.
@@ -917,22 +891,6 @@ impl State {
             .map(Vec::as_slice)
     }
 
-    /// Releases the recovery-only inputs retained for one finished Run.
-    ///
-    /// Every production writer holds the Bot gate and rechecks that the Run is
-    /// active before appending: `RunLog::record` writes replies and
-    /// record-operation answers, and the locked `dispatch::send` path writes
-    /// steers. They cannot refill these maps after the end; replay still relies
-    /// on the record's order.
-    pub(crate) fn release_finished_replay_state(&mut self, run: Id) {
-        self.replies.remove(&run);
-        self.run_steers.remove(&run);
-        self.vault_answers
-            .retain(|(run_id, _, _), _| *run_id != run);
-        self.memory_answers
-            .retain(|(run_id, _, _), _| *run_id != run);
-    }
-
     /// Releases replay-only state left by snapshots written before Run cleanup.
     ///
     /// Calling this after snapshot and tail replay makes an old snapshot agree
@@ -951,7 +909,7 @@ impl State {
             })
             .collect::<Vec<_>>();
         for run in finished {
-            self.release_finished_replay_state(run);
+            StateAccess::release_finished_replay_state(self, run);
         }
     }
 
@@ -1003,20 +961,7 @@ impl State {
     /// A finished or stopped run holds nothing.
     #[must_use]
     pub fn chat_active_runs(&self, chat: Id) -> Vec<&RunView> {
-        let mut runs: Vec<&RunView> = self
-            .runs
-            .values()
-            .filter(|run| {
-                run.chat == chat
-                    && matches!(
-                        run.status,
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                    )
-            })
-            .collect();
-        runs.sort_by_key(|run| run.seq);
-
-        runs
+        StateAccess::chat_active_runs(self, chat)
     }
 
     /// Returns the runs of a Bot that wait in its queue or work, in the
@@ -1168,20 +1113,13 @@ impl State {
     }
 
     pub(crate) fn screen_key(&self, computer: Id, bot: Id) -> (Id, Option<Id>) {
-        let shared = self
-            .computers
-            .get(&computer)
-            .is_some_and(|view| view.kind == "local");
-        (computer, (!shared).then_some(bot))
+        StateAccess::screen_key(self, computer, bot)
     }
 
     /// Returns how many control transitions one screen has had.
     #[must_use]
     pub fn screen_generation(&self, computer: Id, bot: Id) -> u64 {
-        self.screen_generations
-            .get(&self.screen_key(computer, bot))
-            .copied()
-            .unwrap_or(0)
+        StateAccess::screen_generation(self, computer, bot)
     }
 
     /// Returns whether one run must take a fresh screenshot before its next

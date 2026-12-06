@@ -13,14 +13,14 @@ use std::collections::BTreeSet;
 use neha::id::Id;
 use neha::record::{
     Author, ChatCreated, Compacted, Event, FileAdded, MessageAdded, PAGE_CARD_KIND,
-    PageCardReference, PlanState,
+    PageCardReference,
 };
 use neha::seq::Seq;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ChatStatus, ChatView, CompactionView, FileView, GroupRunSummary, MessageView, PlanProgress,
-    RunStatus, State, ThreadReplyView, ThreadSummary, ThreadView, speaks_to_the_model,
+    ChatStatus, ChatView, CompactionView, FileView, MessageView, RunStatus, State, StateAccess,
+    ThreadReplyView, ThreadSummary, ThreadView, optional, required, speaks_to_the_model,
 };
 
 /// The runs one Chat follows, for the state the projection shows.
@@ -67,27 +67,28 @@ impl ChatRuns {
 }
 
 /// Creates the one Chat a User has with a Bot.
-pub(super) fn apply_created(state: &mut State, data: ChatCreated) -> Result<(), String> {
+pub(super) fn apply_created<S: StateAccess>(
+    state: &mut S,
+    data: ChatCreated,
+) -> Result<(), String> {
     // A Chat belongs to its User: the Bot must exist, the Chat's owner must be
     // one it allows, and one User has at most one Chat with one Bot.
     let bot = state
-        .bots
-        .get(&data.bot)
+        .bot(&data.bot)
         .ok_or("a Chat must belong to an existing Bot")?;
     if !bot.access.allows(bot.owner, data.owner) {
         return Err("a Chat's User must be allowed by its Bot".to_owned());
     }
-    if state.chats.contains_key(&data.chat) {
+    if state.chat(&data.chat).is_some() {
         return Err("a Chat is created once".to_owned());
     }
     if state
-        .chats
-        .values()
+        .chats()
         .any(|chat| chat.bot == data.bot && chat.owner == data.owner)
     {
         return Err("a User has at most one Chat with a Bot".to_owned());
     }
-    state.chats.insert(
+    state.insert_chat(
         data.chat,
         ChatView {
             id: data.chat,
@@ -99,20 +100,23 @@ pub(super) fn apply_created(state: &mut State, data: ChatCreated) -> Result<(), 
             waiting: None,
         },
     );
-    state.chat_runs.insert(data.chat, ChatRuns::default());
+    state.insert_chat_runs(data.chat, ChatRuns::default());
     Ok(())
 }
 
 /// Adds a File to an existing Chat or Group.
-pub(super) fn apply_file_added(
-    state: &mut State,
+pub(super) fn apply_file_added<S>(
+    state: &mut S,
     event: &Event,
     data: FileAdded,
-) -> Result<(), String> {
-    if !state.chats.contains_key(&data.chat) && !state.groups.contains_key(&data.chat) {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    if state.chat(&data.chat).is_none() && state.group(&data.chat).is_none() {
         return Err("a File must belong to an existing Conversation".to_owned());
     }
-    state.files.push(FileView {
+    state.push_file(FileView {
         id: data.file,
         chat: data.chat,
         name: data.name,
@@ -128,16 +132,19 @@ pub(super) fn apply_file_added(
 }
 
 /// Adds a Message and validates its Conversation, Reply, Files, and Page Card.
-pub(super) fn apply_message_added(
-    state: &mut State,
+pub(super) fn apply_message_added<S>(
+    state: &mut S,
     event: &Event,
     data: MessageAdded,
-) -> Result<(), String> {
-    if !state.chats.contains_key(&data.chat) && !state.groups.contains_key(&data.chat) {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    if state.chat(&data.chat).is_none() && state.group(&data.chat).is_none() {
         return Err("a Message must belong to an existing Conversation".to_owned());
     }
     if data.handoff.is_some()
-        && (!state.groups.contains_key(&data.chat) || !matches!(event.author, Author::Bot(_)))
+        && (state.group(&data.chat).is_none() || !matches!(event.author, Author::Bot(_)))
     {
         return Err("a handoff is a Bot Message in a Group".to_owned());
     }
@@ -145,11 +152,10 @@ pub(super) fn apply_message_added(
         let Author::Bot(source) = event.author else {
             return Err("a handoff names its source Bot".to_owned());
         };
-        let root = state
-            .messages
-            .iter()
-            .find(|message| message.id == handoff.root)
-            .ok_or("a handoff root Message must exist")?;
+        let root = required(
+            state.message(&handoff.root),
+            "a handoff root Message must exist",
+        )?;
         let Some(target) = handoff.path.last() else {
             return Err("a handoff names its target".to_owned());
         };
@@ -162,15 +168,11 @@ pub(super) fn apply_message_added(
             return Err("a handoff keeps its root, source, and target in the Group".to_owned());
         }
         if let Some(run_id) = data.run {
-            let run = state
-                .runs
-                .get(&run_id)
-                .ok_or("a handoff names its source Run")?;
-            let source_message = state
-                .messages
-                .iter()
-                .find(|message| message.id == run.message)
-                .ok_or("a handoff source Message must exist")?;
+            let run = required(state.run(&run_id), "a handoff names its source Run")?;
+            let source_message = required(
+                state.message(&run.message),
+                "a handoff source Message must exist",
+            )?;
             let continues = match &source_message.handoff {
                 Some(previous) => {
                     previous.root == handoff.root
@@ -194,8 +196,7 @@ pub(super) fn apply_message_added(
     }
     if data.reply_to.is_some_and(|reply| {
         state
-            .messages
-            .iter()
+            .messages()
             .all(|message| message.id != reply || message.chat != data.chat)
     }) {
         return Err("a Reply must name a Message in the same Conversation".to_owned());
@@ -222,38 +223,37 @@ pub(super) fn apply_message_added(
         };
         let reference: PageCardReference = serde_json::from_value(input.clone())
             .map_err(|_| "a Page Card must name its Page and version".to_owned())?;
-        let page = state
-            .pages
-            .get(&reference.page)
-            .ok_or("a Page Card must name an existing Page")?;
+        let page = required(
+            state.page(&reference.page),
+            "a Page Card must name an existing Page",
+        )?;
         if reference.version == 0 || reference.version > page.view.current_version {
             return Err("a Page Card must name a saved Page version".to_owned());
         }
     }
-    let thread_id = if state.chats.contains_key(&data.chat) {
+    let thread_id = if state.chat(&data.chat).is_some() {
         None
     } else {
         Some(match data.reply_to {
-            None => data
-                .run
-                .and_then(|run| state.runs.get(&run))
-                .and_then(|run| {
-                    state
-                        .messages
-                        .iter()
-                        .find(|message| message.id == run.message)
-                })
-                .and_then(|source| source.thread_id)
-                .unwrap_or(data.message),
-            Some(parent) => state
-                .messages
-                .iter()
-                .find(|message| message.id == parent && message.chat == data.chat)
+            None => {
+                let source = match data.run {
+                    Some(run) => optional(state.run(&run))?,
+                    None => None,
+                };
+                match source {
+                    Some(run) => optional(state.message(&run.message))?
+                        .and_then(|message| message.thread_id)
+                        .unwrap_or(data.message),
+                    None => data.message,
+                }
+            }
+            Some(parent) => optional(state.message(&parent))?
+                .filter(|message| message.chat == data.chat)
                 .and_then(|message| message.thread_id)
                 .unwrap_or(parent),
         })
     };
-    state.messages.push(MessageView {
+    state.push_message(MessageView {
         id: data.message,
         chat: data.chat,
         author: event.author,
@@ -273,24 +273,24 @@ pub(super) fn apply_message_added(
         compacted: Some(false),
         compacted_summary: None,
     });
-    let recorded = state
-        .messages
-        .last()
-        .expect("the Message was pushed above")
-        .clone();
-    apply_thread_message(state, &recorded);
+    let recorded = required(state.message(&data.message), "the Message was pushed above")?.clone();
+    apply_thread_message(state, &recorded)?;
     Ok(())
 }
 
 /// Records a Group Message in its Thread's summary.
-pub(super) fn apply_thread_message(state: &mut State, message: &MessageView) {
+pub(super) fn apply_thread_message<S: StateAccess>(
+    state: &mut S,
+    message: &MessageView,
+) -> Result<(), String> {
     let Some(thread) = message.thread_id else {
-        return;
+        return Ok(());
     };
     let preview = preview_line(&message.text);
     let card = message.card.as_ref().map(|card| card.kind.clone());
     if message.id == thread {
-        state.group_threads.entry(message.chat).or_default().insert(
+        state.insert_group_thread(
+            message.chat,
             thread,
             ThreadView {
                 id: thread,
@@ -308,14 +308,10 @@ pub(super) fn apply_thread_message(state: &mut State, message: &MessageView) {
                 last_activity_seq: message.seq,
             },
         );
-        return;
+        return Ok(());
     }
-    let Some(view) = state
-        .group_threads
-        .get_mut(&message.chat)
-        .and_then(|threads| threads.get_mut(&thread))
-    else {
-        return;
+    let Some(view) = optional(state.group_thread_mut(message.chat, thread))? else {
+        return Ok(());
     };
     view.reply_count = view.reply_count.saturating_add(1);
     if !view.participants.contains(&message.author) {
@@ -331,6 +327,7 @@ pub(super) fn apply_thread_message(state: &mut State, message: &MessageView) {
     });
     view.last_activity = message.at;
     view.last_activity_seq = message.seq;
+    Ok(())
 }
 
 /// The first line of a Message, bounded for a Thread's list row.
@@ -349,20 +346,23 @@ fn preview_line(text: &str) -> String {
 }
 
 /// Moves a compaction boundary forward over one of the Chat's Messages.
-pub(super) fn apply_compacted(
-    state: &mut State,
+pub(super) fn apply_compacted<S>(
+    state: &mut S,
     event: &Event,
     data: Compacted,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let acting = event
         .acting
         .ok_or("a compaction names the User the Bot acts for")?;
     if !matches!(event.author, Author::Bot(author) if author == data.bot) {
         return Err("a compaction is written by its Bot".to_owned());
     }
-    let key = if state.groups.contains_key(&data.chat) {
+    let key = if state.group(&data.chat).is_some() {
         let thread = data.thread.ok_or("a Group compaction names its Thread")?;
-        if !state.users.contains_key(&acting)
+        if state.user(&acting).is_none()
             || !state
                 .bot_role(data.chat, data.bot)
                 .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
@@ -370,8 +370,7 @@ pub(super) fn apply_compacted(
             return Err("a Group compaction names an existing Bot and User".to_owned());
         }
         let message = state
-            .messages
-            .iter()
+            .messages()
             .find(|message| message.chat == data.chat && message.seq == data.up_to_seq)
             .ok_or("a compaction ends at one of the Group's Messages")?;
         if message.thread_id != Some(thread) {
@@ -383,8 +382,7 @@ pub(super) fn apply_compacted(
             return Err("a Chat compaction names no Thread".to_owned());
         }
         let chat = state
-            .chats
-            .get(&data.chat)
+            .chat(&data.chat)
             .ok_or("a compaction must belong to an existing Chat")?;
         if chat.bot != data.bot {
             return Err("a compaction names the Chat's Bot".to_owned());
@@ -393,20 +391,19 @@ pub(super) fn apply_compacted(
             return Err("a compaction is written for the Chat's owner".to_owned());
         }
         if !state
-            .messages
-            .iter()
+            .messages()
             .any(|message| message.chat == data.chat && message.seq == data.up_to_seq)
         {
             return Err("a compaction ends at one of the Chat's Messages".to_owned());
         }
         (data.chat, None, data.bot)
     };
-    if let Some(current) = state.compactions.get(&key)
+    if let Some(current) = optional(state.compaction(&key))?
         && data.up_to_seq <= current.up_to_seq
     {
         return Err("a compaction advances the boundary".to_owned());
     }
-    state.compactions.insert(
+    state.insert_compaction(
         key,
         CompactionView {
             chat: data.chat,
@@ -422,117 +419,9 @@ pub(super) fn apply_compacted(
 
 impl State {
     /// Shows the state a Chat's runs project.
-    ///
-    /// The oldest waiting run wins, then the oldest queued or working one.
-    /// With neither, the latest event that ended a run decides: a failed run
-    /// leaves the Chat failed until the next run begins, and any other end
-    /// leaves it idle.
-    pub(super) fn project_chat_view(&mut self, chat: Id) {
-        let (status, active_run) = match self.chat_runs.get(&chat) {
-            Some(runs) => {
-                if let Some((_, run)) = runs.waiting.first() {
-                    (ChatStatus::Waiting, Some(*run))
-                } else if let Some((_, run)) = runs.working.first() {
-                    (ChatStatus::Working, Some(*run))
-                } else if runs.failed {
-                    (ChatStatus::Failed, None)
-                } else {
-                    (ChatStatus::Idle, None)
-                }
-            }
-            None => (ChatStatus::Idle, None),
-        };
-        // The plan belongs to the Run the Chat follows, and only a plan the
-        // Run holds now counts: an empty list is a cleared plan.
-        let plan = active_run
-            .and_then(|run| self.runs.get(&run))
-            .and_then(|run| {
-                let total = run.plan.len();
-                (total > 0).then(|| PlanProgress {
-                    done: run
-                        .plan
-                        .iter()
-                        .filter(|entry| entry.state == PlanState::Done)
-                        .count(),
-                    total,
-                })
-            });
-        // Why the run the Chat follows stands aside, when it does: the wait
-        // is live state, so a Chat whose run waits for an approval names none.
-        let waiting = active_run
-            .and_then(|run| self.runs.get(&run))
-            .and_then(|run| run.waiting.clone());
-        let Some(view) = self.chats.get_mut(&chat) else {
-            return;
-        };
-        view.status = status;
-        view.active_run = active_run;
-        view.plan = plan;
-        view.waiting = waiting;
-    }
-
-    /// Shows the Runs a Group currently follows.
-    pub(super) fn project_group_view(&mut self, group: Id) {
-        let status = match self.chat_runs.get(&group) {
-            Some(runs) if runs.waiting.first().is_some() => ChatStatus::Waiting,
-            Some(runs) if runs.working.first().is_some() => ChatStatus::Working,
-            Some(runs) if runs.failed => ChatStatus::Idle,
-            _ => ChatStatus::Idle,
-        };
-        let active_runs = self
-            .chat_active_runs(group)
-            .into_iter()
-            .map(|run| GroupRunSummary {
-                run: run.id,
-                bot: run.bot,
-                status: run.status,
-                plan: (!run.plan.is_empty()).then(|| PlanProgress {
-                    done: run
-                        .plan
-                        .iter()
-                        .filter(|entry| entry.state == PlanState::Done)
-                        .count(),
-                    total: run.plan.len(),
-                }),
-            })
-            .collect();
-        if let Some(view) = self.groups.get_mut(&group) {
-            view.status = status;
-            view.active_runs = active_runs;
-        }
-    }
-
-    /// Follows a run that just began; a new run clears the Chat's failure.
-    pub(super) fn begin_run(&mut self, run: Id) {
-        self.project_run_status(run, true);
-    }
-
-    /// Follows a run whose status changed.
-    pub(super) fn follow_run(&mut self, run: Id) {
-        self.project_run_status(run, false);
-    }
-
-    /// Follows a run's current state in its Chat's projection.
-    pub(super) fn project_run_status(&mut self, run: Id, clears_failure: bool) {
-        let Some(view) = self.runs.get(&run) else {
-            return;
-        };
-        // A quiet Watcher check is a run for execution and recovery, but it is
-        // not Conversation activity: it never enters Working, unread, or roster.
-        if view.quiet {
-            return;
-        }
-        let (chat, seq, status) = (view.chat, view.seq, view.status);
-        let runs = self.chat_runs.entry(chat).or_default();
-        if clears_failure {
-            runs.failed = false;
-        }
-        runs.follow(run, seq, status);
-        if self.chats.contains_key(&chat) {
-            self.project_chat_view(chat);
-        } else if self.groups.contains_key(&chat) {
-            self.project_group_view(chat);
-        }
+    #[cfg(test)]
+    pub(super) fn project_chat_view(&mut self, chat: Id) -> Result<(), String> {
+        StateAccess::project_chat_view(self, chat)
     }
 }
 
@@ -558,9 +447,7 @@ impl State {
     /// Returns a File of a Chat.
     #[must_use]
     pub fn file_of(&self, chat: Id, file: Id) -> Option<&FileView> {
-        self.files
-            .iter()
-            .find(|view| view.id == file && view.chat == chat)
+        StateAccess::file_of(self, chat, file)
     }
 
     /// Returns a Chat's Messages after a cursor.

@@ -4,6 +4,7 @@
 //! creation, move, settings, name, and sharing changes are projected here;
 //! live channel state and the Run's current work stay in their own owners.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::{
     Author, BotAccess, BotAccessChanged, BotCreated, BotDeleted, BotMoved, BotRenamed, BotUpdated,
@@ -13,25 +14,23 @@ use neha::record::{
 use super::*;
 
 /// Creates a Bot on an existing Computer.
-pub(super) fn apply_created(
-    state: &mut State,
-    event: &Event,
-    data: BotCreated,
-) -> Result<(), String> {
+pub(super) fn apply_created<S>(state: &mut S, event: &Event, data: BotCreated) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let computer = state
-        .computers
-        .get(&data.computer)
+        .computer(&data.computer)
         .ok_or("a Bot is created on an existing Computer")?;
     if computer.sharing == ComputerSharing::Exclusive
-        && state.bots.values().any(|bot| bot.computer == data.computer)
+        && state.bots().any(|bot| bot.computer == data.computer)
     {
         return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
     }
     let model_name = data
         .model
-        .and_then(|model| state.models.get(&model))
+        .and_then(|model| state.model(&model))
         .map(|model| model.name.clone());
-    state.bots.insert(
+    state.insert_bot(
         data.bot,
         BotView {
             id: data.bot,
@@ -55,28 +54,26 @@ pub(super) fn apply_created(
             usage: Default::default(),
         },
     );
-    state.screen_moved_from.remove(&data.bot);
+    state.remove_screen_moved_from(&data.bot);
     Ok(())
 }
 
 /// Moves a Bot to another Computer and remembers the screen it left.
-pub(super) fn apply_moved(state: &mut State, data: BotMoved) -> Result<(), String> {
-    let Some(current) = state.bots.get(&data.bot) else {
+pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Result<(), String> {
+    let Some(current) = state.bot(&data.bot) else {
         return Err("a moved Bot must exist".to_owned());
     };
     if current.computer != data.from {
         return Err("a move starts from the Bot's Computer".to_owned());
     }
     let target = state
-        .computers
-        .get(&data.to)
+        .computer(&data.to)
         .ok_or("a move goes to an existing Computer")?;
     let occupied = state
-        .bots
-        .values()
+        .bots()
         .any(|bot| bot.computer == data.to && bot.id != data.bot);
     let exclusive = target.sharing == ComputerSharing::Exclusive;
-    let Some(bot) = state.bots.get_mut(&data.bot) else {
+    let Some(bot) = state.bot_mut(&data.bot) else {
         return Err("a moved Bot must exist".to_owned());
     };
     if exclusive && occupied {
@@ -85,19 +82,18 @@ pub(super) fn apply_moved(state: &mut State, data: BotMoved) -> Result<(), Strin
     bot.computer = data.to;
     // The end of the screen's control follows this event, and it belongs to
     // the screen the Bot left.
-    state.screen_moved_from.insert(data.bot, data.from);
+    state.insert_screen_moved_from(data.bot, data.from);
     Ok(())
 }
 
 /// Applies a Bot's access, grants, Model, and thinking settings.
-pub(super) fn apply_updated(state: &mut State, data: BotUpdated) -> Result<(), String> {
+pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> Result<(), String> {
     let model_name = data
         .model
-        .and_then(|model| state.models.get(&model))
+        .and_then(|model| state.model(&model))
         .map(|model| model.name.clone());
     let bot = state
-        .bots
-        .get_mut(&data.bot)
+        .bot_mut(&data.bot)
         .ok_or("an updated Bot must exist")?;
     if let Some(full_access) = data.full_access {
         // Full access widened the record without a versioned answer before
@@ -143,27 +139,26 @@ pub(super) fn apply_updated(state: &mut State, data: BotUpdated) -> Result<(), S
 }
 
 /// Renames a Bot.
-pub(super) fn apply_renamed(state: &mut State, data: BotRenamed) -> Result<(), String> {
-    let bot = state
-        .bots
-        .get_mut(&data.bot)
-        .ok_or("a renamed Bot must exist")?;
+pub(super) fn apply_renamed<S: StateAccess>(state: &mut S, data: BotRenamed) -> Result<(), String> {
+    let bot = state.bot_mut(&data.bot).ok_or("a renamed Bot must exist")?;
     bot.name = data.name;
     Ok(())
 }
 
 /// Changes who may use a Bot, as its owner.
-pub(super) fn apply_access_changed(
-    state: &mut State,
+pub(super) fn apply_access_changed<S>(
+    state: &mut S,
     event: &Event,
     data: BotAccessChanged,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(author) = event.author else {
         return Err("a Bot's access must be authored by a User".to_owned());
     };
     let bot = state
-        .bots
-        .get_mut(&data.bot)
+        .bot_mut(&data.bot)
         .ok_or("a Bot whose access changed must exist")?;
     if author != bot.owner {
         return Err("only a Bot's owner changes its access".to_owned());
@@ -173,22 +168,18 @@ pub(super) fn apply_access_changed(
 }
 
 /// Deletes a Bot and the private state that belongs to it.
-pub(super) fn apply_deleted(
-    state: &mut State,
-    event: &Event,
-    data: BotDeleted,
-) -> Result<(), String> {
+pub(super) fn apply_deleted<S>(state: &mut S, event: &Event, data: BotDeleted) -> Result<(), String>
+where
+    S: StateAccess,
+{
     let Author::User(author) = event.author else {
         return Err("a Bot is deleted by a User".to_owned());
     };
-    let bot = state
-        .bots
-        .get(&data.bot)
-        .ok_or("a deleted Bot must exist")?;
+    let bot = state.bot(&data.bot).ok_or("a deleted Bot must exist")?;
     if bot.owner != author || data.deleted_by != author {
         return Err("only a Bot's owner deletes it".to_owned());
     }
-    if state.runs.values().any(|run| {
+    if state.runs().any(|run| {
         run.bot == data.bot
             && matches!(
                 run.status,
@@ -199,15 +190,13 @@ pub(super) fn apply_deleted(
     }
     let name = bot.name.clone();
     let chats = state
-        .chats
-        .values()
+        .chats()
         .filter(|chat| chat.bot == data.bot)
         .map(|chat| chat.id)
         .collect::<std::collections::HashSet<_>>();
     for group in &data.groups {
         let group = state
-            .groups
-            .get_mut(group)
+            .group_mut(group)
             .ok_or("a deleted Bot names an existing Group")?;
         if !group.deleted_bots.iter().any(|known| known.bot == data.bot) {
             group.deleted_bots.push(crate::state::BotTombstone {
@@ -216,44 +205,33 @@ pub(super) fn apply_deleted(
             });
         }
     }
-    state.chats.retain(|chat, _| !chats.contains(chat));
-    state
-        .messages
-        .retain(|message| !chats.contains(&message.chat));
-    state.files.retain(|file| !chats.contains(&file.chat));
-    state
-        .pages
-        .retain(|_, page| page.view.bot != data.bot || page.view.read_only);
+    state.retain_chats(|chat, _| !chats.contains(chat));
+    state.retain_messages(|message| !chats.contains(&message.chat));
+    state.retain_files(|file| !chats.contains(&file.chat));
+    state.retain_pages(|_, page| page.view.bot != data.bot || page.view.read_only);
     let removed_runs: Vec<Id> = state
-        .runs
-        .values()
+        .runs()
         .filter(|run| run.bot == data.bot || chats.contains(&run.chat))
         .map(|run| run.id)
         .collect();
-    state
-        .runs
-        .retain(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
+    state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
     for run in removed_runs {
-        state.run_usage.remove(&run);
+        state.remove_run_usage(&run);
     }
-    state.approvals.retain(|approval| approval.bot != data.bot);
-    state
-        .vault_requests
-        .retain(|_, request| request.bot != data.bot);
-    state.memories.retain(|memory| memory.bot != data.bot);
-    state.rules.retain(|rule| rule.bot != data.bot);
-    state.skills.retain(|skill| skill.bot != Some(data.bot));
-    state
-        .compactions
-        .retain(|(chat, _, _), _| !chats.contains(chat));
-    state.bot_tokens.retain(|_, token| token.bot != data.bot);
-    state.standing_work.retain(|_, work| work.bot != data.bot);
-    state.screen_moved_from.remove(&data.bot);
+    state.retain_approvals(|approval| approval.bot != data.bot);
+    state.retain_vault_requests(|_, request| request.bot != data.bot);
+    state.retain_memories(|memory| memory.bot != data.bot);
+    state.retain_rules(|rule| rule.bot != data.bot);
+    state.retain_skills(|skill| skill.bot != Some(data.bot));
+    state.retain_compactions(|(chat, _, _), _| !chats.contains(chat));
+    state.retain_bot_tokens(|_, token| token.bot != data.bot);
+    state.retain_standing_work(|_, work| work.bot != data.bot);
+    state.remove_screen_moved_from(&data.bot);
     // A deleted Bot leaves no pointer. The init event that gave it stays in
     // the record, so the Space does not offer another one; the resolver can
     // still choose another Bot the User already owns.
-    state.primary_bots.retain(|_, bot| *bot != data.bot);
-    state.bots.remove(&data.bot);
+    state.retain_primary_bots(|_, bot| *bot != data.bot);
+    state.remove_bot(&data.bot);
     Ok(())
 }
 
@@ -281,15 +259,13 @@ impl State {
     /// writers cannot authorize the owner's Bots and Groups.
     #[must_use]
     pub fn may_answer_space_management(&self, bot: Id, acting: Id, user: Id) -> bool {
-        user == acting || self.bots.get(&bot).is_some_and(|view| view.owner == user)
+        StateAccess::may_answer_space_management(self, bot, acting, user)
     }
 
     /// Returns a Bot the User may use, whether it owns it or was allowed it.
     #[must_use]
     pub fn can_use_bot(&self, bot: Id, account: Id) -> Option<&BotView> {
-        self.bots
-            .get(&bot)
-            .filter(|bot| bot.access.allows(bot.owner, account))
+        StateAccess::can_use_bot(self, bot, account)
     }
 
     /// Returns whether a User who joins without a Bot receives one.
