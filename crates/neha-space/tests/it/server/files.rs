@@ -829,6 +829,7 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
     let issued = |run, chat, expires| {
         let mut state = running.test_fields().state.lock().unwrap();
         state.issue_bot_token(neha_space::state::BotToken {
+            subagent: None,
             bot,
             chat,
             run,
@@ -964,6 +965,7 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
     let bot_token = {
         let mut state = running.test_fields().state.lock().unwrap();
         state.issue_bot_token(neha_space::state::BotToken {
+            subagent: None,
             bot,
             chat,
             run: Id::new(),
@@ -1062,6 +1064,7 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
     let bot_token = {
         let mut state = running.test_fields().state.lock().unwrap();
         state.issue_bot_token(neha_space::state::BotToken {
+            subagent: None,
             bot,
             chat,
             run,

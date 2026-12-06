@@ -201,6 +201,8 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
     let bot = state.bots[&bot].clone();
     let chat = state.chats[&chat].clone();
     PendingRun {
+        subagent: None,
+        input: None,
         run: Id::new(),
         chat: crate::state::ConversationView::Chat(chat),
         bot: bot.clone(),

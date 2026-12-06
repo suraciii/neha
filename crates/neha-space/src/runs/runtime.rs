@@ -469,10 +469,13 @@ pub(crate) async fn finish_completion(
             return Ok(Finished::SteersPending);
         }
     }
-    let silent = succeeded && text.trim().is_empty() && {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        pending.allow_silent || state.run_may_finish_silently(pending.run)
-    };
+    // A Subagent never writes to the Chat: its answer is the parent's data,
+    // and the parent decides what the User sees.
+    let silent = pending.subagent.is_some()
+        || succeeded && text.trim().is_empty() && {
+            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            pending.allow_silent || state.run_may_finish_silently(pending.run)
+        };
     let (drafts, result) = completion_drafts(state, pending, text, usage, succeeded, silent)?;
     let completion = append(
         store,
@@ -674,6 +677,7 @@ pub(crate) fn bot_environment(
         chat: pending.chat.id(),
         run: pending.run,
         acting: pending.acting,
+        subagent: pending.subagent,
         expires: std::time::Instant::now() + crate::state::BOT_TOKEN_TTL,
     }) else {
         return Ok(Vec::new());

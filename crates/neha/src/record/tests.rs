@@ -479,6 +479,10 @@ fn a_run_queued_round_trips() {
         standing_manual: false,
         standing_instruction: None,
         session_time_zone: None,
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
     };
     let value = serde_json::json!({
         "run": data.run,

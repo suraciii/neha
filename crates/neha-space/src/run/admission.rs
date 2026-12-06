@@ -135,6 +135,10 @@ mod tests {
         state.runs.insert(
             id,
             RunView {
+                subagent: None,
+                subagent_title: None,
+                subagent_parent: None,
+                input: None,
                 id,
                 chat,
                 bot,

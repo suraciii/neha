@@ -667,6 +667,10 @@ pub(super) fn bot_view() -> BotView {
 
 pub(super) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
     crate::state::RunView {
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
         id: Id::new(),
         chat: Id::new(),
         bot: Id::new(),

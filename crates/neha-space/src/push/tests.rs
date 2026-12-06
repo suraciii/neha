@@ -97,6 +97,10 @@ fn state() -> (State, Id, Id, Id, Id) {
     state.runs.insert(
         run,
         RunView {
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
             id: run,
             chat,
             bot,

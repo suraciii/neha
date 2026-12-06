@@ -60,6 +60,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
             .unwrap();
     }
     let token = crate::state::BotToken {
+        subagent: None,
         bot,
         chat,
         run: Id::new(),
@@ -291,6 +292,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
             .unwrap();
     }
     let token = crate::state::BotToken {
+        subagent: None,
         bot,
         chat,
         run: Id::new(),

@@ -2531,6 +2531,7 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
     let server = Id::new();
     let arguments = json!({"query": "x"});
     let reply = neha::record::RunReply {
+        consumed_deliveries: Vec::new(),
         run: Id::new(),
         step: 1,
         consumed_steers: Vec::new(),
@@ -2612,6 +2613,7 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
     // of a plan write that never existed.
     let server = Id::new();
     let reply = neha::record::RunReply {
+        consumed_deliveries: Vec::new(),
         run: Id::new(),
         step: 1,
         consumed_steers: Vec::new(),
@@ -2683,6 +2685,7 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
             refused: None,
         };
     let reply = neha::record::RunReply {
+        consumed_deliveries: Vec::new(),
         run,
         step: 1,
         consumed_steers: Vec::new(),
@@ -2766,6 +2769,7 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
     // started for it. The replay consumes that action and answers with the
     // recorded failure, so the step's results still line up.
     let reply = neha::record::RunReply {
+        consumed_deliveries: Vec::new(),
         run: Id::new(),
         step: 1,
         consumed_steers: Vec::new(),

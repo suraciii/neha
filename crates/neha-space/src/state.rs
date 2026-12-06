@@ -1192,6 +1192,18 @@ pub struct RunView {
     pub budget_deadline: Option<Timestamp>,
     /// The Message that started it.
     pub message: Id,
+    /// The Subagent this Run works for, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<Id>,
+    /// The title the parent Bot gave the Subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_title: Option<String>,
+    /// The parent Run that spawned the Subagent. Not part of the wire view.
+    #[serde(skip)]
+    pub subagent_parent: Option<Id>,
+    /// The delegated input this Run's Model reads. Not part of the wire view.
+    #[serde(skip)]
+    pub input: Option<String>,
     /// The cursor of the event that queued it.
     pub seq: Seq,
     /// The cursor of the event that started it, when it started.
@@ -1651,6 +1663,8 @@ pub struct BotToken {
     pub run: Id,
     /// The User the Bot acts for.
     pub acting: Id,
+    /// The Subagent the token belongs to, when the Run is one.
+    pub subagent: Option<Id>,
     /// When the token stops being accepted.
     pub expires: Instant,
 }

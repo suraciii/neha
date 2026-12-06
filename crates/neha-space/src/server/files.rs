@@ -233,6 +233,22 @@ async fn bot_bearer(
     Ok(token)
 }
 
+/// Refuses a write a Subagent's token must never make.
+///
+/// A Subagent answers its parent, not the User. Its token therefore reads the
+/// Conversation's Files and does nothing else: no Message, File upload, or
+/// Page can reach the Chat behind the parent's back.
+fn refuse_subagent_write(token: &crate::state::BotToken) -> Result<(), ApiError> {
+    if token.subagent.is_some() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden,
+            "a Subagent cannot post a Message, upload a File, or save a Page; return the result to the parent Bot",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub(super) struct BotMessageRequest {
     chat: Option<Id>,
@@ -253,6 +269,7 @@ pub(super) async fn bot_message(
     Json(request): Json<BotMessageRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let token = bot_bearer(&server, &headers).await?;
+    refuse_subagent_write(&token)?;
     let chat = request.chat.unwrap_or(token.chat);
     let outcome = if let Some(to) = request.to {
         let file = request.file.map(|file| file.to_string());
@@ -325,6 +342,7 @@ pub(super) async fn bot_file_upload(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let token = bot_bearer(&server, &headers).await?;
+    refuse_subagent_write(&token)?;
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let bytes = match body {
@@ -454,6 +472,7 @@ pub(super) async fn bot_page_create(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let token = bot_bearer(&server, &headers).await?;
+    refuse_subagent_write(&token)?;
     let Query(query) =
         query.map_err(|_| ApiError::invalid_argument("a Page needs a command and a title"))?;
     let bytes = page_body(body)?;
@@ -486,6 +505,7 @@ pub(super) async fn bot_page_save(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let token = bot_bearer(&server, &headers).await?;
+    refuse_subagent_write(&token)?;
     let page = page
         .parse()
         .map_err(|_| ApiError::not_found("no such Page"))?;

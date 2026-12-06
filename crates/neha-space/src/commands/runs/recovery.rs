@@ -129,7 +129,7 @@ pub(crate) async fn resume_run(
             }
         };
         let screens_for_run = screens_offered(state, &pending, links);
-        let offered = offered_tools(
+        let mut offered = offered_tools(
             state,
             local,
             blobs,
@@ -142,6 +142,7 @@ pub(crate) async fn resume_run(
             Some(run.chat),
         )
         .await;
+        super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
         // The Model adapter decides whether a replayed picture may reach the
         // Provider, for live and recovered results alike.
         let pictures = replay_pictures(blobs, run).await;
@@ -196,7 +197,7 @@ pub(crate) async fn resume_run(
         .map_or(crate::runs::ScreenOffer::None, |pending| {
             screens_offered(state, pending, links)
         });
-    let recovered_offered = offered_tools(
+    let mut recovered_offered = offered_tools(
         state,
         local,
         blobs,
@@ -209,6 +210,7 @@ pub(crate) async fn resume_run(
         Some(run.chat),
     )
     .await;
+    super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);
     let pictures = replay_pictures(blobs, run).await;
     let mut recovery = match prepare_recovery(state, run, &recovered_offered.mcp, &pictures) {
         Ok(plan) => plan,

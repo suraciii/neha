@@ -93,6 +93,10 @@ fn base_state() -> (Mutex<State>, Id, Id, Id) {
 
 fn run_view(work: Id, bot: Id, chat: Id, user: Id, status: RunStatus) -> crate::state::RunView {
     crate::state::RunView {
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
         id: Id::new(),
         chat,
         bot,

@@ -513,6 +513,7 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
         state.replies.insert(
             run,
             vec![neha::record::RunReply {
+                consumed_deliveries: Vec::new(),
                 run,
                 step: 1,
                 consumed_steers: Vec::new(),
@@ -2474,6 +2475,7 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
 fn a_run_token_lapses_only_after_an_hour_of_silence() {
     let mut state = State::default();
     let binding = BotToken {
+        subagent: None,
         bot: Id::new(),
         chat: Id::new(),
         run: Id::new(),
@@ -2542,6 +2544,7 @@ fn a_token_is_never_issued_for_an_ended_run() {
         ))
         .unwrap();
     let binding = || BotToken {
+        subagent: None,
         bot,
         chat,
         run,

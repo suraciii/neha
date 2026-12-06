@@ -556,6 +556,19 @@ pub trait Recorder {
         request: &tools::PlanCall,
     ) -> impl Future<Output = Result<ToolOutput, LoopError>> + Send;
 
+    /// Runs one Subagent tool call and returns what the Model reads.
+    ///
+    /// A Subagent call is a record operation, not an action on the Computer:
+    /// it asks no approval and records no started or finished action. The
+    /// answer is kept with the record so a replay returns it instead of
+    /// spawning a second Subagent.
+    fn subagent(
+        &mut self,
+        step: u32,
+        call: &RecordedCall,
+        request: &tools::SubagentCall,
+    ) -> impl Future<Output = Result<ToolOutput, LoopError>> + Send;
+
     /// Runs one Vault tool call and returns what the Model reads.
     ///
     /// A Vault call is a record operation by the Space: it starts no action
@@ -874,6 +887,13 @@ where
                     messages.push(Message::tool_result(call.recorded.call, output.text));
                     continue;
                 }
+                // A Subagent call is a record operation: it spawns, lists, or
+                // stops a child conversation without reaching the Computer.
+                if call.recorded.server.is_none() && tools::is_subagent(&call.recorded.tool) {
+                    let output = subagent_result(recorder, step, &call).await?;
+                    messages.push(Message::tool_result(call.recorded.call, output.text));
+                    continue;
+                }
                 // A Vault call is the Space's own record operation: it asks
                 // no approval, starts no action, and never reaches the
                 // Computer. A credential request the User has to answer ends
@@ -1114,6 +1134,9 @@ where
                     (None, false, Ok(tools::Call::Plan(_))) => {
                         ActionResult::failed("a plan tool is not a Computer action")
                     }
+                    (None, false, Ok(tools::Call::Subagent(_))) => {
+                        ActionResult::failed("a Subagent tool is not a Computer action")
+                    }
                     (None, false, Ok(tools::Call::Vault(_))) => {
                         ActionResult::failed("a Vault tool is not a Computer action")
                     }
@@ -1205,6 +1228,9 @@ where
         Ok(tools::Call::Plan(_)) => Err(LoopError::Resume(
             "a plan call was given to the memory recorder".to_owned(),
         )),
+        Ok(tools::Call::Subagent(_)) => Err(LoopError::Resume(
+            "a Subagent call was given to the memory recorder".to_owned(),
+        )),
         Ok(tools::Call::Vault(_)) => Err(LoopError::Resume(
             "a Vault call was given to the memory recorder".to_owned(),
         )),
@@ -1237,6 +1263,29 @@ where
         Ok(tools::Call::Plan(request)) => recorder.plan(step, &call.recorded, request).await,
         Ok(_) => Err(LoopError::Resume(
             "a plan call asked for something else".to_owned(),
+        )),
+        Err(refusal) => Ok(ToolOutput::full(refusal.clone())),
+    }
+}
+
+/// Answers one Subagent tool call.
+///
+/// A refused call records nothing: the refusal is the tool result the Model
+/// reads, and a replay returns what the reply kept.
+async fn subagent_result<Rec>(
+    recorder: &mut Rec,
+    step: u32,
+    call: &StepCall,
+) -> Result<ToolOutput, LoopError>
+where
+    Rec: Recorder + Send,
+{
+    match &call.parsed {
+        Ok(tools::Call::Subagent(request)) => {
+            recorder.subagent(step, &call.recorded, request).await
+        }
+        Ok(_) => Err(LoopError::Resume(
+            "a Subagent call asked for something else".to_owned(),
         )),
         Err(refusal) => Ok(ToolOutput::full(refusal.clone())),
     }

@@ -883,6 +883,7 @@ fn run_token(fixture: &GroupFixture, bot: Id) -> Option<String> {
 fn group_bot_token(fixture: &GroupFixture, bot: Id, run: Id) -> String {
     let mut state = fixture.running.test_fields().state.lock().unwrap();
     state.issue_bot_token(neha_space::state::BotToken {
+        subagent: None,
         bot,
         chat: fixture.group,
         run,
@@ -943,6 +944,7 @@ async fn group_queued_count(fixture: &GroupFixture) -> usize {
 fn delete_bot_token(fixture: &GroupFixture, bot: Id, chat: Id, run: Id) -> String {
     let mut state = fixture.running.test_fields().state.lock().unwrap();
     state.issue_bot_token(neha_space::state::BotToken {
+        subagent: None,
         bot,
         chat,
         run,

@@ -40,6 +40,10 @@ pub struct PendingRun {
     pub acting: Id,
     /// The Message that started the run.
     pub message: Id,
+    /// The Subagent this Run works for, when it is one.
+    pub subagent: Option<Id>,
+    /// The delegated request a Subagent Run reads instead of the Chat history.
+    pub input: Option<String>,
     /// The command to confirm when the run finishes.
     pub command: Id,
     /// Whether this Run settles the command that queued it.
@@ -139,7 +143,10 @@ fn run_deadline_at(
         neha::record::RunOrigin::StandingWork => {
             limits.standing_work_wall_clock.min(limits.run_wall_clock)
         }
-        neha::record::RunOrigin::User | neha::record::RunOrigin::BoardTask => limits.run_wall_clock,
+        neha::record::RunOrigin::Subagent => limits.subagent_wall_clock.min(limits.run_wall_clock),
+        neha::record::RunOrigin::User
+        | neha::record::RunOrigin::BoardTask
+        | neha::record::RunOrigin::SubagentDelivery => limits.run_wall_clock,
     };
     let micros = i64::try_from(limit.as_micros()).ok()?;
     neha::time::Timestamp::from_microseconds(now.as_microseconds().checked_add(micros)?)
@@ -283,6 +290,8 @@ pub async fn resume_pending(
         computer,
         acting: run.acting,
         message: run.message,
+        subagent: run.subagent,
+        input: run.input.clone(),
         command: run.command,
         settles_command: run.settles_command,
         allow_silent: run.allow_silent,
@@ -625,6 +634,8 @@ mod tests {
         let computer = Id::new();
         let user = Id::new();
         PendingRun {
+            subagent: None,
+            input: None,
             run: Id::new(),
             chat: ConversationView::Chat(ChatView {
                 id: chat,

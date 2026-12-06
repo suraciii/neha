@@ -24,7 +24,7 @@ use neha::vault::{
 use neha_computer::{ActionStatus, Picture, ToolOutput};
 use neha_loop::Recorder;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
-use neha_loop::tools::{MemoryCall, PlanCall};
+use neha_loop::tools::{MemoryCall, PlanCall, SubagentCall};
 use neha_loop::{
     BudgetExceeded, Decision, LoopError, QuestionAnswer, RecordedCall as LoopCall, VaultAnswer,
 };
@@ -294,6 +294,7 @@ impl RunLog<'_> {
                 chat: self.chat,
                 run: self.run,
                 acting: self.acting,
+                subagent: None,
                 expires: Instant::now() + Duration::from_secs(60),
             };
             state.issue_bot_token(token.clone());
@@ -747,7 +748,13 @@ pub(crate) fn exceeded_budget(
             limits.run_max_actions.min(limits.standing_work_max_actions),
             limits.run_wall_clock.min(limits.standing_work_wall_clock),
         ),
-        neha::record::RunOrigin::User | neha::record::RunOrigin::BoardTask => {
+        neha::record::RunOrigin::Subagent => (
+            limits.run_max_actions.min(limits.subagent_max_actions),
+            limits.run_wall_clock.min(limits.subagent_wall_clock),
+        ),
+        neha::record::RunOrigin::User
+        | neha::record::RunOrigin::BoardTask
+        | neha::record::RunOrigin::SubagentDelivery => {
             (limits.run_max_actions, limits.run_wall_clock)
         }
     };
@@ -1376,6 +1383,21 @@ impl Recorder for RunRecorder<'_> {
         Ok(ToolOutput::full(neha_loop::tools::plan_output(
             &request.entries,
         )))
+    }
+
+    async fn subagent(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        request: &SubagentCall,
+    ) -> Result<ToolOutput, LoopError> {
+        match request {
+            SubagentCall::Spawn { title, prompt } => {
+                self.spawn_subagent(step, call, title, prompt).await
+            }
+            SubagentCall::List { subagent } => self.list_subagents(*subagent),
+            SubagentCall::Stop { subagent } => self.stop_subagent(*subagent).await,
+        }
     }
 
     async fn vault(&mut self, step: u32, call: &LoopCall) -> Result<VaultAnswer, LoopError> {
@@ -2048,6 +2070,236 @@ impl RunRecorder<'_> {
             .and_then(|index| u32::try_from(index).ok())
             .ok_or_else(|| LoopError::Record("the approved call is not in its step".to_owned()))
     }
+
+    /// Spawns one Subagent and returns the answer the Model reads.
+    async fn spawn_subagent(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        title: &str,
+        prompt: &str,
+    ) -> Result<ToolOutput, LoopError> {
+        let parent = self.log.run;
+        let child_run = subagent_run_id(parent, step, &call.call);
+        let subagent = subagent_id(parent, step, &call.call);
+        let (chat, bot, message, session_time_zone) = {
+            let state = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&parent)
+                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+            if run.subagent.is_some() {
+                return Ok(ToolOutput::full(
+                    "A Subagent cannot spawn another Subagent.".to_owned(),
+                ));
+            }
+            if run.origin == neha::record::RunOrigin::BoardTask {
+                return Ok(ToolOutput::full(
+                    "A Board Task Run cannot spawn a Subagent.".to_owned(),
+                ));
+            }
+            if let Some(child) = state.runs.get(&child_run) {
+                return Ok(ToolOutput::full(
+                    json!({"subagent": child.subagent, "status": child.status}).to_string(),
+                ));
+            }
+            let active = state
+                .runs
+                .values()
+                .filter(|view| {
+                    view.bot == run.bot
+                        && view.subagent.is_some()
+                        && matches!(
+                            view.status,
+                            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                        )
+                })
+                .count();
+            let limit = self.log.standing.limits.max_concurrent_subagents as usize;
+            if active >= limit {
+                return Ok(ToolOutput::full(format!(
+                    "This Bot already has {active} Subagents; the limit is {limit}. \
+                     Stop one or wait for one to finish."
+                )));
+            }
+            (
+                run.chat,
+                run.bot,
+                run.message,
+                run.session_time_zone.clone(),
+            )
+        };
+        let data = neha::record::RunQueued {
+            run: child_run,
+            chat,
+            bot,
+            command: child_run,
+            message,
+            settles_command: false,
+            allow_silent: true,
+            origin: neha::record::RunOrigin::Subagent,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone,
+            subagent: Some(subagent),
+            subagent_title: Some(title.to_owned()),
+            subagent_parent: Some(parent),
+            input: Some(prompt.to_owned()),
+        };
+        let data =
+            serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
+        self.log
+            .append(vec![self.log.bot_draft(EventKind::RunQueued, data)])
+            .await?;
+
+        Ok(ToolOutput::full(
+            json!({"subagent": subagent, "status": "queued"}).to_string(),
+        ))
+    }
+
+    /// Lists the Conversation's Subagents, or reads one in detail.
+    fn list_subagents(&self, one: Option<Id>) -> Result<ToolOutput, LoopError> {
+        let state = self
+            .log
+            .state
+            .lock()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let mut grouped: std::collections::BTreeMap<Id, Vec<&crate::state::RunView>> =
+            std::collections::BTreeMap::new();
+        for run in state.runs.values() {
+            if run.chat == self.log.chat
+                && run.bot == self.log.bot
+                && run.acting == self.log.acting
+                && let Some(id) = run.subagent
+            {
+                grouped.entry(id).or_default().push(run);
+            }
+        }
+        for runs in grouped.values_mut() {
+            runs.sort_by_key(|run| run.seq);
+        }
+        if let Some(id) = one {
+            let Some(runs) = grouped.get(&id) else {
+                return Ok(ToolOutput::full(
+                    "No such Subagent belongs to this Conversation.".to_owned(),
+                ));
+            };
+            let latest = runs
+                .last()
+                .expect("a grouped Subagent has at least one Run");
+            let output = state
+                .run_replies(latest.id)
+                .last()
+                .and_then(|reply| reply.content.clone());
+            return Ok(ToolOutput::full(
+                json!({
+                    "subagent": id,
+                    "title": latest.subagent_title,
+                    "status": latest.status,
+                    "runs": runs.len(),
+                    "output": output,
+                })
+                .to_string(),
+            ));
+        }
+        let mut items = Vec::new();
+        for (id, runs) in grouped.iter().rev().take(20) {
+            let latest = runs
+                .last()
+                .expect("a grouped Subagent has at least one Run");
+            items.push(json!({
+                "subagent": id,
+                "title": latest.subagent_title,
+                "status": latest.status,
+                "runs": runs.len(),
+            }));
+        }
+        Ok(ToolOutput::full(json!({"subagents": items}).to_string()))
+    }
+
+    /// Stops one Subagent's latest Run.
+    async fn stop_subagent(&mut self, subagent: Id) -> Result<ToolOutput, LoopError> {
+        let run = {
+            let state = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .values()
+                .filter(|run| {
+                    run.subagent == Some(subagent)
+                        && run.chat == self.log.chat
+                        && run.bot == self.log.bot
+                        && run.acting == self.log.acting
+                })
+                .max_by_key(|run| run.seq)
+                .cloned()
+                .ok_or_else(|| LoopError::Record("no such Subagent".to_owned()))?;
+            if matches!(
+                run.status,
+                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+            ) {
+                return Ok(ToolOutput::full(
+                    json!({"subagent": subagent, "status": run.status}).to_string(),
+                ));
+            }
+            run
+        };
+        let draft = EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(run.bot),
+            json!({
+                "run": run.id,
+                "status": RunStatus::Cancelled,
+                "reply": null,
+                "usage": neha::usage::Usage::default(),
+                "error": null,
+            }),
+        )
+        .acting(run.acting);
+        self.log.append(vec![draft]).await?;
+        Ok(ToolOutput::full(
+            json!({"subagent": subagent, "status": "cancelled"}).to_string(),
+        ))
+    }
+}
+
+/// The deterministic Run a parent tool call creates for one Subagent.
+fn subagent_run_id(parent: Id, step: u32, call: &str) -> Id {
+    Id::from_deterministic(
+        0,
+        &[
+            b"subagent-run",
+            parent.as_uuid().as_bytes(),
+            &step.to_be_bytes(),
+            call.as_bytes(),
+        ],
+    )
+}
+
+/// The deterministic identity of the Subagent one parent tool call creates.
+fn subagent_id(parent: Id, step: u32, call: &str) -> Id {
+    Id::from_deterministic(
+        0,
+        &[
+            b"subagent",
+            parent.as_uuid().as_bytes(),
+            &step.to_be_bytes(),
+            call.as_bytes(),
+        ],
+    )
 }
 
 /// Checks one credential request against the acting User's Vault.
