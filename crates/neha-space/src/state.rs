@@ -25,14 +25,13 @@ use neha_loop::tools;
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
-pub(crate) use access::{Lookup, ReadSet};
-pub(crate) use access::{StateAccess, StateCollections, optional, present, required};
+pub(crate) use access::Lookup;
+pub(crate) use access::{ReadSet, StateAccess, StateCollections, optional, present, required};
 pub use neha::record::RunStatus;
 /// A File, as the projection holds it and a client reads it.
 pub use neha::surface::FileSummary as FileView;
 /// A Page, as the projection holds it and a client reads it.
 pub use neha::surface::{PageSummary as PageSummaryView, PageView};
-#[cfg(test)]
 pub(crate) use overlay::OverlayState;
 pub use standing::{StandingWorkFireView, StandingWorkView};
 
@@ -67,7 +66,9 @@ mod skills;
 mod standing;
 mod users;
 mod vault;
+pub(crate) mod wakeup;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
+pub(crate) use wakeup::WakeupState;
 /// A person in the Space.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]

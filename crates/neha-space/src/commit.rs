@@ -15,6 +15,10 @@ use crate::server::ApiError;
 use crate::state::State;
 use crate::store::{AppendRequest, AppendResult, Projection, Store, VaultValueWrite};
 
+mod plan;
+#[allow(unused_imports)]
+pub(crate) use plan::{CommitPlan, CommitPlanError};
+
 pub(crate) async fn append(
     store: &Store,
     state: &Mutex<State>,

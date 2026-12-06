@@ -1,0 +1,1770 @@
+//! WakeupState equivalence with the full State projection.
+//!
+//! The production command path creates Standing Work IDs with `Id::new()` and
+//! relies on never reusing them. One test documents that the legacy reducer
+//! accepts a synthetic remove/re-add while WakeupState does not promise
+//! equivalence for that out-of-contract path.
+
+use neha::record::{GroupRole, StandingOutcome};
+use neha::time::Timestamp;
+
+use super::*;
+use crate::commit::{CommitPlan, CommitPlanError};
+use crate::state::WakeupState;
+
+fn assert_wakeup_matches(state: &State, wakeup: &WakeupState, now: Timestamp) {
+    assert_eq!(
+        wakeup.next_wakeup_at(now),
+        crate::standing::next_wakeup_at(state, now),
+        "wakeup differs at {now}"
+    );
+}
+
+fn apply_commit(state: &mut State, wakeup: &mut WakeupState, event: Event) {
+    let base_seq = Seq::from_i64(event.seq.as_i64() - 1).unwrap();
+    let mut planned = state.clone();
+    let plan =
+        CommitPlan::build(&planned, base_seq, vec![event.clone()], wakeup, event.at).unwrap();
+    plan.apply(base_seq, &mut planned, wakeup).unwrap();
+    state.apply(&event).unwrap();
+    assert_eq!(planned, *state);
+    assert_wakeup_matches(state, wakeup, event.at);
+}
+
+fn standing_work(
+    work: Id,
+    bot: Id,
+    conversation: Id,
+    creator: Id,
+    name: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "work": work,
+        "bot": bot,
+        "conversation": conversation,
+        "creator": creator,
+        "name": name,
+        "trigger": {"kind": "schedule", "every_seconds": 300},
+        "prompt": "do it",
+        "time_zone": "UTC",
+    })
+}
+
+fn manual_firing(work: Id, bot: Id, owner: Id, at: Timestamp, seq: i64) -> Event {
+    let mut event = acted_event(
+        EventKind::StandingWorkFired,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "work": work,
+            "scheduled_at": at,
+            "manual": true,
+            "outcome": StandingOutcome::Skipped {
+                reason: neha::record::StandingSkipReason::Throttled,
+            },
+        }),
+        seq,
+    );
+    event.at = at;
+    event
+}
+
+#[test]
+fn group_grant_metadata_controls_later_work_pauses() {
+    let (mut state, owner, bot, _chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut state, member, 1);
+    let group = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            2,
+        ))
+        .unwrap();
+    for (seq, principal) in [
+        (3, serde_json::json!({"kind": "user", "id": member})),
+        (4, serde_json::json!({"kind": "bot", "id": bot})),
+    ] {
+        state
+            .apply(&event(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "principal": principal,
+                    "role": "post",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    let work = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            member,
+            standing_work(work, bot, group, member, "daily"),
+            5,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+
+    let events = [
+        event(
+            EventKind::GroupGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "principal": {"kind": "everyone"},
+                "role": "post",
+            }),
+            6,
+        ),
+        event(
+            EventKind::GroupGrantRevoked,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "principal": {"kind": "user", "id": member},
+            }),
+            7,
+        ),
+        event(
+            EventKind::GroupGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "principal": {"kind": "user", "id": member},
+                "role": "post",
+            }),
+            8,
+        ),
+        event(
+            EventKind::GroupGrantRevoked,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "principal": {"kind": "everyone"},
+            }),
+            9,
+        ),
+        event(
+            EventKind::GroupMemberRemoved,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "member": {"kind": "user", "id": member},
+                "removed_by": owner,
+            }),
+            10,
+        ),
+    ];
+    for event in events {
+        state.apply(&event).unwrap();
+        wakeup.apply_event(&event).unwrap();
+        assert_wakeup_matches(&state, &wakeup, event.at);
+    }
+    assert!(state.standing_work[&work].paused);
+    assert_eq!(state.groups[&group].everyone, None);
+    assert_eq!(
+        state.group_role(group, owner),
+        Some(GroupRole::Manage),
+        "the Group Owner still holds the implicit role"
+    );
+}
+
+#[test]
+fn user_removal_drops_private_expiries_but_keeps_group_history() {
+    let (mut state, owner, bot, _chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut state, member, 1);
+    state
+        .apply(&event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
+            2,
+        ))
+        .unwrap();
+    let private_chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(member),
+            chat_created(private_chat, member, bot),
+            3,
+        ))
+        .unwrap();
+    let group = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            4,
+        ))
+        .unwrap();
+    for (seq, principal) in [
+        (5, serde_json::json!({"kind": "user", "id": member})),
+        (6, serde_json::json!({"kind": "bot", "id": bot})),
+    ] {
+        state
+            .apply(&event(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "principal": principal,
+                    "role": "post",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+
+    let private_run = Id::new();
+    start_run(&mut state, bot, member, private_chat, private_run, 7);
+    let private_expiry = Timestamp::from_microseconds(100_000_000).unwrap();
+    let approval = Id::new();
+    let mut requested = approval_requested(
+        private_chat,
+        bot,
+        state.bots[&bot].computer,
+        member,
+        private_run,
+        approval,
+    );
+    requested["expires_at"] = serde_json::json!(private_expiry);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            member,
+            requested,
+            9,
+        ))
+        .unwrap();
+
+    let group_run = Id::new();
+    start_run(&mut state, bot, member, group, group_run, 10);
+    let question = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            member,
+            serde_json::json!({
+                "message": question,
+                "chat": group,
+                "text": "Continue?",
+                "run": group_run,
+                "card": {
+                    "kind": "question",
+                    "question": question,
+                    "input": {"text": "Continue?"},
+                },
+            }),
+            12,
+        ))
+        .unwrap();
+    let group_expiry = Timestamp::from_microseconds(200_000_000).unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::QuestionRequested,
+            Author::Bot(bot),
+            member,
+            serde_json::json!({
+                "question": question,
+                "message": question,
+                "run": group_run,
+                "chat": group,
+                "bot": bot,
+                "acting": member,
+                "step": 1,
+                "index": 0,
+                "call": "question",
+                "input": {"text": "Continue?"},
+                "expires_at": group_expiry,
+            }),
+            13,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+
+    let removed = event(
+        EventKind::UserRemoved,
+        Author::User(member),
+        serde_json::json!({"user": member, "owner": owner}),
+        14,
+    );
+    let mut planned = state.clone();
+    let plan = CommitPlan::build(
+        &planned,
+        Seq::from_i64(removed.seq.as_i64() - 1).unwrap(),
+        vec![removed.clone()],
+        &wakeup,
+        removed.at,
+    )
+    .unwrap();
+    plan.apply(
+        Seq::from_i64(removed.seq.as_i64() - 1).unwrap(),
+        &mut planned,
+        &mut wakeup,
+    )
+    .unwrap();
+    state.apply(&removed).unwrap();
+    assert_eq!(planned, state);
+    assert!(!state.runs.contains_key(&private_run));
+    assert!(state.runs.contains_key(&group_run));
+    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+    assert_eq!(
+        wakeup.next_wakeup_at(Timestamp::UNIX_EPOCH),
+        Some(group_expiry)
+    );
+}
+
+#[test]
+fn a_legacy_run_without_chat_metadata_survives_user_removal() {
+    let (mut state, owner, bot, _chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut state, member, 1);
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    let run = Id::new();
+    let unknown_chat = Id::new();
+    let started = acted_event(
+        EventKind::RunStarted,
+        Author::Bot(bot),
+        member,
+        run_data(unknown_chat, bot, run),
+        2,
+    );
+    state.apply(&started).unwrap();
+    wakeup.apply_event(&started).unwrap();
+    assert!(wakeup.has_active_run(run));
+
+    let removed = event(
+        EventKind::UserRemoved,
+        Author::User(member),
+        serde_json::json!({"user": member, "owner": owner}),
+        3,
+    );
+    apply_commit(&mut state, &mut wakeup, removed);
+    assert!(state.runs.contains_key(&run));
+    assert!(wakeup.has_active_run(run));
+}
+
+#[test]
+fn a_legacy_run_without_chat_metadata_matches_bot_deletion() {
+    let (mut state, owner, bot, _chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut state, member, 1);
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    let run = Id::new();
+    let unknown_chat = Id::new();
+    let started = acted_event(
+        EventKind::RunStarted,
+        Author::Bot(bot),
+        member,
+        run_data(unknown_chat, bot, run),
+        2,
+    );
+    state.apply(&started).unwrap();
+    wakeup.apply_event(&started).unwrap();
+
+    let deleted = event(
+        EventKind::BotDeleted,
+        Author::User(owner),
+        serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+        3,
+    );
+    let before = state.clone();
+    let direct_error = state.apply(&deleted).unwrap_err();
+    assert_eq!(state, before);
+    assert_eq!(
+        CommitPlan::build(
+            &before,
+            Seq::from_i64(2).unwrap(),
+            vec![deleted],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        ),
+        Err(CommitPlanError::Event {
+            kind: EventKind::BotDeleted,
+            seq: Seq::from_i64(3).unwrap(),
+            message: direct_error,
+        })
+    );
+    assert!(wakeup.has_active_run(run));
+
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            member,
+            run_finished(run, "succeeded"),
+            4,
+        ),
+    );
+    assert!(!wakeup.has_active_run(run));
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            5,
+        ),
+    );
+    assert!(!state.bots.contains_key(&bot));
+    assert!(!state.runs.contains_key(&run));
+}
+
+#[test]
+fn bot_deletion_removes_a_foreign_bot_run_from_its_known_private_chat() {
+    let (mut state, owner, bot, _chat) = vault_state();
+    let member = Id::new();
+    a_user(&mut state, member, 1);
+    let deleted_bot = a_bot(&mut state, owner, 2);
+    state
+        .apply(&event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            serde_json::json!({"bot": deleted_bot, "access": {"kind": "everyone"}}),
+            4,
+        ))
+        .unwrap();
+    let private_chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(member),
+            chat_created(private_chat, member, deleted_bot),
+            5,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    let run = Id::new();
+    let started = acted_event(
+        EventKind::RunStarted,
+        Author::Bot(bot),
+        member,
+        run_data(private_chat, bot, run),
+        6,
+    );
+    state.apply(&started).unwrap();
+    wakeup.apply_event(&started).unwrap();
+    assert!(wakeup.has_active_run(run));
+
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": deleted_bot,
+                "deleted_by": owner,
+                "groups": [],
+            }),
+            7,
+        ),
+    );
+    assert!(!state.chats.contains_key(&private_chat));
+    assert!(!state.runs.contains_key(&run));
+    assert!(!wakeup.has_active_run(run));
+}
+
+#[test]
+fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    start_run(&mut state, bot, owner, chat, run, 4);
+    let first = Id::new();
+    let mut requested = approval_requested(chat, bot, state.bots[&bot].computer, owner, run, first);
+    requested["expires_at"] = serde_json::json!(Timestamp::from_microseconds(100_000_000).unwrap());
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            requested,
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            run_finished(run, "succeeded"),
+            7,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+
+    let decided = acted_event(
+        EventKind::ApprovalDecided,
+        Author::User(owner),
+        owner,
+        approval_decided(run, first, true, owner),
+        8,
+    );
+    assert_eq!(wakeup.terminal_run_count(), 1);
+    assert!(!wakeup.has_active_run(run));
+    apply_commit(&mut state, &mut wakeup, decided);
+    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert!(wakeup.has_active_run(run));
+    assert_eq!(wakeup.terminal_run_count(), 0);
+    assert_eq!(wakeup.revivable_count(), 0);
+    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+
+    let takeover = Id::new();
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::RunWaiting,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Take control, then give it back.",
+                "request": takeover,
+            }),
+            9,
+        ),
+    );
+    assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::RunWaiting,
+            Author::User(owner),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Take control, then give it back.",
+                "answer": "not_now",
+                "request": takeover,
+            }),
+            10,
+        ),
+    );
+    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::RunResumed,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "reason": "takeover_declined",
+                "instruction": TAKEOVER_DECLINED_NOTE,
+            }),
+            11,
+        ),
+    );
+    assert_eq!(state.runs[&run].status, RunStatus::Running);
+
+    let second = Id::new();
+    let expiry = Timestamp::from_microseconds(200_000_000).unwrap();
+    let mut requested =
+        approval_requested(chat, bot, state.bots[&bot].computer, owner, run, second);
+    requested["expires_at"] = serde_json::json!(expiry);
+    let requested = acted_event(
+        EventKind::ApprovalRequested,
+        Author::Bot(bot),
+        owner,
+        requested,
+        12,
+    );
+    apply_commit(&mut state, &mut wakeup, requested);
+    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+    assert_eq!(wakeup.next_wakeup_at(Timestamp::UNIX_EPOCH), Some(expiry));
+}
+
+#[test]
+fn a_late_vault_save_revives_the_run_and_allows_a_wait() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    let request = Id::new();
+    start_run(&mut state, bot, owner, chat, run, 4);
+    state
+        .apply(&acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            owner,
+            vault_requested(request, run, chat, bot, owner, "attended", None),
+            5,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            run_finished(run, "succeeded"),
+            6,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    assert_eq!(wakeup.terminal_run_count(), 1);
+    assert_eq!(wakeup.revivable_count(), 1);
+
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            owner,
+            vault_saved(
+                request,
+                owner,
+                "attended",
+                VaultBots::All,
+                Some(request),
+                None,
+            ),
+            7,
+        ),
+    );
+    assert!(wakeup.has_active_run(run));
+    assert_eq!(wakeup.terminal_run_count(), 0);
+    assert_eq!(wakeup.revivable_count(), 0);
+    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert_eq!(state.runs[&run].vault_request, None);
+    assert_eq!(wakeup.vault_request_meta(run), None);
+
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::RunWaiting,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Take control, then give it back.",
+                "request": Id::new(),
+            }),
+            8,
+        ),
+    );
+    assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::VaultAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "call-1",
+                "answer": "saved",
+            }),
+            9,
+        ),
+    );
+    assert_eq!(wakeup.vault_request_meta(run), None);
+    assert_eq!(state.runs[&run].vault_request, None);
+}
+
+#[test]
+fn an_active_vault_answer_clears_request_metadata_without_an_expiry() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    let request = Id::new();
+    start_run(&mut state, bot, owner, chat, run, 4);
+    state
+        .apply(&acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            owner,
+            vault_requested(request, run, chat, bot, owner, "attended", None),
+            5,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            owner,
+            vault_saved(
+                request,
+                owner,
+                "attended",
+                VaultBots::All,
+                Some(request),
+                None,
+            ),
+            6,
+        ),
+    );
+    assert_eq!(
+        wakeup.vault_request_meta(run),
+        Some((request, 1, "call-1".to_owned()))
+    );
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::RunWaiting,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Take control, then give it back.",
+                "request": Id::new(),
+            }),
+            7,
+        ),
+    );
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::VaultAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "call-1",
+                "answer": "saved",
+            }),
+            8,
+        ),
+    );
+    assert_eq!(wakeup.vault_request_meta(run), None);
+    assert_eq!(state.runs[&run].vault_request, None);
+}
+
+#[test]
+fn a_denied_late_approval_keeps_the_run_terminal_and_rejects_a_wait() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    let approval = Id::new();
+    start_run(&mut state, bot, owner, chat, run, 4);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            approval_requested(chat, bot, state.bots[&bot].computer, owner, run, approval),
+            5,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            run_finished(run, "succeeded"),
+            6,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    apply_commit(
+        &mut state,
+        &mut wakeup,
+        acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(owner),
+            owner,
+            approval_decided(run, approval, false, owner),
+            7,
+        ),
+    );
+    assert!(!wakeup.has_active_run(run));
+    assert_eq!(wakeup.terminal_run_count(), 0);
+    assert_eq!(wakeup.revivable_count(), 0);
+
+    let waiting = acted_event(
+        EventKind::RunWaiting,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "run": run,
+            "reason": "takeover",
+            "text": "Too late.",
+            "request": Id::new(),
+        }),
+        8,
+    );
+    let before = state.clone();
+    let direct_error = state.apply(&waiting).unwrap_err();
+    assert_eq!(state, before);
+    assert_eq!(
+        CommitPlan::build(
+            &before,
+            Seq::from_i64(7).unwrap(),
+            vec![waiting],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        ),
+        Err(CommitPlanError::Event {
+            kind: EventKind::RunWaiting,
+            seq: Seq::from_i64(8).unwrap(),
+            message: direct_error,
+        })
+    );
+    assert!(!wakeup.has_active_run(run));
+    assert_eq!(wakeup.terminal_run_count(), 0);
+}
+
+#[test]
+fn a_late_question_decision_cannot_revive_a_terminal_run() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    let question = Id::new();
+    start_run(&mut state, bot, owner, chat, run, 4);
+    state
+        .apply(&acted_event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "message": question,
+                "chat": chat,
+                "text": "Continue?",
+                "run": run,
+                "card": {
+                    "kind": "question",
+                    "question": question,
+                    "input": {"text": "Continue?"},
+                },
+            }),
+            5,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::QuestionRequested,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "question": question,
+                "message": question,
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "step": 1,
+                "index": 0,
+                "call": "question",
+                "input": {"text": "Continue?"},
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            run_finished(run, "succeeded"),
+            7,
+        ))
+        .unwrap();
+    let wakeup = WakeupState::from_state(&state).unwrap();
+    assert_eq!(wakeup.terminal_run_count(), 0);
+    let decided = acted_event(
+        EventKind::QuestionDecided,
+        Author::User(owner),
+        owner,
+        serde_json::json!({
+            "question": question,
+            "run": run,
+            "user": owner,
+            "message": null,
+            "decision": {"kind": "skipped"},
+        }),
+        8,
+    );
+    let direct_error = state.clone().apply(&decided).unwrap_err();
+    assert_eq!(
+        CommitPlan::build(
+            &state,
+            Seq::from_i64(7).unwrap(),
+            vec![decided],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        ),
+        Err(CommitPlanError::Event {
+            kind: EventKind::QuestionDecided,
+            seq: Seq::from_i64(8).unwrap(),
+            message: direct_error,
+        })
+    );
+}
+
+#[test]
+fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let recurring = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            standing_work(recurring, bot, chat, owner, "recurring"),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"work": recurring, "paused": true}),
+            5,
+        ))
+        .unwrap();
+
+    let one_time = Id::new();
+    let due = Timestamp::from_microseconds(1_000_000).unwrap();
+    let mut data = standing_work(one_time, bot, chat, owner, "once");
+    data["trigger"] = serde_json::json!({"kind": "schedule", "at": due});
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            data,
+            6,
+        ))
+        .unwrap();
+    let run = Id::new();
+    let mut queued = run_data(chat, bot, run);
+    queued["origin"] = serde_json::json!("standing_work");
+    queued["standing_work"] = serde_json::json!(one_time);
+    queued["standing_scheduled_at"] = serde_json::json!(due);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            queued,
+            7,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkFired,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "work": one_time,
+                "scheduled_at": due,
+                "outcome": StandingOutcome::Started { run, check: None },
+            }),
+            8,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            run_data(chat, bot, run),
+            9,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            run_finished(run, "succeeded"),
+            10,
+        ))
+        .unwrap();
+    let active = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            standing_work(active, bot, chat, owner, "active"),
+            11,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    assert!(state.standing_work[&one_time].done);
+
+    let mut seq = 12_i64;
+    for index in 0..1_000_i64 {
+        let clock = 300_000_000 + index * 300_000_000;
+        for work in [active, recurring, one_time] {
+            let mut event = acted_event(
+                EventKind::StandingWorkFired,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "work": work,
+                    "scheduled_at": Timestamp::from_microseconds(clock).unwrap(),
+                    "manual": true,
+                    "outcome": StandingOutcome::Skipped {
+                        reason: neha::record::StandingSkipReason::Throttled,
+                    },
+                }),
+                seq,
+            );
+            event.at = Timestamp::from_microseconds(clock).unwrap();
+            state.apply(&event).unwrap();
+            wakeup.apply_event(&event).unwrap();
+            assert!(wakeup.occurrence_count(work) <= 1);
+            assert_wakeup_matches(&state, &wakeup, event.at);
+            seq += 1;
+        }
+    }
+    assert_eq!(wakeup.occurrence_count(active), 1);
+    assert_eq!(wakeup.occurrence_count(recurring), 0);
+    assert_eq!(wakeup.occurrence_count(one_time), 0);
+
+    let mut resumed = acted_event(
+        EventKind::StandingWorkUpdated,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({"work": recurring, "paused": false}),
+        seq,
+    );
+    let clock = 300_000_000 + 1_000 * 300_000_000;
+    resumed.at = Timestamp::from_microseconds(clock).unwrap();
+    state.apply(&resumed).unwrap();
+    wakeup.apply_event(&resumed).unwrap();
+    assert_eq!(wakeup.occurrence_count(recurring), 0);
+    assert_wakeup_matches(&state, &wakeup, resumed.at);
+}
+
+#[test]
+fn non_aligned_and_mixed_manual_occurrences_do_not_consume_capacity() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let work = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            standing_work(work, bot, chat, owner, "manual"),
+            4,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    for (index, seq) in (0..1_000_i64).zip(5_i64..) {
+        let at = if index % 2 == 0 {
+            (index + 1) * 1_000_000
+        } else {
+            300_000_000 + (index / 2) * 300_000_000
+        };
+        let event = manual_firing(
+            work,
+            bot,
+            owner,
+            Timestamp::from_microseconds(at).unwrap(),
+            seq,
+        );
+        state.apply(&event).unwrap();
+        wakeup.apply_event(&event).unwrap();
+        assert_wakeup_matches(&state, &wakeup, event.at);
+    }
+    assert_eq!(wakeup.occurrence_count(work), 1);
+}
+
+#[test]
+fn reachable_interval_capacity_rejects_without_changing_the_base() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let work = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            standing_work(work, bot, chat, owner, "capacity"),
+            4,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    for index in 0..256_i64 {
+        let event = manual_firing(
+            work,
+            bot,
+            owner,
+            Timestamp::from_microseconds(300_000_000 + index * 600_000_000).unwrap(),
+            5 + index,
+        );
+        state.apply(&event).unwrap();
+        wakeup.apply_event(&event).unwrap();
+    }
+    assert_eq!(wakeup.occurrence_count(work), 256);
+    let overflow = manual_firing(
+        work,
+        bot,
+        owner,
+        Timestamp::from_microseconds(300_000_000 + 256 * 600_000_000).unwrap(),
+        261,
+    );
+    let before = state.clone();
+    assert_eq!(
+        CommitPlan::build(
+            &before,
+            Seq::from_i64(260).unwrap(),
+            vec![overflow],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        ),
+        Err(CommitPlanError::Wakeup {
+            kind: EventKind::StandingWorkFired,
+            seq: Seq::from_i64(261).unwrap(),
+            message: "Standing Work occurrence metadata exceeds its bounded interval capacity"
+                .to_owned(),
+        })
+    );
+    assert_eq!(state, before);
+    assert_eq!(wakeup.occurrence_count(work), 256);
+}
+
+#[test]
+fn a_quiet_run_queued_before_its_work_is_backfilled_on_add() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let work = Id::new();
+    let run = Id::new();
+    let due = Timestamp::from_microseconds(300_000_000).unwrap();
+    let mut queued = run_data(chat, bot, run);
+    queued["origin"] = serde_json::json!("standing_work");
+    queued["standing_work"] = serde_json::json!(work);
+    queued["standing_scheduled_at"] = serde_json::json!(due);
+    queued["quiet"] = serde_json::json!(true);
+    let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 4);
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    state.apply(&queued).unwrap();
+    wakeup.apply_event(&queued).unwrap();
+    let added = acted_event(
+        EventKind::StandingWorkAdded,
+        Author::Bot(bot),
+        owner,
+        standing_work(work, bot, chat, owner, "backfill"),
+        5,
+    );
+    apply_commit(&mut state, &mut wakeup, added);
+    assert_eq!(wakeup.occurrence_count(work), 1);
+    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+    assert_eq!(
+        wakeup.next_wakeup_at(Timestamp::UNIX_EPOCH),
+        Some(Timestamp::from_microseconds(600_000_000).unwrap())
+    );
+}
+
+#[test]
+fn a_terminal_quiet_run_queued_before_its_work_is_backfilled_on_add() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let work = Id::new();
+    let run = Id::new();
+    let due = Timestamp::from_microseconds(300_000_000).unwrap();
+    let mut queued = run_data(chat, bot, run);
+    queued["origin"] = serde_json::json!("standing_work");
+    queued["standing_work"] = serde_json::json!(work);
+    queued["standing_scheduled_at"] = serde_json::json!(due);
+    queued["quiet"] = serde_json::json!(true);
+    let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 4);
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    state.apply(&queued).unwrap();
+    wakeup.apply_event(&queued).unwrap();
+    assert_eq!(wakeup.orphan_quiet_count(), 1);
+
+    let finished = acted_event(
+        EventKind::RunFinished,
+        Author::Bot(bot),
+        owner,
+        run_finished(run, "succeeded"),
+        5,
+    );
+    state.apply(&finished).unwrap();
+    wakeup.apply_event(&finished).unwrap();
+    assert!(!wakeup.has_active_run(run));
+    assert_eq!(wakeup.orphan_quiet_count(), 1);
+
+    let added = acted_event(
+        EventKind::StandingWorkAdded,
+        Author::Bot(bot),
+        owner,
+        standing_work(work, bot, chat, owner, "backfill-terminal"),
+        6,
+    );
+    apply_commit(&mut state, &mut wakeup, added);
+    assert_eq!(wakeup.orphan_quiet_count(), 0);
+    assert_eq!(wakeup.occurrence_count(work), 1);
+    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+    assert_eq!(
+        wakeup.next_wakeup_at(Timestamp::UNIX_EPOCH),
+        Some(Timestamp::from_microseconds(600_000_000).unwrap())
+    );
+}
+
+#[test]
+fn pausing_keeps_future_quiet_occurrences_for_an_unchanged_resume_due() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let work = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            standing_work(work, bot, chat, owner, "pause-resume"),
+            4,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    let run = Id::new();
+    let due = Timestamp::from_microseconds(300_000_000).unwrap();
+    let mut queued = run_data(chat, bot, run);
+    queued["origin"] = serde_json::json!("standing_work");
+    queued["standing_work"] = serde_json::json!(work);
+    queued["standing_scheduled_at"] = serde_json::json!(due);
+    queued["quiet"] = serde_json::json!(true);
+    let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 5);
+    state.apply(&queued).unwrap();
+    wakeup.apply_event(&queued).unwrap();
+    for (seq, paused) in [(6, true), (7, false)] {
+        let event = acted_event(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"work": work, "paused": paused}),
+            seq,
+        );
+        state.apply(&event).unwrap();
+        wakeup.apply_event(&event).unwrap();
+    }
+    assert_eq!(wakeup.occurrence_count(work), 1);
+    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+    assert_eq!(
+        wakeup.next_wakeup_at(Timestamp::UNIX_EPOCH),
+        Some(Timestamp::from_microseconds(600_000_000).unwrap())
+    );
+}
+
+#[test]
+fn synthetic_standing_work_id_reuse_is_outside_the_cache_contract() {
+    let (mut state, owner, bot, chat) = vault_state();
+    let work = Id::new();
+    let data = standing_work(work, bot, chat, owner, "single-use");
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    let removed = acted_event(
+        EventKind::StandingWorkRemoved,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({"work": work}),
+        5,
+    );
+    state.apply(&removed).unwrap();
+    wakeup.apply_event(&removed).unwrap();
+
+    let reused = acted_event(
+        EventKind::StandingWorkAdded,
+        Author::Bot(bot),
+        owner,
+        data,
+        6,
+    );
+    state.apply(&reused).unwrap();
+    assert!(
+        state.standing_work.contains_key(&work),
+        "the legacy reducer itself checks only current existence"
+    );
+    // Production never reuses a Standing Work ID. The legacy reducer accepts
+    // this synthetic path, but WakeupState intentionally does not preserve the
+    // removed work's unbounded history or claim runtime reuse detection.
+    wakeup.apply_event(&reused).unwrap();
+    assert_eq!(wakeup.occurrence_count(work), 0);
+}
+
+#[test]
+fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
+    let (base, owner, bot, chat) = vault_state();
+    let work = Id::new();
+    let mut expected = base.clone();
+    expected
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            standing_work(work, bot, chat, owner, "daily"),
+            4,
+        ))
+        .unwrap();
+    let mut actual = expected.clone();
+    let mut wakeup = WakeupState::from_state(&expected).unwrap();
+    let mut seed = 0x5eed_u64;
+    let mut clock = 1_000_000_i64;
+    let mut takeover = Id::new();
+    let mut question = Id::new();
+
+    for (seq, index) in (5_i64..205).zip(0..200) {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let cycle = index / 25;
+        let step = index % 25;
+        let event = match step {
+            0 => {
+                let run = Id::new();
+                let scheduled = expected.standing_work[&work].next_due.unwrap();
+                let mut data = run_data(chat, bot, run);
+                data["origin"] = serde_json::json!("standing_work");
+                data["standing_work"] = serde_json::json!(work);
+                data["standing_scheduled_at"] = serde_json::json!(scheduled);
+                acted_event(EventKind::RunQueued, Author::Bot(bot), owner, data, seq)
+            }
+            1 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                    .unwrap()
+                    .id;
+                let scheduled = expected.runs[&run].standing_scheduled_at.unwrap();
+                acted_event(
+                    EventKind::StandingWorkFired,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "work": work,
+                        "scheduled_at": scheduled,
+                        "outcome": StandingOutcome::Started { run, check: None },
+                    }),
+                    seq,
+                )
+            }
+            2 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    owner,
+                    run_data(chat, bot, run),
+                    seq,
+                )
+            }
+            3 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .unwrap()
+                    .id;
+                let approval = Id::new();
+                let mut data = approval_requested(
+                    chat,
+                    bot,
+                    expected.bots[&bot].computer,
+                    owner,
+                    run,
+                    approval,
+                );
+                data["expires_at"] =
+                    serde_json::json!(Timestamp::from_microseconds(clock + 5_000_000).unwrap());
+                acted_event(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    owner,
+                    data,
+                    seq,
+                )
+            }
+            4 => {
+                let approval = expected.approvals.last().unwrap().approval;
+                let run = expected.approvals.last().unwrap().run;
+                acted_event(
+                    EventKind::ApprovalDecided,
+                    Author::User(owner),
+                    owner,
+                    approval_decided(run, approval, true, owner),
+                    seq,
+                )
+            }
+            5 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .unwrap()
+                    .id;
+                let request = Id::new();
+                let mut data = vault_requested(
+                    request,
+                    run,
+                    chat,
+                    bot,
+                    owner,
+                    &format!("cycle-{cycle}-{}", seed % 997),
+                    None,
+                );
+                data["expires_at"] =
+                    serde_json::json!(Timestamp::from_microseconds(clock + 5_000_000).unwrap());
+                acted_event(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    owner,
+                    data,
+                    seq,
+                )
+            }
+            6 => {
+                let request = expected
+                    .vault_requests
+                    .values()
+                    .find(|request| request.pending())
+                    .unwrap()
+                    .request;
+                let name = expected.vault_requests[&request].name.clone();
+                acted_event(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    owner,
+                    vault_saved(request, owner, &name, VaultBots::All, Some(request), None),
+                    seq,
+                )
+            }
+            7 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::VaultAnswered,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "run": run,
+                        "step": 1,
+                        "call": "call-1",
+                        "answer": format!("saved {}", seed % 13),
+                    }),
+                    seq,
+                )
+            }
+            8 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .unwrap()
+                    .id;
+                question = Id::new();
+                acted_event(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "message": question,
+                        "chat": chat,
+                        "text": format!("Continue {cycle}?"),
+                        "run": run,
+                        "card": {
+                            "kind": "question",
+                            "question": question,
+                            "input": {"text": format!("Continue {cycle}?")},
+                        },
+                    }),
+                    seq,
+                )
+            }
+            9 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .unwrap()
+                    .id;
+                let mut data = serde_json::json!({
+                    "question": question,
+                    "message": question,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-1",
+                    "input": {"text": format!("Continue {cycle}?")},
+                });
+                data["expires_at"] =
+                    serde_json::json!(Timestamp::from_microseconds(clock + 5_000_000).unwrap());
+                acted_event(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    owner,
+                    data,
+                    seq,
+                )
+            }
+            10 => {
+                let view = &expected.questions[&question];
+                acted_event(
+                    EventKind::QuestionDecided,
+                    Author::User(owner),
+                    owner,
+                    serde_json::json!({
+                        "question": question,
+                        "run": view.run,
+                        "user": owner,
+                        "message": null,
+                        "decision": {"kind": "skipped"},
+                    }),
+                    seq,
+                )
+            }
+            11 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    owner,
+                    run_finished(run, "succeeded"),
+                    seq,
+                )
+            }
+            12 => acted_event(
+                EventKind::StandingWorkUpdated,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"work": work, "paused": true}),
+                seq,
+            ),
+            13 => acted_event(
+                EventKind::StandingWorkUpdated,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"work": work, "paused": false}),
+                seq,
+            ),
+            14 => event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": Id::new(),
+                    "chat": chat,
+                    "text": format!("message {cycle} {}", seed % 997),
+                }),
+                seq,
+            ),
+            15 => {
+                let run = Id::new();
+                acted_event(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    owner,
+                    run_data(chat, bot, run),
+                    seq,
+                )
+            }
+            16 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .filter(|run| run.standing_work.is_none() && run.status == RunStatus::Queued)
+                    .max_by_key(|run| run.seq)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    owner,
+                    run_data(chat, bot, run),
+                    seq,
+                )
+            }
+            17 => {
+                takeover = Id::new();
+                let run = expected
+                    .runs
+                    .values()
+                    .filter(|run| run.standing_work.is_none() && run.status == RunStatus::Running)
+                    .max_by_key(|run| run.seq)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::RunWaiting,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "run": run,
+                        "reason": "takeover",
+                        "text": "Take control, then give it back.",
+                        "request": takeover,
+                    }),
+                    seq,
+                )
+            }
+            18 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .filter(|run| run.status == RunStatus::Waiting)
+                    .max_by_key(|run| run.seq)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::RunWaiting,
+                    Author::User(owner),
+                    owner,
+                    serde_json::json!({
+                        "run": run,
+                        "reason": "control",
+                        "text": null,
+                        "answer": "take_control",
+                        "request": takeover,
+                    }),
+                    seq,
+                )
+            }
+            19 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .filter(|run| run.status == RunStatus::Waiting)
+                    .max_by_key(|run| run.seq)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::RunResumed,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "run": run,
+                        "reason": "takeover_accepted",
+                        "instruction": AFTER_CONTROL_NOTE,
+                    }),
+                    seq,
+                )
+            }
+            20 => {
+                let run = expected
+                    .runs
+                    .values()
+                    .filter(|run| run.standing_work.is_none() && run.status == RunStatus::Running)
+                    .max_by_key(|run| run.seq)
+                    .unwrap()
+                    .id;
+                acted_event(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    owner,
+                    run_finished(run, "succeeded"),
+                    seq,
+                )
+            }
+            21 => acted_event(
+                EventKind::StandingWorkFired,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "work": work,
+                    "scheduled_at": Timestamp::from_microseconds(clock).unwrap(),
+                    "manual": true,
+                    "outcome": StandingOutcome::Skipped {
+                        reason: neha::record::StandingSkipReason::Throttled,
+                    },
+                }),
+                seq,
+            ),
+            22 => acted_event(
+                EventKind::StandingWorkFingerprint,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "work": work,
+                    "fingerprint": format!("{:064x}", seed),
+                }),
+                seq,
+            ),
+            23 => acted_event(
+                EventKind::StandingWorkUpdated,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "work": work,
+                    "name": format!("daily {cycle} {}", seed % 101),
+                }),
+                seq,
+            ),
+            _ => event(
+                EventKind::SpaceUpdated,
+                Author::User(owner),
+                serde_json::json!({
+                    "welcome_bot": seed & 1 == 0,
+                    "standing_work_paused": false,
+                }),
+                seq,
+            ),
+        };
+        let mut event = event;
+        event.seq = Seq::from_i64(seq).unwrap();
+        event.at = Timestamp::from_microseconds(clock).unwrap();
+        expected.apply(&event).unwrap();
+        let base_seq = Seq::from_i64(seq - 1).unwrap();
+        let plan =
+            CommitPlan::build(&actual, base_seq, vec![event.clone()], &wakeup, event.at).unwrap();
+        plan.apply(base_seq, &mut actual, &mut wakeup).unwrap();
+        assert_eq!(actual, expected, "event {index} at {}", event.kind.as_str());
+        for now in [
+            Timestamp::UNIX_EPOCH,
+            event.at,
+            Timestamp::from_microseconds(clock + 24 * 60 * 60 * 1_000_000).unwrap(),
+        ] {
+            assert_wakeup_matches(&expected, &wakeup, now);
+        }
+        clock += 1_000_000;
+    }
+    let rebuilt = WakeupState::from_state(&expected).unwrap();
+    for now in [
+        Timestamp::UNIX_EPOCH,
+        Timestamp::from_microseconds(clock).unwrap(),
+        Timestamp::from_microseconds(clock + 24 * 60 * 60 * 1_000_000).unwrap(),
+    ] {
+        assert_wakeup_matches(&expected, &rebuilt, now);
+        assert_eq!(rebuilt.next_wakeup_at(now), wakeup.next_wakeup_at(now));
+    }
+}

@@ -28,6 +28,7 @@ use crate::postgres::{
     verify_runtime_role, verify_schema_versions,
 };
 use crate::state::State;
+use crate::state::wakeup::event_affects_wakeup;
 
 use super::{
     AppendRequest, AppendResult, CommandRecord, EventPage, Projection, ReadBackend, RecordBackend,
@@ -1342,42 +1343,6 @@ fn purge_tables() -> impl Iterator<Item = &'static str> {
         .iter()
         .copied()
         .filter(|table| *table != "space_leases")
-}
-
-/// Whether an append can change the durable wakeup deadline.
-fn event_affects_wakeup(kind: EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::StandingWorkAdded
-            | EventKind::StandingWorkUpdated
-            | EventKind::StandingWorkRemoved
-            | EventKind::StandingWorkFired
-            | EventKind::StandingWorkFingerprint
-            | EventKind::StandingWorkAutoPaused
-            | EventKind::StandingWorkStopped
-            | EventKind::BotDeleted
-            | EventKind::GroupDeleted
-            | EventKind::GroupMemberRemoved
-            | EventKind::GroupGrantRevoked
-            | EventKind::UserRemoved
-            | EventKind::SpaceUpdated
-            | EventKind::ApprovalRequested
-            | EventKind::ApprovalDecided
-            | EventKind::ApprovalExpired
-            | EventKind::VaultRequested
-            | EventKind::VaultSaved
-            | EventKind::VaultDeclined
-            | EventKind::VaultAnswered
-            | EventKind::CredentialExpired
-            | EventKind::QuestionRequested
-            | EventKind::QuestionDecided
-            | EventKind::QuestionExpired
-            | EventKind::RunQueued
-            | EventKind::RunStarted
-            | EventKind::RunWaiting
-            | EventKind::RunResumed
-            | EventKind::RunFinished
-    )
 }
 
 async fn write_snapshot(

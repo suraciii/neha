@@ -240,6 +240,12 @@ pub(crate) struct DueRequest {
 }
 
 impl DueRequest {
+    /// Returns the request family.
+    #[allow(dead_code)]
+    pub(crate) const fn kind(&self) -> ExpiryKind {
+        self.kind
+    }
+
     /// Returns the request identifier.
     pub(crate) const fn id(&self) -> Id {
         self.id
