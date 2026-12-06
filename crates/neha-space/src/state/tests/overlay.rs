@@ -4,7 +4,7 @@ use neha::record::{QuestionInput, RunStatus, TaskState};
 
 use super::*;
 use crate::state::access::StateCollections;
-use crate::state::{QuestionView, TaskView};
+use crate::state::{QuestionView, StateAccess, TaskView};
 
 fn first_difference<'a>(
     left: &'a serde_json::Value,
@@ -1564,7 +1564,7 @@ fn approval_requested_rejection_order_matches_for_state_and_overlay() {
 }
 
 #[test]
-fn approval_decided_with_a_missing_run_does_not_mutate_direct_state() {
+fn approval_decided_preserves_legacy_partial_mutation_order() {
     let (mut base, owner, bot, chat) = vault_state();
     let run = Id::new();
     start_run(&mut base, bot, owner, chat, run, 4);
@@ -1580,7 +1580,6 @@ fn approval_decided_with_a_missing_run_does_not_mutate_direct_state() {
         6,
     ))
     .unwrap();
-    base.runs.remove(&run);
     let event = acted_event(
         EventKind::ApprovalDecided,
         Author::User(owner),
@@ -1588,18 +1587,57 @@ fn approval_decided_with_a_missing_run_does_not_mutate_direct_state() {
         approval_decided(run, approval, true, owner),
         7,
     );
-    let before = base.clone();
-    let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
-    let direct_result = apply_event::<State>(&mut direct, &event);
-    let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
-    assert_eq!(
-        direct_result,
-        Err("a decided approval must belong to a started run".to_owned())
-    );
-    assert_eq!(direct_result, overlay_result);
-    assert_eq!(direct, before);
-    assert_eq!(overlay.materialize(), before);
+    for case in ["missing-run", "not-working", "identity-mismatch"] {
+        let mut case_base = base.clone();
+        match case {
+            "missing-run" => {
+                case_base.runs.remove(&run);
+            }
+            "not-working" => {
+                case_base.runs.get_mut(&run).unwrap().status = RunStatus::Succeeded;
+            }
+            "identity-mismatch" => {
+                let view = case_base.runs.get_mut(&run).unwrap();
+                view.bot = Id::new();
+                view.chat = Id::new();
+                view.acting = Id::new();
+            }
+            _ => unreachable!(),
+        }
+        let mut direct = case_base.clone();
+        let mut overlay = OverlayState::new(&case_base, ReadSet::all());
+        let direct_result = apply_event::<State>(&mut direct, &event);
+        let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+        assert_eq!(direct_result, overlay_result);
+        assert_eq!(
+            direct
+                .approvals
+                .iter()
+                .find(|view| view.approval == approval)
+                .unwrap()
+                .decided,
+            Some(true)
+        );
+        if case == "missing-run" {
+            assert_eq!(
+                direct_result,
+                Err("a decided approval must belong to a started run".to_owned())
+            );
+            assert!(direct.first_use_allowed.is_empty());
+            assert!(direct.app_control_runs.is_empty());
+            assert!(direct.screen_runs.is_empty());
+            assert_eq!(overlay.materialize(), case_base);
+        } else {
+            assert!(direct_result.is_ok());
+            assert_eq!(direct.runs[&run].status, RunStatus::Running);
+            assert!(
+                direct
+                    .first_use_allowed
+                    .contains(&(bot, owner, base.bots[&bot].computer))
+            );
+            assert_eq!(&direct, &overlay.materialize());
+        }
+    }
 }
 
 #[test]
@@ -1656,4 +1694,38 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
     );
     assert_eq!(direct.tasks[&small].state, TaskState::Failed);
     assert_eq!(direct.tasks[&large].state, TaskState::Claimed);
+}
+
+#[test]
+fn ordered_vec_overlay_stores_only_touched_positions() {
+    let (mut base, owner, _bot, chat) = vault_state();
+    let first = Id::new();
+    base.apply(&event(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": first, "chat": chat, "text": "first"}),
+        4,
+    ))
+    .unwrap();
+    let mut large = base.clone();
+    for _ in 0..1000 {
+        let mut message = large.messages[0].clone();
+        message.id = Id::new();
+        large.messages.push(message);
+    }
+
+    let mut small = OverlayState::new(&base, ReadSet::all());
+    let mut large = OverlayState::new(&large, ReadSet::all());
+    assert_eq!(small.message_change_count(), 0);
+    assert_eq!(large.message_change_count(), 0);
+    small.begin_event();
+    large.begin_event();
+    assert_eq!(small.checkpoint_message_change_count(), 0);
+    assert_eq!(large.checkpoint_message_change_count(), 0);
+
+    large.retain_messages(|message| message.id != first);
+    assert_eq!(large.message_change_count(), 1);
+    assert_eq!(large.checkpoint_message_change_count(), 0);
+    assert_eq!(large.materialize().messages.len(), 1000);
+    assert_eq!(large.base().messages.len(), 1001);
 }

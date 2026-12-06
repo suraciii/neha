@@ -824,6 +824,18 @@ macro_rules! define_state_access {
                 $(state.$cfield = self.$cfield.get(&self.base.$cfield);)*
                 state.group_threads = self.group_threads.materialize(&self.base.group_threads);
             }
+
+            #[cfg(test)]
+            pub(crate) fn message_change_count(&self) -> usize {
+                self.messages.changed_len()
+            }
+
+            #[cfg(test)]
+            pub(crate) fn checkpoint_message_change_count(&self) -> usize {
+                self.checkpoint
+                    .as_ref()
+                    .map_or(0, |checkpoint| checkpoint.messages.changed_len())
+            }
         }
 
         impl StateCollections for OverlayState<'_> {

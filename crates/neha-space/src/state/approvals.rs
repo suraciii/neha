@@ -10,6 +10,7 @@ use neha::record::{
     RuleRemoved,
 };
 
+use super::access::Lookup;
 use super::*;
 
 /// Records an Approval card and parks the Run on it.
@@ -200,10 +201,6 @@ where
     {
         return Err("a one-shot Space management approval cannot last".to_owned());
     }
-    required(
-        state.run(&data.run),
-        "a decided approval must belong to a started run",
-    )?;
     let (allow, reason, bot, acting, computer, scope, chat) = {
         let approval = state
             .approval_mut(&data.approval)
@@ -220,6 +217,18 @@ where
         )
     };
     let group = state.group(&chat).is_some();
+    let run = required(
+        state.run_mut(&data.run),
+        "a decided approval must belong to a started run",
+    )?;
+    if run.approval == Some(data.approval) {
+        run.approval = None;
+    }
+    if allow {
+        run.status = RunStatus::Running;
+    }
+    // Consent sets are written only after the Run lookup succeeds, matching
+    // the legacy reducer's observable partial-update order.
     if allow {
         if !group && reason == ApprovalReason::FirstUseLocal {
             state.insert_first_use_allowed((bot, acting, computer));
@@ -240,20 +249,11 @@ where
             state.insert_first_use_allowed((bot, acting, computer));
         }
     }
-    let run = required(
-        state.run_mut(&data.run),
-        "a decided approval must belong to a started run",
-    )?;
-    if run.approval == Some(data.approval) {
-        run.approval = None;
-    }
-    if allow {
-        run.status = RunStatus::Running;
-        if reason == ApprovalReason::Grant {
-            // The folder is allowed for the action this answer resumed,
-            // whether or not the answer also lasts for later runs. A lasting
-            // answer updates the Bot, which the run's pinned access
-            // deliberately ignores.
+    if allow && reason == ApprovalReason::Grant {
+        // The folder is allowed for the action this answer resumed, whether or
+        // not the answer also lasts for later runs. A lasting answer updates
+        // the Bot, which the run's pinned access deliberately ignores.
+        if let Lookup::Loaded(run) = state.run_mut(&data.run) {
             run.once_grant = scope;
         }
     }

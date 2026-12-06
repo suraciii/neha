@@ -395,24 +395,22 @@ where
     }
 }
 
-/// One base position in an ordered Vec overlay.
+/// One touched base position in an ordered Vec overlay.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VecSlot {
-    /// The base value is unchanged.
-    Unchanged,
     /// The base position has a touched after-image.
     Replace(usize),
     /// The base position was removed.
     Removed,
 }
 
-/// An ordered Vec overlay. Slots preserve direct Vec position semantics,
-/// including duplicate identifiers: point access and removal touch the first
-/// match, while retain visits every surviving position in order.
+/// An ordered Vec overlay. Only touched base positions are stored; point
+/// access and removal touch the first match, while retain visits every
+/// surviving position in order.
 #[derive(Clone)]
 pub(crate) struct OverlayVec<'a, T, H: EntityKind> {
     base: &'a [T],
-    slots: Vec<VecSlot>,
+    slots: HashMap<usize, VecSlot>,
     replacements: HashMap<usize, T>,
     appended: Vec<T>,
     id: fn(&T) -> Id,
@@ -426,7 +424,7 @@ where
     pub(crate) fn new(base: &'a [T], id: fn(&T) -> Id) -> Self {
         Self {
             base,
-            slots: vec![VecSlot::Unchanged; base.len()],
+            slots: HashMap::new(),
             replacements: HashMap::new(),
             appended: Vec::new(),
             id,
@@ -435,25 +433,27 @@ where
     }
 
     fn base_value(&self, index: usize) -> &T {
-        match self.slots[index] {
-            VecSlot::Unchanged => &self.base[index],
-            VecSlot::Replace(replacement) => &self.replacements[&replacement],
-            VecSlot::Removed => unreachable!("a removed slot has no value"),
+        match self.slots.get(&index) {
+            None => &self.base[index],
+            Some(VecSlot::Replace(replacement)) => &self.replacements[replacement],
+            Some(VecSlot::Removed) => unreachable!("a removed slot has no value"),
         }
     }
 
     fn matches(&self, index: usize, key: Id) -> bool {
-        match self.slots[index] {
-            VecSlot::Unchanged => (self.id)(&self.base[index]) == key,
-            VecSlot::Replace(replacement) => (self.id)(&self.replacements[&replacement]) == key,
-            VecSlot::Removed => false,
+        match self.slots.get(&index) {
+            None => (self.id)(&self.base[index]) == key,
+            Some(VecSlot::Replace(replacement)) => {
+                (self.id)(&self.replacements[replacement]) == key
+            }
+            Some(VecSlot::Removed) => false,
         }
     }
 
     fn replace(&mut self, index: usize) -> &mut T {
-        if matches!(self.slots[index], VecSlot::Unchanged) {
+        if !matches!(self.slots.get(&index), Some(VecSlot::Replace(_))) {
             self.replacements.insert(index, self.base[index].clone());
-            self.slots[index] = VecSlot::Replace(index);
+            self.slots.insert(index, VecSlot::Replace(index));
         }
         self.replacements
             .get_mut(&index)
@@ -465,7 +465,7 @@ where
             if !self.matches(index, *key) {
                 continue;
             }
-            if matches!(self.slots[index], VecSlot::Unchanged) && !read_set.contains::<H>(key) {
+            if !self.slots.contains_key(&index) && !read_set.contains::<H>(key) {
                 return Lookup::NotLoaded(super::access::EntityKey { key: *key });
             }
             return Lookup::Loaded(self.base_value(index));
@@ -485,7 +485,7 @@ where
             if !self.matches(index, *key) {
                 continue;
             }
-            if matches!(self.slots[index], VecSlot::Unchanged) && !read_set.contains::<H>(key) {
+            if !self.slots.contains_key(&index) && !read_set.contains::<H>(key) {
                 return Lookup::NotLoaded(super::access::EntityKey { key: *key });
             }
             return Lookup::Loaded(self.replace(index));
@@ -522,10 +522,10 @@ where
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         (0..self.base.len())
-            .filter_map(move |index| match self.slots[index] {
-                VecSlot::Unchanged => Some(&self.base[index]),
-                VecSlot::Replace(replacement) => Some(&self.replacements[&replacement]),
-                VecSlot::Removed => None,
+            .filter_map(move |index| match self.slots.get(&index) {
+                None => Some(&self.base[index]),
+                Some(VecSlot::Replace(replacement)) => Some(&self.replacements[replacement]),
+                Some(VecSlot::Removed) => None,
             })
             .chain(self.appended.iter())
     }
@@ -539,15 +539,15 @@ where
             if !self.matches(index, *key) {
                 continue;
             }
-            let value = match self.slots[index] {
-                VecSlot::Unchanged => self.base[index].clone(),
-                VecSlot::Replace(replacement) => self
+            let value = match self.slots.get(&index) {
+                None => self.base[index].clone(),
+                Some(VecSlot::Replace(replacement)) => self
                     .replacements
-                    .remove(&replacement)
+                    .remove(replacement)
                     .unwrap_or_else(|| unreachable!("a replacement slot has no value")),
-                VecSlot::Removed => continue,
+                Some(VecSlot::Removed) => continue,
             };
-            self.slots[index] = VecSlot::Removed;
+            self.slots.insert(index, VecSlot::Removed);
             return Some(value);
         }
         let position = self
@@ -559,17 +559,16 @@ where
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
         for index in 0..self.base.len() {
-            let retained = match self.slots[index] {
-                VecSlot::Unchanged => keep(&self.base[index]),
-                VecSlot::Replace(replacement) => keep(&self.replacements[&replacement]),
-                VecSlot::Removed => continue,
-            };
-            if !retained {
-                if let VecSlot::Replace(replacement) = self.slots[index] {
-                    self.replacements.remove(&replacement);
-                }
-                self.slots[index] = VecSlot::Removed;
+            if matches!(self.slots.get(&index), Some(VecSlot::Removed)) {
+                continue;
             }
+            if keep(self.base_value(index)) {
+                continue;
+            }
+            if let Some(VecSlot::Replace(replacement)) = self.slots.get(&index) {
+                self.replacements.remove(replacement);
+            }
+            self.slots.insert(index, VecSlot::Removed);
         }
         self.appended.retain(|value| keep(value));
     }
@@ -580,7 +579,9 @@ where
         mut update: impl FnMut(&mut T),
     ) {
         for index in 0..self.base.len() {
-            if self.slots[index] == VecSlot::Removed || !filter(self.base_value(index)) {
+            if matches!(self.slots.get(&index), Some(VecSlot::Removed))
+                || !filter(self.base_value(index))
+            {
                 continue;
             }
             update(self.replace(index));
@@ -594,6 +595,11 @@ where
 
     pub(crate) fn materialize(&self, _base: &[T]) -> Vec<T> {
         self.iter().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn changed_len(&self) -> usize {
+        self.slots.len() + self.appended.len()
     }
 }
 
