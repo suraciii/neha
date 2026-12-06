@@ -29,7 +29,7 @@ use super::recorder::{
 /// [Bot](../../../../specs/bot/design.md#memory-and-context) gives.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct MemoryPrompt {
-    /// The other rules that apply, in the record's order.
+    /// The rules that apply, in the record's order.
     pub(crate) rules: Vec<PromptMemory>,
     /// The notes that apply, in the record's order.
     pub(crate) notes: Vec<PromptMemory>,

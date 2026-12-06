@@ -458,7 +458,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 | A copy carries | A copy leaves behind |
 | --- | --- |
 | Name and picture | Its `note`, `user`, and `group` entries |
-| The Bot's `owner` rules that still apply | Its Chats |
+| The Bot's instructions and `owner` rules that still apply | Its Chats |
 | The skills the Bot itself wrote | Its Computer and credentials |
 | | Its Standing Work |
 
