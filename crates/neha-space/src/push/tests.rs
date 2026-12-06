@@ -11,6 +11,33 @@ const P256DH: &str =
     "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
 const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
 
+async fn fake_push_service(status: u16, requests: usize) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..requests {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 4096];
+                let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                    .await
+                    .unwrap();
+                request.extend_from_slice(&chunk[..read]);
+                if read == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let response =
+                format!("HTTP/1.1 {status} Test\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    (format!("http://{address}/push"), server)
+}
+
 async fn push() -> (tempfile::TempDir, Arc<Push>) {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
@@ -266,6 +293,30 @@ async fn the_benchmark_exception_is_explicit_and_never_includes_private_addresse
 }
 
 #[test]
+fn mixed_public_and_private_dns_answers_are_refused() {
+    let policy = AddressPolicy {
+        allow_loopback: false,
+        allow_benchmark: false,
+    };
+    for addresses in [
+        vec!["1.1.1.1".parse().unwrap(), "10.0.0.1".parse().unwrap()],
+        vec![
+            "2606:4700:4700::1111".parse().unwrap(),
+            "::1".parse().unwrap(),
+        ],
+    ] {
+        assert!(matches!(
+            super::check_public_addresses(addresses, policy),
+            Err(FailureKind::DnsNonPublic)
+        ));
+    }
+    assert!(matches!(
+        super::check_public_addresses(std::iter::empty(), policy),
+        Err(FailureKind::DnsNonPublic)
+    ));
+}
+
+#[test]
 fn a_dns_non_public_failure_logs_only_its_classification_and_hint() {
     use std::sync::Mutex;
     use tracing::Subscriber;
@@ -332,63 +383,10 @@ fn standard_proxy_environment_probe_child() {
     );
 }
 
-#[tokio::test]
-async fn three_consecutive_failures_start_a_cooldown_and_success_clears_it() {
-    let (_directory, push) = push().await;
-    let subscription = Subscription {
-        endpoint: "https://push.example.com/backoff".to_owned(),
-        p256dh: P256DH.to_owned(),
-        auth: AUTH.to_owned(),
-        account: Id::new(),
-        session: None,
-    };
-    for _ in 0..2 {
-        push.failed(&subscription, FailureKind::Transport);
-    }
-    assert!(
-        push.backoff
-            .lock()
-            .unwrap()
-            .get(&subscription.endpoint)
-            .unwrap()
-            .retry_at
-            .is_none()
-    );
-    push.failed(&subscription, FailureKind::Transport);
-    let now = tokio::time::Instant::now();
-    assert!(
-        push.backoff
-            .lock()
-            .unwrap()
-            .get(&subscription.endpoint)
-            .unwrap()
-            .retry_at
-            .is_some()
-    );
-    push.failed(&subscription, FailureKind::Transport);
-    assert!(
-        push.backoff
-            .lock()
-            .unwrap()
-            .get(&subscription.endpoint)
-            .unwrap()
-            .retry_at
-            .is_some()
-    );
-    push.failed(&subscription, FailureKind::Transport);
-    assert!(
-        push.backoff
-            .lock()
-            .unwrap()
-            .get(&subscription.endpoint)
-            .unwrap()
-            .retry_at
-            .is_some()
-    );
-    push.clear_backoff(&subscription.endpoint);
-    assert!(push.backoff.lock().unwrap().is_empty());
-
+#[test]
+fn backoff_schedule_is_bounded() {
     let mut backoff = Backoff::default();
+    let now = tokio::time::Instant::now();
     for _ in 0..2 {
         backoff.record_failure(now);
     }
@@ -399,6 +397,123 @@ async fn three_consecutive_failures_start_a_cooldown_and_success_clears_it() {
     assert_eq!(backoff.retry_delay(now), Some(Duration::from_secs(300)));
     backoff.record_failure(now);
     assert_eq!(backoff.retry_delay(now), Some(Duration::from_secs(900)));
+}
+
+#[tokio::test]
+async fn the_failure_table_is_bounded_and_pruned_with_subscriptions() {
+    let (_directory, push) = push().await;
+    for index in 0..40 {
+        push.failed(
+            &Subscription {
+                endpoint: format!("https://push.example.com/{index}"),
+                p256dh: P256DH.to_owned(),
+                auth: AUTH.to_owned(),
+                account: Id::new(),
+                session: None,
+            },
+            FailureKind::Transport,
+        );
+    }
+    assert_eq!(push.backoff.lock().unwrap().len(), MAX_BACKOFF_ENTRIES);
+    let kept = "https://push.example.com/0".to_owned();
+    push.backoff.lock().unwrap().clear();
+    push.failed(
+        &Subscription {
+            endpoint: kept.clone(),
+            p256dh: P256DH.to_owned(),
+            auth: AUTH.to_owned(),
+            account: Id::new(),
+            session: None,
+        },
+        FailureKind::Transport,
+    );
+    push.store.lock().await.subscriptions.push(Subscription {
+        endpoint: kept.clone(),
+        p256dh: P256DH.to_owned(),
+        auth: AUTH.to_owned(),
+        account: Id::new(),
+        session: None,
+    });
+    let store = push.store.lock().await;
+    push.prune_backoff(&store);
+    let backoff = push.backoff.lock().unwrap();
+    assert_eq!(backoff.len(), 1);
+    assert!(backoff.contains_key(&kept));
+}
+
+#[tokio::test]
+async fn three_real_failures_start_a_cooldown_without_a_fourth_request() {
+    let (endpoint, server) = fake_push_service(500, 3).await;
+    let (_directory, push) = push().await;
+    let subscription = Subscription {
+        endpoint,
+        p256dh: P256DH.to_owned(),
+        auth: AUTH.to_owned(),
+        account: Id::new(),
+        session: None,
+    };
+    for _ in 0..3 {
+        assert!(matches!(
+            push.deliver(&subscription, br#"{"kind":"finished"}"#).await,
+            Delivery::Failed(FailureKind::HttpStatus(500))
+        ));
+    }
+    assert!(matches!(
+        push.deliver(&subscription, br#"{"kind":"finished"}"#).await,
+        Delivery::CoolingDown { .. }
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn gone_subscriptions_clear_the_cooldown_instead_of_failing() {
+    for status in [404, 410] {
+        let (endpoint, server) = fake_push_service(status, 1).await;
+        let (_directory, push) = push().await;
+        let subscription = Subscription {
+            endpoint,
+            p256dh: P256DH.to_owned(),
+            auth: AUTH.to_owned(),
+            account: Id::new(),
+            session: None,
+        };
+        push.failed(&subscription, FailureKind::Transport);
+        push.failed(&subscription, FailureKind::Transport);
+        assert!(matches!(
+            push.deliver(&subscription, br#"{"kind":"finished"}"#).await,
+            Delivery::Gone
+        ));
+        assert!(push.backoff.lock().unwrap().is_empty());
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_successful_delivery_clears_an_expired_cooldown() {
+    let (endpoint, server) = fake_push_service(201, 1).await;
+    let (_directory, push) = push().await;
+    let subscription = Subscription {
+        endpoint,
+        p256dh: P256DH.to_owned(),
+        auth: AUTH.to_owned(),
+        account: Id::new(),
+        session: None,
+    };
+    for _ in 0..3 {
+        push.failed(&subscription, FailureKind::Transport);
+    }
+    push.backoff
+        .lock()
+        .unwrap()
+        .get_mut(&subscription.endpoint)
+        .unwrap()
+        .retry_at = Some(tokio::time::Instant::now() - Duration::from_secs(1));
+    assert!(matches!(
+        push.deliver(&subscription, br#"{"kind":"finished"}"#).await,
+        Delivery::Sent
+    ));
+    assert!(push.backoff.lock().unwrap().is_empty());
+    server.await.unwrap();
 }
 
 #[tokio::test]
@@ -1260,6 +1375,69 @@ async fn an_explicit_push_proxy_receives_the_delivery() {
     );
 }
 
+#[tokio::test]
+async fn an_explicit_proxy_does_not_bypass_private_address_refusal() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let proxy = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 4096];
+            let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                .await
+                .unwrap();
+            request.extend_from_slice(&chunk[..read]);
+            if read == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        tokio::io::AsyncWriteExt::write_all(
+            &mut socket,
+            b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    });
+    let client = Arc::new(
+        reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{address}")).unwrap())
+            .build()
+            .unwrap(),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+    let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+        .await
+        .unwrap();
+    let mut push = Push::with_http(
+        store,
+        &secrets,
+        "mailto:test@example.com".to_owned(),
+        client,
+    )
+    .await;
+    let push = Arc::get_mut(&mut push).unwrap();
+    push.address_policy = AddressPolicy {
+        allow_loopback: false,
+        allow_benchmark: false,
+    };
+    let subscription = Subscription {
+        endpoint: "http://localhost/push".to_owned(),
+        p256dh: P256DH.to_owned(),
+        auth: AUTH.to_owned(),
+        account: Id::new(),
+        session: None,
+    };
+    assert!(matches!(
+        push.deliver(&subscription, br#"{"kind":"finished"}"#).await,
+        Delivery::Failed(FailureKind::DnsNonPublic)
+    ));
+    proxy.abort();
+    let _ = proxy.await;
+}
+
 #[test]
 fn proxy_probe_child() {
     if std::env::var("NEHA_TEST_PROXY_PROBE").as_deref() != Ok("1") {
@@ -1288,8 +1466,7 @@ fn proxy_probe_child() {
                 }
             }
             assert!(
-                String::from_utf8_lossy(&request)
-                    .starts_with("POST http://push.example.invalid/push HTTP/1.1")
+                String::from_utf8_lossy(&request).starts_with("POST http://1.1.1.1/push HTTP/1.1")
             );
             tokio::io::AsyncWriteExt::write_all(
                 &mut socket,
@@ -1300,7 +1477,7 @@ fn proxy_probe_child() {
         });
         let (_directory, push) = push().await;
         let subscription = Subscription {
-            endpoint: "http://push.example.invalid/push".to_owned(),
+            endpoint: "http://1.1.1.1/push".to_owned(),
             p256dh: P256DH.to_owned(),
             auth: AUTH.to_owned(),
             account: Id::new(),

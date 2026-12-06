@@ -717,13 +717,16 @@ pub(super) async fn serve_channel(
             panic = true;
         }
     }
+    // The reader and worker have dropped their senders. Closing the original
+    // sender lets the writer observe EOF immediately instead of waiting for
+    // its cancellation timeout on every normal channel shutdown.
+    drop(answers);
     if index != 2 {
         let joined = finish_channel_task(&mut writer).await;
         if matches!(&joined, Err(error) if error.is_panic()) {
             panic = true;
         }
     }
-    drop(answers);
 
     shutdown_screens(&desktops, &screens, &draining, &controls).await;
 

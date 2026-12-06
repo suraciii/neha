@@ -347,6 +347,98 @@ async fn a_live_pump_is_kept_but_a_dead_pump_is_closed_after_budget_and_stalenes
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_dead_pump_is_closed_after_ten_minutes_even_before_the_budget() {
+    let mut fixture = fixture(
+        "",
+        vec![hold_tool("shell", json!({"command": "printf held"}))],
+    )
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "held run", None).await);
+    wait_requests(&fixture.recorded, 1).await;
+
+    fixture.running.test_fields().runs.shutdown().await;
+    fixture.clock.advance(Duration::from_secs(601));
+    let finished = wait_finished(&mut fixture.socket, run).await;
+    assert_eq!(finished["status"], "failed");
+    let events = fixture.events().await;
+    let started = event(&events, EventKind::RunStarted, run);
+    let deadline: neha::time::Timestamp =
+        serde_json::from_value(started.data["budget_deadline"].clone()).unwrap();
+    assert!(deadline.as_microseconds() > fixture.clock.now().as_microseconds());
+    assert!(
+        event(&events, EventKind::RunFinished, run).data["error"]
+            .as_str()
+            .unwrap()
+            .contains("pump stopped")
+    );
+
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovered_run_whose_pump_dies_is_closed_after_the_handoff() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = test_home(directory.path());
+    let clock = Arc::new(ManualClock::default());
+    let running = start_with_clock(home.clone(), 0, clock.clone())
+        .await
+        .unwrap();
+    let invite = running.invite.clone().unwrap();
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        hold_tool("shell", json!({"command": "printf first"})),
+        hold_tool("shell", json!({"command": "printf recovered"})),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "recovered run", None).await);
+    wait_requests(&recorded, 1).await;
+    let _ = socket.close(None).await;
+    running.shutdown().await;
+
+    let restarted = start_with_clock(home, 0, clock.clone()).await.unwrap();
+    let token = login_client(&restarted, "Ada", "cli", "recovered-stale").await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut socket = open_socket(&restarted, &token).await;
+    wait_requests(&recorded, 2).await;
+    {
+        let state = restarted.test_fields().state.lock().unwrap();
+        assert!(
+            !state.is_recovering(&state.runs[&run]),
+            "the recovery pump clears the handoff marker when it takes over"
+        );
+    }
+
+    restarted.test_fields().runs.shutdown().await;
+    clock.advance(Duration::from_secs(601));
+    let finished = wait_finished(&mut socket, run).await;
+    assert_eq!(finished["status"], "failed");
+    let events = restarted
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let started = event(&events, EventKind::RunStarted, run);
+    let deadline: neha::time::Timestamp =
+        serde_json::from_value(started.data["budget_deadline"].clone()).unwrap();
+    assert!(deadline.as_microseconds() > clock.now().as_microseconds());
+    assert!(
+        event(&events, EventKind::RunFinished, run).data["error"]
+            .as_str()
+            .unwrap()
+            .contains("pump stopped")
+    );
+
+    let _ = socket.close(None).await;
+    provider_task.abort();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_smaller_configured_action_limit_stops_after_one_action() {
     let mut fixture = fixture(
         "[limits]\nrun_max_actions = 1\n",

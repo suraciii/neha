@@ -988,6 +988,12 @@ impl State {
         self.recovered_runs.insert(run);
     }
 
+    /// Marks a recovered Run as taken over by its live pump. The marker protects
+    /// only the restart-to-pump handoff; after this point a dead pump is stale.
+    pub fn clear_recovered(&mut self, run: Id) {
+        self.recovered_runs.remove(&run);
+    }
+
     /// Marks a recovered run that ends from its recorded final answer.
     pub fn mark_final_recovered(&mut self, run: Id) {
         self.recovered_runs.insert(run);

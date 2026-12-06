@@ -2469,7 +2469,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             .expect("the Membership leaves");
         let run_view = server.state.lock().unwrap().runs[&run].clone();
         let deps = server.run_deps();
-        let resumed = crate::commands::resume_run(&deps, &run_view).await;
+        let resumed = crate::commands::resume_run(&deps, &run_view, false).await;
         assert!(
             matches!(resumed, Err(ref error) if error.code() == neha::error::ErrorCode::Forbidden)
         );

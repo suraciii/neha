@@ -747,6 +747,11 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                 }
                 Work::Resume(run) => {
                     drop(admit);
+                    let recovering = deps
+                        .state
+                        .lock()
+                        .ok()
+                        .is_some_and(|state| state.is_recovering(&run));
                     // The Run the pump is about to continue holds the Bot's
                     // one execution place; a send that steers now joins this
                     // Run and not the sibling whose approval merely made it
@@ -754,6 +759,9 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                     {
                         let _gate = deps.runs.gate(bot).await;
                         deps.runs.set_active(bot, run.id);
+                        if recovering && let Ok(mut state) = deps.state.lock() {
+                            state.clear_recovered(run.id);
+                        }
                     }
                     let started_at = std::time::Instant::now();
                     let run_span = tracing::info_span!(
@@ -776,7 +784,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             "a run resumed"
                         );
                     });
-                    match commands::resume_run(&deps, &run)
+                    match commands::resume_run(&deps, &run, recovering)
                         .instrument(run_span.clone())
                         .await
                     {

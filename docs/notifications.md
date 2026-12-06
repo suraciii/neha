@@ -55,10 +55,12 @@ an outbound proxy can configure one for the Space:
 | `NEHA_PUSH_ALLOW_BENCHMARK_IP` | Set to `1` to allow DNS answers in `198.18.0.0/15`, the Fake-IP range used by Clash/Mihomo-style transparent proxies. The default is `0`. |
 
 An explicit proxy resolves the push endpoint itself. Configure only a proxy you
-trust: the proxy sees the endpoint and the encrypted request. When no explicit
-proxy is configured, Neha refuses loopback, private, link-local, unique-local,
-and cloud-metadata addresses, including after DNS resolution. The benchmark
-exception permits only `198.18.0.0/15`; it does not permit `127.0.0.1`,
+trust: the proxy sees the endpoint and the encrypted request. Neha still
+resolves the endpoint locally and applies the same public-address policy before
+using a proxy, so a proxy does not turn a subscription into a private-network
+probe. Loopback, private, link-local, unique-local, and cloud-metadata addresses
+are refused, including after DNS resolution. The benchmark exception permits
+only `198.18.0.0/15`; it does not permit `127.0.0.1`,
 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, IPv6 ULA,
 or metadata addresses.
 

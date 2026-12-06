@@ -166,7 +166,7 @@ identifiers that connect it to the record, and no content.
 | `worker.fail` | warn | `computer_id`, `operation`, `error_message` | a worker operation fails |
 | `push.disabled` | warn | `reason`, `error_kind` | Web Push is off for this start |
 | `push.fail` | warn | `endpoint_host`, `error_kind`, `status`, and `hint` for `dns_non_public` | a push delivery fails |
-| `run.stale` | warn | `run_id`, `bot_id` | the expiry cycle closes a Running Run whose pump is gone and whose budget and inactivity thresholds have passed |
+| `run.stale` | warn | `run_id`, `bot_id`, and `budget_deadline` when recorded | the expiry cycle closes a Running Run whose pump is gone and whose last event is older than the inactivity threshold |
 
 This page never lists an event the code does not emit; a capability adds its
 events and fields here in the change that emits them.

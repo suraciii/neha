@@ -42,6 +42,7 @@ const MAX_ENDPOINT_BYTES: usize = 2_048;
 const PUSH_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const BACKOFF_FAILURES: u32 = 3;
 const BACKOFF_MINUTES: [u64; 3] = [1, 5, 15];
+const MAX_BACKOFF_ENTRIES: usize = 32;
 
 /// One browser's push subscription.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -462,6 +463,7 @@ impl Push {
         self.save(&next).await.map_err(|_| SubscribeError::Store)?;
         *store = next;
         self.clear_backoff(&backoff_endpoint);
+        self.prune_backoff(&store);
 
         Ok(())
     }
@@ -693,6 +695,11 @@ impl Push {
             .ok()
             .and_then(|url| url.host_str().map(ToOwned::to_owned))
             .unwrap_or_default();
+        if let Err(kind) = ensure_public_endpoint(&subscription.endpoint, self.address_policy).await
+        {
+            crate::metrics::install().push_delivery("failed");
+            return self.failed(subscription, kind);
+        }
         let span = tracing::info_span!(
             target: "neha::push",
             "push.delivery",
@@ -750,9 +757,14 @@ impl Push {
     }
 
     fn failed(&self, subscription: &Subscription, kind: FailureKind) -> Delivery {
-        self.backoff
-            .lock()
-            .expect("push backoff lock")
+        let mut backoff = self.backoff.lock().expect("push backoff lock");
+        if !backoff.contains_key(&subscription.endpoint)
+            && backoff.len() >= MAX_BACKOFF_ENTRIES
+            && let Some(oldest) = backoff.keys().next().cloned()
+        {
+            backoff.remove(&oldest);
+        }
+        backoff
             .entry(subscription.endpoint.clone())
             .or_default()
             .record_failure(tokio::time::Instant::now());
@@ -764,6 +776,18 @@ impl Push {
             .lock()
             .expect("push backoff lock")
             .remove(endpoint);
+    }
+
+    fn prune_backoff(&self, store: &Store) {
+        self.backoff
+            .lock()
+            .expect("push backoff lock")
+            .retain(|endpoint, _| {
+                store
+                    .subscriptions
+                    .iter()
+                    .any(|subscription| subscription.endpoint == *endpoint)
+            });
     }
 
     async fn remove(&self, sent: &Subscription) {
@@ -867,6 +891,50 @@ fn request_failure(error: &reqwest::Error) -> FailureKind {
         } else {
             FailureKind::Transport
         }
+    }
+}
+
+/// Checks the endpoint locally even when an Operator proxy will make the
+/// request. A proxy resolves the name independently, so reqwest's resolver is
+/// not an SSRF boundary for that hop; the subscription contract still requires
+/// a globally routable destination.
+async fn ensure_public_endpoint(endpoint: &str, policy: AddressPolicy) -> Result<(), FailureKind> {
+    let url = reqwest::Url::parse(endpoint).map_err(|_| FailureKind::Build)?;
+    let host = url.host_str().ok_or(FailureKind::Build)?;
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(address) = bare.parse::<IpAddr>() {
+        return if policy.allows(address) {
+            Ok(())
+        } else {
+            Err(FailureKind::DnsNonPublic)
+        };
+    }
+    let addresses = tokio::net::lookup_host((host, 0))
+        .await
+        .map_err(|_| FailureKind::Transport)?;
+    check_public_addresses(addresses.map(|address| address.ip()), policy)
+}
+
+/// Every answer must be allowed. A mixed public/private answer set is refused:
+/// a proxy may independently choose the private answer after this check.
+fn check_public_addresses(
+    addresses: impl IntoIterator<Item = IpAddr>,
+    policy: AddressPolicy,
+) -> Result<(), FailureKind> {
+    let mut found = false;
+    for address in addresses {
+        found = true;
+        if !policy.allows(address) {
+            return Err(FailureKind::DnsNonPublic);
+        }
+    }
+    if found {
+        Ok(())
+    } else {
+        Err(FailureKind::DnsNonPublic)
     }
 }
 

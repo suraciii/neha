@@ -52,6 +52,7 @@ use super::redaction::Scrubbed;
 pub(crate) async fn resume_run(
     deps: &RunDeps,
     run: &crate::state::RunView,
+    recovered_at_takeover: bool,
 ) -> Result<Finished, ApiError> {
     let RunDeps {
         store,
@@ -104,6 +105,7 @@ pub(crate) async fn resume_run(
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         (state.is_resumable(run), state.is_recovering(run))
     };
+    let recovering = recovering || recovered_at_takeover;
     if resumable {
         // The run's Model is resolved once, before its tools are chosen: the
         // offer and the adapter must name the same Model.

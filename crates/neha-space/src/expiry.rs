@@ -27,8 +27,6 @@ use crate::server::SpaceServer;
 use crate::state::{RunStatus, RunView, State};
 use crate::store::{AppendRequest, Store};
 
-/// A dead pump gets a short grace after the Run's recorded budget deadline.
-const STALE_GRACE: Duration = Duration::from_secs(60);
 /// How often the expiry cycle checks for a Run whose pump disappeared.
 const STALE_SCAN_INTERVAL: Duration = Duration::from_secs(30);
 /// The minimum age of a Run's last event before a missing pump can close it.
@@ -212,9 +210,6 @@ fn stale_candidate(
     stale_after: Duration,
 ) -> bool {
     run.status == RunStatus::Running
-        && run
-            .budget_deadline
-            .is_some_and(|deadline| timestamp_after(deadline, STALE_GRACE) <= now)
         && last_activity.is_some_and(|at| timestamp_after(at, stale_after) <= now)
 }
 
@@ -623,9 +618,11 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
     }))
 }
 
-/// Closes Running runs whose pump is gone, budget is exhausted, and last event
-/// is old. The active-pump recheck happens under the Bot gate, the same gate
-/// that starts a Run, so a newly live pump cannot be failed by this sweep.
+/// Closes Running runs whose pump is gone and last event is old. The
+/// active-pump recheck happens under the Bot gate, the same gate that starts a
+/// Run, so a newly live pump cannot be failed by this sweep. A remaining
+/// recovery marker protects only the restart-to-pump handoff; the pump clears
+/// it when taking over.
 async fn fail_stale_runs(server: &SpaceServer) {
     let now = server.expiry.clock().now();
     let candidates: Vec<RunView> = {
@@ -678,6 +675,7 @@ async fn fail_stale_runs(server: &SpaceServer) {
             event = "run.stale",
             run_id = %current.id,
             bot_id = %current.bot,
+            budget_deadline = current.budget_deadline.map(|deadline| deadline.to_string()),
             "a Run has no live pump and stopped making progress"
         );
         let result = crate::runs::fail_run_locked(
@@ -960,7 +958,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_run_needs_both_an_exhausted_budget_and_old_activity() {
+    fn a_stale_run_needs_old_activity_but_not_an_exhausted_budget() {
         let now = Timestamp::from_microseconds(2_000_000_000).unwrap();
         let mut run = running_run(now);
         let old = Timestamp::from_microseconds(now.as_microseconds() - 601_000_000).unwrap();
@@ -970,11 +968,9 @@ mod tests {
         assert!(!stale_candidate(&run, Some(recent), now, RUN_STALE_AFTER));
 
         run.budget_deadline =
-            Some(Timestamp::from_microseconds(now.as_microseconds() - 59_000_000).unwrap());
-        assert!(!stale_candidate(&run, Some(old), now, RUN_STALE_AFTER));
+            Some(Timestamp::from_microseconds(now.as_microseconds() + 60_000_000).unwrap());
+        assert!(stale_candidate(&run, Some(old), now, RUN_STALE_AFTER));
 
-        run.budget_deadline =
-            Some(Timestamp::from_microseconds(now.as_microseconds() - 61_000_000).unwrap());
         run.status = RunStatus::Waiting;
         assert!(!stale_candidate(&run, Some(old), now, RUN_STALE_AFTER));
     }

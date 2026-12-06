@@ -2185,11 +2185,11 @@ async fn a_space_that_stops_sending_ends_the_channel() {
     let daemon = connect_daemon(address, workspace.path()).await;
 
     let error = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(1),
         serve_channel(&config, &[], &[], daemon, empty_runtimes()),
     )
     .await
-    .expect("a quiet Space must not hang the daemon")
+    .expect("a quiet Space must end without waiting for the writer cancellation timeout")
     .expect_err("a closed channel ends the session");
     assert!(error.to_string().contains("closed"), "{error}");
 
