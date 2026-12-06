@@ -31,7 +31,7 @@ pub(crate) use query::{
     PgQuery, pg_query, pg_query_as, pg_query_scalar, space_query, space_query_as,
     space_query_control, space_query_scalar,
 };
-pub(crate) use schema::{SPACE_TABLES, initialize};
+pub(crate) use schema::{SPACE_TABLES, initialize, v37_tables_present};
 pub(crate) use snapshot::STATE_FORMAT_VERSION;
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
@@ -528,6 +528,68 @@ mod tests {
         let error =
             super::validate_cluster_config(Some(&crate::config::Storage::S3(storage))).unwrap_err();
         assert!(error.to_string().contains("NEHA_KEK"));
+    }
+
+    #[tokio::test]
+    async fn postgres_fresh_and_expanded_baselines_keep_their_version_matrix() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL version matrix test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (_runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = super::test_admin_pool(&url, &schema).await.unwrap();
+        let space: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        let host: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            space,
+            (crate::schema::SCHEMA_VERSION, crate::schema::SCHEMA_VERSION)
+        );
+        assert_eq!(
+            host,
+            (
+                crate::hosting::store::SCHEMA_VERSION,
+                crate::hosting::store::SCHEMA_VERSION
+            )
+        );
+
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(crate::schema::SCHEMA_VERSION - 1)
+            .execute(&admin)
+            .await
+            .unwrap();
+        super::schema::initialize(&admin).await.unwrap();
+        let expanded: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        let host: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            expanded,
+            (
+                crate::schema::SCHEMA_VERSION - 1,
+                crate::schema::SCHEMA_VERSION - 1
+            )
+        );
+        assert_eq!(
+            host,
+            (
+                crate::hosting::store::SCHEMA_VERSION,
+                crate::hosting::store::SCHEMA_VERSION
+            )
+        );
     }
 
     #[tokio::test]

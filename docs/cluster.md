@@ -38,8 +38,8 @@ heartbeat, before the database lease expires.
 - Kubernetes 1.33 or later.
 - PostgreSQL 17. Use a role that can create the schema for bootstrap and
   migration Jobs. Runtime Pods must use a different, non-owner role.
-- For Chinese trigram search acceleration, use a UTF-8 database with a
-  compatible `LC_CTYPE`. The `pg_trgm` extension is optional.
+- If a later release adds Chinese trigram acceleration, use a UTF-8 database
+  with a compatible `LC_CTYPE`.
 - An S3-compatible bucket and endpoint reachable from Space Pods.
 - A 32-byte KEK, stored as 64 hexadecimal characters or base64url.
 - A 64-character hexadecimal Host key.
@@ -147,15 +147,11 @@ refuses with `v37 contract is deferred until Phase 1B snapshot retirement` and
 changes no version. Phase 1B enables contract after the projection read and
 write paths are complete and the snapshot retirement is safe.
 
-PostgreSQL has no `proj_messages_fts` table. Expand tries to install `pg_trgm`
-and a GIN index on `proj_messages(text_folded)`. If the migration role cannot
-create the extension or index, expand logs a warning and continues. Search
-then uses a sequential scan and remains correct. A DBA can install the
-extension before the next expand:
-
-```sql
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-```
+PostgreSQL has no `proj_messages_fts` table. Schema 37 does not install
+`pg_trgm` or a text-only GIN index. Trigram acceleration is deferred. A later
+index must start with `space_id` and can use `btree_gin` with `pg_trgm`.
+Until then, `LIKE ESCAPE '\'` search remains correct, and the schema makes no
+performance promise.
 
 ## Roll out a release
 
@@ -364,6 +360,16 @@ before you route traffic.
 PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
+
+The target must be a fresh/current Space 37/min37 baseline with Host 10/min10,
+or an expanded Space 36/min36 baseline that already has the schema 37 tables
+with Host 10/min10. Other version matrices are refused before any row moves.
+The per-Space `meta.min_reader_version` follows the target Space matrix.
+
+A schema 36 source must have empty entity and projection tables when those
+tables exist. A schema 37 source copies them and verifies sorted SHA-256
+checksums for `space_entities` and all 13 projection tables. FTS tables are
+skipped.
 
 ## Worker epoch tombstones
 

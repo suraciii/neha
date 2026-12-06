@@ -197,7 +197,6 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         ensure_cluster_schema(&mut transaction).await?;
         ensure_device_login_schema(&mut transaction).await?;
         ensure_v37_schema(&mut transaction).await?;
-        ensure_message_search_index(&mut transaction).await?;
         ensure_migrate_reader(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
@@ -232,10 +231,8 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
                         .into(),
                 )));
             }
-            ensure_message_search_index(&mut transaction).await?;
         } else {
             ensure_v37_schema(&mut transaction).await?;
-            ensure_message_search_index(&mut transaction).await?;
             sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
                 .bind(SCHEMA_VERSION)
                 .bind(SCHEMA_VERSION - 1)
@@ -261,7 +258,6 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     }
     ensure_cluster_schema(&mut transaction).await?;
     ensure_device_login_schema(&mut transaction).await?;
-    ensure_message_search_index(&mut transaction).await?;
     check_version(&mut transaction, "neha_schema", SCHEMA_VERSION).await?;
     check_version(&mut transaction, "host_schema", HOST_SCHEMA_VERSION).await?;
     ensure_migrate_reader(&mut transaction).await?;
@@ -275,93 +271,6 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
 pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     for statement in V37_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
-    }
-    Ok(())
-}
-
-/// Adds the optional trigram index without making extension creation a gate.
-///
-/// Managed PostgreSQL installations often reserve `CREATE EXTENSION` to a DBA.
-/// Search remains correct with `LIKE ESCAPE '\'` when the extension or its
-/// operator class is unavailable, so only the acceleration is optional.
-pub(super) async fn ensure_message_search_index(
-    connection: &mut PgConnection,
-) -> Result<(), SchemaError> {
-    let installed: Option<String> = sqlx::query_scalar(
-        "SELECT n.nspname FROM pg_extension e \
-         JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm'",
-    )
-    .fetch_optional(&mut *connection)
-    .await?;
-    let extension_schema = match installed {
-        Some(schema) => Some(schema),
-        None => {
-            sqlx::query("SAVEPOINT neha_trgm_extension")
-                .execute(&mut *connection)
-                .await?;
-            let created = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_trgm")
-                .execute(&mut *connection)
-                .await;
-            match created {
-                Ok(_) => {
-                    sqlx::query_scalar(
-                        "SELECT n.nspname FROM pg_extension e \
-                     JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm'",
-                    )
-                    .fetch_optional(&mut *connection)
-                    .await?
-                }
-                Err(error) => {
-                    sqlx::query("ROLLBACK TO SAVEPOINT neha_trgm_extension")
-                        .execute(&mut *connection)
-                        .await?;
-                    sqlx::query("RELEASE SAVEPOINT neha_trgm_extension")
-                        .execute(&mut *connection)
-                        .await?;
-                    tracing::warn!(
-                        target: "neha::postgres",
-                        event = "postgres.pg_trgm.unavailable",
-                        %error,
-                        "pg_trgm is unavailable; message substring search will use a sequential scan"
-                    );
-                    return Ok(());
-                }
-            }
-        }
-    };
-    let Some(extension_schema) = extension_schema else {
-        return Ok(());
-    };
-    let extension_schema = quote_pg_identifier(&extension_schema);
-    sqlx::query("SAVEPOINT neha_trgm_index")
-        .execute(&mut *connection)
-        .await?;
-    let indexed = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "CREATE INDEX IF NOT EXISTS proj_messages_text_folded_trgm \
-         ON proj_messages USING gin (text_folded {extension_schema}.gin_trgm_ops)"
-    )))
-    .execute(&mut *connection)
-    .await;
-    match indexed {
-        Ok(_) => {
-            sqlx::query("RELEASE SAVEPOINT neha_trgm_index")
-                .execute(&mut *connection)
-                .await?;
-        }
-        Err(error) => {
-            sqlx::query("ROLLBACK TO SAVEPOINT neha_trgm_index")
-                .execute(&mut *connection)
-                .await?;
-            sqlx::query("RELEASE SAVEPOINT neha_trgm_index")
-                .execute(&mut *connection)
-                .await?;
-            tracing::warn!(
-                target: "neha::postgres",
-                event = "postgres.pg_trgm.index_unavailable",
-                %error,
-                "the pg_trgm message index is unavailable; substring search remains correct without it"
-            );
-        }
     }
     Ok(())
 }
@@ -816,6 +725,25 @@ mod tests {
         })
     }
 
+    fn raw_index_columns(statement: &str) -> Vec<String> {
+        let body = statement
+            .strip_prefix("CREATE INDEX IF NOT EXISTS ")
+            .unwrap_or_else(|| panic!("not an index statement: {statement}"));
+        let (_name, body) = body
+            .split_once(" ON ")
+            .unwrap_or_else(|| panic!("index has no table: {statement}"));
+        let (_table, columns) = body
+            .split_once('(')
+            .unwrap_or_else(|| panic!("index has no columns: {statement}"));
+        let (columns, _predicate) = columns
+            .split_once(')')
+            .unwrap_or_else(|| panic!("unterminated index: {statement}"));
+        split_top_level(columns)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
     #[test]
     fn v37_sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         let sqlite_tables = VERSION_THIRTY_SEVEN_STATEMENTS
@@ -852,6 +780,11 @@ mod tests {
                 .collect::<BTreeMap<_, _>>();
             assert_eq!(sqlite_columns, &postgres_columns, "{table} columns");
             assert_eq!(
+                postgres_key.first().map(String::as_str),
+                Some("space_id"),
+                "{table} primary key must start with space_id"
+            );
+            assert_eq!(
                 sqlite_key,
                 &postgres_key
                     .iter()
@@ -871,6 +804,22 @@ mod tests {
             .filter_map(|statement| index_shape(statement))
             .collect::<Vec<_>>();
         assert_eq!(sqlite_indexes, postgres_indexes);
+        for statement in V37_SCHEMA
+            .iter()
+            .filter(|statement| statement.starts_with("CREATE INDEX"))
+        {
+            assert_eq!(
+                raw_index_columns(statement).first().map(String::as_str),
+                Some("space_id"),
+                "PostgreSQL index must start with space_id: {statement}"
+            );
+        }
+        assert!(
+            V37_SCHEMA
+                .iter()
+                .all(|statement| !statement.contains("trgm")),
+            "schema 37 must not create a text-only trigram index"
+        );
         assert!(VERSION_THIRTY_SEVEN_STATEMENTS.iter().any(|statement| {
             statement.contains("CREATE VIRTUAL TABLE IF NOT EXISTS proj_messages_fts")
         }));

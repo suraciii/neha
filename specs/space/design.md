@@ -163,7 +163,9 @@ SQLite MUST keep the standard rowid for every new business table. Business colum
 
 SQLite MUST also create the `proj_messages_fts` FTS5 virtual table with the `trigram case_sensitive 1` tokenizer. Its shadow tables MUST NOT be treated as business tables. PostgreSQL MUST NOT create an FTS table or FTS shadow tables.
 
-Message substring search MAY use a PostgreSQL `pg_trgm` GIN index on `proj_messages(text_folded)`. Extension creation and index creation MUST NOT block startup or expand when the database role lacks permission. A missing index MUST leave `LIKE ESCAPE '\'` search correct.
+PostgreSQL trigram acceleration is deferred. A later index MUST start with `space_id` and MAY use `btree_gin` with `pg_trgm`. Schema 37 MUST NOT create a text-only GIN index.
+
+Until a compliant index exists, `LIKE ESCAPE '\'` search MUST remain correct. The schema makes no search performance promise.
 
 ### Single-writer ownership and fencing
 

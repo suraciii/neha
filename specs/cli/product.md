@@ -613,7 +613,9 @@ For a single Space, the command MUST write the source identity to `state/postgre
 
 After replay, the command MUST rebuild `space_next_wakeups` from the projected Standing Work, queued Standing Work Runs, and pending expiries. A Space with no due work MUST have no row.
 
-It MUST set `min_reader_version` to the build's `SCHEMA_VERSION` and the Host baseline to the build's Host schema version.
+The target MUST be either Space 37/min37 with Host 10/min10, or expanded Space 36/min36 with the schema 37 tables and Host 10/min10. Any other matrix MUST be refused before row migration.
+
+The command MUST write Host version/minimum reader 10/10. Each Space's `meta.min_reader_version` MUST match the target Space matrix.
 
 It MUST copy `space_master_keys` under the same KEK, or reseal the same master key under a different target KEK with the same associated data. When the target has no KEK, it MUST write the unchanged master key to an owner-only `secrets/master.key`. It MUST NOT generate a replacement master key or store plaintext in PostgreSQL.
 
@@ -621,7 +623,9 @@ Migration MUST tighten an existing `secrets/master.key` to owner-only permission
 
 The command MUST skip transitional `space_snapshots` and ephemeral `space_leases`; replay rebuilds the projection and runtime startup creates ownership state. Except for the FTS names below, it MUST reject an unknown source table instead of skipping it.
 
-The command MUST accept a Space source at schema 36 or 37. A schema 36 source MUST leave the target's schema 37 tables empty. A schema 37 source MUST copy `space_entities` and the 13 core projection tables.
+The command MUST accept a Space source at schema 36 or 37. A schema 36 source MUST have empty `space_entities` and projection tables when those tables exist, and the target tables MUST stay empty. A schema 37 source MUST copy `space_entities` and the 13 core projection tables.
+
+The command MUST verify sorted SHA-256 checksums for `space_entities` and all 13 projection tables before commit. It MUST report source and target checksums. Text key ordering MUST use equivalent binary collation on both backends.
 
 The command MUST skip `proj_messages_fts` and every `proj_messages_fts*` shadow table. New business tables MUST keep the standard rowid and the portable column types stated in the [Space design](../space/design.md#entity-and-projection-tables).
 

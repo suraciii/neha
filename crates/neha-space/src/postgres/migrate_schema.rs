@@ -11,8 +11,7 @@ use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 
 use super::PostgresError;
 use super::schema::{
-    enable_space_security, ensure_message_search_index, ensure_migrate_reader, ensure_v37_schema,
-    grant_runtime_role,
+    enable_space_security, ensure_migrate_reader, ensure_v37_schema, grant_runtime_role,
 };
 
 /// Schema 37 stays expanded until Phase 1B retires the snapshot read path.
@@ -261,7 +260,6 @@ async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
             .await?;
     }
     ensure_v37_schema(connection).await?;
-    ensure_message_search_index(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
@@ -555,6 +553,20 @@ mod tests {
         let first = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap();
+        sqlx::query(
+            "CREATE FUNCTION neha_assign_space_id() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN NEW.space_id = neha_current_space_id(); RETURN NEW; END $$",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER neha_assign_space_id BEFORE INSERT ON space_entities \
+             FOR EACH ROW EXECUTE FUNCTION neha_assign_space_id()",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
         for table in SPACE_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "REVOKE ALL ON TABLE {table} FROM neha_runtime"
@@ -630,6 +642,15 @@ mod tests {
             .await
             .unwrap();
         assert!(pg_fts, "PostgreSQL must not create the SQLite FTS table");
+        let assignment_function: bool =
+            sqlx::query_scalar("SELECT to_regprocedure('neha_assign_space_id()') IS NULL")
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+        assert!(
+            assignment_function,
+            "expand kept the stale assignment function"
+        );
         transaction.commit().await.unwrap();
 
         for table in SPACE_TABLES {
@@ -710,6 +731,36 @@ mod tests {
             .unwrap();
         }
         transaction.commit().await.unwrap();
+
+        let wrong_space = neha::id::Id::new();
+        let mut transaction = runtime.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(wrong_space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let visible: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+        assert_eq!(
+            visible, 0,
+            "a wrong Space scope saw another Space's entities"
+        );
+        let refused = sqlx::query(
+            "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ($1, 'user', 'wrong-scope', 1, '{}', 1)",
+        )
+        .bind(*space.as_uuid())
+        .execute(&mut *transaction)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.as_database_error().unwrap().code().as_deref(),
+            Some("42501"),
+            "RLS must reject a row for a different Space"
+        );
+        transaction.rollback().await.unwrap();
 
         purge(&admin, space).await.unwrap();
         for table in V37_TABLES {
