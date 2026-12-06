@@ -31,7 +31,7 @@ use super::{
 /// with a long record therefore keeps one index entry per Chat, not one per
 /// run, and projecting an event reads no earlier run.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(super) struct ChatRuns {
+pub(crate) struct ChatRuns {
     /// The runs that wait for an approval, oldest first.
     pub(super) waiting: BTreeSet<(Seq, Id)>,
     /// The runs that are queued or working, oldest first.
@@ -46,7 +46,7 @@ pub(super) struct ChatRuns {
 
 impl ChatRuns {
     /// Follows a run at its current state.
-    fn follow(&mut self, run: Id, seq: Seq, status: RunStatus) {
+    pub(crate) fn follow(&mut self, run: Id, seq: Seq, status: RunStatus) {
         let entry = (seq, run);
         match status {
             RunStatus::Waiting => {

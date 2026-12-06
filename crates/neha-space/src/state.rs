@@ -46,6 +46,8 @@ use crate::store::Projection;
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
 
 mod approvals;
+mod access;
+mod overlay;
 mod board;
 pub(crate) use board::forms_cycle;
 mod bots;
@@ -1681,7 +1683,7 @@ pub struct PageRecord {
 
 /// The billed Model calls of one Run, without counting a step summary twice.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct RunUsage {
+pub(crate) struct RunUsage {
     total: Usage,
     /// Steps whose billed Model reply is already counted.
     replies: HashSet<u32>,
