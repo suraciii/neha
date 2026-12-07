@@ -1049,23 +1049,32 @@
   align-items: flex-end;
 }
 
-/* The opt-in Run reader entry keeps its line while hidden. Hover and keyboard
-   focus change opacity only, so revealing it never moves a Message. */
+/* The opt-in Run reader entry floats in the empty margin at the foot of a Bot
+   turn, so it adds no vertical gap when hidden and never moves a Message on
+   hover or keyboard focus. */
 .chat__run-entry {
+  position: absolute;
+  right: 0;
+  bottom: 0;
   display: inline-flex;
   align-items: center;
-  min-height: 28px;
+  min-height: 24px;
   padding: 0 10px;
-  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
   color: var(--ink-4);
   font-size: var(--text-sm);
+  white-space: nowrap;
   opacity: 0;
   pointer-events: none;
   transition: opacity 140ms var(--ease-soft);
+  z-index: 1;
 }
 
 .chat__run-entry:hover {
-  color: var(--ink-2);
+  background: var(--ink-hover-soft);
+  color: var(--ink);
 }
 
 .chat__turn:hover .chat__run-entry,
@@ -1920,6 +1929,10 @@
   }
 
   .chat__run-entry {
+    position: static;
+    padding: 0;
+    border: 0;
+    background: transparent;
     min-height: 40px;
     opacity: 1;
     pointer-events: auto;

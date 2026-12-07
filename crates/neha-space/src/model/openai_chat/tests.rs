@@ -65,6 +65,7 @@ async fn streams_both_reasoning_fields_with_reasoning_content_taking_precedence(
             "content": "done",
         }}]}),
         serde_json::json!({"choices": [{"delta": {"reasoning_content": "more"}}]}),
+        serde_json::json!({"choices": [{"delta": {"reasoning_content": "", "reasoning": " empty"}}]}),
         serde_json::json!({"choices": [{"delta": {"reasoning": " fallback"}}]}),
     ]);
     let app = Router::new().route(
@@ -81,7 +82,7 @@ async fn streams_both_reasoning_fields_with_reasoning_content_taking_precedence(
 
     assert_eq!(reply.text, "done");
     let reasoning = reply.reasoning.expect("reasoning is normalized");
-    assert_eq!(reasoning.text.as_deref(), Some("think more fallback"));
+    assert_eq!(reasoning.text.as_deref(), Some("think more empty fallback"));
     assert!(!reasoning.redacted);
     task.abort();
 }

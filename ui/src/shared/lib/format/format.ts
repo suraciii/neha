@@ -5,6 +5,36 @@ export function tokenCount(value: number, language: Locale = locale()): string {
   return t(value === 1 ? "usage.tokens.one" : "usage.tokens.other", { count }, language);
 }
 
+export function durationLabel(
+  milliseconds: number | undefined,
+  language: Locale = locale(),
+): string {
+  if (milliseconds === undefined) return "—";
+  if (milliseconds < 1_000) {
+    return t("runDetails.duration.ms", { count: milliseconds }, language);
+  }
+  const seconds = Math.round(milliseconds / 1_000);
+  if (seconds < 60) return t("runDetails.duration.seconds", { seconds }, language);
+  if (seconds < 3_600) {
+    return t(
+      "runDetails.duration.minutes",
+      {
+        minutes: Math.floor(seconds / 60),
+        seconds: seconds % 60,
+      },
+      language,
+    );
+  }
+  return t(
+    "runDetails.duration.hours",
+    {
+      hours: Math.floor(seconds / 3_600),
+      minutes: Math.floor((seconds % 3_600) / 60),
+    },
+    language,
+  );
+}
+
 export function dateTimeLabel(value: string, language: Locale = locale()): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";

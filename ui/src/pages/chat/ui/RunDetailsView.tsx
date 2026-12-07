@@ -25,7 +25,7 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { dateTimeLabel, tokenCount } from "@/shared/lib/format";
+import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import FileLightbox from "./FileLightbox";
@@ -76,18 +76,6 @@ function actionStatusLabel(status: TraceAction["status"]): string {
   if (status === "failed") return t("runDetails.status.failed");
   if (status === "timed_out") return t("runDetails.status.timed_out");
   return t("runDetails.status.unknown");
-}
-
-function formatDuration(ms: number): string {
-  if (ms < 1_000) return `${ms}ms`;
-  const seconds = ms / 1_000;
-  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = Math.round(seconds % 60);
-  if (minutes < 60) return rest > 0 ? `${minutes}m ${rest}s` : `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const minuteRest = minutes % 60;
-  return minuteRest > 0 ? `${hours}h ${minuteRest}m` : `${hours}h`;
 }
 
 function formatBytes(bytes: number): string {
@@ -622,18 +610,15 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     const parts = [runStatusLabel(current.status)];
     const model = current.model?.trim();
     const thinking = current.thinking;
-    if (model && thinking) {
-      parts.push(`${model} · ${thinking.charAt(0).toUpperCase()}${thinking.slice(1)}`);
+    const thinkingLabel = thinking ? t(`level.${thinking}`) : null;
+    if (model && thinkingLabel) {
+      parts.push(`${model} · ${thinkingLabel}`);
     } else if (model) {
       parts.push(model);
-    } else if (thinking) {
-      parts.push(`${thinking.charAt(0).toUpperCase()}${thinking.slice(1)}`);
+    } else if (thinkingLabel) {
+      parts.push(thinkingLabel);
     }
-    parts.push(
-      current.duration_ms === undefined
-        ? "—"
-        : t("runDetails.duration", { duration: formatDuration(current.duration_ms) }),
-    );
+    parts.push(durationLabel(current.duration_ms));
     parts.push(tokenCount(current.total_tokens));
     return parts;
   };
@@ -756,7 +741,14 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                 { count: child.action_count },
                               )}
                             </span>
-                            <span class="run-details__subagent-id">{child.run}</span>
+                            <Show
+                              when={child.title?.trim()}
+                              fallback={<span class="run-details__subagent-id">{child.run}</span>}
+                            >
+                              {(title) => (
+                                <span class="run-details__subagent-title">{title()}</span>
+                              )}
+                            </Show>
                           </button>
                         )}
                       </For>

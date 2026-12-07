@@ -9,7 +9,7 @@ import type {
   RunListResult,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { dateTimeLabel } from "@/shared/lib/format";
+import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import Icon from "@/shared/ui/Icon";
 import BotUsageGroup from "../BotUsageGroup";
@@ -54,23 +54,6 @@ function actionStateOf(status: RunActivity["actions"][number]["status"]): string
   if (status === "succeeded") return t("chat.activity.succeeded");
   if (status === "failed") return t("chat.activity.failed");
   return t("chat.activity.unknown");
-}
-
-function durationLabel(milliseconds: number | undefined): string {
-  if (milliseconds === undefined) return "—";
-  if (milliseconds < 1_000) return t("runDetails.duration.ms", { count: milliseconds });
-  const seconds = Math.round(milliseconds / 1_000);
-  if (seconds < 60) return t("runDetails.duration.seconds", { seconds });
-  if (seconds < 3_600) {
-    return t("runDetails.duration.minutes", {
-      minutes: Math.floor(seconds / 60),
-      seconds: seconds % 60,
-    });
-  }
-  return t("runDetails.duration.hours", {
-    hours: Math.floor(seconds / 3_600),
-    minutes: Math.floor((seconds % 3_600) / 60),
-  });
 }
 
 function statusClass(status: RunListItem["status"]): string {

@@ -313,6 +313,7 @@ fn run_list_item(run: &RunView, metadata: Option<&StoredRunMetadata>) -> RunList
         bot: run.bot,
         message: run.message,
         reply: run.reply,
+        title: run.subagent_title.clone(),
         origin: run.origin,
         status: run.status,
         started_at: run.started_at,
@@ -357,6 +358,20 @@ fn list(state: &State, account: Id, arguments: RunList) -> Result<RunListResult,
     {
         return Err(ApiError::not_found("no such Bot"));
     }
+    let thread_group = if let Some(thread) = arguments.thread {
+        let group = state
+            .groups
+            .keys()
+            .copied()
+            .find(|group| {
+                state.reads_group(*group, account).is_some()
+                    && state.thread(*group, thread).is_some()
+            })
+            .ok_or_else(|| ApiError::not_found("no such Thread"))?;
+        Some((group, thread))
+    } else {
+        None
+    };
     let mut runs = state
         .runs
         .values()
@@ -366,18 +381,16 @@ fn list(state: &State, account: Id, arguments: RunList) -> Result<RunListResult,
                 && run.subagent.is_none()
                 && arguments.bot.is_none_or(|bot| run.bot == bot)
                 && arguments.chat.is_none_or(|chat| run.chat == chat)
-                && arguments.thread.is_none_or(|thread| {
-                    state
-                        .messages
-                        .iter()
-                        .find(|message| message.id == run.message)
-                        .is_some_and(|message| message.thread_id == Some(thread))
+                && thread_group.is_none_or(|(group, thread)| {
+                    run.chat == group
+                        && state
+                            .messages
+                            .iter()
+                            .find(|message| message.id == run.message)
+                            .is_some_and(|message| message.thread_id == Some(thread))
                 })
         })
         .collect::<Vec<_>>();
-    if arguments.thread.is_some() && runs.is_empty() {
-        return Err(ApiError::not_found("no such Thread"));
-    }
     if let Some(before) = arguments.before_seq {
         runs.retain(|run| cursor(run) < before);
     }

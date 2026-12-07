@@ -146,7 +146,14 @@ pub(super) async fn chat_completions(
                     .delta
                     .reasoning_content
                     .as_deref()
-                    .or(choice.delta.reasoning.as_deref())
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| {
+                        choice
+                            .delta
+                            .reasoning
+                            .as_deref()
+                            .filter(|text| !text.is_empty())
+                    })
                 {
                     reasoning_text.push_str(delta);
                 }
