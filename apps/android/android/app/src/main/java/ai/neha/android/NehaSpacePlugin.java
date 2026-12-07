@@ -264,8 +264,7 @@ public class NehaSpacePlugin extends Plugin {
         String shown = getBridge().getWebView().getUrl();
         String local = getBridge().getLocalUrl();
         if (shown == null || local == null || !SpaceAddress.sameOrigin(shown, local)) return false;
-        String path = Uri.parse(shown).getPath();
-        return "/index.html".equals(path) || "/error.html".equals(path);
+        return UpdatePolicy.isBundledPagePath(Uri.parse(shown).getPath());
     }
 
     private JSObject updateState(AppUpdater updater) {

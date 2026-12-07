@@ -23,6 +23,37 @@ public class UpdatePolicyTest {
     }
 
     @Test
+    public void firstLaunchRootAndBundledPagesAreAccepted() {
+        assertTrue(UpdatePolicy.isBundledPagePath("/"));
+        assertTrue(UpdatePolicy.isBundledPagePath("/index.html"));
+        assertTrue(UpdatePolicy.isBundledPagePath("/error.html"));
+        assertTrue(UpdatePolicy.isBundledPagePath(""));
+        assertFalse(UpdatePolicy.isBundledPagePath("/space"));
+        assertFalse(UpdatePolicy.isBundledPagePath("/index.html/other"));
+    }
+
+    @Test
+    public void aManualCallerUpgradesAnInFlightAutomaticCheck() {
+        assertFalse(UpdatePolicy.mergeManualCaller(false, false));
+        assertTrue(UpdatePolicy.mergeManualCaller(false, true));
+        assertTrue(UpdatePolicy.mergeManualCaller(true, false));
+    }
+
+    @Test
+    public void onlyASuccessfulCheckWithoutAnUpdateWithdrawsTheOldCandidate() {
+        assertTrue(UpdatePolicy.shouldWithdrawAvailable(true, false));
+        assertFalse(UpdatePolicy.shouldWithdrawAvailable(true, true));
+        assertFalse(UpdatePolicy.shouldWithdrawAvailable(false, false));
+        assertFalse(UpdatePolicy.shouldWithdrawAvailable(false, true));
+    }
+
+    @Test
+    public void bannerNamesTheVersionAndDownloadSizeInBothLanguages() {
+        assertEquals("Neha v0.2.1 available (8.4 MB)", UpdatePolicy.bannerText("0.2.1", 8812544, false));
+        assertEquals("Neha v0.2.1 可用（8.4 MB）", UpdatePolicy.bannerText("0.2.1", 8812544, true));
+    }
+
+    @Test
     public void installResultsAreAcceptedByTheirStatusExtraWithoutAnAction() {
         assertTrue(UpdatePolicy.acceptsInstallResult(null, true));
         assertTrue(UpdatePolicy.acceptsInstallResult("unexpected.action", true));

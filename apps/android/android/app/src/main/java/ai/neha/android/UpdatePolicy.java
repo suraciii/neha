@@ -1,6 +1,7 @@
 package ai.neha.android;
 
 import java.io.File;
+import java.util.Locale;
 
 /** The small, deterministic rules shared by update checks and cache maintenance. */
 final class UpdatePolicy {
@@ -12,6 +13,11 @@ final class UpdatePolicy {
     private UpdatePolicy() {
     }
 
+    static boolean isBundledPagePath(String path) {
+        return path == null || path.isEmpty() || "/".equals(path)
+            || "/index.html".equals(path) || "/error.html".equals(path);
+    }
+
     static boolean acceptsInstallResult(String ignoredAction, boolean hasStatusExtra) {
         // PackageInstaller receipts carry EXTRA_STATUS, not an Intent action.
         return hasStatusExtra;
@@ -19,6 +25,25 @@ final class UpdatePolicy {
 
     static boolean shouldContinueAfterResume(boolean awaitingPermissionResult, boolean granted) {
         return awaitingPermissionResult && granted;
+    }
+
+    static boolean mergeManualCaller(boolean existing, boolean newCaller) {
+        return existing || newCaller;
+    }
+
+    static boolean shouldWithdrawAvailable(boolean checkSucceeded, boolean latestHasCompatibleUpdate) {
+        return checkSucceeded && !latestHasCompatibleUpdate;
+    }
+
+    static String formatSize(long bytes) {
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    static String bannerText(String version, long bytes, boolean chinese) {
+        String size = formatSize(bytes);
+        return chinese
+            ? "Neha v" + version + " 可用（" + size + "）"
+            : "Neha v" + version + " available (" + size + ")";
     }
 
     static long nextAutomaticCheckDelayMs(boolean busy, long nowMs, long lastCheckMs) {

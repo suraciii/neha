@@ -22,6 +22,7 @@ JAVA_SOURCES = (
     "UpdateManifest.java",
     "UpdatePolicy.java",
     "UpdateCheckCallbacks.java",
+    "UpdateDialogLifecycle.java",
 )
 JSON_CONFIGS = ("capacitor.config.json", "package.json")
 

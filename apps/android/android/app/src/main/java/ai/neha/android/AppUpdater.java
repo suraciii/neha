@@ -109,12 +109,13 @@ final class AppUpdater {
     private volatile UpdateManifest available;
     private volatile boolean cached;
     private volatile Failure failure;
+    private boolean checkHasManualCaller;
     private volatile int progress;
     private volatile boolean downloadCancelled;
     private volatile HttpURLConnection downloadConnection;
     private volatile boolean destroyed;
     private boolean spaceVisible;
-    private boolean dialogRequested;
+    private final UpdateDialogLifecycle dialogLifecycle = new UpdateDialogLifecycle();
     private boolean awaitingPermissionResult;
     private AlertDialog dialog;
     private View dialogButtonPanel;
@@ -175,10 +176,7 @@ final class AppUpdater {
 
     void onConfigurationChanged() {
         applyBannerTheme();
-        if (dialog != null) {
-            dialog.dismiss();
-            dialog = null;
-        }
+        dismissDialog();
         changed();
     }
 
@@ -198,7 +196,7 @@ final class AppUpdater {
         HttpURLConnection connection = downloadConnection;
         if (connection != null) connection.disconnect();
         io.shutdownNow();
-        if (dialog != null) dialog.dismiss();
+        dismissDialog();
         if (active.get() == this) active.clear();
     }
 
@@ -249,21 +247,22 @@ final class AppUpdater {
         if (!automaticUpdatesEnabled()) {
             state = State.ERROR;
             failure = Failure.UNSUPPORTED;
-            dialogRequested = true;
+            dialogLifecycle.request();
             changed();
             activity.openExternal(Uri.parse(UpdateManifest.releasesPageUrl()));
             if (callback != null) callback.run();
             return;
         }
         if (state == State.CHECKING) {
-            if (manual) dialogRequested = true;
+            checkHasManualCaller = UpdatePolicy.mergeManualCaller(checkHasManualCaller, manual);
+            if (manual) dialogLifecycle.request();
             changed();
             if (callback != null) checkCallbacks.add(callback);
             return;
         }
         if (isBusy()) {
             if (manual) {
-                dialogRequested = true;
+                dialogLifecycle.request();
                 changed();
             } else {
                 scheduleAutomaticCheck(UpdatePolicy.BUSY_CHECK_RETRY_MS);
@@ -281,25 +280,26 @@ final class AppUpdater {
         }
 
         if (callback != null) checkCallbacks.add(callback);
+        checkHasManualCaller = manual;
         preferences.edit().putLong(LAST_CHECK, now).apply();
         state = State.CHECKING;
         failure = null;
         progress = 0;
-        if (manual) dialogRequested = true;
+        if (manual) dialogLifecycle.request();
         changed();
         io.execute(
             () -> {
                 try {
                     UpdateManifest manifest = fetchManifest();
                     if (!manifest.isCompatibleWith(Build.VERSION.SDK_INT)) {
-                        onCheckIncompatible(manual);
+                        onCheckIncompatible();
                     } else if (!manifest.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)) {
-                        onCheckWithoutUpdate(manual);
+                        onCheckWithoutUpdate();
                     } else {
                         onCheckAvailable(manifest);
                     }
                 } catch (IOException | RuntimeException refused) {
-                    onCheckFailure(manual);
+                    onCheckFailure();
                 }
             }
         );
@@ -316,7 +316,7 @@ final class AppUpdater {
             return;
         }
         if (state == State.CHECKING || isBusy()) {
-            dialogRequested = true;
+            dialogLifecycle.request();
             changed();
             return;
         }
@@ -324,7 +324,7 @@ final class AppUpdater {
             check(true, null);
             return;
         }
-        dialogRequested = true;
+        dialogLifecycle.request();
         if (cached) {
             continueInstall();
         } else {
@@ -370,23 +370,24 @@ final class AppUpdater {
     }
 
     private void finishCheckCallbacks() {
+        checkHasManualCaller = false;
         checkCallbacks.finishAll();
     }
 
-    private void onCheckWithoutUpdate(boolean manual) {
+    private void clearAvailable() {
+        available = null;
+        cached = false;
+        preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+        UpdatePolicy.prune(cacheDirectory, null);
+    }
+
+    private void onCheckWithoutUpdate() {
         main.post(
             () -> {
                 if (destroyed) return;
-                if (available == null || !available.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)) {
-                    available = null;
-                    cached = false;
-                    preferences.edit().remove(AVAILABLE_MANIFEST).apply();
-                }
-                if (available != null) {
-                    state = cached ? State.READY_TO_INSTALL : State.AVAILABLE;
-                } else {
-                    state = manual ? State.UP_TO_DATE : State.IDLE;
-                }
+                boolean manual = checkHasManualCaller;
+                if (UpdatePolicy.shouldWithdrawAvailable(true, false)) clearAvailable();
+                state = manual ? State.UP_TO_DATE : State.IDLE;
                 failure = null;
                 changed();
                 finishCheckCallbacks();
@@ -395,18 +396,18 @@ final class AppUpdater {
         );
     }
 
-    private void onCheckIncompatible(boolean manual) {
+    private void onCheckIncompatible() {
         main.post(
             () -> {
                 if (destroyed) return;
+                boolean manual = checkHasManualCaller;
+                if (UpdatePolicy.shouldWithdrawAvailable(true, false)) clearAvailable();
                 if (manual) {
                     state = State.ERROR;
                     failure = Failure.INCOMPATIBLE;
-                    dialogRequested = true;
-                } else if (available == null) {
-                    state = State.IDLE;
+                    dialogLifecycle.request();
                 } else {
-                    state = cached ? State.READY_TO_INSTALL : State.AVAILABLE;
+                    state = State.IDLE;
                 }
                 changed();
                 finishCheckCallbacks();
@@ -415,14 +416,16 @@ final class AppUpdater {
         );
     }
 
-    private void onCheckFailure(boolean manual) {
+    private void onCheckFailure() {
         main.post(
             () -> {
                 if (destroyed) return;
+                boolean manual = checkHasManualCaller;
                 failure = Failure.CHECK;
+                if (UpdatePolicy.shouldWithdrawAvailable(false, false)) clearAvailable();
                 if (manual) {
                     state = State.ERROR;
-                    dialogRequested = true;
+                    dialogLifecycle.request();
                 } else if (available == null) {
                     state = State.IDLE;
                 } else {
@@ -560,7 +563,7 @@ final class AppUpdater {
         failure = null;
         progress = 0;
         downloadCancelled = false;
-        dialogRequested = true;
+        dialogLifecycle.request();
         changed();
         io.execute(() -> download(manifest));
     }
@@ -673,7 +676,9 @@ final class AppUpdater {
         downloadCancelled = true;
         HttpURLConnection connection = downloadConnection;
         if (connection != null) connection.disconnect();
-        changed();
+        dialogLifecycle.close();
+        dismissDialog();
+        renderBanner();
     }
 
     private boolean hasInstallPermission() {
@@ -692,13 +697,13 @@ final class AppUpdater {
             awaitingPermissionResult = false;
             failure = null;
             state = State.PERMISSION_REQUIRED;
-            dialogRequested = true;
+            dialogLifecycle.request();
             changed();
             return;
         }
         state = State.INSTALLING;
         failure = null;
-        dialogRequested = true;
+        dialogLifecycle.request();
         changed();
         io.execute(() -> writeSessionAndCommit(manifest));
     }
@@ -811,7 +816,7 @@ final class AppUpdater {
     private void cancelPermissionPrompt() {
         awaitingPermissionResult = false;
         state = cached ? State.READY_TO_INSTALL : State.AVAILABLE;
-        dialogRequested = false;
+        dialogLifecycle.close();
         changed();
     }
 
@@ -865,7 +870,7 @@ final class AppUpdater {
             cached = false;
             state = State.IDLE;
             failure = null;
-            dialogRequested = false;
+            dialogLifecycle.close();
             preferences.edit().remove(AVAILABLE_MANIFEST).apply();
             UpdatePolicy.prune(cacheDirectory, null);
             changed();
@@ -949,7 +954,7 @@ final class AppUpdater {
         bannerDivider.setVisibility(show ? View.VISIBLE : View.GONE);
         bannerUpdate.setText(text("Update", "更新"));
         bannerLater.setText(text("Not now", "稍后"));
-        if (show) bannerText.setText(text("Neha v" + manifest.version() + " available", "Neha v" + manifest.version() + " 可用"));
+        if (show) bannerText.setText(UpdatePolicy.bannerText(manifest.version(), manifest.size(), textIsChinese()));
         boolean enabled = !isBusy() && state != State.CHECKING;
         bannerUpdate.setEnabled(enabled);
         bannerLater.setEnabled(enabled);
@@ -982,7 +987,7 @@ final class AppUpdater {
                 positiveAction = DialogAction.CLOSE;
                 break;
             case AVAILABLE:
-                if (dialogRequested && available != null) {
+                if (dialogLifecycle.isRequested() && available != null) {
                     message = text(
                         "Neha v" + available.version() + " is available (" + formattedSize(available.size()) + ")",
                         "Neha v" + available.version() + " 可用（" + formattedSize(available.size()) + "）"
@@ -1020,7 +1025,7 @@ final class AppUpdater {
                 cancelable = false;
                 break;
             case READY_TO_INSTALL:
-                if (dialogRequested && available != null) {
+                if (dialogLifecycle.isRequested() && available != null) {
                     message = text("Neha v" + available.version() + " is downloaded", "Neha v" + available.version() + " 已下载");
                     positive = text("Install", "安装");
                     positiveAction = DialogAction.INSTALL;
@@ -1053,18 +1058,15 @@ final class AppUpdater {
                 break;
             case IDLE:
             default:
-                dialogRequested = false;
+                dialogLifecycle.close();
                 break;
         }
 
-        if (!dialogRequested) {
-            if (dialog != null) {
-                dialog.dismiss();
-                dialog = null;
-            }
+        if (!dialogLifecycle.isRequested()) {
+            dismissDialog();
             return;
         }
-        if (dialog == null) createDialog();
+        if (dialogLifecycle.shouldCreate()) createDialog();
         dialog.setTitle(title);
         dialogMessage.setText(message);
         dialog.setCancelable(cancelable);
@@ -1081,6 +1083,15 @@ final class AppUpdater {
             || negativeAction != DialogAction.NONE
             || neutralAction != DialogAction.NONE;
         if (dialogButtonPanel != null) dialogButtonPanel.setVisibility(hasActions ? View.VISIBLE : View.GONE);
+    }
+
+    private void dismissDialog() {
+        if (dialog != null) {
+            dialog.dismiss();
+            dialog = null;
+        }
+        dialogButtonPanel = null;
+        dialogLifecycle.hidden();
     }
 
     private void createDialog() {
@@ -1113,12 +1124,13 @@ final class AppUpdater {
                 } else if (state == State.PERMISSION_REQUIRED) {
                     cancelPermissionPrompt();
                 } else {
-                    dialogRequested = false;
+                    dialogLifecycle.close();
                     renderDialog();
                 }
             }
         );
         dialog.show();
+        dialogLifecycle.shown();
         dialogButtonPanel = dialog.findViewById(androidx.appcompat.R.id.buttonPanel);
         dialogPositive = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
         dialogNegative = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
@@ -1138,7 +1150,7 @@ final class AppUpdater {
     private void performAction(DialogAction action) {
         switch (action) {
             case CLOSE:
-                dialogRequested = false;
+                dialogLifecycle.close();
                 renderDialog();
                 break;
             case CANCEL_DOWNLOAD:
@@ -1208,8 +1220,7 @@ final class AppUpdater {
     }
 
     private String formattedSize(long bytes) {
-        double megabytes = bytes / (1024.0 * 1024.0);
-        return String.format(Locale.getDefault(), "%.1f MB", megabytes);
+        return UpdatePolicy.formatSize(bytes);
     }
 
     private boolean textIsChinese() {
