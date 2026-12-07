@@ -1035,8 +1035,8 @@ impl StoreReader {
             .file()
     }
 
-    /// Reads one terminal Run action's picture digest with the Run identity
-    /// needed for the route's current Hot ACL check.
+    /// Reads one Run action's picture digest with the Run identity and cursor
+    /// the route uses to choose between this snapshot and a later Hot read.
     pub(crate) async fn action_image(
         &self,
         run: Id,

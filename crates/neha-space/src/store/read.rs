@@ -810,13 +810,14 @@ pub(crate) struct RunSnapshotBatch {
     pub(crate) watermark: Seq,
 }
 
-/// The terminal Run identity and action digest one picture route needs.
+/// The Run identity, cursor, and action digest one picture route needs.
 #[derive(Clone, Debug)]
 pub(crate) struct ActionImageSnapshot {
     pub(crate) run: Id,
     pub(crate) chat: Id,
     pub(crate) acting: Id,
     pub(crate) status: RunStatus,
+    pub(crate) seq: Seq,
     pub(crate) digest: Option<String>,
 }
 
@@ -831,6 +832,7 @@ pub(crate) struct RunIdentity {
     pub(crate) subagent: Option<Id>,
     pub(crate) origin: RunOrigin,
     pub(crate) status: RunStatus,
+    pub(crate) seq: Seq,
 }
 
 #[derive(Debug)]
@@ -843,6 +845,7 @@ pub(crate) struct RunIdentityRow {
     pub(crate) subagent: Option<String>,
     pub(crate) origin: String,
     pub(crate) status: String,
+    pub(crate) seq: i64,
 }
 
 impl RunIdentityRow {
@@ -856,6 +859,7 @@ impl RunIdentityRow {
             subagent: optional_id(self.subagent)?,
             origin: scalar(self.origin)?,
             status: scalar(self.status)?,
+            seq: seq(self.seq)?,
         })
     }
 }
@@ -867,6 +871,7 @@ pub(crate) struct ActionImageRow {
     pub(crate) chat_id: String,
     pub(crate) acting_id: String,
     pub(crate) status: String,
+    pub(crate) seq: i64,
     pub(crate) image_sha256: Option<String>,
 }
 
@@ -877,6 +882,7 @@ impl ActionImageRow {
             chat: id(self.chat_id)?,
             acting: id(self.acting_id)?,
             status: scalar(self.status)?,
+            seq: seq(self.seq)?,
             digest: self.image_sha256,
         })
     }
@@ -981,6 +987,7 @@ impl_projection_row!(
     chat_id,
     acting_id,
     status,
+    seq,
     image_sha256
 );
 impl_projection_row!(
@@ -993,7 +1000,8 @@ impl_projection_row!(
     acting_id,
     subagent,
     origin,
-    status
+    status,
+    seq
 );
 #[cfg(feature = "postgres")]
 impl_projection_row!(
@@ -1003,6 +1011,7 @@ impl_projection_row!(
     chat_id,
     acting_id,
     status,
+    seq,
     image_sha256
 );
 #[cfg(feature = "postgres")]
@@ -1016,7 +1025,8 @@ impl_projection_row!(
     acting_id,
     subagent,
     origin,
-    status
+    status,
+    seq
 );
 
 macro_rules! impl_run_read_row {

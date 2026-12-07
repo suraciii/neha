@@ -1,6 +1,103 @@
 //! Run execution, retries, usage, queueing, and recovery.
 
 use super::*;
+use neha::error::ErrorCode;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_show_paused_after_sql_still_sees_the_hot_end() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("the held answer")]).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "finish during the read", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, run, "running").await;
+
+    // Hold the read between its active SQL snapshot and its Hot read, then
+    // commit the end in that window. The old two-branch read lost the Run.
+    let (reached, release) =
+        neha_space::test_support::commands::pause_run_show_after_snapshot_for_test(run);
+    let mut reader = open_socket(&running, &token).await;
+    let reading = tokio::spawn(async move {
+        let shown = try_command(&mut reader, Id::new(), CommandCall::RunShow { run }).await;
+        (reader, shown)
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("RunShow pauses after its active SQL snapshot");
+
+    gates[0].open();
+    let finished = tokio::time::timeout(Duration::from_secs(10), wait_run(&mut socket, run))
+        .await
+        .expect("the Run finishes while RunShow is paused");
+    assert_eq!(finished["status"], "succeeded");
+
+    release.notify_one();
+    let (mut reader, shown) = tokio::time::timeout(Duration::from_secs(10), reading)
+        .await
+        .expect("RunShow resumes")
+        .unwrap();
+    let shown = shown
+        .expect("a Run that finished between the reads still exists")
+        .1;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+
+    reader.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_paused_after_sql_reports_the_end_instead_of_not_found() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("the held answer")]).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "finish during the stop", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, run, "running").await;
+
+    // The stop must observe the end that commits after its identity snapshot,
+    // not mistake the now-terminal Hot row for a missing active Run.
+    let (reached, release) =
+        neha_space::test_support::commands::pause_run_stop_after_identity_for_test(run);
+    let mut stopper = open_socket(&running, &token).await;
+    let stopping = tokio::spawn(async move {
+        let stopped = try_command(&mut stopper, Id::new(), CommandCall::RunStop { run }).await;
+        (stopper, stopped)
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("RunStop pauses after its active SQL identity read");
+
+    gates[0].open();
+    let finished = tokio::time::timeout(Duration::from_secs(10), wait_run(&mut socket, run))
+        .await
+        .expect("the Run finishes while RunStop is paused");
+    assert_eq!(finished["status"], "succeeded");
+
+    release.notify_one();
+    let (mut stopper, stopped) = tokio::time::timeout(Duration::from_secs(10), stopping)
+        .await
+        .expect("RunStop resumes")
+        .unwrap();
+    assert!(
+        matches!(
+            stopped,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("already finished")
+        ),
+        "{stopped:?}"
+    );
+
+    stopper.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_answers_an_interrupted_run() {

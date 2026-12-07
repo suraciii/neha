@@ -591,6 +591,14 @@ pub mod test_support {
         running.server.blobs.pause_next_put_for_test()
     }
 
+    /// Pauses one action-image read after its SQL snapshot and before Hot.
+    pub fn pause_action_image_after_snapshot_for_test(
+        run: neha::id::Id,
+        action: neha::id::Id,
+    ) -> (Arc<Notify>, Arc<Notify>) {
+        super::files::pause_action_image_after_snapshot_for_test(run, action)
+    }
+
     /// Returns the client address selected by a publicly constructed server.
     pub fn client_ip_for_test(
         server: &SpaceServer,

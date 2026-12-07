@@ -2932,7 +2932,7 @@ async fn read_projection(
         }
         ReadRequest::RunIdentity { run } => {
             let row = sqlx::query_as::<sqlx::Sqlite, RunIdentityRow>(
-                "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status \
+                "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status, seq \
                  FROM proj_runs WHERE run_id = ?",
             )
             .bind(run.to_string())
@@ -2975,10 +2975,9 @@ async fn read_projection(
         }
         ReadRequest::ActionImage { run, action } => {
             let image = sqlx::query_as::<sqlx::Sqlite, ActionImageRow>(
-                "SELECT r.run_id, r.chat_id, r.acting_id, r.status, a.image_sha256 \
+                "SELECT r.run_id, r.chat_id, r.acting_id, r.status, r.seq, a.image_sha256 \
                  FROM proj_run_actions a JOIN proj_runs r ON r.run_id = a.run_id \
-                 WHERE a.run_id = ? AND a.action_id = ? \
-                 AND r.status IN ('succeeded', 'failed', 'cancelled')",
+                 WHERE a.run_id = ? AND a.action_id = ?",
             )
             .bind(run.to_string())
             .bind(action.to_string())

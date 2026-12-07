@@ -80,6 +80,7 @@ pub(super) use crate::vault::{VaultSelection, VaultValueRef, secret_environment}
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
+use neha::seq::Seq;
 use serde_json::{Value, json};
 
 use crate::identity::Account;
@@ -87,9 +88,67 @@ use crate::runs::known_usage;
 use crate::server::ApiError;
 use crate::state::{RunStatus, RunView};
 
-use super::{
-    CommandContext, Outcome, append, existing, existing_outcome, json_error, read, store_error,
-};
+use super::{CommandContext, Outcome, append, existing, existing_outcome, json_error, store_error};
+
+#[cfg(any(test, feature = "test-support"))]
+mod read_pause {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+
+    use neha::id::Id;
+    use tokio::sync::Notify;
+
+    type Pause = (Arc<Notify>, Arc<Notify>);
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    pub(super) enum Point {
+        Show,
+        Stop,
+    }
+
+    static PAUSES: LazyLock<Mutex<HashMap<(Point, Id), Pause>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub(super) fn pause(point: Point, run: Id) -> Pause {
+        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        PAUSES
+            .lock()
+            .expect("Run read pause lock")
+            .insert((point, run), pause.clone());
+        pause
+    }
+
+    pub(super) async fn reached(point: Point, run: Id) {
+        let pause = PAUSES
+            .lock()
+            .ok()
+            .and_then(|mut pauses| pauses.remove(&(point, run)));
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn pause_run_show_after_snapshot_for_test(
+    run: Id,
+) -> (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+) {
+    read_pause::pause(read_pause::Point::Show, run)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn pause_run_stop_after_identity_for_test(
+    run: Id,
+) -> (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+) {
+    read_pause::pause(read_pause::Point::Stop, run)
+}
 
 /// Whether the account may stop the Run.
 ///
@@ -188,8 +247,9 @@ pub(super) async fn run_stop(
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
             let active = target
                 .active
-                .expect("an active stop target carries its Hot execution body");
-            let (drafts, confirmation) = stop_end_events(context, &active)?;
+                .as_ref()
+                .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
+            let (drafts, confirmation) = stop_end_events(context, active)?;
             let appended = append(
                 context.store,
                 context.state,
@@ -216,10 +276,38 @@ pub(super) async fn run_stop(
 }
 
 fn run_is_active(run: &RunView) -> bool {
+    run_status_is_active(run.status)
+}
+
+fn run_status_is_active(status: RunStatus) -> bool {
     matches!(
-        run.status,
+        status,
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
     )
+}
+
+/// Chooses the newer of one SQL snapshot and the later Hot read.
+///
+/// `RunView::seq` is the enqueue cursor, so it does not advance when the Run
+/// finishes. While SQL still says active, Hot is the complete authority: it
+/// either carries the live execution body or the terminal end committed after
+/// the snapshot. Once SQL is terminal, keep it unless Hot has a strictly newer
+/// cursor. A missing side never hides a Run present in the other.
+pub(super) fn choose_run<'a>(
+    sql: Option<&'a RunView>,
+    hot: Option<&'a RunView>,
+) -> Option<&'a RunView> {
+    match (sql, hot) {
+        (Some(sql), Some(hot)) if hot_is_newer(sql.seq, sql.status, hot) => Some(hot),
+        (Some(sql), _) => Some(sql),
+        (_, Some(hot)) => Some(hot),
+        (None, None) => None,
+    }
+}
+
+/// The shared SQL-then-Hot freshness rule for single-Run reads.
+pub(crate) fn hot_is_newer(sql_seq: Seq, sql_status: RunStatus, hot: &RunView) -> bool {
+    run_status_is_active(sql_status) || hot.seq > sql_seq
 }
 
 struct StopTarget {
@@ -229,31 +317,44 @@ struct StopTarget {
 }
 
 /// Reads the stop target and its authoritative status under the caller's
-/// current gate. Active execution state stays Hot; a terminal status always
-/// comes from the projection snapshot.
+/// current gate. Hot may be terminal even when the earlier SQL snapshot was
+/// active; choosing the newer side keeps that end idempotent instead of
+/// turning it into a missing Run.
 async fn stop_target(
     context: &CommandContext<'_>,
     account: &Account,
     run: Id,
     load_active_body: bool,
 ) -> Result<(StopTarget, RunStatus), ApiError> {
-    let projected = context
-        .store
-        .run_identity(run)
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| ApiError::not_found("no such run"))?;
-    if projected.id != run {
-        return Err(ApiError::not_found("no such run"));
-    }
+    let projected = context.store.run_identity(run).await.map_err(store_error)?;
+    #[cfg(any(test, feature = "test-support"))]
+    read_pause::reached(read_pause::Point::Stop, run).await;
     let state = context
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    if !matches!(
-        projected.status,
-        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-    ) {
+    let hot = state.runs.get(&run);
+    if hot.is_some_and(|hot| {
+        projected
+            .as_ref()
+            .is_none_or(|projected| hot_is_newer(projected.seq, projected.status, hot))
+    }) {
+        let target = hot.expect("the Hot branch carries a Run");
+        may_stop_run(&state, target, account.id)?;
+        let status = target.status;
+        return Ok((
+            StopTarget {
+                bot: target.bot,
+                origin: target.origin,
+                active: (load_active_body && run_is_active(target)).then(|| target.clone()),
+            },
+            status,
+        ));
+    }
+    if let Some(projected) = projected {
+        if projected.id != run {
+            return Err(ApiError::not_found("no such run"));
+        }
         may_stop_run_identity(
             &state,
             projected.bot,
@@ -268,18 +369,6 @@ async fn stop_target(
                 bot: projected.bot,
                 origin: projected.origin,
                 active: None,
-            },
-            status,
-        ));
-    }
-    if let Some(target) = state.runs.get(&run).filter(|target| run_is_active(target)) {
-        may_stop_run(&state, target, account.id)?;
-        let status = target.status;
-        return Ok((
-            StopTarget {
-                bot: target.bot,
-                origin: target.origin,
-                active: load_active_body.then(|| target.clone()),
             },
             status,
         ));
@@ -475,27 +564,26 @@ pub(super) async fn run_show(
     account: &Account,
     run: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(projected) = context.store.run_snapshot(run).await.map_err(store_error)?
-        && !run_is_active(&projected.run)
-    {
-        return read(context.state, |state| {
-            if projected.run.acting != account.id {
-                return Err(ApiError::not_found("no such run"));
-            }
-            show_run_value(state, &projected.run, account.id)
-        });
-    }
-    {
+    let projected = context.store.run_snapshot(run).await.map_err(store_error)?;
+    #[cfg(any(test, feature = "test-support"))]
+    read_pause::reached(read_pause::Point::Show, run).await;
+    let (selected, position) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if let Some(active) = state.runs.get(&run).filter(|run| run_is_active(run)) {
-            return Ok(run_outcome(show_run_value(&state, active, account.id)?));
-        }
-    }
-
-    Err(ApiError::not_found("no such run"))
+        let selected = choose_run(
+            projected.as_ref().map(|snapshot| &snapshot.run),
+            state.runs.get(&run),
+        )
+        .filter(|selected| selected.acting == account.id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no such run"))?;
+        let position =
+            (selected.status == RunStatus::Queued).then(|| queue_position(&state, &selected));
+        (selected, position)
+    };
+    Ok(run_outcome(show_run_value(&selected, position)?))
 }
 
 fn run_outcome(result: Value) -> Outcome {
@@ -507,24 +595,21 @@ fn run_outcome(result: Value) -> Outcome {
     }
 }
 
-fn show_run_value(
-    state: &crate::state::State,
-    run: &RunView,
-    account: Id,
-) -> Result<Value, ApiError> {
-    if run.acting != account {
-        return Err(ApiError::not_found("no such run"));
-    }
+fn show_run_value(run: &RunView, position: Option<usize>) -> Result<Value, ApiError> {
     let mut value = bounded_run(run)?;
-    if run.status == RunStatus::Queued {
-        let ahead = state
-            .active_runs(run.bot)
-            .into_iter()
-            .filter(|other| other.seq < run.seq)
-            .count();
-        value["position"] = json!(ahead + 1);
+    if let Some(position) = position {
+        value["position"] = json!(position);
     }
     Ok(value)
+}
+
+fn queue_position(state: &crate::state::State, run: &RunView) -> usize {
+    state
+        .active_runs(run.bot)
+        .into_iter()
+        .filter(|other| other.seq < run.seq)
+        .count()
+        + 1
 }
 
 #[cfg(test)]
@@ -537,6 +622,65 @@ mod tests {
 
     use super::*;
     use crate::state::{ActionView, BotView, ChatStatus, ChatView, RunView, StepView};
+
+    #[test]
+    fn choose_run_prefers_the_newer_side_and_keeps_one_sided_runs() {
+        let mut sql = super::super::fixtures::run_view(None);
+        sql.seq = Seq::from_i64(10).unwrap();
+        sql.message = Id::new();
+        let mut hot = sql.clone();
+        hot.message = Id::new();
+        let (sql_marker, hot_marker) = (sql.message, hot.message);
+        let selected = |sql: Option<&RunView>, hot: Option<&RunView>| {
+            choose_run(sql, hot).map(|run| run.message)
+        };
+
+        sql.status = RunStatus::Running;
+        hot.status = RunStatus::Running;
+        assert_eq!(
+            selected(Some(&sql), Some(&hot)),
+            Some(hot_marker),
+            "Hot carries the complete active body at the shared enqueue cursor"
+        );
+
+        hot.status = RunStatus::Succeeded;
+        assert_eq!(
+            selected(Some(&sql), Some(&hot)),
+            Some(hot_marker),
+            "an end committed after an active SQL snapshot wins"
+        );
+
+        sql.status = RunStatus::Succeeded;
+        hot.status = RunStatus::Running;
+        assert_eq!(
+            selected(Some(&sql), Some(&hot)),
+            Some(sql_marker),
+            "a terminal SQL row beats stale active Hot at the same cursor"
+        );
+
+        hot.seq = Seq::from_i64(11).unwrap();
+        assert_eq!(
+            selected(Some(&sql), Some(&hot)),
+            Some(hot_marker),
+            "a strictly newer Hot cursor wins over terminal SQL"
+        );
+
+        hot.seq = sql.seq;
+        hot.status = RunStatus::Succeeded;
+        assert_eq!(
+            selected(Some(&sql), Some(&hot)),
+            Some(sql_marker),
+            "terminal ties keep the durable SQL body"
+        );
+
+        assert_eq!(selected(Some(&sql), None), Some(sql_marker));
+        assert_eq!(selected(None, Some(&hot)), Some(hot_marker));
+        sql.status = RunStatus::Running;
+        assert_eq!(selected(Some(&sql), None), Some(sql_marker));
+        hot.status = RunStatus::Running;
+        assert_eq!(selected(None, Some(&hot)), Some(hot_marker));
+        assert_eq!(selected(None, None), None);
+    }
 
     #[tokio::test]
     async fn run_show_keeps_a_finished_runs_history() {

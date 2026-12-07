@@ -214,6 +214,7 @@ use runs::RunRuntime;
 use runs::ScriptCall;
 #[cfg(test)]
 use runs::finish_completion;
+pub(crate) use runs::hot_is_newer;
 #[cfg(test)]
 use runs::may_stop_run;
 use runs::offered_tools;
@@ -2890,6 +2891,26 @@ pub mod test_support {
         std::sync::Arc<tokio::sync::Notify>,
     ) {
         super::pause_bot_page_save_for_test(command)
+    }
+
+    /// Pauses one RunShow after its SQL snapshot and before its Hot read.
+    pub fn pause_run_show_after_snapshot_for_test(
+        run: Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        super::runs::pause_run_show_after_snapshot_for_test(run)
+    }
+
+    /// Pauses one RunStop after its SQL identity read and before its Hot read.
+    pub fn pause_run_stop_after_identity_for_test(
+        run: Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        super::runs::pause_run_stop_after_identity_for_test(run)
     }
 
     /// Applies test fixture events through the same projection as a command.
