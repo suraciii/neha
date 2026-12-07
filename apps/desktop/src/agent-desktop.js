@@ -68,6 +68,12 @@ async function renameSoon(rename, from, to) {
   }
 }
 
+function tarPath(platform = process.platform, env = process.env) {
+  if (platform !== "win32") return "/usr/bin/tar";
+  const root = env?.SystemRoot?.trim() || env?.SYSTEMROOT?.trim() || "C:\\Windows";
+  return path.win32.join(root, "System32", "tar.exe");
+}
+
 /** Returns true only when a new installation needs a capability probe. */
 async function ensureAgentDesktop(computerHome, manifestPath, { release = RELEASE, rename = fs.rename, signal, log = console.warn } = {}) {
   const { archive, files } = distribution();
@@ -101,8 +107,7 @@ async function ensureAgentDesktop(computerHome, manifestPath, { release = RELEAS
     if (await sha256(tarball) !== entries[0][0]) throw new Error(`Checksum mismatch for ${archive}`);
     const unpack = path.join(temp, "unpack");
     await fs.mkdir(unpack);
-    const tar = process.platform === "win32" ? path.join(process.env.SystemRoot, "System32", "tar.exe") : "/usr/bin/tar";
-    await promisify(execFile)(tar, ["-xzf", tarball, "-C", unpack], { windowsHide: true, signal });
+    await promisify(execFile)(tarPath(), ["-xzf", tarball, "-C", unpack], { windowsHide: true, signal });
     await fs.mkdir(stage, { mode: 0o700 });
     for (const name of files) {
       const source = path.join(unpack, name);
@@ -135,4 +140,4 @@ async function ensureAgentDesktop(computerHome, manifestPath, { release = RELEAS
   }
 }
 
-module.exports = { ensureAgentDesktop, MANIFEST };
+module.exports = { ensureAgentDesktop, MANIFEST, tarPath };
