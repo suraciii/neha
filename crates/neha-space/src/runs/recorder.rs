@@ -1046,7 +1046,12 @@ impl Recorder for RunRecorder<'_> {
             })
         };
         let mut claim = match first_use {
-            Some(key) => Some(self.log.runs.claim_first_use(key, self.log.run).await),
+            Some(key) => Some(
+                self.log
+                    .runs
+                    .claim_first_use_with_state(key, self.log.run, self.log.state)
+                    .await,
+            ),
             None => None,
         };
         let plan = match self.log.state.lock() {

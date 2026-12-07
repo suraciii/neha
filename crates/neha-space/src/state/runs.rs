@@ -1072,10 +1072,7 @@ impl State {
             .filter(|run| {
                 run.bot == bot
                     && run.subagent.is_some()
-                    && matches!(
-                        run.status,
-                        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-                    )
+                    && matches!(run.status, RunStatus::Succeeded | RunStatus::Failed)
                     && !run.delivered
             })
             .cloned()

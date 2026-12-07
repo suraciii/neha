@@ -754,6 +754,9 @@ fn approval_first_use(
     }
     let state = server.state.lock().ok()?;
     let approval = state.approvals.iter().find(|view| view.approval == id)?;
+    if approval.reason != neha::record::ApprovalReason::FirstUseLocal {
+        return None;
+    }
     Some((approval.bot, approval.acting, approval.computer))
 }
 

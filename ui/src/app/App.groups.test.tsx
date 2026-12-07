@@ -1799,12 +1799,11 @@ describe("App Groups", () => {
     await waitFor(() => expect(button(view, "Allow once")).toBeTruthy());
   });
 
-  it("keeps the Chat Computer panel out of a wide Group but shows its Subagents", async () => {
+  it("keeps the Computer panel and an empty Group Subagent panel out of a wide Group", async () => {
     desktop();
     flush(() => setViewWidth(1280));
     const view = await openGroup();
-    expect(view.container.querySelector(".computer:not(.computer--group)")).toBeNull();
-    expect(view.container.querySelector(".computer--group")).not.toBeNull();
+    expect(view.container.querySelector(".computer")).toBeNull();
   });
 
   it("lists a Group's background Subagents in the wide side panel", async () => {
@@ -1826,6 +1825,36 @@ describe("App Groups", () => {
         "Group research",
       ),
     );
+  });
+
+  it("shows recent Group Subagents and de-duplicates the active row", async () => {
+    desktop();
+    flush(() => setViewWidth(1280));
+    space.subagentRows = [
+      { subagent: "s-group", title: "Old title", status: "succeeded", runs: 1 },
+      { subagent: "s-old", title: "Recent research", status: "succeeded", runs: 1 },
+    ];
+    const view = await openGroup([], {
+      ...groupFixture(),
+      background: [
+        {
+          subagent: "s-group",
+          title: "Group research",
+          status: "running",
+          run: "run-group",
+        },
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".computer--group")?.textContent).toContain(
+        "Recent research",
+      ),
+    );
+    expect(view.container.querySelectorAll(".computer--group .chat__agent")).toHaveLength(2);
+    expect(view.container.querySelector(".computer--group")?.textContent).toContain(
+      "Group research",
+    );
+    space.subagentRows = [];
   });
 
   it("shows a spectator a read-only Group Approval with no private action details", async () => {

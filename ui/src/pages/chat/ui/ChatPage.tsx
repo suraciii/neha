@@ -183,6 +183,7 @@ export default function ChatPage(props: ChatPageProps) {
   const [groupRecent, setGroupRecent] = createSignal<SubagentListItem[]>([]);
   const [groupRevision, setGroupRevision] = createSignal(0);
   let groupGeneration = 0;
+  let groupIdentity: string | undefined;
   createEffect(
     () =>
       [
@@ -194,8 +195,11 @@ export default function ChatPage(props: ChatPageProps) {
       ] as const,
     ([group]) => {
       const current = ++groupGeneration;
-      if (!group) {
+      if (group !== groupIdentity) {
+        groupIdentity = group;
         setGroupRecent([]);
+      }
+      if (!group) {
         return;
       }
       void props.commands
@@ -610,7 +614,9 @@ export default function ChatPage(props: ChatPageProps) {
       {/* A Group has no single Computer column, but its background Runs are
           still one conversation's work; a wide viewport gets the same
           read-only detail/Stop surface beside the Group. */}
-      <Show when={chatSurface() && chat.activeGroup !== null && isWide()}>
+      <Show
+        when={chatSurface() && chat.activeGroup !== null && isWide() && groupSubagents().length > 0}
+      >
         <aside class="computer computer--group" aria-labelledby="group-subagents-title">
           <div class="computer__head">
             <h2 class="computer__title" id="group-subagents-title">

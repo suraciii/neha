@@ -1372,6 +1372,14 @@ export const space = {
   hostedComputer,
   chat,
   groups: [] as Group[],
+  /// The Subagent rows `subagent_list` answers in a test.
+  subagentRows: [] as Array<{
+    subagent: string;
+    title: string;
+    status: string;
+    runs: number;
+    can_stop?: boolean;
+  }>,
   boards: [] as BoardView[],
   tasks: [] as TaskView[],
   groupMessages: [] as Message[],
@@ -4515,6 +4523,9 @@ export class FakeCommands {
         emit("neha.user.primary_bot_set", { user: account.id, bot: asked.bot });
         return { user: account.id, primary_bot: asked.bot } as T;
       }
+      case "subagent_list": {
+        return { subagents: space.subagentRows } as T;
+      }
       case "password_change": {
         const asked = args as { current: string; new: string };
         if (asked.current !== PASSWORD) {
@@ -4546,7 +4557,6 @@ export class FakeCommands {
           | "provider_preview"
           | "control_release"
           | "vault_set"
-          | "subagent_list"
           | "subagent_show"
           | "subagent_stop";
         const unsupported: UnsupportedCommandName = name;

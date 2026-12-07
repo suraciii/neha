@@ -2363,7 +2363,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // An expired approval no longer holds its Run: the record resumes the Run
       // with the action skipped, so a Subagent's line follows it back to work.
       if (run) setBackgroundStatus(run, "running");
-      if (isGroupConversation(chat ?? "")) void refreshGroups();
+      const conversation = chat ?? (run ? runChats.get(run) : undefined);
+      if (isGroupConversation(conversation ?? "")) void refreshGroups();
       return;
     }
     if (event.kind === "neha.credential.expired") {
