@@ -5,17 +5,25 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
+use neha::record::{Author, Event, EventData, PageAccess};
 use neha::role::Role;
+use neha::seq::Seq;
 use sqlx::PgPool;
 use sqlx::Row;
+use sqlx::postgres::{PgConnection, PgRow};
 
+use crate::commands::plane::{
+    DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow, DepartureStandingWorkRow,
+};
+use crate::entities::{EntityKindName, EntityPayload};
 use crate::identity::Identity;
 use crate::identity::postgres::PostgresIdentity;
 use crate::postgres::cluster::ClusterNode;
-use crate::postgres::{space_query, space_query_scalar, space_semaphore};
-use crate::store::postgres::{purge, read_projection};
+use crate::postgres::{space_query, space_query_scalar, space_raw_query, space_semaphore};
+use crate::projection::ProjectionMetadata;
+use crate::store::postgres::{purge, read_projection, read_raw_events_from};
 use crate::store::{ProjectedStore, Store};
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::{EventDraft, EventKind};
 
 use super::{OfflineDirectory, SpaceBackend, SpaceBackendError};
 
@@ -25,9 +33,331 @@ pub(crate) struct PgSpaceBackend {
     control_pool: PgPool,
 }
 
+#[derive(Default)]
+struct Roster {
+    roles: HashMap<Id, Role>,
+}
+
+impl Roster {
+    fn from_rows(rows: &[PgRow], projection_seq: Seq) -> Option<Self> {
+        let mut roster = Self::default();
+        for row in rows {
+            let EntityPayload::User(user) = decode_entity(row, projection_seq)? else {
+                return None;
+            };
+            if roster.roles.insert(user.id, user.role).is_some() {
+                return None;
+            }
+        }
+        if roster.roles.values().filter(|role| role.owns()).count() > 1 {
+            return None;
+        }
+        Some(roster)
+    }
+
+    /// Applies only the roster effect of one already decoded record event.
+    fn apply(&mut self, event: &Event) -> Option<()> {
+        match event.kind.decode(&event.data).ok()? {
+            EventData::UserJoined(data) => {
+                let Author::User(user) = event.author else {
+                    return None;
+                };
+                let role = data.role();
+                if self.roles.contains_key(&user)
+                    || (role.owns() && self.roles.values().any(|current| current.owns()))
+                {
+                    return None;
+                }
+                self.roles.insert(user, role);
+            }
+            EventData::UserUpdated(data) => {
+                let Author::User(actor) = event.author else {
+                    return None;
+                };
+                if !self.roles.get(&actor).is_some_and(|role| role.owns())
+                    || !self.roles.get(&data.user).is_some_and(|role| !role.owns())
+                {
+                    return None;
+                }
+                self.roles.insert(data.user, data.role);
+            }
+            EventData::UserRemoved(data) => {
+                let Author::User(user) = event.author else {
+                    return None;
+                };
+                if data.user != user
+                    || !self.roles.get(&user).is_some_and(|role| !role.owns())
+                    || !self.roles.get(&data.owner).is_some_and(|role| role.owns())
+                {
+                    return None;
+                }
+                self.roles.remove(&user);
+            }
+            EventData::UserTransferred(data) => {
+                let Author::User(owner) = event.author else {
+                    return None;
+                };
+                if data.to == owner
+                    || !self.roles.get(&owner).is_some_and(|role| role.owns())
+                    || !self.roles.contains_key(&data.to)
+                {
+                    return None;
+                }
+                self.roles.insert(data.to, Role::Owner);
+                self.roles.insert(owner, Role::Admin);
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    fn into_roles(mut self) -> Vec<(Id, Role)> {
+        let mut roles: Vec<_> = self.roles.drain().collect();
+        roles.sort_by_key(|(id, _)| *id);
+        roles
+    }
+}
+
+fn decode_entity(row: &PgRow, projection_seq: Seq) -> Option<EntityPayload> {
+    let kind = EntityKindName::parse(&row.try_get::<String, _>("kind").ok()?)?;
+    let entity_id: String = row.try_get("entity_id").ok()?;
+    let dto_version = u16::try_from(row.try_get::<i32, _>("dto_version").ok()?).ok()?;
+    let data_json: String = row.try_get("data_json").ok()?;
+    let updated_seq = Seq::from_i64(row.try_get("updated_seq").ok()?)?;
+    if updated_seq > projection_seq {
+        return None;
+    }
+    EntityPayload::decode(kind, &entity_id, dto_version, &data_json).ok()
+}
+
+/// Reuses the manifest's marker policy while allowing a non-ahead stale cursor.
+fn offline_marker_seq(metadata: &ProjectionMetadata) -> Option<Seq> {
+    let marker = metadata.projection_seq.as_deref()?;
+    if marker.is_empty() || !marker.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let projection_seq = Seq::from_i64(marker.parse().ok()?)?;
+    if projection_seq > metadata.last_seq {
+        return None;
+    }
+    let at_marker = ProjectionMetadata {
+        last_seq: projection_seq,
+        ..metadata.clone()
+    };
+    at_marker.needs_cache_validation().then_some(projection_seq)
+}
+
+async fn read_marker(
+    transaction: &mut PgConnection,
+    space_id: Id,
+) -> Result<Option<ProjectionMetadata>, sqlx::Error> {
+    let row = space_raw_query(
+        space_id,
+        "WITH marker AS ( \
+           SELECT c.last_seq, \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version \
+           FROM space_cursors c WHERE c.space_id = $1 \
+         ) \
+         SELECT last_seq, projection_seq, manifest_version, max_authority_kind_version FROM marker",
+    )
+    .bind(*space_id.as_uuid())
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
+        return Ok(None);
+    };
+    Ok(Some(ProjectionMetadata {
+        last_seq,
+        projection_seq: row.try_get("projection_seq")?,
+        manifest_version: row.try_get("manifest_version")?,
+        max_authority_kind_version: row.try_get("max_authority_kind_version")?,
+        entities: None,
+        has_projection_rows: None,
+    }))
+}
+
 impl PgSpaceBackend {
     pub(crate) fn new(pool: PgPool, control_pool: PgPool) -> Self {
         Self { pool, control_pool }
+    }
+
+    async fn read_directory_direct(
+        &self,
+        space_id: Id,
+    ) -> Result<Option<Vec<(Id, Role)>>, SpaceBackendError> {
+        let _permit = space_semaphore(space_id)
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+        let result: Result<Option<Vec<(Id, Role)>>, SpaceBackendError> = async {
+            let Some(metadata) = read_marker(&mut transaction, space_id).await? else {
+                return Ok(None);
+            };
+            let Some(projection_seq) = offline_marker_seq(&metadata) else {
+                return Ok(None);
+            };
+            let rows = space_raw_query(
+                space_id,
+                "SELECT kind, entity_id, dto_version, data_json, updated_seq \
+                 FROM space_entities WHERE space_id = $1 AND kind = 'user' ORDER BY entity_id",
+            )
+            .bind(*space_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let Some(mut roster) = Roster::from_rows(&rows, projection_seq) else {
+                return Ok(None);
+            };
+            let mut cursor = projection_seq;
+            while cursor < metadata.last_seq {
+                let page = match read_raw_events_from(&mut transaction, space_id, cursor, 256).await
+                {
+                    Ok(page) => page,
+                    Err(_) => return Ok(None),
+                };
+                let events = match page.clone().into_events_until(cursor, metadata.last_seq) {
+                    Ok(events) => events,
+                    Err(_) => return Ok(None),
+                };
+                for event in &events {
+                    if roster.apply(event).is_none() {
+                        return Ok(None);
+                    }
+                }
+                if page.next <= cursor {
+                    return Ok(None);
+                }
+                cursor = page.next;
+            }
+            Ok(Some(roster.into_roles()))
+        }
+        .await;
+        transaction.commit().await?;
+        result
+    }
+
+    async fn departure_impact_direct(
+        &self,
+        space_id: Id,
+        account: Id,
+    ) -> Result<Option<DepartureImpact>, SpaceBackendError> {
+        let _permit = space_semaphore(space_id)
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+        let result: Result<Option<DepartureImpact>, SpaceBackendError> = async {
+            let Some(metadata) = read_marker(&mut transaction, space_id).await? else {
+                return Ok(None);
+            };
+            let Some(projection_seq) = offline_marker_seq(&metadata) else {
+                return Ok(None);
+            };
+            if projection_seq != metadata.last_seq {
+                return Ok(None);
+            }
+            let rows = space_raw_query(
+                space_id,
+                "SELECT kind, entity_id, dto_version, data_json, updated_seq \
+                 FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(["bot", "standing_work", "group"])
+            .fetch_all(&mut *transaction)
+            .await?;
+            let mut entities = Vec::new();
+            for row in &rows {
+                let Some(payload) = decode_entity(row, projection_seq) else {
+                    return Ok(None);
+                };
+                if !matches!(
+                    payload,
+                    EntityPayload::Bot(_)
+                        | EntityPayload::StandingWork(_)
+                        | EntityPayload::Group(_)
+                ) {
+                    return Ok(None);
+                }
+                entities.push(payload);
+            }
+            let pages = space_raw_query(
+                space_id,
+                "SELECT owner_id, access, read_only FROM proj_pages \
+                 WHERE space_id = $1 AND owner_id = $2",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(account.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let mut page_rows = Vec::with_capacity(pages.len());
+            for page in pages {
+                let owner: String = page.try_get("owner_id")?;
+                if owner.parse::<Id>().ok() != Some(account) {
+                    return Ok(None);
+                }
+                let access: PageAccess = match page.try_get::<String, _>("access") {
+                    Ok(text) => match serde_json::from_str(&text) {
+                        Ok(access) => access,
+                        Err(_) => return Ok(None),
+                    },
+                    Err(_) => return Ok(None),
+                };
+                let read_only = match page.try_get::<i32, _>("read_only")? {
+                    0 => false,
+                    1 => true,
+                    _ => return Ok(None),
+                };
+                page_rows.push((access, read_only));
+            }
+            Ok(Some(DepartureImpact::for_rows(
+                entities.iter().filter_map(|payload| match payload {
+                    EntityPayload::Bot(bot) => Some(DepartureBotRow {
+                        id: bot.id,
+                        owner: bot.owner,
+                        access: &bot.access,
+                    }),
+                    _ => None,
+                }),
+                entities.iter().filter_map(|payload| match payload {
+                    EntityPayload::StandingWork(work) => Some(DepartureStandingWorkRow {
+                        bot: work.bot,
+                        creator: work.creator,
+                    }),
+                    _ => None,
+                }),
+                entities.iter().filter_map(|payload| match payload {
+                    EntityPayload::Group(group) => Some(DepartureGroupRow {
+                        owner: group.owner,
+                        members: &group.members,
+                    }),
+                    _ => None,
+                }),
+                page_rows
+                    .iter()
+                    .map(|(access, read_only)| DeparturePageRow {
+                        owner: account,
+                        access,
+                        read_only: *read_only,
+                    }),
+                account,
+            )))
+        }
+        .await;
+        transaction.commit().await?;
+        result
     }
 }
 
@@ -117,13 +447,22 @@ impl SpaceBackend for PgSpaceBackend {
         space_id: Id,
     ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>> {
         let pool = self.pool.clone();
+        let this = Self {
+            pool: self.pool.clone(),
+            control_pool: self.control_pool.clone(),
+        };
         Box::pin(async move {
-            let state = read_projection(&pool, space_id).await?;
-            let roles: Vec<(Id, Role)> = state
-                .users
-                .values()
-                .map(|user| (user.id, user.role))
-                .collect();
+            let roles = match this.read_directory_direct(space_id).await? {
+                Some(roles) => roles,
+                None => {
+                    let state = read_projection(&pool, space_id).await?;
+                    state
+                        .users
+                        .values()
+                        .map(|user| (user.id, user.role))
+                        .collect()
+                }
+            };
             let identity = PostgresIdentity::open_read_only(pool, space_id);
             let accounts: HashMap<String, Id> = identity
                 .delegated_accounts(crate::server::DELEGATED_ISSUER)
@@ -140,15 +479,22 @@ impl SpaceBackend for PgSpaceBackend {
     {
         let pool = self.pool.clone();
         let subject = subject.to_owned();
+        let this = Self {
+            pool: self.pool.clone(),
+            control_pool: self.control_pool.clone(),
+        };
         Box::pin(async move {
-            let state = read_projection(&pool, space_id).await?;
-            let identity = PostgresIdentity::open_read_only(pool, space_id);
+            let identity = PostgresIdentity::open_read_only(pool.clone(), space_id);
             let Some(account) = identity
                 .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
                 .await?
             else {
                 return Ok(crate::commands::plane::DepartureImpact::default());
             };
+            if let Some(impact) = this.departure_impact_direct(space_id, account.id).await? {
+                return Ok(impact);
+            }
+            let state = read_projection(&pool, space_id).await?;
             Ok(crate::commands::plane::DepartureImpact::for_state(
                 &state, account.id,
             ))
@@ -244,7 +590,853 @@ impl SpaceBackend for PgSpaceBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::AppendRequest;
+    use crate::postgres::space_raw_query_scalar;
+    use crate::projection::{
+        HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION, StoredEntityRow,
+    };
+    use crate::store::{AppendRequest, StoreError};
+    use serde_json::json;
+
+    struct Fixture {
+        pool: Arc<PgPool>,
+        backend: PgSpaceBackend,
+        space: Id,
+        record: Arc<Store>,
+        projected: Arc<ProjectedStore>,
+        owner: Id,
+        member: Id,
+    }
+
+    impl Fixture {
+        async fn close(self) {
+            drop(self.backend);
+            drop(self.projected);
+            Arc::try_unwrap(self.record)
+                .ok()
+                .expect("the record is no longer shared")
+                .close()
+                .await
+                .unwrap();
+            self.pool.close().await;
+        }
+    }
+
+    async fn fixture() -> Option<Fixture> {
+        let url = std::env::var("NEHA_TEST_DATABASE_URL").ok()?;
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let identity = Identity::open_postgres_fenced(
+            (*pool).clone(),
+            space,
+            projected
+                .space_lease()
+                .expect("a PostgreSQL Store holds a lease"),
+        )
+        .await
+        .unwrap();
+        let owner = identity
+            .create_delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                "owner-subject",
+                "Owner",
+                Role::Owner,
+            )
+            .await
+            .unwrap();
+        let member = identity
+            .create_delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                "member-subject",
+                "Member",
+                Role::Member,
+            )
+            .await
+            .unwrap();
+        drop(identity);
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "offline:members".to_owned(),
+                vec![
+                    joined(owner.id, "Owner", true),
+                    joined(member.id, "Member", false),
+                ],
+            ))
+            .await
+            .unwrap();
+        let role: String = sqlx::query_scalar("SELECT current_user")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(role, "neha_runtime");
+        Some(Fixture {
+            pool: pool.clone(),
+            backend: PgSpaceBackend::new((*pool).clone(), control_pool),
+            space,
+            record,
+            projected,
+            owner: owner.id,
+            member: member.id,
+        })
+    }
+
+    fn joined(user: Id, display_name: &str, is_admin: bool) -> EventDraft {
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name":display_name,"is_admin":is_admin}),
+        )
+    }
+
+    fn departure_corpus(owner: Id, member: Id) -> Vec<EventDraft> {
+        let owner_computer = Id::new();
+        let shared_computer = Id::new();
+        let private_computer = Id::new();
+        let owner_bot = Id::new();
+        let shared_bot = Id::new();
+        let private_bot = Id::new();
+        let owner_chat = Id::new();
+        let shared_chat = Id::new();
+        let private_chat = Id::new();
+        let member_on_owner_chat = Id::new();
+        let group = Id::new();
+        let solo_group = Id::new();
+        let private_page = Id::new();
+        let space_page = Id::new();
+        let people_page = Id::new();
+        let group_page = Id::new();
+        let read_only_page = Id::new();
+        let mut drafts = vec![
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":owner_computer,"owner":owner,"kind":"hosted","workspace":"/tmp/owner"}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(member),
+                json!({"computer":shared_computer,"owner":member,"kind":"hosted","workspace":"/tmp/shared"}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(member),
+                json!({"computer":private_computer,"owner":member,"kind":"hosted","workspace":"/tmp/private"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":owner_bot,"owner":owner,"name":"Owner Bot","computer":owner_computer,"chat":owner_chat}),
+            ),
+            EventDraft::new(
+                EventKind::BotAccessChanged,
+                Author::User(owner),
+                json!({"bot":owner_bot,"access":{"kind":"everyone"}}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":owner_chat,"owner":owner,"bot":owner_bot}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(member),
+                json!({"bot":shared_bot,"owner":member,"name":"Shared Bot","computer":shared_computer,"chat":shared_chat}),
+            ),
+            EventDraft::new(
+                EventKind::BotAccessChanged,
+                Author::User(member),
+                json!({"bot":shared_bot,"access":{"kind":"everyone"}}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(member),
+                json!({"chat":shared_chat,"owner":member,"bot":shared_bot}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(member),
+                json!({"bot":private_bot,"owner":member,"name":"Private Bot","computer":private_computer,"chat":private_chat}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(member),
+                json!({"chat":private_chat,"owner":member,"bot":private_bot}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(member),
+                json!({"chat":member_on_owner_chat,"owner":member,"bot":owner_bot}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                Author::User(member),
+                json!({"group":group,"owner":member,"name":"Shared Group"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupMemberAdded,
+                Author::User(member),
+                json!({"group":group,"member":{"kind":"user","id":owner},"added_by":member}),
+            ),
+            EventDraft::new(
+                EventKind::GroupMemberAdded,
+                Author::User(member),
+                json!({"group":group,"member":{"kind":"bot","id":shared_bot},"added_by":member}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                Author::User(member),
+                json!({"group":solo_group,"owner":member,"name":"Solo Group"}),
+            ),
+            EventDraft::new(
+                EventKind::StandingWorkAdded,
+                Author::Bot(shared_bot),
+                json!({
+                    "work":Id::new(),"bot":shared_bot,"creator":owner,"conversation":group,
+                    "name":"Other Work","trigger":{"kind":"schedule","every_seconds":900},
+                    "prompt":"Check","time_zone":"UTC",
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::StandingWorkAdded,
+                Author::Bot(shared_bot),
+                json!({
+                    "work":Id::new(),"bot":shared_bot,"creator":member,"conversation":group,
+                    "name":"Own Work","trigger":{"kind":"schedule","every_seconds":900},
+                    "prompt":"Check","time_zone":"UTC",
+                }),
+            )
+            .acting(member),
+            EventDraft::new(
+                EventKind::StandingWorkAdded,
+                Author::Bot(owner_bot),
+                json!({
+                    "work":Id::new(),"bot":owner_bot,"creator":owner,"conversation":owner_chat,
+                    "name":"Unrelated Work","trigger":{"kind":"schedule","every_seconds":900},
+                    "prompt":"Check","time_zone":"UTC",
+                }),
+            )
+            .acting(owner),
+        ];
+        for (page, source_chat, bot) in [
+            (private_page, shared_chat, shared_bot),
+            (space_page, shared_chat, shared_bot),
+            (people_page, shared_chat, shared_bot),
+            (group_page, group, shared_bot),
+            (read_only_page, member_on_owner_chat, owner_bot),
+        ] {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page":page,"owner":member,"bot":bot,
+                        "source_chat":source_chat,"title":"Page",
+                    }),
+                )
+                .acting(member),
+            );
+        }
+        drafts.extend([
+            EventDraft::new(
+                EventKind::PageAccessChanged,
+                Author::User(member),
+                json!({
+                    "page":space_page,"previous":{"kind":"owner_only"},
+                    "access":{"kind":"space"},
+                }),
+            ),
+            EventDraft::new(
+                EventKind::PageAccessChanged,
+                Author::User(member),
+                json!({
+                    "page":people_page,"previous":{"kind":"owner_only"},
+                    "access":{"kind":"people","users":[owner]},
+                }),
+            ),
+            EventDraft::new(
+                EventKind::PageAccessChanged,
+                Author::User(member),
+                json!({
+                    "page":read_only_page,"previous":{"kind":"owner_only"},
+                    "access":{"kind":"space"},
+                }),
+            ),
+            EventDraft::new(
+                EventKind::PageArchived,
+                Author::User(owner),
+                json!({"page":read_only_page,"bot":owner_bot,"archived_by":owner}),
+            ),
+        ]);
+        drafts
+    }
+
+    async fn append_departure_corpus(fixture: &Fixture) {
+        fixture
+            .projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "offline:departure".to_owned(),
+                departure_corpus(fixture.owner, fixture.member),
+            ))
+            .await
+            .unwrap();
+    }
+
+    async fn database_snapshot(pool: &PgPool, space: Id) -> String {
+        space_raw_query_scalar::<String>(
+            space,
+            "SELECT jsonb_build_object( \
+               'cursor', (SELECT to_jsonb(c) FROM space_cursors c WHERE c.space_id = $1), \
+               'markers', (SELECT jsonb_object_agg(key, value) FROM meta WHERE space_id = $1), \
+               'lease', (SELECT to_jsonb(l) FROM space_leases l WHERE l.space_id = $1), \
+               'event_count', (SELECT count(*) FROM events WHERE space_id = $1), \
+               'entities', (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.kind, e.entity_id) FROM space_entities e WHERE e.space_id = $1), \
+               'pages', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.page_id) FROM proj_pages p WHERE p.space_id = $1) \
+             )::text",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn user_rows(pool: &PgPool, space: Id) -> Vec<StoredEntityRow> {
+        space_raw_query(
+            space,
+            "SELECT kind, entity_id, dto_version, data_json, updated_seq \
+             FROM space_entities WHERE space_id = $1 AND kind = 'user' ORDER BY entity_id",
+        )
+        .bind(*space.as_uuid())
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| StoredEntityRow {
+            kind: row.try_get("kind").unwrap(),
+            entity_id: row.try_get("entity_id").unwrap(),
+            dto_version: i64::from(row.try_get::<i32, _>("dto_version").unwrap()),
+            data_json: row.try_get("data_json").unwrap(),
+            updated_seq: row.try_get("updated_seq").unwrap(),
+        })
+        .collect()
+    }
+
+    async fn restore_users(pool: &PgPool, space: Id, rows: &[StoredEntityRow]) {
+        space_raw_query(
+            space,
+            "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'user'",
+        )
+        .bind(*space.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+        for row in rows {
+            space_raw_query(
+                space,
+                "INSERT INTO space_entities \
+                 (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+                 VALUES ($1, 'user', $2, $3, $4, $5)",
+            )
+            .bind(*space.as_uuid())
+            .bind(row.entity_id.clone())
+            .bind(i32::try_from(row.dto_version).unwrap())
+            .bind(row.data_json.clone())
+            .bind(row.updated_seq)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn set_marker(pool: &PgPool, space: Id, key: &str, value: Option<&str>) {
+        let _ = match value {
+            Some(value) => space_raw_query(
+                space,
+                "INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3) \
+                 ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*space.as_uuid())
+            .bind(key)
+            .bind(value)
+            .execute(pool)
+            .await
+            .unwrap(),
+            None => space_raw_query(space, "DELETE FROM meta WHERE space_id = $1 AND key = $2")
+                .bind(*space.as_uuid())
+                .bind(key)
+                .execute(pool)
+                .await
+                .unwrap(),
+        };
+    }
+
+    async fn restore_markers(pool: &PgPool, space: Id, last_seq: i64) {
+        space_raw_query(
+            space,
+            "INSERT INTO meta (space_id, key, value) VALUES \
+               ($1, 'projection_seq', $2), \
+               ($1, 'hot_state_manifest_version', $3), \
+               ($1, 'max_authority_kind_version', $4) \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .bind(last_seq.to_string())
+        .bind(HOT_STATE_MANIFEST_VERSION)
+        .bind(MAX_AUTHORITY_KIND_VERSION.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn sorted_roles(mut roles: Vec<(Id, Role)>) -> Vec<(Id, Role)> {
+        roles.sort_by_key(|(id, _)| *id);
+        roles
+    }
+
+    #[tokio::test]
+    async fn postgres_offline_current_reads_are_consistent_read_only_and_rls_scoped() {
+        let Some(fixture) = fixture().await else {
+            return;
+        };
+        append_departure_corpus(&fixture).await;
+        let expected = DepartureImpact {
+            owned_bots: 2,
+            shared_bots: 1,
+            affected_other_standing_work: 1,
+            shared_pages_to_archive: 3,
+            private_pages_deleted: 1,
+            groups_needing_successor: 1,
+        };
+        assert_eq!(
+            DepartureImpact::for_state(
+                &fixture.projected.shared_state().read().unwrap(),
+                fixture.member,
+            ),
+            expected
+        );
+        let before = database_snapshot(&fixture.pool, fixture.space).await;
+        let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
+        assert_eq!(
+            sorted_roles(directory.roles),
+            sorted_roles(vec![
+                (fixture.owner, Role::Owner),
+                (fixture.member, Role::Member),
+            ])
+        );
+        assert_eq!(
+            directory.accounts.get("owner-subject"),
+            Some(&fixture.owner)
+        );
+        assert_eq!(
+            directory.accounts.get("member-subject"),
+            Some(&fixture.member)
+        );
+        assert_eq!(
+            fixture
+                .backend
+                .departure_impact(fixture.space, "member-subject")
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            fixture
+                .backend
+                .departure_impact(fixture.space, "missing-subject")
+                .await
+                .unwrap(),
+            DepartureImpact::default()
+        );
+        assert_eq!(
+            database_snapshot(&fixture.pool, fixture.space).await,
+            before
+        );
+
+        let wrong_space = Id::new();
+        let wrong = fixture.backend.read_directory(wrong_space).await.unwrap();
+        assert!(wrong.roles.is_empty());
+        assert!(wrong.accounts.is_empty());
+        assert_eq!(
+            fixture
+                .backend
+                .departure_impact(wrong_space, "member-subject")
+                .await
+                .unwrap(),
+            DepartureImpact::default()
+        );
+        let leaked: i64 = space_raw_query_scalar(
+            wrong_space,
+            "SELECT count(*) FROM space_entities WHERE space_id = $1 AND kind = 'user'",
+        )
+        .bind(*fixture.space.as_uuid())
+        .fetch_one(&*fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(leaked, 0, "RLS must hide another Space's entity rows");
+        let leaked_pages: i64 = space_raw_query_scalar(
+            wrong_space,
+            "SELECT count(*) FROM proj_pages WHERE space_id = $1",
+        )
+        .bind(*fixture.space.as_uuid())
+        .fetch_one(&*fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(leaked_pages, 0, "RLS must hide another Space's Pages");
+
+        // Membership lookup precedes projection access: a missing Subject is
+        // default even when the Record itself can no longer be replayed.
+        space_raw_query(
+            fixture.space,
+            "UPDATE events SET data = '{' WHERE space_id = $1 AND seq = 1",
+        )
+        .bind(*fixture.space.as_uuid())
+        .execute(&*fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            fixture
+                .backend
+                .departure_impact(fixture.space, "missing-subject")
+                .await
+                .unwrap(),
+            DepartureImpact::default()
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_offline_directory_marker_failures_fall_back_without_writes() {
+        let Some(fixture) = fixture().await else {
+            return;
+        };
+        let original_users = user_rows(&fixture.pool, fixture.space).await;
+        let last_seq = fixture.projected.seq().as_i64();
+        let expected = sorted_roles(vec![
+            (fixture.owner, Role::Owner),
+            (fixture.member, Role::Member),
+        ]);
+        for case in [
+            "missing",
+            "stale",
+            "ahead",
+            "corrupt",
+            "manifest",
+            "authority",
+            "bad_dto",
+            "bad_identity",
+            "unknown_version",
+        ] {
+            match case {
+                "missing" => {
+                    set_marker(&fixture.pool, fixture.space, "projection_seq", None).await;
+                }
+                "stale" | "ahead" | "corrupt" => {
+                    let value = match case {
+                        "stale" => "0",
+                        "ahead" => "999",
+                        _ => "broken",
+                    };
+                    set_marker(&fixture.pool, fixture.space, "projection_seq", Some(value)).await;
+                }
+                "manifest" => {
+                    set_marker(
+                        &fixture.pool,
+                        fixture.space,
+                        "hot_state_manifest_version",
+                        Some("999"),
+                    )
+                    .await;
+                }
+                "authority" => {
+                    set_marker(
+                        &fixture.pool,
+                        fixture.space,
+                        "max_authority_kind_version",
+                        Some("999"),
+                    )
+                    .await;
+                }
+                "bad_dto" => {
+                    space_raw_query(
+                        fixture.space,
+                        "UPDATE space_entities SET data_json = '{' \
+                         WHERE space_id = $1 AND kind = 'user'",
+                    )
+                    .bind(*fixture.space.as_uuid())
+                    .execute(&*fixture.pool)
+                    .await
+                    .unwrap();
+                }
+                "bad_identity" => {
+                    space_raw_query(
+                        fixture.space,
+                        "UPDATE space_entities SET data_json = $2 \
+                         WHERE space_id = $1 AND kind = 'user' AND entity_id = $3",
+                    )
+                    .bind(*fixture.space.as_uuid())
+                    .bind(json!({"entity":"user","id":Id::new()}).to_string())
+                    .bind(fixture.member.to_string())
+                    .execute(&*fixture.pool)
+                    .await
+                    .unwrap();
+                }
+                "unknown_version" => {
+                    space_raw_query(
+                        fixture.space,
+                        "UPDATE space_entities SET dto_version = 999 \
+                         WHERE space_id = $1 AND kind = 'user'",
+                    )
+                    .bind(*fixture.space.as_uuid())
+                    .execute(&*fixture.pool)
+                    .await
+                    .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let before = database_snapshot(&fixture.pool, fixture.space).await;
+            let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
+            assert_eq!(sorted_roles(directory.roles), expected, "{case}");
+            assert_eq!(
+                database_snapshot(&fixture.pool, fixture.space).await,
+                before,
+                "{case}"
+            );
+            restore_users(&fixture.pool, fixture.space, &original_users).await;
+            restore_markers(&fixture.pool, fixture.space, last_seq).await;
+        }
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_offline_directory_replays_only_the_roster_tail() {
+        let Some(fixture) = fixture().await else {
+            return;
+        };
+        let initial_users = user_rows(&fixture.pool, fixture.space).await;
+        let initial_seq = fixture.projected.seq();
+        let transient = Id::new();
+        fixture
+            .projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "offline:roster-tail".to_owned(),
+                vec![
+                    joined(transient, "Transient", false),
+                    EventDraft::new(
+                        EventKind::UserUpdated,
+                        Author::User(fixture.owner),
+                        json!({"user":transient,"role":"admin"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserRemoved,
+                        Author::User(transient),
+                        json!({"user":transient,"owner":fixture.owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserTransferred,
+                        Author::User(fixture.owner),
+                        json!({"to":fixture.member}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserTransferred,
+                        Author::User(fixture.member),
+                        json!({"to":fixture.owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::InvitationChanged,
+                        Author::User(fixture.owner),
+                        json!({}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        restore_users(&fixture.pool, fixture.space, &initial_users).await;
+        set_marker(
+            &fixture.pool,
+            fixture.space,
+            "projection_seq",
+            Some(&initial_seq.as_i64().to_string()),
+        )
+        .await;
+        let before = database_snapshot(&fixture.pool, fixture.space).await;
+        let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
+        assert_eq!(
+            sorted_roles(directory.roles),
+            sorted_roles(vec![
+                (fixture.owner, Role::Owner),
+                (fixture.member, Role::Admin),
+            ])
+        );
+        assert_eq!(
+            database_snapshot(&fixture.pool, fixture.space).await,
+            before
+        );
+
+        let unknown_seq = fixture.projected.seq().as_i64() + 1;
+        space_raw_query(
+            fixture.space,
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, acting, command, data) \
+             VALUES ($1, $2, 'neha.future.authority', 'authority', 1, 0, '{}', NULL, NULL, '{}')",
+        )
+        .bind(*fixture.space.as_uuid())
+        .bind(unknown_seq)
+        .execute(&*fixture.pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            fixture.space,
+            "UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1",
+        )
+        .bind(*fixture.space.as_uuid())
+        .bind(unknown_seq)
+        .execute(&*fixture.pool)
+        .await
+        .unwrap();
+        let before = database_snapshot(&fixture.pool, fixture.space).await;
+        let error = fixture
+            .backend
+            .read_directory(fixture.space)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            SpaceBackendError::Store(StoreError::UpgradeRequired { .. })
+        ));
+        assert_eq!(
+            database_snapshot(&fixture.pool, fixture.space).await,
+            before
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_offline_departure_untrusted_cache_falls_back_to_full_projection() {
+        let Some(fixture) = fixture().await else {
+            return;
+        };
+        append_departure_corpus(&fixture).await;
+        let expected = DepartureImpact {
+            owned_bots: 2,
+            shared_bots: 1,
+            affected_other_standing_work: 1,
+            shared_pages_to_archive: 3,
+            private_pages_deleted: 1,
+            groups_needing_successor: 1,
+        };
+        let last_seq = fixture.projected.seq().as_i64();
+        set_marker(&fixture.pool, fixture.space, "projection_seq", None).await;
+        let before = database_snapshot(&fixture.pool, fixture.space).await;
+        assert_eq!(
+            fixture
+                .backend
+                .departure_impact(fixture.space, "member-subject")
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            database_snapshot(&fixture.pool, fixture.space).await,
+            before
+        );
+        restore_markers(&fixture.pool, fixture.space, last_seq).await;
+
+        let bot = space_raw_query(
+            fixture.space,
+            "SELECT entity_id, data_json FROM space_entities \
+             WHERE space_id = $1 AND kind = 'bot' ORDER BY entity_id LIMIT 1",
+        )
+        .bind(*fixture.space.as_uuid())
+        .fetch_one(&*fixture.pool)
+        .await
+        .unwrap();
+        let bot_id: String = bot.try_get("entity_id").unwrap();
+        let bot_json: String = bot.try_get("data_json").unwrap();
+        space_raw_query(
+            fixture.space,
+            "UPDATE space_entities SET data_json = '{' \
+             WHERE space_id = $1 AND kind = 'bot' AND entity_id = $2",
+        )
+        .bind(*fixture.space.as_uuid())
+        .bind(&bot_id)
+        .execute(&*fixture.pool)
+        .await
+        .unwrap();
+        let before = database_snapshot(&fixture.pool, fixture.space).await;
+        assert_eq!(
+            fixture
+                .backend
+                .departure_impact(fixture.space, "member-subject")
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            database_snapshot(&fixture.pool, fixture.space).await,
+            before
+        );
+        space_raw_query(
+            fixture.space,
+            "UPDATE space_entities SET data_json = $2 \
+             WHERE space_id = $1 AND kind = 'bot' AND entity_id = $3",
+        )
+        .bind(*fixture.space.as_uuid())
+        .bind(bot_json)
+        .bind(bot_id)
+        .execute(&*fixture.pool)
+        .await
+        .unwrap();
+
+        set_marker(&fixture.pool, fixture.space, "projection_seq", Some("0")).await;
+        space_raw_query(
+            fixture.space,
+            "UPDATE space_entities \
+             SET data_json = jsonb_set(data_json::jsonb, '{access}', '{\"kind\":\"owner_only\"}'::jsonb)::text \
+             WHERE space_id = $1 AND kind = 'bot'",
+        )
+        .bind(*fixture.space.as_uuid())
+        .execute(&*fixture.pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            fixture.space,
+            "DELETE FROM space_entities \
+             WHERE space_id = $1 AND kind IN ('standing_work', 'group')",
+        )
+        .bind(*fixture.space.as_uuid())
+        .execute(&*fixture.pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            fixture.space,
+            "UPDATE proj_pages SET access = '{\"kind\":\"owner_only\"}', read_only = 0 \
+             WHERE space_id = $1 AND owner_id = $2",
+        )
+        .bind(*fixture.space.as_uuid())
+        .bind(fixture.member.to_string())
+        .execute(&*fixture.pool)
+        .await
+        .unwrap();
+        let before = database_snapshot(&fixture.pool, fixture.space).await;
+        assert_eq!(
+            fixture
+                .backend
+                .departure_impact(fixture.space, "member-subject")
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            database_snapshot(&fixture.pool, fixture.space).await,
+            before
+        );
+        fixture.close().await;
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn postgres_cold_reads_tolerate_concurrent_appends() {
