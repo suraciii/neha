@@ -477,8 +477,8 @@ async fn a_same_named_rule_from_another_surface_is_no_screen_consent() {
 async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let mut socket = admin_socket(&running, &invite).await;
-    let (base, provider_task, recorded) =
-        scripted_provider_recording(vec![tool("screenshot", json!({})), text("done")]).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![tool("screenshot", json!({})), hold("done")]).await;
     let (_bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
 
     let run = run_of(&submit(&mut socket, chat, "look at the screen", None).await);
@@ -487,8 +487,8 @@ async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
     decide_approval(&mut socket, approval_id, true, false).await;
     let action = answer_screen_picture(&mut device).await;
     assert!(matches!(action, WireAction::Screen { .. }));
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
+    wait_for_requests(&recorded, 2).await;
     let events = running
         .test_fields()
         .store
@@ -515,6 +515,40 @@ async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
     let action: Id = serde_json::from_value(finished.data["action"].clone()).unwrap();
     let url = format!("{}/api/runs/{run}/actions/{action}/image", running.url());
     let client = reqwest::Client::new();
+    let active = client.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(active.status(), reqwest::StatusCode::OK);
+    assert_eq!(active.bytes().await.unwrap().as_ref(), picture.as_slice());
+
+    // Finish between the active SQL snapshot and the Hot read; the terminal
+    // Hot row still carries the picture the old active-only branch skipped.
+    let (reached, release) =
+        neha_space::test_support::server::pause_action_image_after_snapshot_for_test(run, action);
+    let image_url = url.clone();
+    let image_token = token.clone();
+    let reading = tokio::spawn(async move {
+        reqwest::Client::new()
+            .get(image_url)
+            .bearer_auth(image_token)
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the image read pauses after its active SQL snapshot");
+    gates[0].open();
+    let finished = tokio::time::timeout(Duration::from_secs(10), wait_run(&mut socket, run))
+        .await
+        .expect("the Run finishes while its picture is read");
+    assert_eq!(finished["status"], "succeeded");
+    release.notify_one();
+    let response = tokio::time::timeout(Duration::from_secs(10), reading)
+        .await
+        .expect("the image read resumes")
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), picture.as_slice());
+
     let response = client.get(&url).bearer_auth(&token).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(

@@ -19,7 +19,8 @@ use crate::state::{ActionView, MessageView, RunStatus, RunView, State};
 use crate::store::read::{RunListQuery, RunSnapshot, RunSnapshotBatch};
 use crate::store::{ReasoningSummary, StoredReasoning, StoredRunMetadata};
 
-use super::{CommandContext, Outcome, json_error, read, store_error};
+use super::{CommandContext, Outcome, choose_run, json_error, store_error};
+use crate::commands::read as read_command_state;
 
 const DEFAULT_PAGE: usize = 20;
 const MAX_LIST_PAGE: usize = 50;
@@ -125,7 +126,7 @@ pub(in crate::commands) async fn run_list(
             .collect(),
         next_cursor,
     };
-    let outcome = read(context.state, |_| {
+    let outcome = read_command_state(context.state, |_| {
         serde_json::to_value(result).map_err(json_error)
     })?;
     ensure_result_size(&outcome.result, "a run list exceeds one frame")?;
@@ -182,7 +183,7 @@ pub(in crate::commands) async fn run_trace(
         .await
         .map_err(store_error)?;
     ensure_resolved_readable(context.state, account.id, &root)?;
-    let outcome = read(context.state, |state| {
+    let outcome = read_command_state(context.state, |state| {
         let result = trace(state, &plan, &summaries, &reasoning_text)?;
         serde_json::to_value(result).map_err(json_error)
     })?;
@@ -222,7 +223,7 @@ pub(in crate::commands) async fn run_item_detail(
         }
         RunItemTarget::Action { .. } => None,
     };
-    let outcome = read(context.state, |_| {
+    let outcome = read_command_state(context.state, |_| {
         let result = item_detail(run, arguments, stored.as_ref())?;
         serde_json::to_value(result).map_err(json_error)
     })?;
@@ -358,22 +359,18 @@ async fn resolve_run(
     account: &Account,
     run: Id,
 ) -> Result<ResolvedRun, ApiError> {
-    if let Some(snapshot) = context.store.run_snapshot(run).await.map_err(store_error)?
-        && !active(&snapshot.run)
-    {
-        read_state(context.state, |state| {
-            ensure_projected_readable(state, account.id, &snapshot.run)
-        })?;
-        return Ok(ResolvedRun::Projected(snapshot));
-    }
+    let snapshot = context.store.run_snapshot(run).await.map_err(store_error)?;
     read_state(context.state, |state| {
-        let hot = state
-            .runs
-            .get(&run)
-            .filter(|hot| active(hot))
+        let hot = state.runs.get(&run);
+        let selected = choose_run(snapshot.as_ref().map(|snapshot| &snapshot.run), hot)
             .ok_or_else(|| ApiError::not_found("no such run"))?;
-        ensure_projected_readable(state, account.id, hot)?;
-        Ok(ResolvedRun::Hot(hot.clone()))
+        ensure_projected_readable(state, account.id, selected)?;
+        if hot.is_some_and(|hot| std::ptr::eq(selected, hot)) {
+            return Ok(ResolvedRun::Hot(selected.clone()));
+        }
+        Ok(ResolvedRun::Projected(
+            snapshot.expect("the SQL branch carries a snapshot"),
+        ))
     })
 }
 

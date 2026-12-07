@@ -2805,7 +2805,7 @@ async fn read_projection_snapshot(
         ReadRequest::RunIdentity { run } => {
             let row = space_raw_query_as::<RunIdentityRow>(
                 space_id,
-                "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status \
+                "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status, seq \
                  FROM proj_runs WHERE space_id = $1 AND run_id = $2",
             )
             .bind(*space_id.as_uuid())
@@ -2854,11 +2854,10 @@ async fn read_projection_snapshot(
         ReadRequest::ActionImage { run, action } => {
             let image = space_raw_query_as::<ActionImageRow>(
                 space_id,
-                "SELECT r.run_id, r.chat_id, r.acting_id, r.status, a.image_sha256 \
+                "SELECT r.run_id, r.chat_id, r.acting_id, r.status, r.seq, a.image_sha256 \
                  FROM proj_run_actions a \
                  JOIN proj_runs r ON r.space_id = a.space_id AND r.run_id = a.run_id \
-                 WHERE a.space_id = $1 AND a.run_id = $2 AND a.action_id = $3 \
-                 AND r.status IN ('succeeded', 'failed', 'cancelled')",
+                 WHERE a.space_id = $1 AND a.run_id = $2 AND a.action_id = $3",
             )
             .bind(*space_id.as_uuid())
             .bind(run.to_string())

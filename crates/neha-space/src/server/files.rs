@@ -18,10 +18,55 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::blobs::{BlobStream, Blobs};
-use crate::commands;
+use crate::commands::{self, hot_is_newer};
 use crate::state::{RunStatus, RunView};
 
 use super::{ApiError, Authed, SpaceServer, bearer, publish};
+
+#[cfg(any(test, feature = "test-support"))]
+mod image_read_pause {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+
+    use neha::id::Id;
+    use tokio::sync::Notify;
+
+    type Pause = (Arc<Notify>, Arc<Notify>);
+
+    static PAUSES: LazyLock<Mutex<HashMap<(Id, Id), Pause>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub(super) fn pause(run: Id, action: Id) -> Pause {
+        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        PAUSES
+            .lock()
+            .expect("action image pause lock")
+            .insert((run, action), pause.clone());
+        pause
+    }
+
+    pub(super) async fn reached(run: Id, action: Id) {
+        let pause = PAUSES
+            .lock()
+            .ok()
+            .and_then(|mut pauses| pauses.remove(&(run, action)));
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn pause_action_image_after_snapshot_for_test(
+    run: Id,
+    action: Id,
+) -> (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+) {
+    image_read_pause::pause(run, action)
+}
 
 #[derive(Deserialize)]
 pub(super) struct UploadQuery {
@@ -194,47 +239,64 @@ pub(super) async fn run_action_image(
     let action = action
         .parse()
         .map_err(|_| ApiError::not_found("no such picture"))?;
-    let hot = server
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .runs
-        .get(&run)
-        .cloned();
-    if let Some(digest) = hot
-        .as_ref()
-        .filter(|hot| is_active_run(hot) && hot.acting == account.id)
-        .and_then(|hot| picture_for_action(hot, action))
-    {
-        return blob_response(&server.blobs, &headers, &digest, "image/jpeg", None).await;
-    }
     let projected = server
         .store
         .reader()
         .action_image(run, action)
         .await
-        .map_err(|_| ApiError::internal("the picture could not be read"))?
-        .ok_or_else(|| ApiError::not_found("no such picture"))?;
-    let digest = {
+        .map_err(|_| ApiError::internal("the picture could not be read"))?;
+    #[cfg(any(test, feature = "test-support"))]
+    image_read_pause::reached(run, action).await;
+    let (digest, terminal_chat) = {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if projected.run != run
-            || !matches!(
-                projected.status,
-                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-            )
-            || projected.acting != account.id
-            || !(state.owned_chat(projected.chat, account.id).is_some()
-                || state.reads_group(projected.chat, account.id).is_some())
+        let hot = state.runs.get(&run);
+        let use_hot = hot.is_some_and(|hot| {
+            projected
+                .as_ref()
+                .is_none_or(|projected| hot_is_newer(projected.seq, projected.status, hot))
+        });
+        if use_hot {
+            let hot = hot.expect("the Hot branch carries a Run");
+            if hot.acting != account.id {
+                return Err(ApiError::not_found("no such picture"));
+            }
+            let digest = picture_for_action(hot, action)
+                .ok_or_else(|| ApiError::not_found("no such picture"))?;
+            (digest, (!is_active_run(hot)).then_some(hot.chat))
+        } else {
+            let projected = projected
+                .as_ref()
+                .ok_or_else(|| ApiError::not_found("no such picture"))?;
+            if projected.run != run
+                || projected.acting != account.id
+                || !matches!(
+                    projected.status,
+                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                )
+            {
+                return Err(ApiError::not_found("no such picture"));
+            }
+            let digest = projected
+                .digest
+                .clone()
+                .ok_or_else(|| ApiError::not_found("no such picture"))?;
+            (digest, Some(projected.chat))
+        }
+    };
+    if let Some(chat) = terminal_chat {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.owned_chat(chat, account.id).is_none()
+            && state.reads_group(chat, account.id).is_none()
         {
             return Err(ApiError::not_found("no such picture"));
         }
-        projected
-            .digest
-            .ok_or_else(|| ApiError::not_found("no such picture"))?
-    };
+    }
     blob_response(&server.blobs, &headers, &digest, "image/jpeg", None).await
 }
 
