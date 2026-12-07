@@ -1,0 +1,1046 @@
+use std::time::Duration;
+
+use neha::id::Id;
+use neha::surface::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use super::*;
+
+struct SingleFixture {
+    _directory: TempDir,
+    _running: RunningHosting,
+    base: String,
+    authority: String,
+    origin: String,
+    client: reqwest::Client,
+}
+
+impl SingleFixture {
+    async fn start(deployment: crate::config::DeploymentMode, hosted: bool) -> Self {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let ui = directory.path().join("ui");
+        std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
+        std::fs::write(
+            ui.join("index.html"),
+            format!(
+                "<!doctype html><title>Neha</title><meta name=\"neha-build\" content=\"{CLIENT_RELEASE}\">"
+            ),
+        )
+        .expect("the client entry point");
+        std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let base = format!("http://{address}");
+        let (domain, authority, origin) = if hosted {
+            (DOMAIN.to_owned(), DOMAIN.to_owned(), ORIGIN.to_owned())
+        } else {
+            let domain = crate::hosting::local_domain(directory.path());
+            let authority = format!("{domain}:{}", address.port());
+            let origin = format!("http://{authority}");
+            (domain, authority, origin)
+        };
+        let running = Hosting::start_for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: domain.clone(),
+                origin: origin.clone(),
+                ui: Some(ui),
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            listener,
+            deployment,
+        )
+        .await
+        .expect("the SingleOrigin deployment starts");
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a client");
+        Self {
+            _directory: directory,
+            _running: running,
+            base,
+            authority,
+            origin,
+            client,
+        }
+    }
+
+    async fn get(&self, path: &str, cookie: Option<&str>) -> reqwest::Response {
+        let mut request = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, &self.authority);
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        request.send().await.expect("a response")
+    }
+
+    async fn post(&self, path: &str, cookie: Option<&str>, body: Value) -> reqwest::Response {
+        let mut request = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, &self.authority)
+            .header(reqwest::header::ORIGIN, &self.origin)
+            .json(&body);
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        request.send().await.expect("a response")
+    }
+
+    async fn patch(&self, path: &str, cookie: &str, body: Value) -> reqwest::Response {
+        self.client
+            .patch(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, &self.authority)
+            .header(reqwest::header::ORIGIN, &self.origin)
+            .header(reqwest::header::COOKIE, cookie)
+            .json(&body)
+            .send()
+            .await
+            .expect("a response")
+    }
+
+    async fn delete(&self, path: &str, cookie: &str) -> reqwest::Response {
+        self.client
+            .delete(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, &self.authority)
+            .header(reqwest::header::ORIGIN, &self.origin)
+            .header(reqwest::header::COOKIE, cookie)
+            .send()
+            .await
+            .expect("a response")
+    }
+
+    async fn set_up(&self, hosted: bool) -> String {
+        let setup_url = self._running.setup_url().expect("a one-time setup URL");
+        let token = reqwest::Url::parse(setup_url)
+            .expect("a setup URL")
+            .fragment()
+            .expect("a setup token")
+            .to_owned();
+        let body = if hosted {
+            json!({
+                "token": token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            })
+        } else {
+            json!({
+                "token": token,
+                "username": "Owner",
+                "password": "correct horse battery",
+            })
+        };
+        let setup = self.post("/api/host/setup", None, body).await;
+        assert_eq!(setup.status(), StatusCode::OK);
+        let name = if hosted {
+            "__Host-neha_host"
+        } else {
+            "neha_host"
+        };
+        let cookie = session_cookie(&setup, name);
+        assert!(
+            setup
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .any(|value| value.contains("SameSite=Strict"))
+        );
+        cookie
+    }
+
+    async fn socket(&self, cookie: &str) -> super::SpaceSocket {
+        let socket_url = self.base.replacen("http://", "ws://", 1) + "/api/socket";
+        let mut request = socket_url
+            .into_client_request()
+            .expect("a Space socket request");
+        request
+            .headers_mut()
+            .insert("host", self.authority.parse().expect("the Space host"));
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().expect("the Host Session"));
+        let (mut socket, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .expect("a Space socket");
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientFrame::Hello {
+                    version: PROTOCOL_VERSION,
+                    capabilities: Vec::new(),
+                    time_zone: None,
+                    release: None,
+                })
+                .expect("a hello frame")
+                .into(),
+            ))
+            .await
+            .expect("the hello");
+        assert_eq!(
+            super::next_space_frame(&mut socket).await,
+            ServerFrame::Hello {
+                version: PROTOCOL_VERSION,
+                capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
+                release: Some(CLIENT_RELEASE.to_owned()),
+            }
+        );
+        socket
+    }
+}
+
+#[tokio::test]
+async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_space_rows() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    assert!(
+        !fixture
+            ._directory
+            .path()
+            .join("host/operator-token")
+            .exists()
+    );
+    assert_eq!(
+        fixture._running.hosting.space_origin("default"),
+        fixture.origin
+    );
+    for path in [
+        "/setup",
+        "/login",
+        "/invite",
+        "/space-invite",
+        "/device",
+        "/reset",
+    ] {
+        let page = fixture.get(path, None).await;
+        assert_eq!(page.status(), StatusCode::OK, "{path}");
+        assert!(
+            page.text()
+                .await
+                .expect("the client page")
+                .contains("<title>Neha")
+        );
+    }
+    assert_eq!(
+        fixture.get("/api/x.js", None).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        fixture.get("/readyz", None).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        fixture.get("/metrics", None).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let shell = fixture.get("/index.html", None).await;
+    assert_eq!(shell.status(), StatusCode::OK);
+    let bootstrap_csp = shell
+        .headers()
+        .get("content-security-policy")
+        .and_then(|value| value.to_str().ok())
+        .expect("the bootstrap client CSP")
+        .to_owned();
+    assert!(bootstrap_csp.contains("worker-src 'self'"));
+    assert!(bootstrap_csp.contains(&fixture.origin));
+    assert_eq!(
+        fixture
+            .get("/assets/app.js", None)
+            .await
+            .headers()
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok()),
+        Some(bootstrap_csp.as_str())
+    );
+    assert_eq!(
+        fixture.get("/api/me", None).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        fixture.get("/assets/app.js", None).await.status(),
+        StatusCode::OK
+    );
+
+    let cookie = fixture.set_up(false).await;
+    let config = fixture
+        .get("/api/host/config", Some(&cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("config");
+    assert_eq!(config["initialized"], json!(true));
+    assert_eq!(config["ux_mode"], json!("single"));
+    assert_eq!(config["address_mode"], json!("single_origin"));
+    let space_id: Id =
+        serde_json::from_value(config["default_space_id"].clone()).expect("a Space id");
+    let space = fixture
+        ._running
+        .hosting
+        .store()
+        .space(space_id)
+        .await
+        .expect("the default Space")
+        .expect("the default row");
+    assert_eq!(space.address, "default");
+    assert_eq!(space.status, "active");
+    assert_eq!(space.name, "Owner");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_membership(space_id, space.owner_account_id)
+            .await
+            .expect("the Owner Membership")
+            .as_deref(),
+        Some("owner")
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .all_accounts()
+            .await
+            .expect("Accounts")
+            .len(),
+        1
+    );
+
+    let entered = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/enter"),
+            Some(&cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    assert_eq!(
+        entered.json::<Value>().await.expect("the Space URL")["url"],
+        json!(fixture.origin)
+    );
+    let host_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(
+            fixture
+                ._directory
+                .path()
+                .join("host/host.db")
+                .to_str()
+                .expect("the Host database path"),
+        )
+        .await
+        .expect("the Host database");
+    let handoffs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM handoffs")
+        .fetch_one(&host_pool)
+        .await
+        .expect("the handoff count");
+    assert_eq!(handoffs, 0, "SingleOrigin entry creates no dead handoff");
+    host_pool.close().await;
+
+    for (path, body) in [
+        ("/api/host/spaces", json!({"name": "Second"})),
+        (
+            &format!("/api/host/spaces/{space_id}/delete"),
+            json!({"name": "Owner"}),
+        ),
+        (
+            &format!("/api/host/admin/spaces/{space_id}/restore"),
+            json!({}),
+        ),
+        (
+            "/api/host/admin/spaces/release-address",
+            json!({"address": "default"}),
+        ),
+    ] {
+        let response = fixture.post(path, Some(&cookie), body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            response.json::<Value>().await.expect("the refusal")["message"],
+            json!("a single-Space deployment hosts its default Space only")
+        );
+    }
+    let disabled = fixture
+        .patch(
+            &format!("/api/host/admin/spaces/{space_id}"),
+            &cookie,
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(disabled.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        disabled.json::<Value>().await.expect("the disable refusal")["message"],
+        json!("a single-Space deployment hosts its default Space only")
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the default Space")
+            .expect("the default row")
+            .status,
+        "active"
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .all_space_rows()
+            .await
+            .expect("the Space layout")
+            .len(),
+        1
+    );
+    let internal = fixture
+        .client
+        .post(format!("{}/internal/spaces/default/wake", fixture.base))
+        .header(reqwest::header::HOST, &fixture.authority)
+        .header(reqwest::header::ORIGIN, &fixture.origin)
+        .header(reqwest::header::COOKIE, &cookie)
+        .header("x-forwarded-for", "127.0.0.1")
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("the proxy-style internal request");
+    assert_eq!(internal.status(), StatusCode::NOT_FOUND);
+
+    let active_shell = fixture.get("/index.html", Some(&cookie)).await;
+    assert_eq!(active_shell.status(), StatusCode::OK);
+    assert_eq!(
+        active_shell
+            .headers()
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok()),
+        Some(bootstrap_csp.as_str())
+    );
+
+    let host_me = fixture.get("/api/host/me", Some(&cookie)).await;
+    assert_eq!(host_me.status(), StatusCode::OK);
+    let space_me = fixture.get("/api/me", Some(&cookie)).await;
+    assert_eq!(space_me.status(), StatusCode::OK);
+    assert_eq!(
+        space_me.json::<Value>().await.expect("the Space Account")["display_name"],
+        json!("Owner")
+    );
+    let no_handoff = fixture.get("/__auth?code=unused", Some(&cookie)).await;
+    assert_eq!(no_handoff.status(), StatusCode::OK);
+    assert!(
+        no_handoff
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .is_none()
+    );
+    assert_eq!(
+        fixture
+            .post("/api/logout/space", Some(&cookie), json!({}))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let mut socket = fixture.socket(&cookie).await;
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(
+            fixture
+                ._running
+                .hosting
+                .space_path(space_id)
+                .join("db/neha.sqlite3")
+                .to_str()
+                .expect("a Space database path"),
+        )
+        .await
+        .expect("the Space database");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(&pool)
+        .await
+        .expect("the Space Session count");
+    assert_eq!(
+        rows, 0,
+        "SingleOrigin authentication writes no Space Session rows"
+    );
+    pool.close().await;
+
+    let sessions = fixture
+        .get("/api/host/sessions", Some(&cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("Host Sessions");
+    let session_id = sessions[0]["id"].as_str().expect("the current Session");
+    assert_eq!(
+        fixture
+            .delete(&format!("/api/host/sessions/{session_id}"), &cookie)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    super::assert_space_session_revoked(&mut socket).await;
+    assert_eq!(
+        fixture.get("/api/me", Some(&cookie)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let retry = fixture
+        .post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": "already-used",
+                "username": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    let retry_cookie = session_cookie(&retry, "neha_host");
+    let retry_status = retry.status();
+    let retry_body = retry.text().await.expect("the repeated setup answer");
+    assert_eq!(
+        retry_status,
+        StatusCode::OK,
+        "a repeated setup is a normal login: {retry_body}"
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .all_accounts()
+            .await
+            .expect("Accounts")
+            .len(),
+        1
+    );
+    let logout = fixture
+        .post("/api/logout", Some(&retry_cookie), json!({}))
+        .await;
+    assert_eq!(logout.status(), StatusCode::OK);
+    assert!(
+        logout
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.starts_with("neha_host=;") && value.contains("Max-Age=0"))
+    );
+    assert_eq!(
+        fixture.get("/api/me", Some(&retry_cookie)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let root = fixture._directory.path().to_path_buf();
+    let ui = root.join("ui");
+    let original_origin = fixture.origin.clone();
+    fixture._running.shutdown().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the restart listener");
+    let address = listener.local_addr().expect("the restart address");
+    let domain = reqwest::Url::parse(&original_origin)
+        .expect("the original origin")
+        .host_str()
+        .expect("the original Local host")
+        .to_owned();
+    let authority = format!("{domain}:{}", address.port());
+    let restarted = Hosting::start_for_test(
+        Config {
+            root,
+            storage: Storage::Local,
+            domain,
+            origin: format!("http://{authority}"),
+            ui: Some(ui),
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        listener,
+        crate::config::DeploymentMode::Local,
+    )
+    .await
+    .expect("the SingleOrigin deployment restarts after the refused disable");
+    assert_eq!(
+        restarted
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the restarted default Space")
+            .expect("the default row")
+            .status,
+        "active"
+    );
+    let config = reqwest::Client::new()
+        .get(format!("http://{address}/api/host/config"))
+        .header(reqwest::header::HOST, authority)
+        .send()
+        .await
+        .expect("the restarted config");
+    assert_eq!(config.status(), StatusCode::OK);
+    assert_eq!(
+        config.json::<Value>().await.expect("the restarted config")["default_space_id"],
+        json!(space_id.to_string())
+    );
+    restarted.shutdown().await;
+}
+
+#[tokio::test]
+async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Standalone, true).await;
+    let cookie = fixture.set_up(true).await;
+    let me = fixture.get("/api/me", Some(&cookie)).await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me = me.json::<Value>().await.expect("the Space Account");
+    assert_eq!(me["display_name"], json!("Owner"));
+    let host_me = fixture.get("/api/host/me", Some(&cookie)).await;
+    assert_eq!(host_me.status(), StatusCode::OK);
+    assert_eq!(
+        host_me.json::<Value>().await.expect("the Host Account")["email"],
+        json!("owner@example.com")
+    );
+}
+
+#[tokio::test]
+async fn single_origin_push_liveness_includes_every_members_host_sessions() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let cookie = fixture.set_up(false).await;
+    let config = fixture
+        .get("/api/host/config", Some(&cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("config");
+    let space_id: Id =
+        serde_json::from_value(config["default_space_id"].clone()).expect("a Space id");
+    let store = &fixture._running.hosting.store;
+    let owner = store
+        .all_accounts()
+        .await
+        .expect("Accounts")
+        .into_iter()
+        .next()
+        .expect("the Owner");
+    let owner_session = store
+        .sessions_for(owner.id)
+        .await
+        .expect("the Owner's Host Sessions")
+        .into_iter()
+        .next()
+        .expect("the Owner's current Session");
+    let password =
+        crate::identity::hash_password("correct horse battery").expect("a password hash");
+    let member = store
+        .create_local_account("member", "Member", &password, false, 1)
+        .await
+        .expect("the second Member");
+    store
+        .ensure_space_member(space_id, member.id, "member")
+        .await
+        .expect("the second Membership");
+    let member_session = store
+        .create_session(
+            member.id,
+            "browser",
+            "",
+            &crate::hosting::store::hash_token("member-session-token"),
+        )
+        .await
+        .expect("the second Member's Host Session");
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the open default Space");
+    let live = runtime
+        .server
+        .all_live_session_ids()
+        .await
+        .expect("all live Host Sessions");
+    assert!(live.contains(&owner_session.id));
+    assert!(live.contains(&member_session.id));
+}
+
+#[tokio::test]
+async fn single_origin_credential_selection_is_shared_by_both_planes() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let owner_cookie = fixture.set_up(false).await;
+    let config = fixture
+        .get("/api/host/config", Some(&owner_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("config");
+    let space_id: Id =
+        serde_json::from_value(config["default_space_id"].clone()).expect("a Space id");
+    let password =
+        crate::identity::hash_password("correct horse battery").expect("a password hash");
+    let member = fixture
+        ._running
+        .hosting
+        .store()
+        .create_local_account("member", "Member", &password, false, 1)
+        .await
+        .expect("the second Member");
+    fixture
+        ._running
+        .hosting
+        .store()
+        .ensure_space_member(space_id, member.id, "member")
+        .await
+        .expect("the second Membership");
+    let member_session = fixture
+        ._running
+        .hosting
+        .store()
+        .create_session(
+            member.id,
+            "browser",
+            "",
+            &crate::hosting::store::hash_token("member-session-token"),
+        )
+        .await
+        .expect("the second Host Session");
+    fixture
+        ._running
+        .hosting
+        .enter_space(&member, &member_session, space_id)
+        .await
+        .expect("the second Member is provisioned");
+
+    for path in ["/api/host/me", "/api/me"] {
+        let response = fixture
+            .client
+            .get(format!("{}{path}", fixture.base))
+            .header(reqwest::header::HOST, &fixture.authority)
+            .header(reqwest::header::ORIGIN, &fixture.origin)
+            .header(reqwest::header::COOKIE, &owner_cookie)
+            .header(
+                reqwest::header::AUTHORIZATION,
+                "bEaReR member-session-token",
+            )
+            .send()
+            .await
+            .expect("the conflicting credential request");
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let account = response
+            .json::<Value>()
+            .await
+            .expect("the selected Account");
+        if path == "/api/host/me" {
+            assert_eq!(account["username"], json!("member"));
+        } else {
+            assert_eq!(account["display_name"], json!("Member"));
+        }
+    }
+    for authorization in ["Basic member-session-token", "Bearer", "Bearer "] {
+        for path in ["/api/host/me", "/api/me"] {
+            let response = fixture
+                .client
+                .get(format!("{}{path}", fixture.base))
+                .header(reqwest::header::HOST, &fixture.authority)
+                .header(reqwest::header::ORIGIN, &fixture.origin)
+                .header(reqwest::header::COOKIE, &owner_cookie)
+                .header(reqwest::header::AUTHORIZATION, authorization)
+                .send()
+                .await
+                .expect("the malformed credential request");
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{path} with {authorization:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn single_origin_authority_validation_is_strict_and_redirects_only_local_aliases() {
+    let local = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let local_host = reqwest::Url::parse(&local.origin)
+        .expect("the Local origin")
+        .host_str()
+        .expect("the Local host")
+        .to_owned();
+    for (host, expected) in [
+        (format!("{local_host}:not-a-port"), StatusCode::NOT_FOUND),
+        (format!("{local_host}:"), StatusCode::NOT_FOUND),
+        (local_host.clone(), StatusCode::NOT_FOUND),
+        ("foreign.localhost".to_owned(), StatusCode::NOT_FOUND),
+        (local.authority.clone(), StatusCode::OK),
+    ] {
+        let response = local
+            .client
+            .get(format!("{}/api/host/config", local.base))
+            .header(reqwest::header::HOST, &host)
+            .send()
+            .await
+            .expect("the Local Host validation response");
+        assert_eq!(response.status(), expected, "{host}");
+    }
+    let redirected = local
+        .client
+        .get(format!("{}/api/host/config", local.base))
+        .header(reqwest::header::HOST, "localhost")
+        .send()
+        .await
+        .expect("the Local alias redirect");
+    assert_eq!(redirected.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        redirected
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(format!("{}/api/host/config", local.origin).as_str())
+    );
+
+    let hosted = SingleFixture::start(crate::config::DeploymentMode::Standalone, true).await;
+    for (host, expected) in [
+        ("127.0.0.1".to_owned(), StatusCode::NOT_FOUND),
+        ("localhost".to_owned(), StatusCode::NOT_FOUND),
+        ("foreign.localhost".to_owned(), StatusCode::NOT_FOUND),
+        (hosted.authority.clone(), StatusCode::OK),
+    ] {
+        let response = hosted
+            .client
+            .get(format!("{}/api/host/config", hosted.base))
+            .header(reqwest::header::HOST, &host)
+            .send()
+            .await
+            .expect("the Hosted Host validation response");
+        assert_eq!(response.status(), expected, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn single_origin_refuses_an_invalid_host_space_layout() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the HostStore");
+    let password =
+        crate::identity::hash_password("correct horse battery").expect("a password hash");
+    let owner = store
+        .create_local_account("owner", "Owner", &password, true, 10)
+        .await
+        .expect("the Operator");
+    let default = store
+        .reserve_space(Id::new(), "default", "Owner", owner.id, 10, Some(1))
+        .await
+        .expect("the default Space");
+    store
+        .activate_space(default.id)
+        .await
+        .expect("the active default");
+    store
+        .reserve_space(Id::new(), "other", "Other", owner.id, 10, None)
+        .await
+        .expect("the invalid second Space");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let address = listener.local_addr().expect("an address");
+    let domain = crate::hosting::local_domain(directory.path());
+    let error = Hosting::start_for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: domain.clone(),
+            origin: format!("http://{domain}:{}", address.port()),
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        listener,
+        crate::config::DeploymentMode::Local,
+    )
+    .await
+    .expect_err("an invalid SingleOrigin layout must refuse startup");
+    assert!(
+        error.to_string().contains("invalid single-Space layout"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn single_origin_default_space_creation_is_serialized_across_retries() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let setup_url = fixture
+        ._running
+        .setup_url()
+        .expect("a setup URL")
+        .to_owned();
+    let token = reqwest::Url::parse(&setup_url)
+        .expect("a setup URL")
+        .fragment()
+        .expect("the setup token")
+        .to_owned();
+    let (reached, release) = fixture
+        ._running
+        .hosting
+        .pause_default_reservation_for_test();
+    let setup_hosting = Arc::clone(&fixture._running.hosting);
+    let setup = tokio::spawn(async move {
+        setup_hosting
+            .setup_operator(
+                &token,
+                None,
+                Some("owner"),
+                "Owner",
+                "correct horse battery",
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the default-Space reservation pause was not reached");
+    let owner = fixture
+        ._running
+        .hosting
+        .store()
+        .all_accounts()
+        .await
+        .expect("Accounts")
+        .into_iter()
+        .next()
+        .expect("the Operator");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .all_space_rows()
+            .await
+            .expect("the reserved layout")[0]
+            .status,
+        "creating"
+    );
+    let retry_hosting = Arc::clone(&fixture._running.hosting);
+    let mut retry = tokio::spawn(async move { retry_hosting.ensure_default_space(&owner).await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), &mut retry)
+            .await
+            .is_err(),
+        "the retry waits for the original provisioner"
+    );
+    release.notify_one();
+    let (first, second) = tokio::join!(setup, retry);
+    first
+        .expect("the original setup")
+        .expect("the original setup finishes");
+    second.expect("the retry task").expect("the retry finishes");
+    let rows = fixture
+        ._running
+        .hosting
+        .store()
+        .all_space_rows()
+        .await
+        .expect("the final layout");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "active");
+    assert!(fixture._running.hosting.space_path(rows[0].id).is_dir());
+    assert_eq!(fixture._running.hosting.spaces.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
+    for creating in [false, true] {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the HostStore");
+        let hash =
+            crate::identity::hash_password("correct horse battery").expect("a password hash");
+        let owner = store
+            .create_local_account("owner", "Owner", &hash, true, 1)
+            .await
+            .expect("the Operator");
+        let space_id = Id::new();
+        if creating {
+            store
+                .reserve_space(space_id, "default", "Owner", owner.id, 1, Some(1))
+                .await
+                .expect("the interrupted default Space");
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let domain = crate::hosting::local_domain(directory.path());
+        let origin = format!("http://{domain}:{}", address.port());
+        let running = Hosting::start_for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain,
+                origin,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            listener,
+            crate::config::DeploymentMode::Local,
+        )
+        .await
+        .expect("the interrupted bootstrap recovers");
+        let space = running
+            .hosting
+            .store()
+            .space_by_address("default")
+            .await
+            .expect("the default Space")
+            .expect("the recovered row");
+        if creating {
+            assert_eq!(space.id, space_id);
+        }
+        assert_eq!(space.status, "active");
+        assert_eq!(
+            running
+                .hosting
+                .store()
+                .space_membership(space.id, owner.id)
+                .await
+                .expect("the Owner Membership")
+                .as_deref(),
+            Some("owner")
+        );
+        let runtime = running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space.id)
+            .cloned()
+            .expect("the recovered runtime");
+        assert!(
+            runtime
+                .server
+                .identity
+                .owner_account()
+                .await
+                .expect("the local Owner")
+                .is_some()
+        );
+        running.shutdown().await;
+    }
+}

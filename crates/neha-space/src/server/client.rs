@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, State};
-use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN, USER_AGENT};
+use axum::http::header::{COOKIE, HOST, ORIGIN, USER_AGENT};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
@@ -221,7 +221,7 @@ pub(super) async fn shell_recovery(State(server): State<Arc<SpaceServer>>) -> Re
 }
 
 /// Returns how long a browser may keep a served client file.
-fn cache_control(root: &Path, target: &Path) -> &'static str {
+pub(crate) fn cache_control(root: &Path, target: &Path) -> &'static str {
     let relative = target.strip_prefix(root).unwrap_or(target);
     if relative.starts_with("assets") {
         // Vite names every built asset after its content.
@@ -282,15 +282,28 @@ pub(super) fn session_cookie_name(home: &Path) -> String {
 pub(super) fn session_cookie_name_for(
     home: &crate::home::Home,
     auth_mode: &super::AuthMode,
-    public_url: Option<&str>,
 ) -> String {
-    match auth_mode.space_id() {
-        Some(space) if public_url.is_some_and(|url| url.starts_with("https://")) => {
-            format!("__Host-neha_space_{space}")
-        }
-        Some(space) => format!("neha_space_{space}"),
-        None => session_cookie_name(home.root()),
+    if let Some((space_id, auth)) = auth_mode.delegated() {
+        return auth.session_cookie_name(space_id);
     }
+    session_cookie_name(home.root())
+}
+
+/// Returns whether a path names a built client asset rather than a page.
+pub(crate) fn page_asset(path: &str) -> bool {
+    path == "/index.html"
+        || path.starts_with("/assets/")
+        || path.starts_with("/fonts/")
+        || path.starts_with("/icons/")
+        || path == "/theme-boot.js"
+        || path == "/manifest.webmanifest"
+        || path == "/sw.js"
+        || path.ends_with(".css")
+        || path.ends_with(".js")
+        || path.ends_with(".woff2")
+        || path.ends_with(".png")
+        || path.ends_with(".svg")
+        || path.ends_with(".ico")
 }
 
 pub(super) fn browser_request(server: &SpaceServer, headers: &HeaderMap) -> bool {
@@ -386,8 +399,9 @@ impl FromRequestParts<Arc<SpaceServer>> for Authed {
         parts: &mut Parts,
         server: &Arc<SpaceServer>,
     ) -> Result<Self, Self::Rejection> {
-        let token = bearer(&parts.headers)
-            .or_else(|| {
+        let token = match crate::credentials::request_credential(&parts.headers) {
+            Ok(Some(token)) => token,
+            Ok(None) => {
                 let browser_host = parts
                     .headers
                     .get(HOST)
@@ -396,14 +410,22 @@ impl FromRequestParts<Arc<SpaceServer>> for Authed {
                 browser_host
                     .then(|| cookie_token(&parts.headers, &server.session_cookie))
                     .flatten()
-            })
-            .ok_or_else(|| {
-                ApiError::new(
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            StatusCode::UNAUTHORIZED,
+                            ErrorCode::Unauthorized,
+                            "a session token is required",
+                        )
+                    })?
+            }
+            Err(()) => {
+                return Err(ApiError::new(
                     StatusCode::UNAUTHORIZED,
                     ErrorCode::Unauthorized,
-                    "a session token is required",
-                )
-            })?;
+                    "the Authorization header is not valid",
+                ));
+            }
+        };
         let authenticated = server.authenticate_token(token).await?.ok_or_else(|| {
             ApiError::new(
                 StatusCode::UNAUTHORIZED,
@@ -419,18 +441,19 @@ impl FromRequestParts<Arc<SpaceServer>> for Authed {
     }
 }
 
-pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
-
-    value.strip_prefix("Bearer ").map(str::trim)
-}
-
 pub(super) fn cookie_token<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a str> {
     let cookies = headers.get(COOKIE)?.to_str().ok()?;
     cookies.split(';').find_map(|cookie| {
         let (name, value) = cookie.trim().split_once('=')?;
         (name == cookie_name).then_some(value)
     })
+}
+
+/// Returns a valid bearer credential for token-only routes.
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
+    crate::credentials::request_credential(headers)
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]

@@ -1223,6 +1223,36 @@ impl PostgresHostStore {
         Ok(live.is_some())
     }
 
+    /// Returns the live Account a Host Session admits to one active Space.
+    pub async fn host_session_account(
+        &self,
+        space_id: Id,
+        host_session_id: Id,
+    ) -> Result<Option<Id>, HostError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let account: Option<String> = pg_query_scalar(
+            "SELECT s.account_id FROM host_sessions s \
+             JOIN host_accounts a ON a.id = s.account_id \
+             JOIN host_spaces sp ON sp.id = ? \
+             JOIN space_members m ON m.space_id = sp.id AND m.account_id = s.account_id \
+             WHERE s.id = ? AND m.left_at IS NULL AND sp.status = 'active' \
+               AND sp.deleted_at IS NULL AND s.last_seen > ? AND s.created_at > ? \
+               AND a.status = 'active'",
+        )
+        .bind(space_id.to_string())
+        .bind(host_session_id.to_string())
+        .bind(idle)
+        .bind(aged)
+        .fetch_optional(&self.pool)
+        .await?;
+        account
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+            })
+            .transpose()
+    }
+
     /// Returns the host Account one live Space credential admits.
     ///
     /// The Space session, its root Session, and the Membership must all be live.
@@ -2607,6 +2637,17 @@ impl PostgresHostStore {
             .map_err(Into::into)
     }
 
+    /// Returns every Space row, including deleted rows, for layout validation.
+    pub async fn all_space_rows(&self) -> Result<Vec<HostSpace>, HostError> {
+        let rows = pg_query(&spaces_query("ORDER BY created_at"))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(HostSpace::from_pg_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
     /// Returns the Spaces in one state.
     pub async fn spaces_by_status(&self, status: &str) -> Result<Vec<HostSpace>, HostError> {
         let rows = pg_query(&spaces_query("WHERE status = ? ORDER BY created_at"))
@@ -3923,6 +3964,14 @@ impl HostBackend for PostgresHostStore {
     fn session_active(&self, session: Id) -> BoxFuture<'_, Result<bool, HostError>> {
         Box::pin(self.session_active(session))
     }
+
+    fn host_session_account(
+        &self,
+        space_id: Id,
+        host_session_id: Id,
+    ) -> BoxFuture<'_, Result<Option<Id>, HostError>> {
+        Box::pin(self.host_session_account(space_id, host_session_id))
+    }
     fn space_session_account(
         &self,
         space_id: Id,
@@ -4180,6 +4229,10 @@ impl HostBackend for PostgresHostStore {
     }
     fn all_spaces(&self) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>> {
         Box::pin(self.all_spaces())
+    }
+
+    fn all_space_rows(&self) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>> {
+        Box::pin(self.all_space_rows())
     }
     fn spaces_by_status<'a>(
         &'a self,

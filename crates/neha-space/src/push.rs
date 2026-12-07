@@ -1067,11 +1067,9 @@ async fn process_batch(server: &Arc<SpaceServer>, events: Vec<Event>, cursor: &m
 async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
     // A notice belongs to the sessions that exist now: a revoked browser, a
     // changed password, or a sign-out everywhere stops its device.
-    let live: std::collections::HashSet<Id> = server
-        .identity
-        .sessions(notice.account)
+    let live = server
+        .live_session_ids(notice.account)
         .await
-        .map(|sessions| sessions.into_iter().map(|session| session.id).collect())
         .unwrap_or_default();
     let Some((subscriptions, payload)) = server.push.jobs(notice, &live).await else {
         return;

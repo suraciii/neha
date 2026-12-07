@@ -229,19 +229,23 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
     assert_eq!(account["username"], json!("alice"));
     assert_eq!(account["display_name"], json!("Alice"));
     let account_id: Id = account["id"].as_str().unwrap().parse().unwrap();
-    let space_id = Id::new();
-    fixture
+    let space_id = fixture
         .hosting
-        .store()
-        .reserve_space(space_id, "default", "Default", account_id, 3, None)
+        .default_space_id()
         .await
-        .expect("the default Space");
-    fixture
-        .hosting
-        .store()
-        .activate_space(space_id)
-        .await
-        .expect("the active default Space");
+        .expect("the default Space")
+        .expect("setup creates the default Space");
+    assert_eq!(
+        account_id,
+        fixture
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .owner_account_id
+    );
     let config = fixture
         .get("/api/host/config", Some(&root_cookie))
         .await
@@ -1493,15 +1497,7 @@ async fn space_invitation_labels_round_trip_without_entering_the_link() {
 #[tokio::test]
 async fn local_email_invitation_registration_is_refused_without_consuming_anything() {
     let fixture = LocalFixture::start().await;
-    let (root_cookie, account) = fixture.set_up().await;
-    let account_id: Id = account["id"].as_str().unwrap().parse().unwrap();
-    let owner = fixture
-        .hosting
-        .store()
-        .account(account_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let (root_cookie, _) = fixture.set_up().await;
     let accounts_before = fixture.hosting.store().all_accounts().await.unwrap().len();
     let invitation = fixture
         .post(
@@ -1549,8 +1545,10 @@ async fn local_email_invitation_registration_is_refused_without_consuming_anythi
 
     let space = fixture
         .hosting
-        .create_space(&owner, "Local Space", None)
+        .store()
+        .space_by_address(crate::config::DEFAULT_SPACE_ADDRESS)
         .await
+        .expect("the default Space")
         .expect("the Local Space");
     let created = fixture
         .post(

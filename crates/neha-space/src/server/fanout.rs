@@ -100,6 +100,7 @@ impl Drop for SubscriptionQueue {
 
 struct Connection {
     account: Id,
+    session: Id,
     capabilities: Arc<HashSet<String>>,
     sender: Option<mpsc::Sender<LiveItem>>,
     notify: Arc<Notify>,
@@ -126,7 +127,7 @@ impl FanoutRouter {
         &self,
         id: ConnectionId,
         account: Id,
-        _session: Id,
+        session: Id,
         capabilities: Arc<HashSet<String>>,
     ) {
         let mut registry = self.registry.lock().expect("fanout registry");
@@ -146,6 +147,7 @@ impl FanoutRouter {
             id,
             Connection {
                 account,
+                session,
                 capabilities,
                 sender: None,
                 notify: Arc::new(Notify::new()),
@@ -197,6 +199,23 @@ impl FanoutRouter {
         if remove_account {
             registry.by_account.remove(&connection.account);
         }
+    }
+
+    /// Returns the live Session identifiers registered for one Account.
+    pub(crate) fn sessions_for_account(&self, account: Id) -> Vec<Id> {
+        let registry = self.registry.lock().expect("fanout registry");
+        registry
+            .by_account
+            .get(&account)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| {
+                registry
+                    .connections
+                    .get(id)
+                    .map(|connection| connection.session)
+            })
+            .collect()
     }
 
     /// Returns the number of registered connections for lifecycle tests.

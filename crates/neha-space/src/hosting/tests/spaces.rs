@@ -525,7 +525,7 @@ async fn a_stable_localhost_subdomain_origin_serves_config() {
     .expect("the stable Local origin starts");
     let response = reqwest::Client::new()
         .get(format!("http://127.0.0.1:{port}/api/host/config"))
-        .header(reqwest::header::HOST, &host)
+        .header(reqwest::header::HOST, format!("{host}:{port}"))
         .send()
         .await
         .expect("the config response");
@@ -537,10 +537,10 @@ async fn a_stable_localhost_subdomain_origin_serves_config() {
 }
 
 #[tokio::test]
-async fn the_space_invite_page_serves_the_host_client() {
+async fn the_single_origin_space_invite_page_serves_the_space_client() {
     let ui = tempfile::tempdir().expect("a browser client directory");
     std::fs::write(
-        ui.path().join("host.html"),
+        ui.path().join("index.html"),
         "<title>Space invitation</title>",
     )
     .expect("the host client");
@@ -2426,7 +2426,7 @@ fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
                 domain: DOMAIN.to_owned(),
                 origin: ORIGIN.to_owned(),
                 ui: Some(root.join("ui")),
-                multi_space: false,
+                multi_space: true,
                 worker_config: None,
                 mailer: None,
             },

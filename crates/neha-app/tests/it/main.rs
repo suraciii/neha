@@ -11,6 +11,7 @@ mod deployment;
 #[cfg(feature = "postgres")]
 mod gateway;
 mod host;
+mod single_space;
 
 #[cfg(all(feature = "postgres", unix))]
 mod migrate_db;

@@ -77,6 +77,17 @@ impl Hosting {
         name: &str,
         address: Option<&str>,
     ) -> Result<HostSpace, HostingError> {
+        self.reject_single_origin_mutation()?;
+        self.create_space_inner(owner, name, address, false).await
+    }
+
+    pub(super) async fn create_space_inner(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+        name: &str,
+        address: Option<&str>,
+        single_default: bool,
+    ) -> Result<HostSpace, HostingError> {
         // The Record may have transferred this Space before the host cache
         // heard about it. Refresh the Owner before authorizing the change.
         self.sync_open_directories().await?;
@@ -107,6 +118,10 @@ impl Hosting {
                 self.max_spaces,
             )
             .await?;
+        #[cfg(feature = "test-support")]
+        if single_default {
+            self.pause_default_reservation().await;
+        }
         if self.role == Role::Host && self.proxy.deployment().is_cluster() {
             if let Err(error) = self
                 .space_backend
@@ -131,9 +146,11 @@ impl Hosting {
                 if let Err(error) = self.store.activate_space(id).await {
                     drop(spaces);
                     Self::abort_runtime(&runtime).await;
-                    let _ = self.store.forget_space(id).await;
-                    if !existed {
-                        let _ = std::fs::remove_dir_all(&path);
+                    if !single_default {
+                        let _ = self.store.forget_space(id).await;
+                        if !existed {
+                            let _ = std::fs::remove_dir_all(&path);
+                        }
                     }
                     return Err(error.into());
                 }
@@ -143,9 +160,11 @@ impl Hosting {
                 Ok(space)
             }
             Err(error) => {
-                let _ = self.store.forget_space(id).await;
-                if !existed {
-                    let _ = std::fs::remove_dir_all(&path);
+                if !single_default {
+                    let _ = self.store.forget_space(id).await;
+                    if !existed {
+                        let _ = std::fs::remove_dir_all(&path);
+                    }
                 }
                 Err(error)
             }
@@ -201,6 +220,7 @@ impl Hosting {
         id: Id,
         confirm_name: &str,
     ) -> Result<HostSpace, HostingError> {
+        self.reject_single_origin_mutation()?;
         let space = self
             .store
             .space(id)
@@ -305,6 +325,7 @@ impl Hosting {
         id: Id,
     ) -> Result<HostSpace, HostingError> {
         Self::require_operator(operator, "only an Operator can restore Spaces")?;
+        self.reject_single_origin_mutation()?;
         let restoring = self.restore_lifecycle_lock(id).await;
         let _restoring = restoring.lock().await;
         let _space = self.space_change_lock(id).await?;
@@ -377,6 +398,7 @@ impl Hosting {
         address: &str,
     ) -> Result<(), HostingError> {
         Self::require_operator(operator, "only an Operator can release Space addresses")?;
+        self.reject_single_origin_mutation()?;
         let address = validate(address).map_err(HostingError::Message)?;
         if self.store.release_sealed_address(&address).await? {
             Ok(())
@@ -782,7 +804,7 @@ impl Hosting {
         }
     }
 
-    async fn open_space(
+    pub(super) async fn open_space(
         self: &Arc<Self>,
         space: &HostSpace,
     ) -> Result<Arc<SpaceRuntime>, HostingError> {
@@ -1516,7 +1538,7 @@ impl Hosting {
     }
 
     /// Closes a fully constructed runtime that failed a later activation step.
-    async fn abort_runtime(runtime: &SpaceRuntime) {
+    pub(super) async fn abort_runtime(runtime: &SpaceRuntime) {
         Self::abort_server(&runtime.server, &runtime.tasks).await;
     }
 

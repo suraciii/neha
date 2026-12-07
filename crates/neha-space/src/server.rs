@@ -58,9 +58,11 @@ use card_sandbox::mcp_card_sandbox;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use card_sandbox::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE};
 pub use client::Authed;
+pub(crate) use client::bearer;
+pub(crate) use client::cache_control as client_cache_control;
 use client::{
-    bearer, browser_request, browser_session, client_file, cookie_token, invite_page,
-    session_client, session_cookie_name_for,
+    browser_request, browser_session, client_file, cookie_token, invite_page, session_client,
+    session_cookie_name_for,
 };
 #[cfg(test)]
 use computer_socket::{allows_unsandboxed, hello_access};
@@ -74,6 +76,7 @@ use files::{
     bot_file_download, bot_file_upload, bot_message, bot_page_create, bot_page_save, file_download,
     file_upload, page_content, run_action_image,
 };
+pub(crate) use guard::add_space_security_headers;
 use guard::{guard, matched_route, trace_request};
 #[cfg(any(test, feature = "test-support"))]
 use pairing::MAX_PAIRING_FIELD_BYTES;
@@ -84,10 +87,12 @@ use pairing::{
     ANONYMOUS_PAIR_PERMITS, computer_is_recorded, computer_pair, computer_pair_poll,
     computer_pair_start, computer_ticket, device_login_poll, device_login_start,
 };
+pub(crate) use proxy::browser_host as local_browser_host;
 use proxy::{
-    browser_host, is_browser_authority, loopback_host, normalize_public_url, path_identity,
-    public_url_from_env, refuse_unencrypted_listener, same_authority, split_authority,
+    browser_host, is_browser_authority, normalize_public_url, path_identity, public_url_from_env,
+    refuse_unencrypted_listener, same_authority, split_authority,
 };
+pub(crate) use proxy::{canonical_authority, loopback_host};
 use push::{push_status, push_subscribe, push_unsubscribe};
 pub use sessions::LOGIN_ATTEMPTS;
 use sessions::{
