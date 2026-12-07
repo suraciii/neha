@@ -26,6 +26,8 @@ pub struct Config {
     pub trusted_proxies: Vec<IpNet>,
     /// The backend TCP connect timeout.
     pub connect_timeout: Duration,
+    /// The maximum wait for upstream response headers after request progress stops.
+    pub response_header_timeout: Duration,
     /// The Cluster directory refresh interval.
     pub refresh_interval: Duration,
     /// The upgraded connection idle timeout.
@@ -82,6 +84,9 @@ impl Config {
         }
         let connect_timeout =
             duration_millis_env("NEHA_GATEWAY_CONNECT_TIMEOUT_MS", 750, 500, 1_000)?;
+        let response_header_timeout = parse_response_header_timeout(
+            optional("NEHA_GATEWAY_RESPONSE_HEADER_TIMEOUT_SECONDS")?.as_deref(),
+        )?;
         let refresh_interval = duration_millis_env("NEHA_GATEWAY_REFRESH_MS", 1_000, 1_000, 2_000)?;
         let websocket_idle_timeout =
             duration_env("NEHA_GATEWAY_WS_IDLE_SECONDS", 300, 300, 86_400)?;
@@ -95,6 +100,7 @@ impl Config {
             secret,
             trusted_proxies,
             connect_timeout,
+            response_header_timeout,
             refresh_interval,
             websocket_idle_timeout,
             unknown_rate_limit,
@@ -119,13 +125,14 @@ fn optional(name: &str) -> Result<Option<String>, ConfigError> {
     }
 }
 
-fn integer_env<T: std::str::FromStr + PartialOrd>(
+fn parse_integer<T: std::str::FromStr + PartialOrd>(
     name: &str,
+    raw: Option<&str>,
     default: T,
     minimum: T,
     maximum: T,
 ) -> Result<T, ConfigError> {
-    let Some(value) = optional(name)? else {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(default);
     };
     let parsed = value
@@ -139,6 +146,15 @@ fn integer_env<T: std::str::FromStr + PartialOrd>(
     Ok(parsed)
 }
 
+fn integer_env<T: std::str::FromStr + PartialOrd>(
+    name: &str,
+    default: T,
+    minimum: T,
+    maximum: T,
+) -> Result<T, ConfigError> {
+    parse_integer(name, optional(name)?.as_deref(), default, minimum, maximum)
+}
+
 fn duration_env(
     name: &str,
     default_seconds: u64,
@@ -146,6 +162,21 @@ fn duration_env(
     maximum_seconds: u64,
 ) -> Result<Duration, ConfigError> {
     let seconds = integer_env(name, default_seconds, minimum_seconds, maximum_seconds)?;
+    Ok(Duration::from_secs(seconds))
+}
+
+/// Parses `NEHA_GATEWAY_RESPONSE_HEADER_TIMEOUT_SECONDS`.
+///
+/// The 2-second minimum strictly exceeds the 1-second maximum connect timeout
+/// so a dead peer's connect timeout is never masked as a 504 header timeout.
+fn parse_response_header_timeout(raw: Option<&str>) -> Result<Duration, ConfigError> {
+    let seconds = parse_integer(
+        "NEHA_GATEWAY_RESPONSE_HEADER_TIMEOUT_SECONDS",
+        raw,
+        30,
+        2,
+        600,
+    )?;
     Ok(Duration::from_secs(seconds))
 }
 
@@ -263,7 +294,30 @@ pub fn forwarded_address(value: &str) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::normalize_domain;
+    use super::parse_response_header_timeout;
     use super::validate_upstream;
+
+    #[test]
+    fn response_header_timeout_validates_defaults_and_bounds() {
+        assert_eq!(
+            parse_response_header_timeout(None).unwrap(),
+            std::time::Duration::from_secs(30)
+        );
+        assert_eq!(
+            parse_response_header_timeout(Some("2")).unwrap(),
+            std::time::Duration::from_secs(2)
+        );
+        assert_eq!(
+            parse_response_header_timeout(Some("600")).unwrap(),
+            std::time::Duration::from_secs(600)
+        );
+        for invalid in ["0", "1", "601", "-5", "abc"] {
+            assert!(
+                parse_response_header_timeout(Some(invalid)).is_err(),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn root_upstreams_are_http_authorities_without_a_path() {

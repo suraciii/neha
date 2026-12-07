@@ -1193,3 +1193,237 @@ async fn a_three_second_directory_pause_still_serves_the_cached_snapshot() {
     );
     gateway.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_space_upstream_times_out_with_504_without_retrying() {
+    use tokio::io::AsyncReadExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_addr = listener.local_addr().unwrap();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::clone(&hold);
+    let accept_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0_u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        release.notified().await;
+    });
+
+    let healthy_requests = Arc::new(Mutex::new(0_u32));
+    let healthy_state = Arc::clone(&healthy_requests);
+    let healthy = server(Router::new().fallback(move |_request: Request<Body>| {
+        let state = Arc::clone(&healthy_state);
+        async move {
+            *state.lock().unwrap() += 1;
+            StatusCode::OK
+        }
+    }))
+    .await;
+
+    let id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(stalled_addr, false), node(healthy.addr, false)],
+        vec![placement(id, Some(stalled_addr))],
+    );
+    let (gateway, directory, _roots) =
+        gateway_with_response_header_timeout(Vec::new(), initial, Duration::from_millis(150)).await;
+    directory.set(snapshot(
+        vec![node(healthy.addr, false)],
+        vec![placement(id, Some(healthy.addr))],
+    ));
+    let reads = directory.reads();
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        reqwest::Client::new()
+            .get(format!("http://{}/api/me", gateway.addr))
+            .header("host", "space.neha.example")
+            .send(),
+    )
+    .await
+    .expect("the Gateway must bound stalled response headers")
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(
+        directory.reads(),
+        reads,
+        "a response-header timeout must not trigger a connect retry refresh"
+    );
+    assert_eq!(
+        *healthy_requests.lock().unwrap(),
+        0,
+        "a timed-out request must not be replayed"
+    );
+    hold.notify_one();
+    let _ = accept_task.await;
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_expect_continue_upstream_times_out_with_504() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_addr = listener.local_addr().unwrap();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::clone(&hold);
+    let accept_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0_u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        release.notified().await;
+    });
+
+    let id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(stalled_addr, false)],
+        vec![placement(id, Some(stalled_addr))],
+    );
+    let (gateway, _directory, _roots) =
+        gateway_with_response_header_timeout(Vec::new(), initial, Duration::from_millis(150)).await;
+
+    let mut client = tokio::net::TcpStream::connect(gateway.addr).await.unwrap();
+    client
+        .write_all(
+            b"POST /api/upload HTTP/1.1\r\n\
+              Host: space.neha.example\r\n\
+              Expect: 100-continue\r\n\
+              Content-Length: 64\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.unwrap();
+        String::from_utf8(response).unwrap()
+    })
+    .await
+    .expect("Expect: 100-continue must not hang on a stalled backend");
+    assert!(response.starts_with("HTTP/1.1 504"), "{response}");
+    hold.notify_one();
+    let _ = accept_task.await;
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_root_upstream_times_out_with_504() {
+    use tokio::io::AsyncReadExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_addr = listener.local_addr().unwrap();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::clone(&hold);
+    let accept_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0_u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        release.notified().await;
+    });
+
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    directory.set(snapshot(Vec::new(), Vec::new()));
+    let config = neha_gateway::Config {
+        domain: DOMAIN.to_owned(),
+        root_upstreams: vec![stalled_addr.to_string()],
+        single_space_address: None,
+        secret: SECRET.to_vec(),
+        trusted_proxies: Vec::new(),
+        connect_timeout: Duration::from_millis(750),
+        response_header_timeout: Duration::from_millis(150),
+        refresh_interval: Duration::from_secs(300),
+        websocket_idle_timeout: Duration::from_secs(300),
+        unknown_rate_limit: 2,
+        unknown_rate_window: Duration::from_secs(10),
+    };
+    let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(config, gw_listener, directory)
+        .await
+        .unwrap();
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        reqwest::Client::new()
+            .get(format!("http://{}/", gateway.addr))
+            .header("host", DOMAIN)
+            .send(),
+    )
+    .await
+    .expect("the Gateway must bound stalled root upstreams")
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    hold.notify_one();
+    let _ = accept_task.await;
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn active_streaming_uploads_and_responses_outlive_the_response_header_timeout() {
+    use axum::body::Bytes;
+    use futures_util::stream;
+
+    let backend = server(Router::new().fallback(|request: Request<Body>| async move {
+        if request.uri().path() == "/upload" {
+            let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            return (StatusCode::OK, bytes.len().to_string()).into_response();
+        }
+        let chunks = stream::unfold(0_u8, |step| async move {
+            if step >= 9 {
+                return None;
+            }
+            if step > 0 {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            Some((
+                Ok::<Bytes, std::io::Error>(Bytes::from_static(b"chunk-")),
+                step + 1,
+            ))
+        });
+        Response::builder()
+            .status(StatusCode::OK)
+            .body(Body::from_stream(chunks))
+            .unwrap()
+    }))
+    .await;
+
+    let id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(backend.addr, false)],
+        vec![placement(id, Some(backend.addr))],
+    );
+    let (gateway, _directory, _roots) =
+        gateway_with_response_header_timeout(Vec::new(), initial, Duration::from_millis(250)).await;
+
+    let upload_stream = stream::unfold(0_u8, |step| async move {
+        if step >= 9 {
+            return None;
+        }
+        if step > 0 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        Some((
+            Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'a'; 1024])),
+            step + 1,
+        ))
+    });
+    let upload = reqwest::Client::new()
+        .post(format!("http://{}/upload", gateway.addr))
+        .header("host", "space.neha.example")
+        .body(reqwest::Body::wrap_stream(upload_stream))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload.status(), StatusCode::OK);
+    assert_eq!(upload.text().await.unwrap(), "9216");
+
+    let download = reqwest::Client::new()
+        .get(format!("http://{}/download", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), StatusCode::OK);
+    assert_eq!(download.text().await.unwrap(), "chunk-".repeat(9));
+    gateway.shutdown().await;
+}

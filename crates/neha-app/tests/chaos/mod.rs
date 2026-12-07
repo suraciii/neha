@@ -1210,6 +1210,8 @@ async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> 
         .position(|process| process.addr == addr)
         .context("owner process")?;
     cluster.spaces[index].signal("STOP")?;
+    let mut probe_attempts = 0_u32;
+    let mut last_probe_error: Option<String> = None;
     let paused = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if cluster.owner().await? != Some(owner) {
@@ -1224,23 +1226,51 @@ async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> 
                 })
                 .map(|(_, process)| process.addr)
             {
-                let _ = cluster
+                probe_attempts = probe_attempts.saturating_add(1);
+                if let Err(error) = cluster
                     .direct_client(candidate)
                     .command_with_id(Id::new(), CommandCall::PreferenceList)
-                    .await;
+                    .await
+                {
+                    last_probe_error = Some(format!("{candidate}: {error:#}"));
+                }
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await;
     if paused.is_err() {
+        let heartbeat_age: Option<f64> = sqlx::query_scalar(
+            "SELECT EXTRACT(EPOCH FROM (now() - last_heartbeat))::float8 \
+             FROM cluster_nodes WHERE pod_id = $1",
+        )
+        .bind(owner)
+        .fetch_optional(&cluster.admin)
+        .await?;
+        let current_owner = cluster.owner().await?;
         let nodes = sqlx::query_as::<_, (Uuid, String, String, bool)>(
             "SELECT pod_id, pod_addr, last_heartbeat::text, draining FROM cluster_nodes \
              ORDER BY last_heartbeat DESC",
         )
         .fetch_all(&cluster.admin)
         .await?;
-        anyhow::bail!("paused owner takeover\nowner={owner:?}\nnodes={nodes:?}");
+        let _ = cluster.spaces[index].signal("CONT");
+        let space_logs = cluster
+            .spaces
+            .iter()
+            .enumerate()
+            .map(|(space_index, process)| format!("SPACE {space_index}:\n{}", process.log()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        anyhow::bail!(
+            "paused owner takeover\npaused_owner={owner:?}\ncurrent_owner={current_owner:?}\n\
+             heartbeat_age_s={heartbeat_age:?}\nprobe_attempts={probe_attempts}\n\
+             last_probe_error={last_probe_error:?}\nnodes={nodes:?}\n{space_logs}\n\
+             GATEWAY:\n{}\nWORKER:\n{}\nHOST:\n{}",
+            cluster._gateway.log(),
+            cluster._worker.log(),
+            cluster._host.log()
+        );
     }
     paused.context("paused owner takeover")??;
     cluster.spaces[index].signal("CONT")?;

@@ -67,6 +67,26 @@ pub async fn gateway_with_options(
     (running, directory, roots)
 }
 
+pub async fn gateway_with_response_header_timeout(
+    roots: Vec<TestServer>,
+    snapshot: ClusterSnapshot,
+    response_header_timeout: Duration,
+) -> (RunningGateway, Arc<MemoryDirectory>, Vec<TestServer>) {
+    let directory = Arc::new(MemoryDirectory::default());
+    directory.set(snapshot);
+    let mut config = test_config(
+        roots.iter().map(|root| root.addr.to_string()).collect(),
+        Vec::new(),
+        Duration::from_secs(300),
+    );
+    config.response_header_timeout = response_header_timeout;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let running = serve_with_directory(config, listener, directory.clone())
+        .await
+        .unwrap();
+    (running, directory, roots)
+}
+
 fn test_config(
     root_upstreams: Vec<String>,
     trusted_proxies: Vec<IpNet>,
@@ -79,6 +99,7 @@ fn test_config(
         secret: SECRET.to_vec(),
         trusted_proxies,
         connect_timeout: std::time::Duration::from_millis(750),
+        response_header_timeout: std::time::Duration::from_secs(30),
         refresh_interval: std::time::Duration::from_secs(300),
         websocket_idle_timeout,
         unknown_rate_limit: 2,
@@ -96,6 +117,7 @@ pub async fn single_space_gateway(snapshot: ClusterSnapshot) -> RunningGateway {
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: std::time::Duration::from_millis(750),
+        response_header_timeout: std::time::Duration::from_secs(30),
         refresh_interval: std::time::Duration::from_secs(1),
         websocket_idle_timeout: std::time::Duration::from_secs(300),
         unknown_rate_limit: 2,
