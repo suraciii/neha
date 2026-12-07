@@ -80,11 +80,12 @@ function createUpdater(options) {
   const fs = options.fs;
   const path = options.path;
   const autoUpdater = options.autoUpdater;
+  const electronAutoUpdater = options.electronAutoUpdater ?? null;
   const app = options.app;
   const env = options.env ?? {};
   const userDataDir = options.userDataDir;
   const spaceHome = options.spaceHome;
-  const cleanup = options.cleanup;
+  const quiesce = options.quiesce ?? options.cleanup;
   const getQuitState = options.getQuitState;
   const setQuitState = options.setQuitState;
   const onInstallAborted = options.onInstallAborted ?? (() => {});
@@ -99,6 +100,7 @@ function createUpdater(options) {
 
   const listeners = new Set();
   const updaterListeners = [];
+  const electronUpdaterListeners = [];
   let firstTimer = null;
   let intervalTimer = null;
   let scheduled = false;
@@ -176,6 +178,12 @@ function createUpdater(options) {
     if (!autoUpdater?.on) return;
     autoUpdater.on(event, callback);
     updaterListeners.push([event, callback]);
+  }
+
+  function onElectronUpdater(event, callback) {
+    if (!electronAutoUpdater?.on) return;
+    electronAutoUpdater.on(event, callback);
+    electronUpdaterListeners.push([event, callback]);
   }
 
   function start() {
@@ -426,7 +434,7 @@ function createUpdater(options) {
     stop();
     try {
       await withTimeout(
-        Promise.resolve().then(cleanup),
+        Promise.resolve().then(quiesce),
         "Neha could not stop the Local Space or Local Computer within 15 seconds. Quit Neha manually and try again.",
         "CLEANUP_TIMEOUT",
       );
@@ -568,7 +576,7 @@ function createUpdater(options) {
     if (expected && compareVersions(info.version, expected) !== 0) return;
     markReady(String(info.version).replace(/^v/, ""));
   });
-  onUpdater("before-quit-for-update", () => {
+  onElectronUpdater("before-quit-for-update", () => {
     libraryQuitPending = true;
   });
   onUpdater("error", (error) => {
@@ -609,6 +617,9 @@ function createUpdater(options) {
       stop();
       listeners.clear();
       for (const [event, callback] of updaterListeners) autoUpdater?.removeListener?.(event, callback);
+      for (const [event, callback] of electronUpdaterListeners) {
+        electronAutoUpdater?.removeListener?.(event, callback);
+      }
     },
   };
 }
@@ -617,13 +628,19 @@ function createUpdater(options) {
 function createDesktopUpdater(options = {}) {
   const fs = options.fs ?? require("node:fs");
   const path = options.path ?? require("node:path");
-  const app = options.app ?? require("electron").app;
+  const electron = options.electron ?? require("electron");
+  const app = options.app ?? electron.app;
   const env = options.env ?? process.env;
   const support = options.support ?? buildSupport(app, env);
   const autoUpdater = options.autoUpdater !== undefined
     ? options.autoUpdater
     : support.supported
       ? require("electron-updater").autoUpdater
+      : null;
+  const electronAutoUpdater = options.electronAutoUpdater !== undefined
+    ? options.electronAutoUpdater
+    : support.supported
+      ? electron.autoUpdater ?? null
       : null;
   const timers = options.timers ?? {
     setTimeout,
@@ -639,10 +656,11 @@ function createDesktopUpdater(options = {}) {
     env,
     support,
     autoUpdater,
+    electronAutoUpdater,
     timers,
     userDataDir: options.userDataDir ?? (() => app.getPath("userData")),
     spaceHome: options.spaceHome ?? (() => process.env.NEHA_HOME || path.join(app.getPath("userData"), "space")),
-    openExternal: options.openExternal ?? ((url) => require("electron").shell.openExternal(url)),
+    openExternal: options.openExternal ?? ((url) => electron.shell.openExternal(url)),
     waitForInstallExit: options.waitForInstallExit ?? ((signal) => new Promise((resolve) => {
       if (signal.aborted || typeof app.once !== "function") {
         resolve();

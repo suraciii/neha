@@ -194,10 +194,11 @@ function readyUpdater(main, clock, home, options = {}) {
     fs: options.fs ?? fs,
     path,
     autoUpdater,
+    electronAutoUpdater: options.electronAutoUpdater ?? new EventEmitter(),
     userDataDir: () => home,
     spaceHome: () => path.join(home, "space"),
     currentVersion: "0.2.0",
-    cleanup: () => vm.runInContext("cleanup()", main.context),
+    quiesce: () => vm.runInContext("quiesce()", main.context),
     getQuitState: () => vm.runInContext("({ quitting, cleanupDone, userQuitting })", main.context),
     setQuitState: (next) => {
       main.context.__nextQuitState = next;
@@ -219,6 +220,7 @@ function readyUpdater(main, clock, home, options = {}) {
 
 function nsisContractUpdater(main) {
   const autoUpdater = new EventEmitter();
+  const electronAutoUpdater = new EventEmitter();
   let fails = true;
   let launches = 0;
   let ignored = 0;
@@ -248,13 +250,14 @@ function nsisContractUpdater(main) {
       // BaseUpdater schedules this after install() returns true, before an
       // asynchronous spawn failure necessarily reaches the error listener.
       setImmediate(() => {
-        autoUpdater.emit("before-quit-for-update");
+        electronAutoUpdater.emit("before-quit-for-update");
         main.electron.app.quit();
       });
     },
   });
   return {
     autoUpdater,
+    electronAutoUpdater,
     launches: () => launches,
     ignored: () => ignored,
     succeed() { fails = false; },
@@ -472,14 +475,55 @@ test("an immediate quit after an install timeout waits for the real late cleanup
   assert.equal(main.quitCalls(), 1);
 });
 
+test("installation quiesces a Local Computer that starts during cleanup", async (t) => {
+  const clock = fakeClock();
+  const main = loadMain(t, { timers: clock });
+  const local = localSpaceStarter(main, clock);
+  const child = await local.start(1_000);
+  main.electron.session.defaultSession.cookies = { get: async () => [] };
+  vm.runInContext(
+    `
+      model.local = { localComputer: true };
+      localOrigin = "http://neha-abc.localhost:7337";
+      localListening = "http://127.0.0.1:7337";
+      installDriver = () => {};
+    `,
+    main.context,
+  );
+  const updater = readyUpdater(main, clock, main.home, { waitForInstallExit: async () => {} });
+  t.after(() => updater.dispose());
+  await updater.check({ manual: true });
+  let installerCalls = 0;
+  let servicesAtInstall;
+  updater.__autoUpdater.quitAndInstall = () => {
+    installerCalls += 1;
+    servicesAtInstall = vm.runInContext("hasLocalServices()", main.context);
+  };
+
+  const installing = updater.install({ confirmed: true });
+  await flush();
+  assert.equal(child.killed, true);
+  vm.runInContext("resumeLocalComputer()", main.context);
+  assert.equal(vm.runInContext("loginWatcher !== undefined", main.context), true);
+
+  clock.advance(1_000);
+  assert.equal((await installing).ok, true);
+  assert.equal(installerCalls, 1);
+  assert.equal(servicesAtInstall, false, "the installer starts only after the new watcher stops");
+  assert.equal(vm.runInContext("loginWatcher", main.context), undefined);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+});
+
 test("a late NSIS library quit is blocked after failure and a retry can launch", async (t) => {
   const clock = fakeClock();
   const main = loadMain(t, { timers: clock });
   const nsis = nsisContractUpdater(main);
+  assert.notEqual(nsis.autoUpdater, nsis.electronAutoUpdater);
   let resolveExit;
   const exited = new Promise((resolve) => { resolveExit = resolve; });
   const updater = readyUpdater(main, clock, main.home, {
     autoUpdater: nsis.autoUpdater,
+    electronAutoUpdater: nsis.electronAutoUpdater,
     waitForInstallExit: () => exited,
   });
   t.after(() => updater.dispose());

@@ -2028,6 +2028,13 @@ function cleanup() {
   return task;
 }
 
+/** Wait until the current local services are stopped and cleanup is complete. */
+async function quiesce() {
+  do {
+    await cleanup();
+  } while (!cleanupDone && hasLocalServices());
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -2054,9 +2061,7 @@ if (!app.requestSingleInstanceLock()) {
     desktopUpdater?.stop();
     void (async () => {
       try {
-        do {
-          await cleanup();
-        } while (!cleanupDone && hasLocalServices());
+        await quiesce();
       } finally {
         app.quit();
       }
@@ -2078,7 +2083,7 @@ if (!app.requestSingleInstanceLock()) {
       app,
       userDataDir,
       spaceHome,
-      cleanup,
+      quiesce,
       getQuitState: () => ({ quitting, cleanupDone, userQuitting }),
       setQuitState: (next) => {
         quitting = next.quitting;
