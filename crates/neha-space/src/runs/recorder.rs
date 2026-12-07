@@ -2455,7 +2455,7 @@ impl RunRecorder<'_> {
         let parent = self
             .log
             .store
-            .run_snapshot(self.log.run)
+            .run_identity(self.log.run)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?
             .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
@@ -2484,46 +2484,56 @@ impl RunRecorder<'_> {
         let parent = self
             .log
             .store
-            .run_snapshot(self.log.run)
+            .run_identity(self.log.run)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?
             .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
-        if parent.run.subagent.is_some() {
+        if parent.subagent.is_some() {
             return Ok(ToolOutput::full(
                 "A Subagent cannot stop another Subagent.".to_owned(),
             ));
         }
-        let bot = parent.run.bot;
+        let bot = parent.bot;
         let _gate = self.log.runs.gate(bot).await;
         let batch = self
             .log
             .store
             .subagent_runs(crate::store::read::SubagentQuery {
-                chat: Some(parent.run.chat),
+                chat: Some(parent.chat),
                 bot: Some(bot),
-                acting: Some(parent.run.acting),
+                acting: Some(parent.acting),
                 subagent: Some(subagent),
                 thread: Some(parent.thread),
+                active_only: true,
                 ..Default::default()
             })
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
-        let Some(latest) = batch.runs.iter().max_by_key(|run| run.seq) else {
-            return Ok(ToolOutput::full(
-                "No such Subagent belongs to this Conversation.".to_owned(),
-            ));
+        let latest = if let Some(latest) = batch.runs.iter().max_by_key(|run| run.seq) {
+            latest.clone()
+        } else {
+            let latest = self
+                .log
+                .store
+                .subagent_runs(crate::store::read::SubagentQuery {
+                    chat: Some(parent.chat),
+                    bot: Some(bot),
+                    acting: Some(parent.acting),
+                    subagent: Some(subagent),
+                    thread: Some(parent.thread),
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
+            let Some(latest) = latest.runs.into_iter().next() else {
+                return Ok(ToolOutput::full(
+                    "No such Subagent belongs to this Conversation.".to_owned(),
+                ));
+            };
+            latest
         };
-        let active_ids = batch
-            .runs
-            .iter()
-            .filter(|run| {
-                matches!(
-                    run.status,
-                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                )
-            })
-            .map(|run| run.id)
-            .collect::<Vec<_>>();
+        let active_ids = batch.runs.iter().map(|run| run.id).collect::<Vec<_>>();
         let stopped = {
             let state = self
                 .log
@@ -2539,8 +2549,8 @@ impl RunRecorder<'_> {
                 &state,
                 subagent,
                 bot,
-                parent.run.chat,
-                parent.run.acting,
+                parent.chat,
+                parent.acting,
                 &runs,
             )
         };

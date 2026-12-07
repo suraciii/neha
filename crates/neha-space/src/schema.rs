@@ -788,6 +788,10 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             sqlx::query(statement).execute(&mut *connection).await?;
         }
     }
+    columns = sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
+        .fetch_all(&mut *connection)
+        .await?;
+    columns.sort();
     if [
         "standing_work_id",
         "standing_scheduled_at",

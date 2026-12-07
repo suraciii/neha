@@ -153,12 +153,12 @@ pub(super) async fn run_stop(
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
     }
-    let (target, _) = stop_target(context, account, run).await?;
+    let (target, _) = stop_target(context, account, run, false).await?;
     // The status read and the end it writes are one step under the Bot's gate:
     // a second stop sees the first end, and the run's own writer cannot land
     // an event after it.
     let _gate = context.runs.gate(target.bot).await;
-    let (target, status) = stop_target(context, account, run).await?;
+    let (target, status) = stop_target(context, account, run, true).await?;
     let result = json!({"run": run, "status": RunStatus::Cancelled});
     match status {
         // A retried or repeated stop answers the same way: the run is stopped.
@@ -186,7 +186,10 @@ pub(super) async fn run_stop(
             ApiError::invalid_argument("the run is queued; it has not started"),
         ),
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
-            let (drafts, confirmation) = stop_end_events(context, &target)?;
+            let active = target
+                .active
+                .expect("an active stop target carries its Hot execution body");
+            let (drafts, confirmation) = stop_end_events(context, &active)?;
             let appended = append(
                 context.store,
                 context.state,
@@ -195,8 +198,8 @@ pub(super) async fn run_stop(
                 drafts,
                 Some(result.clone()),
                 crate::commands::maybe_settle_legacy_command(
-                    target.settles_command,
-                    target.command,
+                    active.settles_command,
+                    active.command,
                     confirmation,
                 ),
             )
@@ -219,6 +222,12 @@ fn run_is_active(run: &RunView) -> bool {
     )
 }
 
+struct StopTarget {
+    bot: Id,
+    origin: neha::record::RunOrigin,
+    active: Option<RunView>,
+}
+
 /// Reads the stop target and its authoritative status under the caller's
 /// current gate. Active execution state stays Hot; a terminal status always
 /// comes from the projection snapshot.
@@ -226,19 +235,25 @@ async fn stop_target(
     context: &CommandContext<'_>,
     account: &Account,
     run: Id,
-) -> Result<(RunView, RunStatus), ApiError> {
+    load_active_body: bool,
+) -> Result<(StopTarget, RunStatus), ApiError> {
     let projected = context
         .store
-        .run_snapshot(run)
+        .run_identity(run)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ApiError::not_found("no such run"))?
-        .run;
+        .ok_or_else(|| ApiError::not_found("no such run"))?;
+    if projected.id != run {
+        return Err(ApiError::not_found("no such run"));
+    }
     let state = context
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    if !run_is_active(&projected) {
+    if !matches!(
+        projected.status,
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+    ) {
         may_stop_run_identity(
             &state,
             projected.bot,
@@ -248,12 +263,26 @@ async fn stop_target(
             account.id,
         )?;
         let status = projected.status;
-        return Ok((projected, status));
+        return Ok((
+            StopTarget {
+                bot: projected.bot,
+                origin: projected.origin,
+                active: None,
+            },
+            status,
+        ));
     }
     if let Some(target) = state.runs.get(&run).filter(|target| run_is_active(target)) {
         may_stop_run(&state, target, account.id)?;
         let status = target.status;
-        return Ok((target.clone(), status));
+        return Ok((
+            StopTarget {
+                bot: target.bot,
+                origin: target.origin,
+                active: load_active_body.then(|| target.clone()),
+            },
+            status,
+        ));
     }
     Err(ApiError::not_found("no such run"))
 }

@@ -482,6 +482,15 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
     .await
     .unwrap();
     assert!(history_index.is_some());
+    for index in ["proj_runs_history", "proj_runs_subagent_thread"] {
+        let definition: Option<String> =
+            sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+                .bind(index)
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert!(definition.is_some(), "missing N-1 repair for {index}");
+    }
     for column in [
         "standing_command",
         "standing_interval",

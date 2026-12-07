@@ -33,13 +33,13 @@ use crate::state::{MessageView, State, WakeupState};
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::read::{
-    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest,
-    HistorySnapshot, MESSAGE_COLUMNS, MessageSearch, NotificationRow, PAGE_COLUMNS, RUN_COLUMNS,
-    ReadRequest, ReadResponse, RunActionTool, RunListQuery, RunReadRequest, RunReadRow,
-    RunSnapshot, RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow,
-    StandingBaselineRequest, SubagentQuery, SubagentReadRow, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
-    bot_usages, optional_id, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
-    sqlite_fts_query, standing_baseline_from_rows,
+    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, FILE_COLUMNS, FileSearch, FileSearchMatch,
+    HistoryRequest, HistorySnapshot, MESSAGE_COLUMNS, MessageSearch, NotificationRow, PAGE_COLUMNS,
+    RUN_COLUMNS, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
+    RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
+    StandingBaselineCandidateRow, StandingBaselineRequest, SubagentQuery, SubagentReadRow,
+    TERMINAL_RUN_STATUSES, THREAD_COLUMNS, bot_usages, optional_id, ordered_events, read_limit,
+    search_like_pattern, sorted_unique_ids, sqlite_fts_query, standing_baseline_from_rows,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2807,6 +2807,15 @@ async fn read_sqlite_subagents(
             conditions.push("thread_id IS NULL".to_owned());
         }
     }
+    if query.active_only {
+        conditions.push(format!("status IN ({ACTIVE_RUN_STATUSES})"));
+    }
+    let details = if query.active_only {
+        "subagent_title, NULL AS result, NULL AS error, 0 AS step_count, 0 AS plan_count"
+    } else {
+        "subagent_title, result, error, json_array_length(steps_json) AS step_count, \
+         json_array_length(plan_json) AS plan_count"
+    };
     let table = if query.thread.is_some() {
         "proj_runs INDEXED BY proj_runs_subagent_thread"
     } else {
@@ -2819,8 +2828,7 @@ async fn read_sqlite_subagents(
     };
     let mut sql = format!(
         "SELECT run_id, subagent, chat_id, bot_id, acting_id, origin, seq, started_at, status, \
-         subagent_title, result, error, json_array_length(steps_json) AS step_count, \
-         json_array_length(plan_json) AS plan_count FROM {table} WHERE {}{order}",
+         {details} FROM {table} WHERE {}{order}",
         conditions.join(" AND ")
     );
     if limit.is_some() {
@@ -2922,6 +2930,16 @@ async fn read_projection(
             .await?;
             ReadResponse::Run(Box::new(row.map(|row| row.into_view()).transpose()?))
         }
+        ReadRequest::RunIdentity { run } => {
+            let row = sqlx::query_as::<sqlx::Sqlite, RunIdentityRow>(
+                "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status \
+                 FROM proj_runs WHERE run_id = ?",
+            )
+            .bind(run.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::RunIdentity(Box::new(row.map(|row| row.into_identity()).transpose()?))
+        }
         ReadRequest::Runs(request) => {
             ReadResponse::Runs(read_sqlite_runs(&mut transaction, request).await?)
         }
@@ -2956,9 +2974,9 @@ async fn read_projection(
             ReadResponse::File(row.map(|row| row.into_view()).transpose()?)
         }
         ReadRequest::ActionImage { run, action } => {
-            let image = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT a.image_sha256 FROM proj_run_actions a \
-                 JOIN proj_runs r ON r.run_id = a.run_id \
+            let image = sqlx::query_as::<sqlx::Sqlite, ActionImageRow>(
+                "SELECT r.run_id, r.chat_id, r.acting_id, r.status, a.image_sha256 \
+                 FROM proj_run_actions a JOIN proj_runs r ON r.run_id = a.run_id \
                  WHERE a.run_id = ? AND a.action_id = ? \
                  AND r.status IN ('succeeded', 'failed', 'cancelled')",
             )
@@ -2966,7 +2984,8 @@ async fn read_projection(
             .bind(action.to_string())
             .fetch_optional(&mut *transaction)
             .await?
-            .flatten();
+            .map(|row| row.into_snapshot())
+            .transpose()?;
             ReadResponse::ActionImage(image)
         }
         ReadRequest::Page { page } => {

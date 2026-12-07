@@ -249,6 +249,9 @@ impl Fixture {
             Self::Postgres { _pool, space, .. } => {
                 let mut connection = _pool.acquire().await.unwrap();
                 let mut transaction = connection.begin().await.unwrap();
+                // Tiny fixtures do not yield natural index plans. This setting
+                // proves index availability and key shape only; it is not a
+                // claim about the production planner's chosen access path.
                 sqlx::query("SET LOCAL enable_seqscan = off")
                     .execute(&mut *transaction)
                     .await
@@ -1837,6 +1840,131 @@ async fn subagent_run(
     run
 }
 
+async fn group_image_contract(fixture: &Fixture, base: &Base) {
+    let group: Id = serde_json::from_value(
+        fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::GroupCreate(GroupCreate {
+                    name: "Images".to_owned(),
+                    users: vec![base.member.account.id],
+                    bots: vec![base.bot],
+                    public: false,
+                }),
+            )
+            .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    let message = Id::new();
+    let run = Id::new();
+    let action = Id::new();
+    let image = blob(fixture, b"group terminal image").await;
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({"message": message, "chat": group, "text": "capture"}),
+                ),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "chat": group, "bot": base.bot,
+                           "command": Id::new(), "message": message,
+                           "settles_command": false}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "chat": group, "bot": base.bot,
+                           "command": Id::new(), "message": message}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::ActionStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "step": 1, "action": action,
+                           "tool": "screenshot", "arguments": {}}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::ActionFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "step": 1, "action": action,
+                           "tool": "screenshot", "status": "succeeded",
+                           "output": "ok", "image": image}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "status": "succeeded", "reply": null,
+                           "usage": null, "error": null}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
+    fixture
+        .running()
+        .test_fields()
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .remove(&run);
+    let path = format!("/api/runs/{run}/actions/{action}/image");
+    let picture = http_get(fixture, &base.owner, &path).await;
+    assert_eq!(picture.status(), StatusCode::OK);
+    assert_eq!(
+        picture.bytes().await.unwrap(),
+        b"group terminal image".as_slice()
+    );
+    assert_eq!(
+        http_get(fixture, &base.member, &path).await.status(),
+        StatusCode::NOT_FOUND,
+        "a Group reader cannot read another User's action picture"
+    );
+    fixture
+        .append(
+            vec![draft(
+                EventKind::GroupDeleted,
+                Author::User(base.owner.account.id),
+                json!({"group": group, "deleted_by": base.owner.account.id,
+                       "members": [base.owner.account.id, base.member.account.id]}),
+            )],
+            None,
+        )
+        .await;
+    assert_eq!(
+        http_get(fixture, &base.owner, &path).await.status(),
+        StatusCode::NOT_FOUND,
+        "a deleted Group closes its terminal picture history"
+    );
+    assert!(
+        fixture
+            .command(
+                &base.owner,
+                CommandCall::RunList(RunList {
+                    chat: Some(group),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .command(&base.owner, CommandCall::SubagentList { chat: group },)
+            .await
+            .is_err()
+    );
+}
+
 async fn subagent_contract(fixture: &Fixture, base: &Base) {
     let now = Timestamp::from_microseconds(NOW_MICROS).unwrap();
     let parent = terminal_run(
@@ -1872,7 +2000,7 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
     )
     .await;
     let failed = Id::new();
-    subagent_run(
+    let failed_run = subagent_run(
         fixture,
         base,
         parent,
@@ -1883,6 +2011,11 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
         now,
     )
     .await;
+    {
+        let mut state = fixture.running().test_fields().state.write().unwrap();
+        state.runs.remove(&latest);
+        state.runs.remove(&failed_run);
+    }
     let active = Id::new();
     let active_run = subagent_run(
         fixture,
@@ -2107,16 +2240,6 @@ async fn run_contract(fixture: &Fixture) {
     assert_eq!(shown["steps"].as_array().unwrap().len(), 1);
     assert!(shown["error"].is_null());
     assert!(shown.get("position").is_none());
-    let hot_terminal = fixture
-        .running()
-        .test_fields()
-        .state
-        .read()
-        .unwrap()
-        .runs
-        .get(&terminal)
-        .cloned()
-        .unwrap();
     fixture
         .running()
         .test_fields()
@@ -2174,14 +2297,6 @@ async fn run_contract(fixture: &Fixture) {
         )
         .await;
     assert_eq!(detail["action"]["output"], json!("ok"));
-    fixture
-        .running()
-        .test_fields()
-        .state
-        .write()
-        .unwrap()
-        .runs
-        .insert(terminal, hot_terminal);
     assert!(
         fixture
             .command(&base.member, CommandCall::RunShow { run: terminal })
@@ -2293,6 +2408,79 @@ async fn run_contract(fixture: &Fixture) {
         .await;
     assert_eq!(second_page["runs"][0]["run"], json!(page_runs[0]));
 
+    let timed = Id::new();
+    let timed_command = Id::new();
+    let started_at = Timestamp::from_microseconds(1_000_000).unwrap();
+    let finished_at = Timestamp::from_microseconds(3_500_000).unwrap();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({"run": timed, "chat": base.chat, "bot": base.bot,
+                           "command": timed_command, "message": base.message,
+                           "settles_command": false}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": timed, "chat": base.chat, "bot": base.bot,
+                           "command": timed_command, "message": base.message}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunStep,
+                    Author::Bot(base.bot),
+                    json!({"run": timed, "step": 1, "tool_calls": 0}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            Some(started_at),
+        )
+        .await;
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": timed, "status": "succeeded", "reply": null,
+                       "usage": null, "error": null}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            Some(finished_at),
+        )
+        .await;
+    fixture
+        .running()
+        .test_fields()
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .remove(&timed);
+    let timed_list = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::RunList(RunList {
+                chat: Some(base.chat),
+                ..RunList::default()
+            }),
+        )
+        .await;
+    let timed_header = timed_list["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["run"] == json!(timed))
+        .unwrap();
+    assert_eq!(timed_header["started_at"], json!("1970-01-01T00:00:01Z"));
+    assert_eq!(timed_header["finished_at"], json!("1970-01-01T00:00:03.5Z"));
+    assert_eq!(timed_header["duration_ms"], json!(2500));
+
     let first = fixture
         .running()
         .queue_run_for_test(base.bot, base.chat, base.owner.account.id);
@@ -2351,7 +2539,19 @@ async fn run_contract(fixture: &Fixture) {
         state.runs.remove(&first);
         state.runs.remove(&second);
     }
+    group_image_contract(fixture, &base).await;
     subagent_contract(fixture, &base).await;
+    assert_eq!(
+        http_get(
+            fixture,
+            &base.owner,
+            &format!("/api/runs/{terminal}/actions/{terminal_action}/image"),
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND,
+        "a deleted Bot removes the terminal picture read path"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

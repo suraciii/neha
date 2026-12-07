@@ -916,6 +916,17 @@ impl StoreReader {
             .run()
     }
 
+    /// Reads only the identity, Thread anchor, and status used by Hot gates.
+    pub(crate) async fn run_identity(
+        &self,
+        run: Id,
+    ) -> Result<Option<read::RunIdentity>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::RunIdentity { run })
+            .await?
+            .run_identity()
+    }
+
     /// Reads one Run of any status with its projected actions and auxiliary
     /// history fields from one SQL snapshot.
     pub(crate) async fn run_snapshot(
@@ -1024,8 +1035,13 @@ impl StoreReader {
             .file()
     }
 
-    /// Reads one terminal Run action's picture digest.
-    pub async fn action_image(&self, run: Id, action: Id) -> Result<Option<String>, StoreError> {
+    /// Reads one terminal Run action's picture digest with the Run identity
+    /// needed for the route's current Hot ACL check.
+    pub(crate) async fn action_image(
+        &self,
+        run: Id,
+        action: Id,
+    ) -> Result<Option<read::ActionImageSnapshot>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::ActionImage { run, action })
             .await?
@@ -1386,6 +1402,14 @@ impl Store {
         runs: &[Id],
     ) -> Result<HashMap<Id, StoredRunMetadata>, StoreError> {
         self.backend.run_metadata(runs).await
+    }
+
+    /// Reads only the identity, Thread anchor, and status used by Hot gates.
+    pub(crate) async fn run_identity(
+        &self,
+        run: Id,
+    ) -> Result<Option<read::RunIdentity>, StoreError> {
+        self.reader().run_identity(run).await
     }
 
     /// Reads one Run of any status with its projected actions.

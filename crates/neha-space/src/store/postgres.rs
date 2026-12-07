@@ -38,12 +38,12 @@ use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{MessageView, State, WakeupState};
 
 use super::read::{
-    ACTIVE_RUN_STATUSES, FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest,
+    ACTIVE_RUN_STATUSES, ActionImageRow, FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest,
     HistorySnapshot, MessageSearch, NotificationRow, PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS,
     PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, ReadRequest, ReadResponse, RunActionTool,
-    RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
-    StandingBaselineCandidateRow, StandingBaselineRequest, SubagentQuery, SubagentReadRow,
-    TERMINAL_RUN_STATUSES, bot_usages, optional_id, ordered_events, read_limit,
+    RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
+    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, SubagentQuery,
+    SubagentReadRow, TERMINAL_RUN_STATUSES, bot_usages, optional_id, ordered_events, read_limit,
     search_like_pattern, sorted_unique_ids, standing_baseline_from_rows,
 };
 use super::{
@@ -2653,6 +2653,16 @@ async fn read_postgres_subagents(
             conditions.push("thread_id IS NULL".to_owned());
         }
     }
+    if query.active_only {
+        conditions.push(format!("status IN ({ACTIVE_RUN_STATUSES})"));
+    }
+    let details = if query.active_only {
+        "subagent_title, NULL::TEXT AS result, NULL::TEXT AS error, 0::BIGINT AS step_count, \
+         0::BIGINT AS plan_count"
+    } else {
+        "subagent_title, result, error, jsonb_array_length(steps_json::jsonb)::BIGINT AS step_count, \
+         jsonb_array_length(plan_json::jsonb)::BIGINT AS plan_count"
+    };
     let order = if query.thread.is_none() || limit.is_some() {
         " ORDER BY seq DESC, run_id DESC"
     } else {
@@ -2660,8 +2670,7 @@ async fn read_postgres_subagents(
     };
     let mut sql = format!(
         "SELECT run_id, subagent, chat_id, bot_id, acting_id, origin, seq, started_at, status, \
-         subagent_title, result, error, jsonb_array_length(steps_json::jsonb)::BIGINT AS step_count, \
-         jsonb_array_length(plan_json::jsonb)::BIGINT AS plan_count FROM proj_runs WHERE {}{order}",
+         {details} FROM proj_runs WHERE {}{order}",
         conditions.join(" AND ")
     );
     if limit.is_some() {
@@ -2793,6 +2802,18 @@ async fn read_projection_snapshot(
             .await?;
             ReadResponse::Run(Box::new(row.map(|row| row.into_view()).transpose()?))
         }
+        ReadRequest::RunIdentity { run } => {
+            let row = space_raw_query_as::<RunIdentityRow>(
+                space_id,
+                "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status \
+                 FROM proj_runs WHERE space_id = $1 AND run_id = $2",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(run.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::RunIdentity(Box::new(row.map(|row| row.into_identity()).transpose()?))
+        }
         ReadRequest::Runs(request) => {
             ReadResponse::Runs(read_postgres_runs(&mut transaction, space_id, request).await?)
         }
@@ -2831,9 +2852,10 @@ async fn read_projection_snapshot(
             ReadResponse::File(row.map(|row| row.into_view()).transpose()?)
         }
         ReadRequest::ActionImage { run, action } => {
-            let image = space_raw_query_scalar::<Option<String>>(
+            let image = space_raw_query_as::<ActionImageRow>(
                 space_id,
-                "SELECT a.image_sha256 FROM proj_run_actions a \
+                "SELECT r.run_id, r.chat_id, r.acting_id, r.status, a.image_sha256 \
+                 FROM proj_run_actions a \
                  JOIN proj_runs r ON r.space_id = a.space_id AND r.run_id = a.run_id \
                  WHERE a.space_id = $1 AND a.run_id = $2 AND a.action_id = $3 \
                  AND r.status IN ('succeeded', 'failed', 'cancelled')",
@@ -2843,7 +2865,8 @@ async fn read_projection_snapshot(
             .bind(action.to_string())
             .fetch_optional(&mut *transaction)
             .await?
-            .flatten();
+            .map(|row| row.into_snapshot())
+            .transpose()?;
             ReadResponse::ActionImage(image)
         }
         ReadRequest::Page { page } => {

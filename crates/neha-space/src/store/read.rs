@@ -446,6 +446,9 @@ pub(crate) enum ReadRequest {
     Run {
         run: Id,
     },
+    RunIdentity {
+        run: Id,
+    },
     Runs(RunReadRequest),
     Subagents(SubagentQuery),
     BotUsages {
@@ -498,11 +501,12 @@ pub(crate) enum ReadResponse {
     Threads(Vec<ThreadSnapshot>),
     Files(Vec<FileView>),
     Run(Box<Option<RunView>>),
+    RunIdentity(Box<Option<RunIdentity>>),
     Runs(RunSnapshotBatch),
     Subagents(SubagentBatch),
     BotUsages(HashMap<Id, BotUsage>),
     File(Option<FileView>),
-    ActionImage(Option<String>),
+    ActionImage(Option<ActionImageSnapshot>),
     Page(Option<PageView>),
     PageLibrary(PageLibraryRows),
     PluginEvents(Vec<Event>),
@@ -550,6 +554,13 @@ impl ReadResponse {
         }
     }
 
+    pub(crate) fn run_identity(self) -> Result<Option<RunIdentity>, StoreError> {
+        match self {
+            Self::RunIdentity(run) => Ok(*run),
+            _ => Err(Self::wrong_response("Run identity")),
+        }
+    }
+
     pub(crate) fn runs(self) -> Result<RunSnapshotBatch, StoreError> {
         match self {
             Self::Runs(runs) => Ok(runs),
@@ -578,7 +589,7 @@ impl ReadResponse {
         }
     }
 
-    pub(crate) fn action_image(self) -> Result<Option<String>, StoreError> {
+    pub(crate) fn action_image(self) -> Result<Option<ActionImageSnapshot>, StoreError> {
         match self {
             Self::ActionImage(image) => Ok(image),
             _ => Err(Self::wrong_response("action image")),
@@ -769,13 +780,14 @@ pub(crate) struct SubagentQuery {
     /// anchor, and `Some(Some(thread))` selects one Group Thread.
     pub(crate) thread: Option<Option<Id>>,
     pub(crate) limit: Option<usize>,
+    /// Select only active Runs and omit terminal result/error/step payloads.
+    pub(crate) active_only: bool,
 }
 
 /// One projected Run and the auxiliary values its history view needs.
 #[derive(Clone, Debug)]
 pub(crate) struct RunSnapshot {
     pub(crate) run: RunView,
-    pub(crate) thread: Option<Id>,
     pub(crate) metadata: Option<StoredRunMetadata>,
     pub(crate) has_reasoning: bool,
     /// Only the fields needed to count external calls in list and summary
@@ -796,6 +808,78 @@ pub(crate) struct RunActionTool {
 pub(crate) struct RunSnapshotBatch {
     pub(crate) runs: Vec<RunSnapshot>,
     pub(crate) watermark: Seq,
+}
+
+/// The terminal Run identity and action digest one picture route needs.
+#[derive(Clone, Debug)]
+pub(crate) struct ActionImageSnapshot {
+    pub(crate) run: Id,
+    pub(crate) chat: Id,
+    pub(crate) acting: Id,
+    pub(crate) status: RunStatus,
+    pub(crate) digest: Option<String>,
+}
+
+/// The Run identity and status needed by gates without loading its body.
+#[derive(Clone, Debug)]
+pub(crate) struct RunIdentity {
+    pub(crate) id: Id,
+    pub(crate) chat: Id,
+    pub(crate) thread: Option<Id>,
+    pub(crate) bot: Id,
+    pub(crate) acting: Id,
+    pub(crate) subagent: Option<Id>,
+    pub(crate) origin: RunOrigin,
+    pub(crate) status: RunStatus,
+}
+
+#[derive(Debug)]
+pub(crate) struct RunIdentityRow {
+    pub(crate) run_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) thread_id: Option<String>,
+    pub(crate) bot_id: String,
+    pub(crate) acting_id: String,
+    pub(crate) subagent: Option<String>,
+    pub(crate) origin: String,
+    pub(crate) status: String,
+}
+
+impl RunIdentityRow {
+    pub(crate) fn into_identity(self) -> Result<RunIdentity, StoreError> {
+        Ok(RunIdentity {
+            id: id(self.run_id)?,
+            chat: id(self.chat_id)?,
+            thread: optional_id(self.thread_id)?,
+            bot: id(self.bot_id)?,
+            acting: id(self.acting_id)?,
+            subagent: optional_id(self.subagent)?,
+            origin: scalar(self.origin)?,
+            status: scalar(self.status)?,
+        })
+    }
+}
+
+/// The joined SQL row decoded before the route applies its Hot ACL.
+#[derive(Debug)]
+pub(crate) struct ActionImageRow {
+    pub(crate) run_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) acting_id: String,
+    pub(crate) status: String,
+    pub(crate) image_sha256: Option<String>,
+}
+
+impl ActionImageRow {
+    pub(crate) fn into_snapshot(self) -> Result<ActionImageSnapshot, StoreError> {
+        Ok(ActionImageSnapshot {
+            run: id(self.run_id)?,
+            chat: id(self.chat_id)?,
+            acting: id(self.acting_id)?,
+            status: scalar(self.status)?,
+            digest: self.image_sha256,
+        })
+    }
 }
 
 /// The Subagent fields list/show/stop need without loading Run bodies.
@@ -847,13 +931,11 @@ impl RunReadRow {
                 })
             })
             .transpose()?;
-        let thread = optional_id(self.run.thread_id.clone())?;
         let finished_at = optional_timestamp(self.finished_at)?;
         let mut run = self.run.into_view()?;
         run.finished_at = finished_at;
         Ok(RunSnapshot {
             run,
-            thread,
             metadata,
             has_reasoning,
             action_tools: Vec::new(),
@@ -891,6 +973,51 @@ macro_rules! impl_projection_row {
         }
     };
 }
+
+impl_projection_row!(
+    ActionImageRow,
+    sqlx::sqlite::SqliteRow,
+    run_id,
+    chat_id,
+    acting_id,
+    status,
+    image_sha256
+);
+impl_projection_row!(
+    RunIdentityRow,
+    sqlx::sqlite::SqliteRow,
+    run_id,
+    chat_id,
+    thread_id,
+    bot_id,
+    acting_id,
+    subagent,
+    origin,
+    status
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    ActionImageRow,
+    sqlx::postgres::PgRow,
+    run_id,
+    chat_id,
+    acting_id,
+    status,
+    image_sha256
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    RunIdentityRow,
+    sqlx::postgres::PgRow,
+    run_id,
+    chat_id,
+    thread_id,
+    bot_id,
+    acting_id,
+    subagent,
+    origin,
+    status
+);
 
 macro_rules! impl_run_read_row {
     ($row:ty) => {
@@ -1698,8 +1825,8 @@ impl RunRow {
             seq: seq(self.seq)?,
             started: optional_seq(self.started_seq)?,
             started_at: optional_timestamp(self.started_at)?,
-            // Schema 37's Run row has no end-time column. #593's paginated
-            // inspection reads Hot state; RunShow skips this wire-hidden field.
+            // RunRow has no physical end-time column. RunReadRow fills this
+            // from the RunFinished event at usage_seq; RunShow skips the field.
             finished_at: None,
             status: scalar(self.status)?,
             reply: optional_id(self.reply_id)?,

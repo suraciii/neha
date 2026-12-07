@@ -131,15 +131,16 @@ pub(super) async fn stop(
         .store
         .subagent_runs(SubagentQuery {
             subagent: Some(subagent),
+            active_only: true,
             ..SubagentQuery::default()
         })
         .await
         .map_err(store_error)?;
-    let latest = batch
-        .runs
-        .first()
-        .cloned()
-        .ok_or_else(|| ApiError::not_found("no such Subagent"))?;
+    let latest = if let Some(active) = batch.runs.first() {
+        active.clone()
+    } else {
+        latest_subagent(context, account, subagent).await?
+    };
     {
         let state = context
             .state
@@ -157,17 +158,7 @@ pub(super) async fn stop(
             account.id,
         )?;
     }
-    let active_ids = batch
-        .runs
-        .iter()
-        .filter(|run| {
-            matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            )
-        })
-        .map(|run| run.id)
-        .collect::<Vec<_>>();
+    let active_ids = batch.runs.iter().map(|run| run.id).collect::<Vec<_>>();
     let (target, stopped) = {
         let state = context
             .state
