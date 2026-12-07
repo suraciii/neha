@@ -9,7 +9,7 @@ use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
 use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
-use crate::schema::{SCHEMA_VERSION, SchemaError, V37_TABLES};
+use crate::schema::{SCHEMA_VERSION, SchemaError, V37_TABLES, V38_TABLES};
 
 const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
     "meta",
@@ -41,15 +41,19 @@ const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
 /// The tables an issued PostgreSQL v36 baseline already contains.
 pub(crate) const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
 
-const fn all_space_tables() -> [&'static str; 39] {
-    let mut tables = [""; 39];
+const fn all_space_tables() -> [&'static str; 41] {
+    let mut tables = [""; 41];
     let mut index = 0;
     while index < BASELINE_V36_TABLE_NAMES.len() {
         tables[index] = BASELINE_V36_TABLE_NAMES[index];
         index += 1;
     }
-    while index < tables.len() - 1 {
+    while index < BASELINE_V36_TABLE_NAMES.len() + V37_TABLES.len() {
         tables[index] = V37_TABLES[index - BASELINE_V36_TABLE_NAMES.len()];
+        index += 1;
+    }
+    while index < tables.len() - 1 {
+        tables[index] = V38_TABLES[index - BASELINE_V36_TABLE_NAMES.len() - V37_TABLES.len()];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -162,6 +166,12 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_seq ON proj_group_bot_activity(space_id, bot_id, last_seq DESC)",
 ];
 
+/// The additive schema 38 auxiliary tables, also used by `--expand`.
+const V38_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS run_reasoning (space_id UUID NOT NULL, run TEXT NOT NULL, step INTEGER NOT NULL, text TEXT, preview TEXT NOT NULL, text_bytes INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL DEFAULT 0, redacted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(space_id, run, step))",
+    "CREATE TABLE IF NOT EXISTS run_metadata (space_id UUID NOT NULL, run TEXT NOT NULL, model_name TEXT NOT NULL, thinking_level TEXT, PRIMARY KEY(space_id, run))",
+];
+
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 6] = [
     ("subagent", "TEXT"),
@@ -211,14 +221,15 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         ensure_cluster_schema(&mut transaction).await?;
         ensure_device_login_schema(&mut transaction).await?;
         ensure_v37_schema(&mut transaction).await?;
+        ensure_v38_schema(&mut transaction).await?;
         ensure_migrate_reader(&mut transaction).await?;
         enable_space_security(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
         transaction.commit().await?;
         return Ok(());
     }
-    // Older issued baselines can be rebuilt in place. A v36 baseline is the
-    // rolling-upgrade boundary: its v37 objects must come from the explicit
+    // Older issued baselines can be rebuilt in place. A v37 baseline is the
+    // rolling-upgrade boundary: its v37 and v38 objects must come from the explicit
     // expand command, never from a Pod's implicit initialization.
     if host_version
         .is_some_and(|version| (HOST_SCHEMA_VERSION - 1..=HOST_SCHEMA_VERSION).contains(&version))
@@ -239,17 +250,21 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         ensure_cluster_schema(&mut transaction).await?;
         ensure_device_login_schema(&mut transaction).await?;
         if space_version == Some(SCHEMA_VERSION - 1) {
-            if !v37_tables_present(&mut transaction).await? {
+            if !v37_tables_present(&mut transaction).await?
+                || !v38_tables_present(&mut transaction).await?
+            {
                 return Err(SchemaError::Database(sqlx::Error::Configuration(
-                    "the PostgreSQL schema 36 baseline has no schema 37 objects; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema 37 baseline has no schema 37 or 38 objects; run migrate-schema --expand before startup"
                         .into(),
                 )));
             }
-            // The v37 objects were expanded under v36. Bring their additive
-            // Run columns up to this build without advancing the baseline.
+            // The v37 and v38 objects were expanded under v37. Bring the
+            // additive Run columns up to this build without advancing the baseline.
             ensure_v37_schema(&mut transaction).await?;
+            ensure_v38_schema(&mut transaction).await?;
         } else {
             ensure_v37_schema(&mut transaction).await?;
+            ensure_v38_schema(&mut transaction).await?;
             sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
                 .bind(SCHEMA_VERSION)
                 .bind(SCHEMA_VERSION - 1)
@@ -271,6 +286,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
     ensure_v37_entity_index(&mut transaction).await?;
+    ensure_v38_schema(&mut transaction).await?;
     for statement in HOST_SCHEMA {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
@@ -298,6 +314,14 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
             .await?;
     }
     ensure_v37_entity_index(connection).await?;
+    Ok(())
+}
+
+/// Creates the additive schema 38 auxiliary tables without changing baselines.
+pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    for statement in V38_SCHEMA {
+        sqlx::query(*statement).execute(&mut *connection).await?;
+    }
     Ok(())
 }
 
@@ -587,6 +611,22 @@ pub(crate) async fn v37_tables_present(connection: &mut PgConnection) -> Result<
     Ok(true)
 }
 
+pub(crate) async fn v38_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    for table in V38_TABLES {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_name = $1)",
+        )
+        .bind(table)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !exists {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 async fn check_version(
     connection: &mut PgConnection,
     table: &str,
@@ -655,8 +695,12 @@ pub(super) async fn enable_space_security(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_SCHEMA};
-    use crate::schema::{V37_TABLES, VERSION_THIRTY_SEVEN_STATEMENTS};
+    use super::{
+        HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_SCHEMA, V38_SCHEMA,
+    };
+    use crate::schema::{
+        V37_TABLES, V38_TABLES, VERSION_THIRTY_EIGHT_STATEMENTS, VERSION_THIRTY_SEVEN_STATEMENTS,
+    };
 
     #[test]
     fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
@@ -664,7 +708,8 @@ mod tests {
         assert!(SPACE_TABLES.contains(&"space_worker_cleanups"));
         assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
         assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
-        assert_eq!(&SPACE_TABLES[24..SPACE_TABLES.len() - 1], V37_TABLES);
+        assert_eq!(&SPACE_TABLES[24..38], V37_TABLES);
+        assert_eq!(&SPACE_TABLES[38..SPACE_TABLES.len() - 1], V38_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -674,6 +719,7 @@ mod tests {
             let statement = SPACE_SCHEMA
                 .iter()
                 .chain(V37_SCHEMA)
+                .chain(V38_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -915,8 +961,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn v38_sqlite_and_postgres_ddl_have_the_same_portable_shape() {
+        let sqlite_tables = VERSION_THIRTY_EIGHT_STATEMENTS
+            .iter()
+            .filter_map(|statement| {
+                statement
+                    .strip_prefix("CREATE TABLE IF NOT EXISTS ")
+                    .map(|_| {
+                        let (name, columns, primary_key) = table_shape(statement);
+                        (name, (columns, primary_key))
+                    })
+            })
+            .collect::<BTreeMap<_, _>>();
+        let postgres_tables = V38_SCHEMA
+            .iter()
+            .filter_map(|statement| {
+                statement
+                    .strip_prefix("CREATE TABLE IF NOT EXISTS ")
+                    .map(|_| {
+                        let (name, columns, primary_key) = table_shape(statement);
+                        (name, (columns, primary_key))
+                    })
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(sqlite_tables.len(), V38_TABLES.len());
+        assert_eq!(postgres_tables.len(), V38_TABLES.len());
+        for table in V38_TABLES {
+            let (sqlite_columns, sqlite_key) = &sqlite_tables[table];
+            let (postgres_columns, postgres_key) = &postgres_tables[table];
+            let postgres_columns = postgres_columns
+                .iter()
+                .filter(|(name, _)| name.as_str() != "space_id")
+                .map(|(name, column)| (name.clone(), (*column).clone()))
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(sqlite_columns, &postgres_columns, "{table} columns");
+            assert_eq!(
+                postgres_key.first().map(String::as_str),
+                Some("space_id"),
+                "{table} primary key must start with space_id"
+            );
+            assert_eq!(
+                sqlite_key,
+                &postgres_key
+                    .iter()
+                    .filter(|name| name.as_str() != "space_id")
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                "{table} primary key"
+            );
+        }
+    }
+
     #[tokio::test]
-    async fn postgres_v36_with_expanded_v37_objects_requires_expand_for_run_columns() {
+    async fn postgres_v37_with_missing_expanded_objects_requires_expand() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
         };
@@ -925,7 +1023,7 @@ mod tests {
             .await
             .unwrap();
         let mut connection = admin.acquire().await.unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 36, min_reader_version = 36")
+        sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
             .execute(&mut *connection)
             .await
             .unwrap();
@@ -944,7 +1042,20 @@ mod tests {
             .await
             .unwrap();
         }
+        for table in V38_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
         drop(connection);
+        let error = crate::postgres::verify_schema_versions(&_pool)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("migrate-schema --expand"),
+            "{error}"
+        );
         let error = super::initialize(&admin).await.unwrap_err();
         assert!(
             matches!(
@@ -972,6 +1083,14 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 0, "startup must not add missing expanded columns");
+        for table in V38_TABLES {
+            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+            assert!(!present, "startup must not add missing schema 38 tables");
+        }
 
         // The explicit owner-side expand remains the repair path. It must not
         // consult the startup presence gate that just refused this database.
@@ -996,6 +1115,14 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 6);
+        for table in V38_TABLES {
+            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+            assert!(present, "expand did not create {table}");
+        }
     }
     #[tokio::test]
     async fn postgres_v37_ensure_adds_subagent_columns_to_existing_runs() {

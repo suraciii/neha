@@ -34,6 +34,17 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
+/// The normalized reasoning text a Provider exposed for one reply.
+///
+/// Provider-native signatures and encrypted thinking stay in [`Continuation`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReasoningCapture {
+    /// The plaintext reasoning, when the Provider exposed any.
+    pub text: Option<String>,
+    /// Whether the Provider hid some or all of the reasoning.
+    pub redacted: bool,
+}
+
 /// One Message in a Model request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -171,6 +182,8 @@ pub struct ModelRequest {
 pub struct ModelReply {
     /// The text, when the Model wrote one.
     pub content: Option<String>,
+    /// The normalized reasoning, separate from provider-native state.
+    pub reasoning: Option<ReasoningCapture>,
     /// The tools the Model requested.
     pub tool_calls: Vec<ToolCall>,
     /// The usage the Provider reported.

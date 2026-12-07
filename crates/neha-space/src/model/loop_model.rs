@@ -172,6 +172,7 @@ impl neha_loop::Model for SpaceModel<'_> {
                 } else {
                     Some(reply.text)
                 },
+                reasoning: reply.reasoning,
                 tool_calls: reply
                     .tool_calls
                     .into_iter()
@@ -290,6 +291,38 @@ mod tests {
                 !replayed
             );
         }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn complete_maps_reasoning_into_the_loop_reply() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                event_stream(concat!(
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\",\"content\":\"ok\"}}]}\n\n",
+                    "data: [DONE]\n\n",
+                ))
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let model = SpaceModel::new(
+            &client,
+            &base,
+            "sk-test",
+            "test-model",
+            "test-provider",
+            ProviderProtocol::ChatCompletions,
+            None,
+        );
+
+        let reply = neha_loop::Model::complete(&model, request()).await.unwrap();
+
+        assert_eq!(reply.content.as_deref(), Some("ok"));
+        let reasoning = reply.reasoning.expect("reasoning is mapped");
+        assert_eq!(reasoning.text.as_deref(), Some("thinking"));
+        assert!(!reasoning.redacted);
         task.abort();
     }
 }

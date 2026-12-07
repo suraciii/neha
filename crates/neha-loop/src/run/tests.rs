@@ -16,7 +16,8 @@ use super::{
     WaitingCredential, Yield, call_id, run,
 };
 use crate::model::{
-    Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, Role, ToolCall, ToolSpec,
+    Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, ReasoningCapture, Role,
+    ToolCall, ToolSpec,
 };
 use crate::tools::{self, MemoryCall, SpaceCall};
 use neha::memory::{MemoryKind, MemoryScope};
@@ -397,6 +398,7 @@ struct TestRecorder {
     steps: Vec<(u32, Usage, u32)>,
     skipped: Vec<(u32, Vec<neha::record::SkippedCall>)>,
     replies: Vec<(u32, Option<String>, Vec<RecordedCall>, Usage)>,
+    reasoning: Vec<(u32, Option<ReasoningCapture>)>,
     approvals: Vec<(u32, String, Id)>,
     /// The answers `approve` returns in order; Allow once it runs out.
     decisions: VecDeque<Authorization>,
@@ -512,6 +514,7 @@ impl Recorder for TestRecorder {
         &mut self,
         step: u32,
         content: Option<String>,
+        reasoning: Option<ReasoningCapture>,
         calls: Vec<RecordedCall>,
         usage: Usage,
         _steers: Vec<Id>,
@@ -520,6 +523,7 @@ impl Recorder for TestRecorder {
     ) -> Result<(), LoopError> {
         self.record("reply")?;
         self.replies.push((step, content, calls, usage));
+        self.reasoning.push((step, reasoning));
         Ok(())
     }
 
@@ -729,6 +733,7 @@ fn waiting_credential(outcome: Result<RunOutcome, LoopError>) -> WaitingCredenti
 fn reply(text: &str) -> Result<ModelReply, ModelFailure> {
     Ok(ModelReply {
         content: Some(text.to_owned()),
+        reasoning: None,
         tool_calls: Vec::new(),
         usage: Usage {
             output: 1,
@@ -749,6 +754,7 @@ fn call(id: &str, name: &str, arguments: Value) -> ToolCall {
 fn calls_reply(tool_calls: Vec<ToolCall>) -> Result<ModelReply, ModelFailure> {
     Ok(ModelReply {
         content: None,
+        reasoning: None,
         tool_calls,
         usage: Usage {
             output: 2,
@@ -841,6 +847,66 @@ async fn a_final_answer_ends_the_run() {
         )]
     );
     assert!(recorder.approvals.is_empty());
+}
+
+#[tokio::test]
+async fn reasoning_is_recorded_for_tool_and_final_steps() {
+    let model = FakeModel::with(vec![
+        Ok(ModelReply {
+            content: Some("let me look".to_owned()),
+            reasoning: Some(ReasoningCapture {
+                text: Some("tool thought".to_owned()),
+                redacted: false,
+            }),
+            tool_calls: vec![call("call-1", "read_file", json!({"path": "a.txt"}))],
+            usage: Usage::default(),
+            continuation: None,
+        }),
+        Ok(ModelReply {
+            content: Some("done".to_owned()),
+            reasoning: Some(ReasoningCapture {
+                text: None,
+                redacted: true,
+            }),
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+            continuation: None,
+        }),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.reasoning,
+        [
+            (
+                1,
+                Some(ReasoningCapture {
+                    text: Some("tool thought".to_owned()),
+                    redacted: false,
+                })
+            ),
+            (
+                2,
+                Some(ReasoningCapture {
+                    text: None,
+                    redacted: true,
+                })
+            ),
+        ]
+    );
 }
 
 /// A stop that lands before a step starts runs none of it and reaches no
@@ -1150,6 +1216,7 @@ async fn a_reply_continuation_reaches_the_next_step() {
     let model = FakeModel::with(vec![
         Ok(ModelReply {
             content: Some("let me look".to_owned()),
+            reasoning: None,
             tool_calls: vec![call("call-7", "read_file", json!({"path": "a.txt"}))],
             usage: Usage::default(),
             continuation: Some(continuation.clone()),
@@ -1187,6 +1254,7 @@ async fn a_normalized_call_id_drops_the_native_continuation() {
     let model = FakeModel::with(vec![
         Ok(ModelReply {
             content: Some("let me look".to_owned()),
+            reasoning: None,
             tool_calls: vec![call("   ", "read_file", json!({"path": "a.txt"}))],
             usage: Usage::default(),
             continuation: Some(continuation),
@@ -1233,6 +1301,7 @@ async fn a_reply_is_recorded_before_its_actions_are_approved() {
     let model = FakeModel::with(vec![
         Ok(ModelReply {
             content: Some("let me look".to_owned()),
+            reasoning: None,
             tool_calls: vec![call("call-7", "read_file", json!({"path": "a.txt"}))],
             usage: Usage {
                 output: 3,
@@ -1793,6 +1862,7 @@ async fn an_action_whose_result_never_returned_ends_the_run() {
 async fn every_tool_call_in_a_step_runs_and_returns() {
     let calls = Ok(ModelReply {
         content: None,
+        reasoning: None,
         tool_calls: vec![
             ToolCall {
                 id: "call-1".to_owned(),
@@ -2873,6 +2943,7 @@ fn takeover_tools() -> Vec<ToolSpec> {
 fn takeover_reply() -> ModelReply {
     ModelReply {
         content: Some("I need you for this".to_owned()),
+        reasoning: None,
         tool_calls: vec![call(
             "call-1",
             "request_takeover",
@@ -2892,6 +2963,7 @@ async fn a_yield_before_an_action_leaves_it_unrun_and_unrecorded() {
     // second one.
     let model = FakeModel::with(vec![Ok(ModelReply {
         content: Some("look".to_owned()),
+        reasoning: None,
         tool_calls: vec![
             call("call-1", "read_file", json!({"path": "a.txt"})),
             call(

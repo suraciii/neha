@@ -36,7 +36,7 @@ use crate::hosting::store::{
 use crate::kek::{self, EnvKek, FileKek, KekProvider};
 use crate::postgres::{self, PostgresError};
 use crate::projection::ProjectionTrust;
-use crate::schema::{SCHEMA_VERSION, V37_TABLES};
+use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES};
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
 use crate::store::{Projection, StoreError, postgres as postgres_store, sqlite};
@@ -322,7 +322,12 @@ async fn migrate_locked(
                 }
             }
             for space in &source.spaces {
-                let space_plans = build_space_plans(&mut transaction, space.can_copy_v37()).await?;
+                let space_plans = build_space_plans(
+                    &mut transaction,
+                    space.can_copy_projections(),
+                    space.can_copy_v38(),
+                )
+                .await?;
                 for plan in &space_plans {
                     validate_source_plan(plan, &space.columns)?;
                 }
@@ -374,8 +379,12 @@ async fn migrate_locked(
             .await?;
         }
         for space in &source.spaces {
-            let space_plans =
-                build_space_plans(&mut owner_connection, space.can_copy_v37()).await?;
+            let space_plans = build_space_plans(
+                &mut owner_connection,
+                space.can_copy_projections(),
+                space.can_copy_v38(),
+            )
+            .await?;
             for plan in &space_plans {
                 validate_source_plan(plan, &space.columns)?;
             }
@@ -519,8 +528,12 @@ struct SourceSpace {
 }
 
 impl SourceSpace {
-    fn can_copy_v37(&self) -> bool {
-        self.schema_version == SCHEMA_VERSION && !self.rebuild_projections
+    fn can_copy_projections(&self) -> bool {
+        !self.rebuild_projections
+    }
+
+    fn can_copy_v38(&self) -> bool {
+        self.schema_version == SCHEMA_VERSION
     }
 }
 
@@ -686,22 +699,23 @@ impl SourceSpace {
                 format!("Space database is missing table {table}")
             })?;
         }
-        if schema_version == SCHEMA_VERSION {
-            for table in V37_TABLES {
+        for table in V37_TABLES {
+            require(tables.contains(table), || {
+                format!("Space database is missing table {table}")
+            })?;
+        }
+        for table in V38_TABLES {
+            if schema_version == SCHEMA_VERSION {
                 require(tables.contains(table), || {
                     format!("Space database is missing table {table}")
                 })?;
-            }
-        } else {
-            for table in V37_TABLES {
-                if tables.contains(table) {
-                    let count = count_sqlite(&mut connection, table).await?;
-                    require(count == 0, || {
-                        format!(
-                            "Space schema 36 source table {table} must be empty before migration"
-                        )
-                    })?;
-                }
+            } else if tables.contains(table) {
+                let count = count_sqlite(&mut connection, table).await?;
+                require(count == 0, || {
+                    format!(
+                        "Space schema {schema_version} source table {table} must be empty before migration"
+                    )
+                })?;
             }
         }
         for table in &tables {
@@ -709,6 +723,7 @@ impl SourceSpace {
                 SPACE_SOURCE_TABLES.contains(&table.as_str())
                     || SPACE_SKIPPED_TABLES.contains(&table.as_str())
                     || V37_TABLES.contains(&table.as_str())
+                    || V38_TABLES.contains(&table.as_str())
                     || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
@@ -730,8 +745,18 @@ impl SourceSpace {
                 count_sqlite(&mut connection, table).await?,
             );
         }
-        if schema_version == SCHEMA_VERSION {
-            for table in V37_TABLES {
+        for table in V37_TABLES {
+            columns.insert(
+                table.to_owned(),
+                table_columns(&mut connection, table).await?,
+            );
+            counts.insert(
+                table.to_owned(),
+                count_sqlite(&mut connection, table).await?,
+            );
+        }
+        for table in V38_TABLES {
+            if tables.contains(table) {
                 columns.insert(
                     table.to_owned(),
                     table_columns(&mut connection, table).await?,
@@ -811,18 +836,14 @@ impl SourceSpace {
                 max_seq.as_i64()
             )
         })?;
-        let rebuild_projections = if schema_version == SCHEMA_VERSION {
-            let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
-                .await
-                .map_err(|error| {
-                    invalid(format!(
-                        "cannot read source projection trust metadata: {error}"
-                    ))
-                })?;
-            matches!(metadata.trust(), ProjectionTrust::Rebuild(_))
-        } else {
-            true
-        };
+        let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
+            .await
+            .map_err(|error| {
+                invalid(format!(
+                    "cannot read source projection trust metadata: {error}"
+                ))
+            })?;
+        let rebuild_projections = matches!(metadata.trust(), ProjectionTrust::Rebuild(_));
         Ok(Self {
             root: root.to_path_buf(),
             id,
@@ -1042,7 +1063,7 @@ async fn projection_oracle(
     Ok(oracle)
 }
 
-fn v37_primary_key(table: &str) -> &'static [&'static str] {
+fn primary_key(table: &str) -> &'static [&'static str] {
     match table {
         "space_entities" => &["kind", "entity_id"],
         "proj_messages" => &["message_id"],
@@ -1058,7 +1079,9 @@ fn v37_primary_key(table: &str) -> &'static [&'static str] {
         "proj_tasks" => &["task_id"],
         "proj_standing_firings" => &["work_id", "scheduled_at"],
         "proj_group_bot_activity" => &["group_id", "bot_id"],
-        other => panic!("no v37 primary key for {other}"),
+        "run_reasoning" => &["run", "step"],
+        "run_metadata" => &["run"],
+        other => panic!("no primary key for {other}"),
     }
 }
 
@@ -1182,7 +1205,7 @@ fn key_expression(plan: &TablePlan, name: &str, postgres: bool) -> String {
 }
 
 fn key_order(plan: &TablePlan, postgres: bool) -> String {
-    v37_primary_key(&plan.target)
+    primary_key(&plan.target)
         .iter()
         .map(|name| key_expression(plan, name, postgres))
         .collect::<Vec<_>>()
@@ -1193,7 +1216,7 @@ fn sqlite_row_key(
     row: &sqlx::sqlite::SqliteRow,
     plan: &TablePlan,
 ) -> Result<Vec<KeyValue>, MigrationError> {
-    v37_primary_key(&plan.target)
+    primary_key(&plan.target)
         .iter()
         .map(|name| {
             let column = key_column(plan, name);
@@ -1219,7 +1242,7 @@ fn postgres_row_key(
     row: &sqlx::postgres::PgRow,
     plan: &TablePlan,
 ) -> Result<Vec<KeyValue>, MigrationError> {
-    v37_primary_key(&plan.target)
+    primary_key(&plan.target)
         .iter()
         .map(|name| {
             let column = key_column(plan, name);
@@ -1313,7 +1336,7 @@ async fn sqlite_v37_checksum(
 ) -> Result<String, MigrationError> {
     let selected = selected_columns(plan);
     let order = key_order(plan, false);
-    let key_names = v37_primary_key(&plan.target)
+    let key_names = primary_key(&plan.target)
         .iter()
         .map(|name| key_expression(plan, name, false))
         .collect::<Vec<_>>()
@@ -1370,7 +1393,7 @@ async fn postgres_v37_checksum(
 ) -> Result<String, MigrationError> {
     let selected = selected_columns(plan);
     let order = key_order(plan, true);
-    let key_names = v37_primary_key(&plan.target)
+    let key_names = primary_key(&plan.target)
         .iter()
         .map(|name| key_expression(plan, name, true))
         .collect::<Vec<_>>()
@@ -1433,13 +1456,15 @@ async fn postgres_v37_checksum(
 
 async fn build_space_plans(
     connection: &mut PgConnection,
-    include_v37: bool,
+    include_projections: bool,
+    include_v38: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
     for table in SPACE_SOURCE_TABLES
         .into_iter()
         .chain(SPACE_TARGET_ONLY_TABLES)
         .chain(V37_TABLES)
+        .chain(V38_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -1472,7 +1497,8 @@ async fn build_space_plans(
             columns,
             space: true,
             synthetic: SPACE_TARGET_ONLY_TABLES.contains(&table)
-                || (!include_v37 && V37_TABLES.contains(&table)),
+                || (!include_projections && V37_TABLES.contains(&table))
+                || (!include_v38 && V38_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1615,16 +1641,24 @@ async fn verify_target_versions(
         host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION);
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space 37/37 or expanded 36/36 with schema 37 objects, and Host 10/10; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 38 objects, and Host {}/{}; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
-            version_label(host_minimum)
+            version_label(host_minimum),
+            SCHEMA_VERSION,
+            SCHEMA_VERSION,
+            SCHEMA_VERSION - 1,
+            SCHEMA_VERSION - 1,
+            HOST_SCHEMA_VERSION,
+            HOST_SCHEMA_VERSION
         )
     })?;
-    if !postgres::v37_tables_present(connection).await? {
+    if !postgres::v37_tables_present(connection).await?
+        || !postgres::v38_tables_present(connection).await?
+    {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {}/{} has no schema 37 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema: Space {}/{} has no schema 37 or 38 objects; run migrate-schema --expand before migration",
             space_version,
             space_minimum.expect("supported Space minimum")
         )));
@@ -1726,6 +1760,7 @@ async fn target_has_data(
             .into_iter()
             .chain(SPACE_TARGET_ONLY_TABLES)
             .chain(V37_TABLES)
+            .chain(V38_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -2164,7 +2199,7 @@ async fn migrate_space(
         .execute(&mut *transaction)
         .await?;
     if source.rebuild_projections {
-        // A v36 source or an untrusted v37 source has no certified cache.
+        // A v37 source or an untrusted v38 source has no certified cache.
         // Rebuild from copied authority events instead of copying shadow rows.
         postgres_store::rebuild_projections_in_transaction(&mut transaction, source.id).await?;
     }
@@ -2327,7 +2362,8 @@ async fn verify_space_in_transaction(
             source.counts[&plan.source]
         };
         let target = count_target_space(connection, &plan.target, source.id).await?;
-        let rebuilt_v37 = source.rebuild_projections && V37_TABLES.contains(&plan.target.as_str());
+        let rebuilt_projections =
+            source.rebuild_projections && V37_TABLES.contains(&plan.target.as_str());
         let expected = if plan.target == "space_master_keys" {
             match &key_plan.transfer {
                 KeyTransfer::Copy { .. } => source_count,
@@ -2336,7 +2372,7 @@ async fn verify_space_in_transaction(
             }
         } else if plan.target == "space_next_wakeups" {
             i64::from(next_wakeup.is_some())
-        } else if rebuilt_v37 || (source.rebuild_projections && plan.target == "meta") {
+        } else if rebuilt_projections || (source.rebuild_projections && plan.target == "meta") {
             target
         } else {
             source_count
@@ -2347,8 +2383,10 @@ async fn verify_space_in_transaction(
                 source.id, plan.target
             )
         })?;
-        let (source_checksum, target_checksum) = if V37_TABLES.contains(&plan.target.as_str()) {
-            let (source_checksum, target_checksum) = if rebuilt_v37 {
+        let (source_checksum, target_checksum) = if V37_TABLES.contains(&plan.target.as_str())
+            || V38_TABLES.contains(&plan.target.as_str())
+        {
+            let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
                     sqlite_v37_checksum(
                         oracle.as_mut().expect("rebuilt projection oracle"),
@@ -2461,6 +2499,14 @@ fn render_source_only(report: &mut String, source: &SourceLayout) -> Result<(), 
             .ok();
         }
         for table in V37_TABLES {
+            writeln!(
+                report,
+                "  {table}: {} -> -",
+                space.counts.get(table).copied().unwrap_or(0)
+            )
+            .ok();
+        }
+        for table in V38_TABLES {
             writeln!(
                 report,
                 "  {table}: {} -> -",
@@ -2920,14 +2966,14 @@ mod tests {
         .unwrap();
         assert!(definition.contains("COLLATE \"C\""), "{definition}");
 
-        // An already expanded v36 Space keeps its v37 tables but may predate
+        // An already expanded v37 Space keeps its v37 tables but may predate
         // the additive index. Startup must repair it on the owner connection
         // without bumping either baseline.
         sqlx::query("DROP INDEX space_entities_entity_c")
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 36, min_reader_version = 36")
+        sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
             .execute(&admin)
             .await
             .unwrap();
@@ -2937,7 +2983,7 @@ mod tests {
                 .fetch_one(&admin)
                 .await
                 .unwrap();
-        assert_eq!(expanded_version, (36, 36));
+        assert_eq!(expanded_version, (37, 37));
         assert!(
             sqlx::query_scalar::<_, bool>(
                 "SELECT to_regclass('space_entities_entity_c') IS NOT NULL",

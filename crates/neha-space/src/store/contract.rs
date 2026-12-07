@@ -9,6 +9,7 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::seq::Seq;
+use neha::surface::ThinkingLevel;
 use neha::time::Timestamp;
 use serde_json::json;
 use tempfile::TempDir;
@@ -20,7 +21,10 @@ use crate::identity::{
     InvitationRevoked, Login, PAIRING_TTL_SECS, PairingState, SessionClient,
 };
 use crate::secrets::{Secrets, SecretsError};
-use crate::store::{AppendRequest, Store, StoreError, StoredPushSubscription, VaultValueWrite};
+use crate::store::{
+    AppendRequest, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store, StoreError,
+    StoredPushSubscription, VaultValueWrite,
+};
 
 #[cfg(feature = "postgres")]
 mod postgres_fixture;
@@ -54,6 +58,41 @@ fn event() -> EventDraft {
         Author::User(user),
         json!({"display_name": "Ada", "is_admin": true}),
     )
+}
+
+fn reasoning_row(text: Option<&str>) -> ReasoningRow {
+    let text = text.map(str::to_owned);
+    ReasoningRow {
+        text_bytes: text.as_ref().map_or(0, |text| text.len() as u64),
+        text,
+        preview: "A preview".to_owned(),
+        omitted_bytes: 0,
+        redacted: false,
+    }
+}
+
+fn run_started(run: Id, user: Id) -> EventDraft {
+    EventDraft::new(
+        EventKind::RunStarted,
+        Author::Bot(Id::new()),
+        json!({
+            "run": run,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+        }),
+    )
+    .acting(user)
+}
+
+fn run_finished(run: Id, user: Id) -> EventDraft {
+    EventDraft::new(
+        EventKind::RunFinished,
+        Author::Bot(Id::new()),
+        json!({"run": run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+    )
+    .acting(user)
 }
 
 async fn owner(identity: &Identity) -> (Account, String, Id) {
@@ -225,6 +264,241 @@ async fn vault_and_event_changes_roll_back_together<F: ContractFixture>() {
     assert_eq!(stored.ciphertext, vec![1, 2, 3]);
     let page = fixture.store.events_from(Seq::ZERO, 10).await.unwrap();
     assert_eq!(page.events.len(), 1);
+}
+
+async fn reasoning_and_metadata_commit_with_the_reply<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let run = Id::new();
+    let row = reasoning_row(Some("Consider the evidence."));
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:first", vec![event()])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(row.clone()),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "model-one".to_owned(),
+                    thinking_level: Some(ThinkingLevel::High),
+                }),
+        )
+        .await
+        .unwrap();
+
+    let stored = fixture.store.reasoning(run, 1).await.unwrap().unwrap();
+    assert_eq!(stored.run, run);
+    assert_eq!(stored.step, 1);
+    assert_eq!(stored.row, row);
+    let summaries = fixture
+        .store
+        .reasoning_summaries(run, &[1, 2])
+        .await
+        .unwrap();
+    assert_eq!(summaries.len(), 1);
+    let summary = &summaries[&1];
+    assert!(summary.provided);
+    assert!(!summary.redacted);
+    assert_eq!(summary.preview, "A preview");
+    assert_eq!(summary.text_bytes, row.text_bytes);
+    assert_eq!(summary.omitted_bytes, 0);
+    let metadata = fixture.store.run_metadata(&[run]).await.unwrap();
+    let metadata = &metadata[&run];
+    assert_eq!(metadata.model_name, "model-one");
+    assert_eq!(metadata.thinking_level, Some(ThinkingLevel::High));
+    assert!(metadata.has_reasoning);
+
+    let replacement = ReasoningRow {
+        text: None,
+        preview: "Hidden".to_owned(),
+        text_bytes: 0,
+        omitted_bytes: 0,
+        redacted: true,
+    };
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:replace", vec![event()])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(replacement.clone()),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "model-two".to_owned(),
+                    thinking_level: None,
+                }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.reasoning(run, 1).await.unwrap().unwrap().row,
+        replacement
+    );
+    let summaries = fixture.store.reasoning_summaries(run, &[1]).await.unwrap();
+    assert!(!summaries[&1].provided);
+    assert!(summaries[&1].redacted);
+    let metadata = fixture.store.run_metadata(&[run]).await.unwrap();
+    assert_eq!(metadata[&run].model_name, "model-two");
+    assert_eq!(metadata[&run].thinking_level, None);
+    assert!(metadata[&run].has_reasoning);
+
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:delete", vec![event()]).with_reasoning(
+                ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: None,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(fixture.store.reasoning(run, 1).await.unwrap().is_none());
+    assert!(
+        fixture
+            .store
+            .reasoning_summaries(run, &[1])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!fixture.store.run_metadata(&[run]).await.unwrap()[&run].has_reasoning);
+    let missing = Id::new();
+    assert!(fixture.store.reasoning(missing, 1).await.unwrap().is_none());
+    assert!(
+        fixture
+            .store
+            .reasoning_summaries(run, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(fixture.store.run_metadata(&[]).await.unwrap().is_empty());
+}
+
+async fn reasoning_and_metadata_roll_back_with_the_append<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let run = Id::new();
+    let row = reasoning_row(Some("Original reasoning."));
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:original", vec![event()])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(row.clone()),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "original-model".to_owned(),
+                    thinking_level: Some(ThinkingLevel::Low),
+                }),
+        )
+        .await
+        .unwrap();
+    let before = fixture.store.last_seq().await.unwrap();
+    let command = Id::new();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("reasoning:rollback");
+    let refused = fixture
+        .store
+        .append(
+            AppendRequest::new(command, "reasoning:rollback", vec![event()])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(reasoning_row(Some("Replacement reasoning."))),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "replacement-model".to_owned(),
+                    thinking_level: Some(ThinkingLevel::Max),
+                }),
+        )
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(fixture.store.last_seq().await.unwrap(), before);
+    assert!(fixture.store.command(command).await.unwrap().is_none());
+    let events = fixture.store.events_from(Seq::ZERO, 10).await.unwrap();
+    assert_eq!(events.events.len(), 1);
+    assert_eq!(
+        fixture.store.reasoning(run, 1).await.unwrap().unwrap().row,
+        row
+    );
+    let metadata = fixture.store.run_metadata(&[run]).await.unwrap();
+    assert_eq!(metadata[&run].model_name, "original-model");
+    assert_eq!(metadata[&run].thinking_level, Some(ThinkingLevel::Low));
+}
+
+async fn reasoning_and_metadata_survive_finish_and_rebuild<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let user = Id::new();
+    let run = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:started", vec![run_started(run, user)])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(reasoning_row(Some("Durable reasoning."))),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "durable-model".to_owned(),
+                    thinking_level: Some(ThinkingLevel::Medium),
+                }),
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "reasoning:finished",
+            vec![run_finished(run, user)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .reasoning(run, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .row
+            .text
+            .as_deref(),
+        Some("Durable reasoning.")
+    );
+
+    fixture.store.rebuild_projections().await.unwrap();
+
+    assert_eq!(
+        fixture
+            .store
+            .reasoning(run, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .row
+            .text
+            .as_deref(),
+        Some("Durable reasoning.")
+    );
+    let metadata = fixture.store.run_metadata(&[run]).await.unwrap();
+    assert_eq!(metadata[&run].model_name, "durable-model");
+    assert_eq!(metadata[&run].thinking_level, Some(ThinkingLevel::Medium));
+    assert!(metadata[&run].has_reasoning);
 }
 
 async fn auxiliary_secrets_bind_space_and_row_names<F: ContractFixture>() {
@@ -1056,6 +1330,33 @@ macro_rules! contract_tests {
                     return;
                 }
                 super::vault_and_event_changes_roll_back_together::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn reasoning_and_metadata_commit_with_the_reply() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::reasoning_and_metadata_commit_with_the_reply::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn reasoning_and_metadata_roll_back_with_the_append() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::reasoning_and_metadata_roll_back_with_the_append::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn reasoning_and_metadata_survive_finish_and_rebuild() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::reasoning_and_metadata_survive_finish_and_rebuild::<$fixture>().await;
             }
 
             #[tokio::test]

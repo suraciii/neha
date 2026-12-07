@@ -33,7 +33,7 @@ pub(crate) use query::{
     space_query_control, space_query_scalar, space_raw_query, space_raw_query_as,
     space_raw_query_scalar,
 };
-pub(crate) use schema::{SPACE_TABLES, initialize, v37_tables_present};
+pub(crate) use schema::{SPACE_TABLES, initialize, v37_tables_present, v38_tables_present};
 pub(crate) use snapshot::STATE_FORMAT_VERSION;
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
@@ -226,9 +226,12 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         }
         if table == "neha_schema" && supported == crate::schema::SCHEMA_VERSION {
             let mut connection = pool.acquire().await?;
-            if !schema::v37_tables_present(&mut connection).await? {
+            if !schema::v37_tables_present(&mut connection).await?
+                || (supported == crate::schema::SCHEMA_VERSION
+                    && !schema::v38_tables_present(&mut connection).await?)
+            {
                 return Err(PostgresError::Config(
-                    "the PostgreSQL schema has no schema 37 objects; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema has no schema 37 or 38 objects; run migrate-schema --expand before startup"
                         .to_owned(),
                 ));
             }

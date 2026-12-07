@@ -14,6 +14,7 @@ use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{Event, EventDraft, PageAccess};
 use neha::seq::Seq;
+use neha::surface::ThinkingLevel;
 use thiserror::Error;
 
 use crate::commit::CommitPlan;
@@ -63,6 +64,10 @@ pub struct AppendRequest {
     /// Provider-native state to write in the same transaction, when this
     /// append records a Model reply.
     pub continuation: Option<ContinuationWrite>,
+    /// Reasoning text to write or remove in the same transaction.
+    pub reasoning: Option<ReasoningWrite>,
+    /// The Model metadata captured for a Run in the same transaction.
+    pub run_metadata: Option<RunMetadataWrite>,
     /// Vault values to write with the events that name them.
     pub vault_writes: Vec<VaultValueWrite>,
     /// An injected event time for schedulers; absent uses the wall clock.
@@ -110,6 +115,169 @@ pub struct ContinuationWrite {
     pub step: u32,
     /// The state; `None` removes a failed step's stale state.
     pub continuation: Option<neha_loop::Continuation>,
+}
+
+/// One Run step's normalized reasoning text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReasoningRow {
+    /// The redacted text; `None` means the Provider supplied no plaintext.
+    pub text: Option<String>,
+    /// A deterministic one-line preview of the first nonempty paragraph.
+    pub preview: String,
+    /// The stored text's UTF-8 byte length.
+    pub text_bytes: u64,
+    /// Bytes omitted by the head-and-tail truncation policy.
+    pub omitted_bytes: u64,
+    /// Whether the Provider explicitly hid the reasoning text.
+    pub redacted: bool,
+}
+
+impl ReasoningRow {
+    pub(crate) fn from_stored(
+        text: Option<String>,
+        preview: String,
+        text_bytes: i64,
+        omitted_bytes: i64,
+        redacted: i64,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            text,
+            preview,
+            text_bytes: u64::try_from(text_bytes)
+                .map_err(|_| StoreError::Corrupt("reasoning text_bytes is negative".to_owned()))?,
+            omitted_bytes: u64::try_from(omitted_bytes).map_err(|_| {
+                StoreError::Corrupt("reasoning omitted_bytes is negative".to_owned())
+            })?,
+            redacted: redacted != 0,
+        })
+    }
+
+    pub(crate) fn database_counts(&self) -> Result<(i64, i64), StoreError> {
+        Ok((
+            i64::try_from(self.text_bytes).map_err(|_| {
+                StoreError::Corrupt("reasoning text_bytes exceeds the database range".to_owned())
+            })?,
+            i64::try_from(self.omitted_bytes).map_err(|_| {
+                StoreError::Corrupt("reasoning omitted_bytes exceeds the database range".to_owned())
+            })?,
+        ))
+    }
+}
+
+/// One reasoning write; `None` removes the Run step's previous row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReasoningWrite {
+    /// The Run.
+    pub run: Id,
+    /// The Model reply's step.
+    pub step: u32,
+    /// The row to upsert, or `None` to delete it.
+    pub row: Option<ReasoningRow>,
+}
+
+/// The Model metadata captured for one Run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunMetadataWrite {
+    /// The Run.
+    pub run: Id,
+    /// The resolved Model name used for the reply.
+    pub model_name: String,
+    /// The thinking level used for the reply, when one was selected.
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+/// One stored reasoning row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredReasoning {
+    /// The Run.
+    pub run: Id,
+    /// The Model reply's step.
+    pub step: u32,
+    /// The stored row.
+    pub row: ReasoningRow,
+}
+
+/// A reasoning row's display metadata, without its full text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReasoningSummary {
+    /// The Model reply's step.
+    pub step: u32,
+    /// Whether the Provider supplied plaintext reasoning.
+    pub provided: bool,
+    /// Whether the Provider explicitly hid the reasoning text.
+    pub redacted: bool,
+    /// A deterministic one-line preview.
+    pub preview: String,
+    /// The stored text's UTF-8 byte length.
+    pub text_bytes: u64,
+    /// Bytes omitted by truncation.
+    pub omitted_bytes: u64,
+}
+
+impl ReasoningSummary {
+    pub(crate) fn from_stored(
+        step: i64,
+        provided: bool,
+        redacted: i64,
+        preview: String,
+        text_bytes: i64,
+        omitted_bytes: i64,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            step: u32::try_from(step).map_err(|_| {
+                StoreError::Corrupt("reasoning step is outside the u32 range".to_owned())
+            })?,
+            provided,
+            redacted: redacted != 0,
+            preview,
+            text_bytes: u64::try_from(text_bytes)
+                .map_err(|_| StoreError::Corrupt("reasoning text_bytes is negative".to_owned()))?,
+            omitted_bytes: u64::try_from(omitted_bytes).map_err(|_| {
+                StoreError::Corrupt("reasoning omitted_bytes is negative".to_owned())
+            })?,
+        })
+    }
+}
+
+/// One Run's stored Model metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredRunMetadata {
+    /// The Run.
+    pub run: Id,
+    /// The resolved Model name used for the reply.
+    pub model_name: String,
+    /// The thinking level used for the reply, when one was selected.
+    pub thinking_level: Option<ThinkingLevel>,
+    /// Whether any reasoning row exists for the Run.
+    pub has_reasoning: bool,
+}
+
+pub(crate) fn thinking_level_to_text(
+    level: Option<ThinkingLevel>,
+) -> Result<Option<String>, StoreError> {
+    level
+        .map(|level| {
+            let value = serde_json::to_value(level).map_err(|error| {
+                StoreError::Corrupt(format!("thinking level cannot be encoded: {error}"))
+            })?;
+            value.as_str().map(str::to_owned).ok_or_else(|| {
+                StoreError::Corrupt("thinking level did not encode as text".to_owned())
+            })
+        })
+        .transpose()
+}
+
+pub(crate) fn thinking_level_from_text(
+    text: Option<String>,
+) -> Result<Option<ThinkingLevel>, StoreError> {
+    text.map(|text| {
+        serde_json::from_value(serde_json::Value::String(text.clone())).map_err(|_| {
+            StoreError::Corrupt(format!(
+                "run metadata has an invalid thinking level: {text}"
+            ))
+        })
+    })
+    .transpose()
 }
 
 /// A result written for another command in the same transaction.
@@ -160,6 +328,8 @@ impl AppendRequest {
             result: None,
             confirmations: Vec::new(),
             continuation: None,
+            reasoning: None,
+            run_metadata: None,
             vault_writes: Vec::new(),
             at: None,
         }
@@ -190,6 +360,20 @@ impl AppendRequest {
     #[must_use]
     pub fn with_continuation(mut self, continuation: ContinuationWrite) -> Self {
         self.continuation = Some(continuation);
+        self
+    }
+
+    /// Writes or removes one Run step's reasoning text.
+    #[must_use]
+    pub fn with_reasoning(mut self, reasoning: ReasoningWrite) -> Self {
+        self.reasoning = Some(reasoning);
+        self
+    }
+
+    /// Writes the Model metadata captured for one Run.
+    #[must_use]
+    pub fn with_run_metadata(mut self, metadata: RunMetadataWrite) -> Self {
+        self.run_metadata = Some(metadata);
         self
     }
 
@@ -489,6 +673,20 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         run: Id,
         step: u32,
     ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>>;
+    fn reasoning(
+        &self,
+        run: Id,
+        step: u32,
+    ) -> BoxFuture<'_, Result<Option<StoredReasoning>, StoreError>>;
+    fn reasoning_summaries<'a>(
+        &'a self,
+        run: Id,
+        steps: &'a [u32],
+    ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>>;
+    fn run_metadata<'a>(
+        &'a self,
+        runs: &'a [Id],
+    ) -> BoxFuture<'a, Result<HashMap<Id, StoredRunMetadata>, StoreError>>;
     fn claim_command(
         &self,
         command: Id,
@@ -808,6 +1006,32 @@ impl Store {
         step: u32,
     ) -> Result<Option<neha_loop::Continuation>, StoreError> {
         self.backend.continuation(run, step).await
+    }
+
+    /// Returns one Run step's stored reasoning text.
+    pub async fn reasoning(
+        &self,
+        run: Id,
+        step: u32,
+    ) -> Result<Option<StoredReasoning>, StoreError> {
+        self.backend.reasoning(run, step).await
+    }
+
+    /// Returns reasoning display metadata for the requested steps without text.
+    pub async fn reasoning_summaries(
+        &self,
+        run: Id,
+        steps: &[u32],
+    ) -> Result<HashMap<u32, ReasoningSummary>, StoreError> {
+        self.backend.reasoning_summaries(run, steps).await
+    }
+
+    /// Returns Model metadata and reasoning presence for the requested Runs.
+    pub async fn run_metadata(
+        &self,
+        runs: &[Id],
+    ) -> Result<HashMap<Id, StoredRunMetadata>, StoreError> {
+        self.backend.run_metadata(runs).await
     }
 
     /// Settles a command claimed before its effect ran.

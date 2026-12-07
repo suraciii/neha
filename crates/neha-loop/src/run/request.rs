@@ -179,6 +179,7 @@ where
             .reply(
                 step,
                 reply.content.clone(),
+                reply.reasoning,
                 Vec::new(),
                 reply.usage,
                 consumed_steers.clone(),
@@ -207,6 +208,7 @@ where
         .reply(
             step,
             reply.content.clone(),
+            reply.reasoning,
             calls.iter().map(|call| call.recorded.clone()).collect(),
             reply.usage,
             consumed_steers,

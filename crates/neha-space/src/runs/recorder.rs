@@ -933,6 +933,7 @@ impl Recorder for RunRecorder<'_> {
         &mut self,
         step: u32,
         content: Option<String>,
+        _reasoning: Option<neha_loop::model::ReasoningCapture>,
         calls: Vec<LoopCall>,
         usage: neha::usage::Usage,
         steers: Vec<Id>,

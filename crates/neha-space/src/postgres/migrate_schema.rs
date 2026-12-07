@@ -12,13 +12,13 @@ use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use super::PostgresError;
 use super::schema::{
     enable_space_security, ensure_cluster_schema, ensure_migrate_reader, ensure_v37_schema,
-    grant_runtime_role,
+    ensure_v38_schema, grant_runtime_role,
 };
 
-/// Schema 37 stays expanded until Phase 1B retires the snapshot read path.
-pub(crate) const V37_CONTRACT_READY: bool = false;
-const V37_CONTRACT_DEFERRED: &str =
-    "v37 contract is deferred until Phase 1B snapshot retirement; no schema versions were changed";
+/// Schema 38 stays expanded until Phase 1B retires the snapshot read path.
+pub(crate) const V38_CONTRACT_READY: bool = false;
+const V38_CONTRACT_DEFERRED: &str =
+    "v38 contract is deferred until Phase 1B snapshot retirement; no schema versions were changed";
 
 /// The rollout phase to run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -109,8 +109,8 @@ impl fmt::Display for SchemaMigrationReport {
 pub async fn migrate_schema(
     phase: SchemaMigration,
 ) -> Result<SchemaMigrationReport, PostgresError> {
-    if phase == SchemaMigration::Contract && !V37_CONTRACT_READY {
-        return Err(PostgresError::Config(V37_CONTRACT_DEFERRED.to_owned()));
+    if phase == SchemaMigration::Contract && !V38_CONTRACT_READY {
+        return Err(PostgresError::Config(V38_CONTRACT_DEFERRED.to_owned()));
     }
     let url = std::env::var("NEHA_PG_INIT_DATABASE_URL")
         .ok()
@@ -161,8 +161,8 @@ async fn apply(
         }
         .into());
     }
-    if phase == SchemaMigration::Contract && !V37_CONTRACT_READY {
-        return Err(PostgresError::Config(V37_CONTRACT_DEFERRED.to_owned()));
+    if phase == SchemaMigration::Contract && !V38_CONTRACT_READY {
+        return Err(PostgresError::Config(V38_CONTRACT_DEFERRED.to_owned()));
     }
 
     let (space_minimum, host_minimum, updated_spaces, old_nodes) = match phase {
@@ -252,6 +252,7 @@ async fn apply(
 pub(super) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
     ensure_cluster_schema(connection).await?;
     ensure_v37_schema(connection).await?;
+    ensure_v38_schema(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
@@ -369,7 +370,7 @@ mod tests {
     use super::{ContractState, SchemaMigration, apply, contract_state, read_version};
     use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
     use crate::postgres::{PostgresError, SPACE_TABLES, test_admin_pool, test_pool};
-    use crate::schema::{SCHEMA_VERSION, V37_TABLES};
+    use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES};
     use crate::store::postgres::purge;
 
     #[test]
@@ -501,8 +502,13 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         let mut transaction = connection.begin().await.unwrap();
 
-        // Start from a real v36 baseline: none of the additive objects exists.
-        for table in V37_TABLES.iter().copied().chain(["space_worker_cleanups"]) {
+        // Start from a real v37 baseline: none of the additive objects exists.
+        for table in V37_TABLES
+            .iter()
+            .copied()
+            .chain(V38_TABLES)
+            .chain(["space_worker_cleanups"])
+        {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP TABLE IF EXISTS {table} CASCADE"
             )))
@@ -642,7 +648,7 @@ mod tests {
             .unwrap();
             assert_eq!(stale_triggers, 0, "{table} kept a stale assignment trigger");
         }
-        for table in V37_TABLES {
+        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
                 .fetch_one(&mut *transaction)
@@ -710,7 +716,7 @@ mod tests {
         // Put one synthetic row in every new table so purge proves that the
         // shared catalog, not only the legacy tables, is fully cleared.
         let space = neha::id::Id::new();
-        for table in V37_TABLES {
+        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
             let columns: Vec<(String, String)> = sqlx::query_as(
                 "SELECT column_name, data_type FROM information_schema.columns \
                  WHERE table_schema = current_schema() AND table_name = $1 \
@@ -731,7 +737,7 @@ mod tests {
                     "text" => "'x'",
                     "bigint" | "integer" => "1",
                     "bytea" => "'\\x00'",
-                    other => panic!("unsupported v37 migration type {other}"),
+                    other => panic!("unsupported rollout migration type {other}"),
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -776,7 +782,7 @@ mod tests {
         transaction.rollback().await.unwrap();
 
         purge(&admin, space).await.unwrap();
-        for table in V37_TABLES {
+        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
             )))

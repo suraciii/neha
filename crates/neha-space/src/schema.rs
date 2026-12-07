@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 38;
 
 /// The business tables added by the additive schema 37 expansion.
 ///
@@ -31,6 +31,13 @@ pub const V37_TABLES: [&str; 14] = [
     "proj_standing_firings",
     "proj_group_bot_activity",
 ];
+
+/// The auxiliary Run tables added by the additive schema 38 expansion.
+///
+/// These tables are not projections: replay rebuilds neither reasoning text nor
+/// the Model metadata captured for a Run.
+#[doc(hidden)]
+pub const V38_TABLES: [&str; 2] = ["run_reasoning", "run_metadata"];
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
@@ -490,6 +497,20 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          tokenize = 'trigram case_sensitive 1')",
 ];
 
+/// Version 38 stores reasoning text and the Model metadata captured for a Run.
+///
+/// Both tables keep SQLite's standard rowid for offline logical migration.
+/// They survive projection rebuilds and are not removed when a Run finishes.
+pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS run_reasoning (\
+         run TEXT NOT NULL, step INTEGER NOT NULL, text TEXT, preview TEXT NOT NULL, \
+         text_bytes INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL DEFAULT 0, \
+         redacted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run, step))",
+    "CREATE TABLE IF NOT EXISTS run_metadata (\
+         run TEXT NOT NULL, model_name TEXT NOT NULL, thinking_level TEXT, \
+         PRIMARY KEY (run))",
+];
+
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
     "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
@@ -545,6 +566,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_THIRTY_FIVE_STATEMENTS,
     &VERSION_THIRTY_SIX_STATEMENTS,
     VERSION_THIRTY_SEVEN_STATEMENTS,
+    VERSION_THIRTY_EIGHT_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {

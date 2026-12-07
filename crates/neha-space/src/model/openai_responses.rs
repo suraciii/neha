@@ -11,7 +11,8 @@ use serde_json::Value;
 
 use super::{
     ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, ProviderProtocol,
-    Reasoning, Usage, image_data_url, protocol_wire, provider_error, says_input_too_long, send,
+    Reasoning, ReasoningCapture, Usage, image_data_url, protocol_wire, provider_error,
+    says_input_too_long, send, send_response,
 };
 
 pub(super) async fn openai_responses(
@@ -20,10 +21,60 @@ pub(super) async fn openai_responses(
     reasoning: &Reasoning,
 ) -> Result<ChatReply, ModelError> {
     let url = format!("{}/responses", request.base_url.trim_end_matches('/'));
-    let body = responses_body(request, reasoning);
-    let response = send(client.post(&url)?.bearer_auth(request.api_key).json(&body)).await?;
+    let body = responses_body(request, reasoning, true);
+    let response =
+        match send_response(client.post(&url)?.bearer_auth(request.api_key).json(&body)).await {
+            Ok(response) => response,
+            Err((Some(status), error))
+                if status == reqwest::StatusCode::BAD_REQUEST
+                    && reasoning.effort().is_some()
+                    && rejects_reasoning_summary(&error) =>
+            {
+                // The successful stream has not been touched. Retry this same
+                // request once without the optional summary control.
+                let body = responses_body(request, reasoning, false);
+                send(client.post(&url)?.bearer_auth(request.api_key).json(&body)).await?
+            }
+            Err((_, error)) => return Err(error),
+        };
 
     read_responses_stream(response, request).await
+}
+
+/// Whether a 400 response rejects the optional reasoning summary field.
+fn rejects_reasoning_summary(error: &ModelError) -> bool {
+    let ModelError::Request(body) = error else {
+        return false;
+    };
+    let mut fields = Vec::new();
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        for base in ["/error", "/response/error", ""] {
+            if let Some(error) = value.pointer(base) {
+                for field in ["code", "type", "message", "param"] {
+                    if let Some(text) = error.get(field).and_then(Value::as_str) {
+                        fields.push(text.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+    } else {
+        fields.push(body.to_ascii_lowercase());
+    }
+    fields.iter().any(|field| field.contains("summary"))
+        && [
+            "unsupported",
+            "unknown field",
+            "unknown parameter",
+            "unknown_field",
+            "unsupported_parameter",
+            "unrecognized",
+            "not supported",
+            "does not support",
+            "invalid parameter",
+            "extra inputs",
+        ]
+        .iter()
+        .any(|marker| fields.iter().any(|field| field.contains(marker)))
 }
 
 /// Whether a Responses error inside the stream is worth retrying.
@@ -70,6 +121,8 @@ struct ResponsesTool<'a> {
 #[derive(Serialize)]
 struct ResponsesReasoning {
     effort: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<&'static str>,
 }
 
 /// The usage OpenAI Responses reports.
@@ -119,7 +172,11 @@ impl ResponsesUsage {
 }
 
 /// Builds the body of one OpenAI Responses call.
-fn responses_body<'a>(request: &'a ChatRequest<'_>, reasoning: &Reasoning) -> ResponsesBody<'a> {
+fn responses_body<'a>(
+    request: &'a ChatRequest<'_>,
+    reasoning: &Reasoning,
+    include_summary: bool,
+) -> ResponsesBody<'a> {
     let mut system_texts = Vec::new();
     let mut normalized: Vec<Vec<Value>> = Vec::with_capacity(request.messages.len());
     for message in &request.messages {
@@ -216,9 +273,10 @@ fn responses_body<'a>(request: &'a ChatRequest<'_>, reasoning: &Reasoning) -> Re
         tools,
         stream: true,
         max_output_tokens: request.max_output,
-        reasoning: reasoning
-            .effort()
-            .map(|effort| ResponsesReasoning { effort }),
+        reasoning: reasoning.effort().map(|effort| ResponsesReasoning {
+            effort,
+            summary: include_summary.then_some("auto"),
+        }),
     }
 }
 
@@ -340,6 +398,7 @@ async fn read_responses_stream(
 
     let output = output.unwrap_or(items);
     let tool_calls = responses_tool_calls(&output, &arguments);
+    let reasoning = responses_reasoning(&output, usage.reasoning);
     if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
         return Err(ModelError::Empty);
     }
@@ -356,10 +415,39 @@ async fn read_responses_stream(
 
     Ok(ChatReply {
         text,
+        reasoning,
         tool_calls,
         usage,
         continuation,
     })
+}
+
+/// The plaintext summaries among the final Responses output items, in order.
+fn responses_reasoning(items: &[Value], reasoning_tokens: u64) -> Option<ReasoningCapture> {
+    let mut text = String::new();
+    for item in items
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("reasoning"))
+    {
+        if let Some(summary) = item.get("summary").and_then(Value::as_array) {
+            for part in summary {
+                if let Some(part) = part.get("text").and_then(Value::as_str) {
+                    text.push_str(part);
+                }
+            }
+        }
+    }
+    if text.is_empty() {
+        (reasoning_tokens > 0).then_some(ReasoningCapture {
+            text: None,
+            redacted: true,
+        })
+    } else {
+        Some(ReasoningCapture {
+            text: Some(text),
+            redacted: false,
+        })
+    }
 }
 
 /// The tool calls among the final OpenAI Responses output items, in order.

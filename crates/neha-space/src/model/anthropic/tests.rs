@@ -181,6 +181,9 @@ async fn anthropic_messages_streams_thinking_text_and_tool_calls() {
     let reply = client.chat(anthropic_request(&base)).await.unwrap();
 
     assert_eq!(reply.text, "Hi");
+    let reasoning = reply.reasoning.as_ref().expect("thinking is normalized");
+    assert_eq!(reasoning.text.as_deref(), Some("Let me think."));
+    assert!(!reasoning.redacted);
     assert_eq!(reply.tool_calls.len(), 1);
     assert_eq!(reply.tool_calls[0].id, "toolu_1");
     assert_eq!(reply.tool_calls[0].name, "read_file");
@@ -231,6 +234,100 @@ async fn anthropic_messages_streams_thinking_text_and_tool_calls() {
     assert_eq!(blocks[2]["type"], "tool_use");
     assert_eq!(blocks[2]["id"], "toolu_1");
     assert_eq!(blocks[2]["input"]["path"], "a.txt");
+    task.abort();
+}
+
+#[tokio::test]
+async fn anthropic_final_reply_keeps_thinking_and_redaction_without_native_state() {
+    let stream = named_sse(&[
+        (
+            "message_start",
+            json!({"type": "message_start", "message": {
+                "id": "msg_1", "type": "message", "role": "assistant",
+                "content": [], "usage": {"input_tokens": 1},
+            }}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "thinking", "thinking": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": "First "}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "signature_delta", "signature": "sig-secret"}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 1,
+                "content_block": {"type": "redacted_thinking", "data": "opaque-secret"}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 1}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 2,
+                "content_block": {"type": "thinking", "thinking": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 2,
+                "delta": {"type": "thinking_delta", "thinking": "second"}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 2}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 3,
+                "content_block": {"type": "text", "text": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 3,
+                "delta": {"type": "text_delta", "text": "done"}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 3}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 9, "output_tokens_details": {"thinking_tokens": 5}}}),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ]);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(anthropic_request(&base)).await.unwrap();
+
+    assert_eq!(reply.text, "done");
+    assert!(reply.tool_calls.is_empty());
+    assert!(reply.continuation.is_none());
+    let reasoning = reply.reasoning.expect("thinking is normalized");
+    assert_eq!(reasoning.text.as_deref(), Some("First second"));
+    assert!(reasoning.redacted);
     task.abort();
 }
 
@@ -507,6 +604,9 @@ async fn anthropic_keeps_redacted_thinking_blocks() {
     let client = ModelClient::fast_retry().unwrap();
     let request = anthropic_request(&base);
     let reply = client.chat(request).await.unwrap();
+    let reasoning = reply.reasoning.as_ref().expect("redaction is normalized");
+    assert_eq!(reasoning.text, None);
+    assert!(reasoning.redacted);
     let continuation = reply.continuation.expect("a tool call keeps native state");
     assert_eq!(continuation.state["blocks"][0]["type"], "redacted_thinking");
     assert_eq!(continuation.state["blocks"][0]["data"], "opaque");

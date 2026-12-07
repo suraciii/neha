@@ -10,7 +10,7 @@ use super::{image_data_url, tool_picture_text};
 use crate::model::{
     ChatMessage, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError, ThinkingApi,
     ThinkingLevel, Usage, bodies, event_stream, mapping, provider, record, recorder, request,
-    screenshot_call, screenshot_result, tool_image,
+    screenshot_call, screenshot_result, sse, tool_image,
 };
 
 #[tokio::test]
@@ -41,6 +41,7 @@ async fn streams_a_reply_and_normalizes_usage() {
     let reply = client.chat(request(&base, "sk-test")).await.unwrap();
 
     assert_eq!(reply.text, "Hello");
+    assert!(reply.reasoning.is_none());
     assert_eq!(
         reply.usage,
         Usage {
@@ -52,6 +53,36 @@ async fn streams_a_reply_and_normalizes_usage() {
         }
     );
     assert_eq!(reply.usage.budgeted(), 12);
+    task.abort();
+}
+
+#[tokio::test]
+async fn streams_both_reasoning_fields_with_reasoning_content_taking_precedence() {
+    let stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {
+            "reasoning_content": "think ",
+            "reasoning": "ignored",
+            "content": "done",
+        }}]}),
+        serde_json::json!({"choices": [{"delta": {"reasoning_content": "more"}}]}),
+        serde_json::json!({"choices": [{"delta": {"reasoning": " fallback"}}]}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(format!("{stream}data: [DONE]\n\n")) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(request(&base, "sk-test")).await.unwrap();
+
+    assert_eq!(reply.text, "done");
+    let reasoning = reply.reasoning.expect("reasoning is normalized");
+    assert_eq!(reasoning.text.as_deref(), Some("think more fallback"));
+    assert!(!reasoning.redacted);
     task.abort();
 }
 

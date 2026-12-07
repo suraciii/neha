@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha_space::hosting::HOST_SCHEMA_VERSION;
 use neha_space::schema::SCHEMA_VERSION;
-use neha_space::test_support::postgres::V37_TABLES;
+use neha_space::test_support::postgres::{V37_TABLES, V38_TABLES};
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -41,14 +41,14 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        for table in V37_TABLES {
+        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP TABLE IF EXISTS {table} CASCADE"
             )))
             .execute(&admin)
             .await?;
         }
-        // The old binary is the schema N-1 build: Space 36 with min_reader 36,
+        // The old binary is the schema N-1 build: Space 37 with min_reader 37,
         // Host 10 with min_reader 10. Keep the min-reader columns and the
         // cluster app_version column; the old binary knows those fields.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
@@ -295,7 +295,7 @@ async fn contract_is_deferred_even_with_active_real_n_minus_one() -> Result<()> 
         .start_space(&rollout.old_binary, "old-before-contract")
         .await?;
     let refused = rollout.migrate("--contract").await?;
-    assert!(!refused.status.success(), "v37 contract was accepted");
+    assert!(!refused.status.success(), "v38 contract was accepted");
     assert!(
         String::from_utf8_lossy(&refused.stderr)
             .contains("deferred until Phase 1B snapshot retirement"),

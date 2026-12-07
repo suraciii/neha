@@ -31,9 +31,10 @@ use crate::state::{State, WakeupState};
 use super::legacy_marker_fails_for_test;
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
-    PageRouting, PlannedAppend, Projection, RawEvent, RawEventPage, ReadBackend, RecordBackend,
-    Routing, RoutingIds, RunRouting, StoreError, StoredPushSubscription, StoredSecret,
-    StoredVaultValue, TaskRouting, VaultValueWrite,
+    PageRouting, PlannedAppend, Projection, RawEvent, RawEventPage, ReadBackend, ReasoningRow,
+    ReasoningSummary, RecordBackend, Routing, RoutingIds, RunRouting, StoreError,
+    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
+    TaskRouting, VaultValueWrite, thinking_level_from_text, thinking_level_to_text,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
@@ -852,6 +853,110 @@ impl SqliteStore {
             model,
             state,
         }))
+    }
+
+    /// Returns one Run step's stored reasoning text.
+    pub async fn reasoning(
+        &self,
+        run: Id,
+        step: u32,
+    ) -> Result<Option<StoredReasoning>, StoreError> {
+        let row = sqlx::query(
+            "SELECT text, preview, text_bytes, omitted_bytes, redacted FROM run_reasoning \
+             WHERE run = ? AND step = ?",
+        )
+        .bind(run.to_string())
+        .bind(i64::from(step))
+        .fetch_optional(&self.reader)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(StoredReasoning {
+            run,
+            step,
+            row: ReasoningRow::from_stored(
+                row.try_get("text")?,
+                row.try_get("preview")?,
+                row.try_get("text_bytes")?,
+                row.try_get("omitted_bytes")?,
+                row.try_get("redacted")?,
+            )?,
+        }))
+    }
+
+    /// Returns reasoning display metadata without selecting the text column.
+    pub async fn reasoning_summaries(
+        &self,
+        run: Id,
+        steps: &[u32],
+    ) -> Result<HashMap<u32, ReasoningSummary>, StoreError> {
+        let mut summaries = HashMap::new();
+        for batch in steps.chunks(500) {
+            let placeholders = std::iter::repeat_n("?", batch.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT step, text IS NOT NULL AS provided, redacted, preview, \
+                 text_bytes, omitted_bytes FROM run_reasoning \
+                 WHERE run = ? AND step IN ({placeholders})"
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(run.to_string());
+            for step in batch {
+                query = query.bind(i64::from(*step));
+            }
+            for row in query.fetch_all(&self.reader).await? {
+                let summary = ReasoningSummary::from_stored(
+                    row.try_get("step")?,
+                    row.try_get("provided")?,
+                    row.try_get("redacted")?,
+                    row.try_get("preview")?,
+                    row.try_get("text_bytes")?,
+                    row.try_get("omitted_bytes")?,
+                )?;
+                summaries.insert(summary.step, summary);
+            }
+        }
+        Ok(summaries)
+    }
+
+    /// Returns Model metadata and reasoning presence for the requested Runs.
+    pub async fn run_metadata(
+        &self,
+        runs: &[Id],
+    ) -> Result<HashMap<Id, StoredRunMetadata>, StoreError> {
+        let mut metadata = HashMap::new();
+        for batch in runs.chunks(500) {
+            let placeholders = std::iter::repeat_n("?", batch.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT run, model_name, thinking_level, \
+                 EXISTS(SELECT 1 FROM run_reasoning \
+                       WHERE run_reasoning.run = run_metadata.run) AS has_reasoning \
+                 FROM run_metadata WHERE run IN ({placeholders})"
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for run in batch {
+                query = query.bind(run.to_string());
+            }
+            for row in query.fetch_all(&self.reader).await? {
+                let run: String = row.try_get("run")?;
+                let run = run
+                    .parse::<Id>()
+                    .map_err(|_| corrupt("run metadata Run id"))?;
+                metadata.insert(
+                    run,
+                    StoredRunMetadata {
+                        run,
+                        model_name: row.try_get("model_name")?,
+                        thinking_level: thinking_level_from_text(row.try_get("thinking_level")?)?,
+                        has_reasoning: row.try_get("has_reasoning")?,
+                    },
+                );
+            }
+        }
+        Ok(metadata)
     }
 
     /// Claims a command identifier before an idempotent effect runs.
@@ -1773,6 +1878,51 @@ async fn append(
             }
         }
     }
+    if let Some(reasoning) = request.reasoning {
+        let run = reasoning.run.to_string();
+        let step = i64::from(reasoning.step);
+        match reasoning.row {
+            Some(row) => {
+                let (text_bytes, omitted_bytes) = row.database_counts()?;
+                sqlx::query(
+                    "INSERT INTO run_reasoning \
+                     (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?) \
+                     ON CONFLICT(run, step) DO UPDATE SET text = excluded.text, \
+                     preview = excluded.preview, text_bytes = excluded.text_bytes, \
+                     omitted_bytes = excluded.omitted_bytes, redacted = excluded.redacted",
+                )
+                .bind(run)
+                .bind(step)
+                .bind(row.text)
+                .bind(row.preview)
+                .bind(text_bytes)
+                .bind(omitted_bytes)
+                .bind(i64::from(row.redacted))
+                .execute(&mut *transaction)
+                .await?;
+            }
+            None => {
+                sqlx::query("DELETE FROM run_reasoning WHERE run = ? AND step = ?")
+                    .bind(run)
+                    .bind(step)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
+    }
+    if let Some(metadata) = request.run_metadata {
+        sqlx::query(
+            "INSERT INTO run_metadata (run, model_name, thinking_level) VALUES (?, ?, ?) \
+             ON CONFLICT(run) DO UPDATE SET model_name = excluded.model_name, \
+             thinking_level = excluded.thinking_level",
+        )
+        .bind(metadata.run.to_string())
+        .bind(metadata.model_name)
+        .bind(thinking_level_to_text(metadata.thinking_level)?)
+        .execute(&mut *transaction)
+        .await?;
+    }
     for write in request.vault_writes {
         match write {
             VaultValueWrite::Upsert {
@@ -2248,6 +2398,26 @@ impl RecordBackend for SqliteStore {
         step: u32,
     ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>> {
         Box::pin(self.continuation(run, step))
+    }
+    fn reasoning(
+        &self,
+        run: Id,
+        step: u32,
+    ) -> BoxFuture<'_, Result<Option<StoredReasoning>, StoreError>> {
+        Box::pin(self.reasoning(run, step))
+    }
+    fn reasoning_summaries<'a>(
+        &'a self,
+        run: Id,
+        steps: &'a [u32],
+    ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>> {
+        Box::pin(self.reasoning_summaries(run, steps))
+    }
+    fn run_metadata<'a>(
+        &'a self,
+        runs: &'a [Id],
+    ) -> BoxFuture<'a, Result<HashMap<Id, StoredRunMetadata>, StoreError>> {
+        Box::pin(self.run_metadata(runs))
     }
     fn claim_command(
         &self,

@@ -12,7 +12,8 @@ use serde_json::Value;
 
 use super::{
     ChatMessage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError,
-    ProviderProtocol, Reasoning, Usage, protocol_wire, provider_error, says_input_too_long, send,
+    ProviderProtocol, Reasoning, ReasoningCapture, Usage, protocol_wire, provider_error,
+    says_input_too_long, send,
 };
 
 /// The Anthropic API version this adapter speaks.
@@ -615,6 +616,23 @@ async fn read_anthropic_stream(
             arguments: block.tool_arguments(),
         })
         .collect();
+    let mut reasoning_text = String::new();
+    let mut redacted = false;
+    for block in blocks.values() {
+        match block.kind.as_str() {
+            "thinking" => reasoning_text.push_str(&block.thinking),
+            "redacted_thinking" => redacted = true,
+            _ => {}
+        }
+    }
+    let reasoning = if reasoning_text.is_empty() && !redacted {
+        None
+    } else {
+        Some(ReasoningCapture {
+            text: (!reasoning_text.is_empty()).then_some(reasoning_text),
+            redacted,
+        })
+    };
     if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
         return Err(ModelError::Empty);
     }
@@ -636,6 +654,7 @@ async fn read_anthropic_stream(
 
     Ok(ChatReply {
         text,
+        reasoning,
         tool_calls,
         usage,
         continuation,

@@ -22,7 +22,7 @@ use neha_computer::{ActionResult, ActionStatus, ComputerRuntime, Picture, ToolOu
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::model::{Continuation, Message, Model, ToolSpec};
+use crate::model::{Continuation, Message, Model, ReasoningCapture, ToolSpec};
 use crate::tools::{self, SpaceCall};
 
 mod calls;
@@ -449,11 +449,15 @@ pub trait Recorder {
     ) -> impl Future<Output = Result<(), LoopError>> + Send;
 
     /// Records a Model reply before any of its calls runs.
+    ///
+    /// `reasoning` is normalized text and redaction; provider-native state
+    /// stays in `continuation`.
     #[allow(clippy::too_many_arguments)]
     fn reply(
         &mut self,
         step: u32,
         content: Option<String>,
+        reasoning: Option<ReasoningCapture>,
         calls: Vec<RecordedCall>,
         usage: Usage,
         steers: Vec<Id>,

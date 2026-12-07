@@ -31,6 +31,27 @@ fn responses_request(base_url: &str) -> ChatRequest<'static> {
     request
 }
 
+#[test]
+fn summary_rejection_reads_only_protocol_error_fields() {
+    let unrelated = ModelError::Request(
+        json!({
+            "error": {"message": "invalid request"},
+            "metadata": {"detail": "summary unsupported"},
+        })
+        .to_string(),
+    );
+    assert!(!super::rejects_reasoning_summary(&unrelated));
+
+    let rejected_param = ModelError::Request(
+        json!({"error": {
+            "message": "Unsupported parameter",
+            "param": "reasoning.summary",
+        }})
+        .to_string(),
+    );
+    assert!(super::rejects_reasoning_summary(&rejected_param));
+}
+
 #[tokio::test]
 async fn a_failed_responses_call_is_retried_once() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -129,7 +150,10 @@ async fn openai_responses_streams_text_and_tool_calls_with_reasoning() {
     let stream = sse(&[
         json!({
             "type": "response.output_item.done",
-            "item": {"type": "reasoning", "id": "rs_1", "summary": []},
+            "item": {"type": "reasoning", "id": "rs_1", "summary": [
+                {"type": "summary_text", "text": "First "},
+                {"type": "summary_text", "text": "second"},
+            ]},
         }),
         json!({"type": "response.output_text.delta", "delta": "Done"}),
         json!({
@@ -152,7 +176,10 @@ async fn openai_responses_streams_text_and_tool_calls_with_reasoning() {
             "response": {
                 "status": "completed",
                 "output": [
-                    {"type": "reasoning", "id": "rs_1", "summary": []},
+                    {"type": "reasoning", "id": "rs_1", "summary": [
+                        {"type": "summary_text", "text": "First "},
+                        {"type": "summary_text", "text": "second"},
+                    ]},
                     {
                         "type": "message",
                         "id": "msg_1",
@@ -198,6 +225,9 @@ async fn openai_responses_streams_text_and_tool_calls_with_reasoning() {
     let reply = client.chat(responses_request(&base)).await.unwrap();
 
     assert_eq!(reply.text, "Done");
+    let reasoning = reply.reasoning.as_ref().expect("summary is normalized");
+    assert_eq!(reasoning.text.as_deref(), Some("First second"));
+    assert!(!reasoning.redacted);
     assert_eq!(reply.tool_calls.len(), 1);
     assert_eq!(reply.tool_calls[0].id, "call_1");
     assert_eq!(reply.tool_calls[0].name, "read_file");
@@ -218,6 +248,7 @@ async fn openai_responses_streams_text_and_tool_calls_with_reasoning() {
     assert_eq!(body["stream"], true);
     assert_eq!(body["max_output_tokens"].as_u64(), Some(256));
     assert_eq!(body["reasoning"]["effort"], "high");
+    assert_eq!(body["reasoning"]["summary"], "auto");
     assert_eq!(body["instructions"], "be brief");
     assert!(body.get("messages").is_none());
     let input = body["input"].as_array().unwrap();
@@ -245,6 +276,106 @@ async fn openai_responses_streams_text_and_tool_calls_with_reasoning() {
     assert_eq!(items[1]["type"], "message");
     assert_eq!(items[2]["type"], "function_call");
     assert_eq!(items[2]["call_id"], "call_1");
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_retries_once_without_summary_when_the_endpoint_rejects_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let stream = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "done"}),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [{"type": "reasoning", "id": "rs_1", "summary": [
+                    {"type": "summary_text", "text": "after fallback"},
+                ]}],
+                "usage": {"input_tokens": 1, "output_tokens": 1,
+                    "output_tokens_details": {"reasoning_tokens": 1}},
+            },
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let stream = stream.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        json!({"error": {
+                            "message": "Unsupported parameter: reasoning.summary",
+                            "type": "invalid_request_error",
+                            "code": "unsupported_parameter",
+                        }})
+                        .to_string(),
+                    )
+                        .into_response();
+                }
+                event_stream(stream).into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(responses_request(&base)).await.unwrap();
+
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        reply
+            .reasoning
+            .and_then(|reasoning| reasoning.text)
+            .as_deref(),
+        Some("after fallback")
+    );
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["reasoning"]["summary"], "auto");
+    assert!(bodies[1]["reasoning"].get("summary").is_none());
+    assert_eq!(bodies[1]["reasoning"]["effort"], "high");
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_marks_reasoning_without_plaintext_as_redacted() {
+    let stream = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "done"}),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [{"type": "reasoning", "id": "rs_1", "summary": []}],
+                "usage": {"input_tokens": 1, "output_tokens": 1,
+                    "output_tokens_details": {"reasoning_tokens": 7}},
+            },
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(responses_request(&base)).await.unwrap();
+
+    let reasoning = reply.reasoning.expect("hidden reasoning is normalized");
+    assert_eq!(reasoning.text, None);
+    assert!(reasoning.redacted);
     task.abort();
 }
 
