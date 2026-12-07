@@ -60,33 +60,34 @@ fn rejects_reasoning_summary(error: &ModelError) -> bool {
                 let code = field("code");
                 let kind = field("type");
                 let message = field("message");
+                let rejected = rejects_parameter(&code)
+                    || rejects_parameter(&kind)
+                    || rejects_parameter(&message);
                 if !param.is_empty() {
-                    // A structured parameter is authoritative. An unrelated
-                    // 400 must not retry merely because its prose mentions a
-                    // summary, and a coded unknown parameter needs no prose.
-                    if names_reasoning_summary(&param)
-                        && [&code, &kind, &message]
-                            .into_iter()
-                            .any(|field| rejects_parameter(field))
+                    // A structured parameter is authoritative. Only the exact
+                    // field this request sends, or its parent, may trigger the
+                    // fallback; `reasoning.summary_format` is not our field.
+                    if !rejected {
+                        continue;
+                    }
+                    if param == "reasoning.summary"
+                        || (param == "reasoning" && message.contains("summary"))
                     {
                         return true;
                     }
                     continue;
                 }
-                if names_reasoning_summary(&message) && rejects_parameter(&message) {
+                // A proxy may name the parent and child only in prose.
+                if message.contains("reasoning") && message.contains("summary") && rejected {
                     return true;
                 }
             }
         }
     } else {
         let body = body.to_ascii_lowercase();
-        return names_reasoning_summary(&body) && rejects_parameter(&body);
+        return body.contains("reasoning") && body.contains("summary") && rejects_parameter(&body);
     }
     false
-}
-
-fn names_reasoning_summary(text: &str) -> bool {
-    text.contains("reasoning.summary")
 }
 
 fn rejects_parameter(text: &str) -> bool {

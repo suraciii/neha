@@ -540,6 +540,42 @@ async fn anthropic_continuation_replays_the_native_thinking_blocks() {
 }
 
 #[tokio::test]
+async fn thinking_tokens_without_text_are_reported_as_redacted() {
+    let stream = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":1,\"output_tokens_details\":{\"thinking_tokens\":7}}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Answer.\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let stream = stream.to_owned();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let reply = client.chat(anthropic_request(&base)).await.unwrap();
+    assert_eq!(reply.text, "Answer.");
+    let reasoning = reply
+        .reasoning
+        .as_ref()
+        .expect("hidden reasoning is explicit");
+    assert_eq!(reasoning.text, None);
+    assert!(reasoning.redacted);
+    task.abort();
+}
+
+#[tokio::test]
 async fn anthropic_keeps_redacted_thinking_blocks() {
     use axum::body::Bytes;
 

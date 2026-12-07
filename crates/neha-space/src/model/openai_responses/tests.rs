@@ -60,6 +60,27 @@ fn summary_rejection_reads_only_protocol_error_fields() {
     );
     assert!(super::rejects_reasoning_summary(&coded_param));
 
+    let sibling_param = ModelError::Request(
+        json!({"error": {
+            "code": "unknown_parameter",
+            "param": "reasoning.summary_format",
+        }})
+        .to_string(),
+    );
+    assert!(
+        !super::rejects_reasoning_summary(&sibling_param),
+        "a different reasoning option is not the summary field"
+    );
+
+    let prose_parent_and_child = ModelError::Request(
+        json!({"error": {
+            "code": "unknown_parameter",
+            "message": "Unknown field 'summary' in reasoning",
+        }})
+        .to_string(),
+    );
+    assert!(super::rejects_reasoning_summary(&prose_parent_and_child));
+
     let unrelated_param = ModelError::Request(
         json!({"error": {
             "message": "Unsupported parameter: reasoning.summary",
