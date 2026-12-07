@@ -1,0 +1,370 @@
+package ai.neha.android;
+
+import java.math.BigInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The official Android release manifest.
+ *
+ * <p>This class is plain Java. It owns the wire contract and the forward-only
+ * version comparison so both can be tested without Android or an HTTP stack.
+ */
+final class UpdateManifest {
+
+    static final long MAX_APK_BYTES = 128L * 1024L * 1024L;
+    private static final String INVALID = "The update manifest is invalid.";
+    private static final Pattern VERSION = Pattern.compile("^([0-9]+)\\.([0-9]+)\\.([0-9]+)$");
+    private static final Pattern APK = Pattern.compile("^Neha-([0-9]+\\.[0-9]+\\.[0-9]+)-release\\.apk$");
+    private static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
+    private static final String RELEASES = "https://github.com/suraciii/neha/releases";
+
+    private final String version;
+    private final int versionCode;
+    private final int minSdk;
+    private final String apk;
+    private final long size;
+    private final String sha256;
+
+    private UpdateManifest(String version, int versionCode, int minSdk, String apk, long size, String sha256) {
+        this.version = version;
+        this.versionCode = versionCode;
+        this.minSdk = minSdk;
+        this.apk = apk;
+        this.size = size;
+        this.sha256 = sha256;
+    }
+
+    static UpdateManifest parse(String source) {
+        if (source == null) throw invalid();
+        Json json = new Json(source);
+        json.expect('{');
+        String version = null;
+        Integer versionCode = null;
+        Integer minSdk = null;
+        String apk = null;
+        Long size = null;
+        String sha256 = null;
+        boolean seenVersion = false;
+        boolean seenVersionCode = false;
+        boolean seenMinSdk = false;
+        boolean seenApk = false;
+        boolean seenSize = false;
+        boolean seenSha256 = false;
+        json.whitespace();
+        if (!json.consume('}')) {
+            do {
+                String key = json.string();
+                json.expect(':');
+                if ("version".equals(key)) {
+                    if (seenVersion) throw invalid();
+                    seenVersion = true;
+                    version = json.string();
+                } else if ("versionCode".equals(key)) {
+                    if (seenVersionCode) throw invalid();
+                    seenVersionCode = true;
+                    versionCode = json.positiveInt();
+                } else if ("minSdk".equals(key)) {
+                    if (seenMinSdk) throw invalid();
+                    seenMinSdk = true;
+                    minSdk = json.positiveInt();
+                } else if ("apk".equals(key)) {
+                    if (seenApk) throw invalid();
+                    seenApk = true;
+                    apk = json.string();
+                } else if ("size".equals(key)) {
+                    if (seenSize) throw invalid();
+                    seenSize = true;
+                    size = json.positiveLong();
+                } else if ("sha256".equals(key)) {
+                    if (seenSha256) throw invalid();
+                    seenSha256 = true;
+                    sha256 = json.string();
+                } else {
+                    throw invalid();
+                }
+            } while (json.consume(','));
+            json.expect('}');
+        }
+        json.finish();
+
+        if (!seenVersion || !seenVersionCode || !seenMinSdk || !seenApk || !seenSize || !seenSha256) {
+            throw invalid();
+        }
+        Matcher versionMatcher = VERSION.matcher(version);
+        if (!versionMatcher.matches()) throw invalid();
+        if (size <= 0 || size > MAX_APK_BYTES) throw invalid();
+        if (!SHA256.matcher(sha256).matches()) throw invalid();
+        Matcher apkMatcher = APK.matcher(apk);
+        if (!apkMatcher.matches() || !version.equals(apkMatcher.group(1))) throw invalid();
+        if (versionCode != versionCodeOf(version)) throw invalid();
+
+        return new UpdateManifest(version, versionCode, minSdk, apk, size, sha256);
+    }
+
+    String version() {
+        return version;
+    }
+
+    int versionCode() {
+        return versionCode;
+    }
+
+    int minSdk() {
+        return minSdk;
+    }
+
+    String apk() {
+        return apk;
+    }
+
+    long size() {
+        return size;
+    }
+
+    String sha256() {
+        return sha256;
+    }
+
+    boolean isCompatibleWith(int deviceSdk) {
+        return minSdk <= deviceSdk;
+    }
+
+    /** Both the deterministic code and the human-readable version must advance. */
+    boolean isNewerThan(int currentVersionCode, String currentVersionName) {
+        if (currentVersionCode <= 0 || currentVersionName == null) return false;
+        Matcher current = VERSION.matcher(currentVersionName);
+        if (!current.matches() || versionCode <= currentVersionCode) return false;
+        return compareVersions(version, currentVersionName) > 0;
+    }
+
+    String apkUrl() {
+        return RELEASES + "/download/v" + version + "/" + apk;
+    }
+
+    static String releasesPageUrl() {
+        return RELEASES;
+    }
+
+    static String releasePageUrl(String version) {
+        return RELEASES + "/tag/v" + version;
+    }
+
+    static boolean isApkName(String value) {
+        return value != null && APK.matcher(value).matches();
+    }
+
+    static String versionInApkName(String value) {
+        if (value == null) return null;
+        Matcher matcher = APK.matcher(value);
+        return matcher.matches() ? matcher.group(1) : null;
+    }
+
+    /** The one deterministic Android version-code formula used by releases and cache cleanup. */
+    static int versionCodeOf(String version) {
+        if (version == null) throw invalid();
+        Matcher matcher = VERSION.matcher(version);
+        if (!matcher.matches()) throw invalid();
+        BigInteger major = new BigInteger(matcher.group(1));
+        BigInteger minor = new BigInteger(matcher.group(2));
+        BigInteger patch = new BigInteger(matcher.group(3));
+        if (minor.compareTo(BigInteger.valueOf(999)) > 0) throw invalid();
+        if (patch.compareTo(BigInteger.valueOf(9999)) > 0) throw invalid();
+        BigInteger code = major.multiply(BigInteger.valueOf(10_000_000L));
+        code = code.add(minor.multiply(BigInteger.valueOf(10_000L)));
+        code = code.add(patch);
+        if (code.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0) throw invalid();
+        return code.intValue();
+    }
+
+    String toJson() {
+        return "{\"version\":\"" + version + "\"," +
+            "\"versionCode\":" + versionCode + "," +
+            "\"minSdk\":" + minSdk + "," +
+            "\"apk\":\"" + apk + "\"," +
+            "\"size\":" + size + "," +
+            "\"sha256\":\"" + sha256 + "\"}";
+    }
+
+    private static int compareVersions(String left, String right) {
+        Matcher a = VERSION.matcher(left);
+        Matcher b = VERSION.matcher(right);
+        if (!a.matches() || !b.matches()) throw invalid();
+        for (int part = 1; part <= 3; part++) {
+            int comparison = compareDecimal(a.group(part), b.group(part));
+            if (comparison != 0) return comparison;
+        }
+        return 0;
+    }
+
+    private static int compareDecimal(String left, String right) {
+        String a = stripLeadingZeroes(left);
+        String b = stripLeadingZeroes(right);
+        if (a.length() != b.length()) return Integer.compare(a.length(), b.length());
+        return a.compareTo(b);
+    }
+
+    private static String stripLeadingZeroes(String value) {
+        int index = 0;
+        while (index < value.length() - 1 && value.charAt(index) == '0') index++;
+        return value.substring(index);
+    }
+
+    private static IllegalArgumentException invalid() {
+        return new IllegalArgumentException(INVALID);
+    }
+
+    /** A strict parser for the six-field manifest; it deliberately has no org.json dependency. */
+    private static final class Json {
+        private final String source;
+        private int offset;
+
+        Json(String source) {
+            this.source = source;
+        }
+
+        void expect(char expected) {
+            whitespace();
+            if (offset >= source.length() || source.charAt(offset) != expected) throw invalid();
+            offset++;
+        }
+
+        boolean consume(char expected) {
+            whitespace();
+            if (offset < source.length() && source.charAt(offset) == expected) {
+                offset++;
+                return true;
+            }
+            return false;
+        }
+
+        void whitespace() {
+            while (offset < source.length()) {
+                char character = source.charAt(offset);
+                if (character != ' ' && character != '\n' && character != '\r' && character != '\t') break;
+                offset++;
+            }
+        }
+
+        String string() {
+            expect('"');
+            StringBuilder value = new StringBuilder();
+            while (offset < source.length()) {
+                char character = source.charAt(offset++);
+                if (character == '"') return value.toString();
+                if (character < 0x20) throw invalid();
+                if (character != '\\') {
+                    value.append(character);
+                    continue;
+                }
+                if (offset >= source.length()) throw invalid();
+                char escaped = source.charAt(offset++);
+                switch (escaped) {
+                    case '"':
+                        value.append('"');
+                        break;
+                    case '\\':
+                        value.append('\\');
+                        break;
+                    case '/':
+                        value.append('/');
+                        break;
+                    case 'b':
+                        value.append('\b');
+                        break;
+                    case 'f':
+                        value.append('\f');
+                        break;
+                    case 'n':
+                        value.append('\n');
+                        break;
+                    case 'r':
+                        value.append('\r');
+                        break;
+                    case 't':
+                        value.append('\t');
+                        break;
+                    case 'u':
+                        if (offset + 4 > source.length()) throw invalid();
+                        String hex = source.substring(offset, offset + 4);
+                        for (int index = 0; index < hex.length(); index++) {
+                            char digit = hex.charAt(index);
+                            if (!isHex(digit)) throw invalid();
+                        }
+                        value.append((char) Integer.parseInt(hex, 16));
+                        offset += 4;
+                        break;
+                    default:
+                        throw invalid();
+                }
+            }
+            throw invalid();
+        }
+
+        int positiveInt() {
+            long value = positiveLong();
+            if (value > Integer.MAX_VALUE) throw invalid();
+            return (int) value;
+        }
+
+        long positiveLong() {
+            String token = number();
+            if (token.charAt(0) == '-' || token.indexOf('.') >= 0 || token.indexOf('e') >= 0 || token.indexOf('E') >= 0) {
+                throw invalid();
+            }
+            try {
+                long value = Long.parseLong(token);
+                if (value <= 0) throw invalid();
+                return value;
+            } catch (NumberFormatException overflow) {
+                throw invalid();
+            }
+        }
+
+        private String number() {
+            whitespace();
+            int start = offset;
+            if (offset < source.length() && source.charAt(offset) == '-') offset++;
+            if (offset >= source.length()) throw invalid();
+            char first = source.charAt(offset);
+            if (first == '0') {
+                offset++;
+            } else if (first >= '1' && first <= '9') {
+                do {
+                    offset++;
+                } while (offset < source.length() && isDigit(source.charAt(offset)));
+            } else {
+                throw invalid();
+            }
+            if (offset < source.length() && source.charAt(offset) == '.') {
+                offset++;
+                if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
+                while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+            }
+            if (offset < source.length() && (source.charAt(offset) == 'e' || source.charAt(offset) == 'E')) {
+                offset++;
+                if (offset < source.length() && (source.charAt(offset) == '+' || source.charAt(offset) == '-')) offset++;
+                if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
+                while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+            }
+            return source.substring(start, offset);
+        }
+
+        void finish() {
+            whitespace();
+            if (offset != source.length()) throw invalid();
+        }
+
+        private static boolean isDigit(char character) {
+            return character >= '0' && character <= '9';
+        }
+
+        private static boolean isHex(char character) {
+            return isDigit(character) || (character >= 'a' && character <= 'f') || (character >= 'A' && character <= 'F');
+        }
+
+        private static IllegalArgumentException invalid() {
+            return new IllegalArgumentException(INVALID);
+        }
+    }
+}

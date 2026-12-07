@@ -47,6 +47,15 @@ Space's session and a provider sign-in still work.
   cookie, so a File lands in the system Downloads folder.
 - **Offline** uses the bundled error page: `error.html` offers Try again and
   Change Space. The shell has no copy of the record.
+- **Shell updates** come only from the official [GitHub Releases](https://github.com/suraciii/neha/releases). A stable,
+  non-debuggable build checks five seconds after launch and then observes a
+  12-hour cooldown. A newer compatible release appears in a 44dp native banner
+  above the Space and in the chooser footer. Nothing downloads until the User
+  chooses Update. The shell streams the APK into its private cache, enforces
+  the manifest size and 128 MiB ceiling, verifies SHA-256, and submits the file
+  through `PackageInstaller`. Android owns the permission prompt and final
+  installation confirmation. A cancelled confirmation keeps the verified APK
+  for Install. Development and nightly builds open Releases on a manual check.
 
 ## Requirements
 
@@ -61,7 +70,7 @@ Space's session and a provider sign-in still work.
 
 ```bash
 pnpm --dir apps/android install --frozen-lockfile
-pnpm --dir apps/android test              # JVM tests for address and saved-Space rules
+pnpm --dir apps/android test              # JVM tests for address, saved-Space, and update rules
 pnpm --dir apps/android run apk:debug    # app-debug.apk
 pnpm --dir apps/android run apk:release  # signed when the signing variables are set
 ```
@@ -131,8 +140,9 @@ origin change and saves the canonical address.
 - The shell has no native push. Android's system WebView does not implement Web
   Push, so Settings → Notifications states that the client cannot receive them;
   the installed browser client still supports notifications.
-- There is no in-app updater. The Space serves the client, so a Space update
-  reaches the app; a shell update needs a new APK.
+- A shell update requires Android's package installer and the same signing key
+  as the installed release. A signature mismatch cannot update in place; use
+  the official Releases page.
 - A downloaded File keeps the name the Space's URL carries; the Space serves
   File bytes by id, so the saved name can differ from the File's display name.
 - A `blob:` or `data:` download has no URL for `DownloadManager`; the app

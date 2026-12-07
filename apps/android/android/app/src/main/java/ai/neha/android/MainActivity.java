@@ -7,12 +7,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -24,6 +28,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -63,6 +69,7 @@ public class MainActivity extends BridgeActivity {
 
     private WebView local;
     private WebView space;
+    private AppUpdater updater;
     private FrameLayout authLayer;
     private WebView auth;
     private boolean spaceCommitted;
@@ -93,6 +100,7 @@ public class MainActivity extends BridgeActivity {
         local = getBridge().getWebView();
         configureLocalWebView();
         createSpaceWebView();
+        if (updater != null) updater.start();
         fileChooserLauncher = registerForActivityResult(
             new ActivityResultContracts.OpenMultipleDocuments(),
             uris -> {
@@ -129,6 +137,13 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         if (space != null && spaceRequested && space.getVisibility() != View.GONE) space.onResume();
         if (auth != null) auth.onResume();
+        if (updater != null) updater.onResume();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (updater != null) updater.onConfigurationChanged();
     }
 
     @Override
@@ -141,6 +156,10 @@ public class MainActivity extends BridgeActivity {
         if (space != null) {
             space.destroy();
             space = null;
+        }
+        if (updater != null) {
+            updater.destroy();
+            updater = null;
         }
         super.onDestroy();
     }
@@ -173,16 +192,91 @@ public class MainActivity extends BridgeActivity {
         space.setWebChromeClient(new SpaceWebChromeClient(this));
         space.setDownloadListener(this::download);
 
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setVisibility(View.GONE);
+
+        TextView bannerText = new TextView(this);
+        bannerText.setTextSize(14);
+        bannerText.setSingleLine(true);
+        bannerText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        bannerText.setPadding(dp(16), 0, dp(4), 0);
+        banner.addView(bannerText, new LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            1
+        ));
+
+        Button update = quietBannerButton("Update");
+        Button later = quietBannerButton("Later");
+        banner.addView(update, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        banner.addView(later, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        View divider = new View(this);
+        divider.setVisibility(View.GONE);
+        shell.addView(banner, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(44)
+        ));
+        shell.addView(divider, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(1)
+        ));
+        shell.addView(space, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1
+        ));
+
         ViewGroup content = findViewById(android.R.id.content);
         if (content == null) return;
-        content.addView(space, new FrameLayout.LayoutParams(
+        content.addView(shell, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        // INVISIBLE keeps the WebView attached and measured while the address
+        // INVISIBLE keeps the WebViews attached and measured while the address
         // page remains visible; a GONE WebView is not guaranteed a first-frame
-        // callback when it later becomes visible.
+        // callback when it later becomes visible. This column takes the top
+        // inset itself, leaving Capacitor's SystemBars handling on the local
+        // WebView untouched.
+        shell.setVisibility(View.INVISIBLE);
+        ViewCompat.setOnApplyWindowInsetsListener(
+            shell,
+            (view, insets) -> {
+                view.setPadding(0, insets.getSystemWindowInsetTop(), 0, 0);
+                return insets;
+            }
+        );
+        ViewCompat.requestApplyInsets(shell);
         space.setVisibility(View.INVISIBLE);
+        updater = new AppUpdater(this, shell, banner, divider, bannerText, update, later);
+    }
+
+    private Button quietBannerButton(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(13);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setPadding(dp(10), 0, dp(10), 0);
+        TypedValue highlight = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.colorControlHighlight, highlight, true);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(highlight.data), null, null));
+        button.setStateListAnimator(null);
+        return button;
     }
 
     /** Shows the Space. Only the Space WebView ever receives this address. */
@@ -218,6 +312,7 @@ public class MainActivity extends BridgeActivity {
                 local.setVisibility(View.VISIBLE);
                 space.setVisibility(View.INVISIBLE);
             }
+            if (updater != null) updater.setSpaceVisible(space.getVisibility() == View.VISIBLE);
             space.onResume();
             space.loadUrl(url);
         });
@@ -285,6 +380,7 @@ public class MainActivity extends BridgeActivity {
             space.onResume();
             space.loadUrl(url);
             if (local != null) local.setVisibility(View.GONE);
+            if (updater != null) updater.setSpaceVisible(true);
         });
     }
 
@@ -334,6 +430,7 @@ public class MainActivity extends BridgeActivity {
             space.setVisibility(View.GONE);
             space.onPause();
         }
+        if (updater != null) updater.setSpaceVisible(false);
     }
 
     void onSpacePageStarted(String url) {
@@ -382,6 +479,7 @@ public class MainActivity extends BridgeActivity {
             }
             space.setVisibility(View.VISIBLE);
             local.setVisibility(View.GONE);
+            if (updater != null) updater.setSpaceVisible(true);
             ViewCompat.requestApplyInsets(space);
         });
     }
@@ -565,6 +663,10 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         );
+    }
+
+    AppUpdater appUpdater() {
+        return updater;
     }
 
     private String localUrl() {
