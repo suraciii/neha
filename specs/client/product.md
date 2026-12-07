@@ -342,25 +342,27 @@ A new build of the client takes effect the next time the client opens. A page st
 
 ## First run
 
-A new Space has no Provider and no Bot. The main area then shows Provider setup.
+A new Space has no Provider and no default Model. The main area then shows Provider setup. Setup is the Provider step alone: it never asks the User to name the first Bot.
+
+A Space with a default Model is not first run, even when it has no Chat yet: the client shows the roster and the no-selection state, not setup.
+
+A User who joins such a Space receives Neha when First Bot is on, and the client opens its Chat on a wide viewport.
+
+When First Bot is off or no Bot appears, the User can create a Bot from the roster; the client never returns to setup for a missing Bot.
 
 The client shows setup only after it read the workspace's Providers, Models, Bots, Chats, Groups, and Users successfully. A failed read is a read failure with Retry; it never looks like a new Space.
 
 The Bot list says the read failed rather than that the Space has no Bots. A failed reread keeps the last successful lists and offers Retry where the User is.
 
-A User who joins a Space that already has a default Model receives Neha. The client opens its Chat on a wide viewport.
+The shell remains during first run. On a viewport 900 CSS pixels or narrower, the Provider step fills the main area.
 
-The shell remains during first run. On a viewport 900 CSS pixels or narrower, the steps fill the main area.
-
-1. An Admin connects a Provider through the same catalog/custom card as [Settings → Space → Models](#models).
+An Admin connects a Provider through the same catalog/custom card as [Settings → Space → Models](#models). The write is the first-run trigger: when it establishes a default Model, the client reads the workspace again and opens Neha's Chat on a wide viewport when First Bot created one. A phone keeps its roster.
 
 When First Bot is on and the Space has a default Model, the Space creates Neha for a User who has none. The client opens Neha's Chat on a wide viewport. The User does not create the first Bot by hand.
 
-2. When First Bot is off, or no Bot appears, the User creates a Bot with a name. A new Bot has one owned Chat and starts on its owner's Space Computer.
+A User who is not an Admin sees that an Admin MUST connect the Provider. The client creates no Bot before the Space has a default Model. The Provider form's field help lives in the page's help control; first run shows one Connect action and no visible hint copy under its fields.
 
-A User who is not an Admin sees that an Admin MUST connect the Provider. The client creates no Bot before the Space has a default Model.
-
-On a wide viewport, the client opens the Chat after the Bot appears. A phone restores its history instead. When the User creates a Bot by hand, the client opens the new Chat on every viewport.
+When a User creates a Bot by hand, the client opens the new Chat on every viewport.
 
 ## Updates
 

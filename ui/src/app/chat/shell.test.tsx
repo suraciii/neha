@@ -41,6 +41,10 @@ function usersOnlyGroup(): Group {
 
 describe("the Chat shell", () => {
   it("shows setup when the Space has no conversation", async () => {
+    // Setup is the Provider step. A default Model would already make the
+    // Space runnable, so this fixture has neither a Provider nor a Model.
+    space.providers = [];
+    space.models = [];
     space.chats = [];
     const view = renderApp();
 
@@ -48,6 +52,18 @@ describe("the Chat shell", () => {
     expect(shellClass(view)).toBe("app app--setup");
     expect(view.container.querySelector(".select-chat")).toBeNull();
     expect(view.container.querySelector(".chat-pane")).toBeNull();
+  });
+
+  it("shows the empty Space instead of setup when a default Model exists", async () => {
+    // A Space that can already run a Bot never asks for a Provider or a
+    // first Bot. The roster and its empty state own the main area until a
+    // Conversation opens.
+    space.chats = [];
+    const view = renderApp();
+
+    await waitFor(() => expect(view.container.querySelector(".select-chat")).toBeTruthy());
+    expect(view.container.querySelector(".setup")).toBeNull();
+    expect(shellClass(view)).toBe("app");
   });
 
   it("keeps an existing Chat when the Space has no Provider", async () => {

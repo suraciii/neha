@@ -3,6 +3,7 @@ import {
   createEffect,
   createSignal,
   createTrackedEffect,
+  createUniqueId,
   For,
   onCleanup,
   onSettled,
@@ -182,6 +183,8 @@ function NewBotForm(props: {
   const [instructions, setInstructions] = createSignal("");
   const [sending, setSending] = createSignal(false);
   const [refused, setRefused] = createSignal<string | null>(null);
+  const [nameError, setNameError] = createSignal<string | null>(null);
+  const nameErrorId = createUniqueId();
 
   // The dialog holds the keyboard on every viewport. Escape and a focus that
   // strays come back to it, and a create on its way cannot be left.
@@ -232,7 +235,13 @@ function NewBotForm(props: {
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (sending() || blank()) return;
+    if (sending()) return;
+    if (blank()) {
+      setNameError(t("bots.new.nameRequired"));
+      nameInput?.focus();
+      return;
+    }
+    setNameError(null);
     const chosen = computer();
     setSending(true);
     setRefused(null);
@@ -293,8 +302,18 @@ function NewBotForm(props: {
             type="text"
             value={name()}
             placeholder={t("bots.new.nameHint")}
-            onInput={(event) => setName(event.currentTarget.value)}
+            aria-invalid={nameError() === null ? "false" : "true"}
+            aria-describedby={nameError() === null ? undefined : nameErrorId}
+            onInput={(event) => {
+              setNameError(null);
+              setName(event.currentTarget.value);
+            }}
           />
+          <Show when={nameError()}>
+            <p class="field__error" id={nameErrorId} role="alert">
+              {nameError()}
+            </p>
+          </Show>
         </label>
       </div>
       <label class="field">
@@ -354,7 +373,7 @@ function NewBotForm(props: {
         <button class="btn btn--quiet" type="button" disabled={sending()} onClick={cancel}>
           {t("common.cancel")}
         </button>
-        <button class="btn btn--primary" type="submit" disabled={sending() || blank()}>
+        <button class="btn btn--primary" type="submit" disabled={sending()}>
           {t("setup.bot.create")}
         </button>
       </div>

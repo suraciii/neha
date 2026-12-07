@@ -18,6 +18,8 @@ A User creates a Bot with a name and, when they choose, a picture; without a cho
 
 A Space with a default Model offers a joining User a Bot named Neha on their Space Computer, with its own Chat, unless the Space turned First Bot off; [Space settings](../space/product.md#settings) covers the switch.
 
+A User who receives no Bot can create one from the roster. First-run setup asks for a Provider; it never asks the User to name the first Bot.
+
 The Space offers the same Bot when it first gains a default Model, and to a User who has no Primary Bot on their next connection. It offers one Bot per User: a User who deletes it receives no other.
 
 A Space without a default Model has no New Bot in its roster: a Bot made there would follow that default. Its setup asks for a Provider first. A Bot with a Model of its own still runs.

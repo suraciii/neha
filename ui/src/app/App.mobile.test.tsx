@@ -849,10 +849,12 @@ describe("the mobile client", () => {
     expect(history.state?.chat).toBe(space.chat.id);
   });
 
-  it("shows the setup steps alone during a narrow first run", async () => {
-    // A Space with no Provider and no Bot shows its two setup steps; on a phone
-    // the steps fill the viewport, and the roster appears once setup is done.
+  it("shows the Provider step alone during a narrow first run", async () => {
+    // A Space with no Provider and no default Model shows the one Provider
+    // step; on a phone it fills the viewport, and the roster appears once it
+    // is done.
     space.providers = [];
+    space.models = [];
     space.chats = [];
     history.replaceState(null, "");
     mobile();

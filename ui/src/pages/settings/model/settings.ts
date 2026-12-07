@@ -26,6 +26,7 @@ import type {
   User,
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
+import { providerWriteError } from "@/shared/lib/errors";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
@@ -380,7 +381,7 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      patch({ manageError: providerWriteError(reason), managing: false });
       return false;
     }
   }
@@ -393,7 +394,7 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      patch({ manageError: providerWriteError(reason), managing: false });
       return false;
     }
   }
@@ -406,7 +407,7 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      patch({ manageError: providerWriteError(reason), managing: false });
       return false;
     }
   }

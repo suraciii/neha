@@ -1064,6 +1064,27 @@ describe("App management", () => {
     );
   });
 
+  it("names a Provider value Settings refused", async () => {
+    space.providers = [];
+    space.vendors = [openaiVendor];
+    space.refuse.provider_connect = new ProtocolError("invalid_argument", "invalid");
+    const view = await openSettings();
+
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    choose(view, "vendor", "openai");
+    type(view, "api_key", "sk-bad");
+    press(view, "Connect Provider");
+
+    await waitFor(() =>
+      expect(element(view, ".dialog__error").textContent).toContain(
+        "The connection did not complete. Check the address, protocol, and key, then try again.",
+      ),
+    );
+    expect(space.asked).toContain("provider_connect");
+    expect(field<HTMLInputElement>(view, "api_key")).toBeTruthy();
+  });
+
   it("previews inherited catalog metadata without writing a Provider", async () => {
     space.vendors = [openaiVendor];
     space.catalogPreviews.openai = openaiPreview();
@@ -2351,6 +2372,27 @@ describe("App management", () => {
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-typed");
   });
 
+  it("names a Provider value the Space refused", async () => {
+    space.providers = [];
+    space.models = [];
+    space.chats = [];
+    space.vendors = [openaiVendor];
+    space.refuse.provider_connect = new ProtocolError("invalid_argument", "invalid");
+    const view = renderApp();
+
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    choose(view, "vendor", "openai");
+    type(view, "api_key", "sk-bad");
+    press(view, "Connect Provider");
+
+    await waitFor(() =>
+      expect(element(view, '.banner[role="alert"]').textContent).toContain(
+        "The connection did not complete. Check the address, protocol, and key, then try again.",
+      ),
+    );
+    expect(view.container.querySelector(".setup")).toBeTruthy();
+  });
+
   it("onboards a Provider from the built-in catalog", async () => {
     space.providers = [];
     space.models = [];
@@ -2368,7 +2410,7 @@ describe("App management", () => {
     // A key typed for the catalog never crosses to the other way of connecting.
     choose(view, "vendor", "openai");
     type(view, "api_key", "sk-catalog");
-    press(view, "Cancel");
+    press(view, "Custom endpoint");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
     expect(button(view, "Custom endpoint").getAttribute("aria-pressed")).toBe("true");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
@@ -2383,17 +2425,119 @@ describe("App management", () => {
     await waitFor(() => expect(space.connects).toHaveLength(1));
     expect(space.connects[0]).toEqual({ vendor: "openai", api_key: "sk-catalog" });
 
-    // The shell reads the connected Provider and its Models back, and first run
-    // moves on without keeping the spent key in the form.
-    await waitFor(() => expect(button(view, "Create Bot")).toBeTruthy());
+    // The shell reads the whole workspace back, and first run moves on without
+    // keeping the spent key in the form. First Bot is off in this fixture, so
+    // the Space shows its empty state instead of asking for a Bot name.
+    await waitFor(() => expect(view.container.querySelector(".setup")).toBeNull());
+    expect(view.container.querySelector(".select-chat")).toBeTruthy();
     const asked = space.frames.map((frame) => frame.name);
     const connectedAt = asked.indexOf("provider_connect");
     expect(connectedAt).toBeGreaterThanOrEqual(0);
     expect(asked.slice(connectedAt + 1)).toEqual(
-      expect.arrayContaining(["provider_list", "model_list"]),
+      expect.arrayContaining(["provider_list", "model_list", "bot_list", "chat_list"]),
     );
     expect(view.container.querySelector('[name="api_key"]')).toBeNull();
-    expect(anyPanelText(view, "Provider connected")).toContain("https://api.openai.com/v1");
+  });
+
+  it("loads the catalog in setup when a Provider exists but no default Model", async () => {
+    space.models = [];
+    space.chats = [];
+    space.vendors = [openaiVendor];
+    const view = renderApp();
+
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
+    expect(view.container.querySelector(".setup")).toBeTruthy();
+  });
+
+  it("keeps the Provider form busy until the coalesced read answers", async () => {
+    space.providers = [];
+    space.models = [];
+    space.chats = [];
+    space.welcomeBot = false;
+    space.vendors = [openaiVendor];
+    const view = renderApp();
+
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    choose(view, "vendor", "openai");
+    type(view, "api_key", "sk-test");
+
+    const release = space.holdCommand("provider_list");
+    press(view, "Connect Provider");
+    await waitFor(() => expect(space.asked).toContain("provider_connect"));
+    const submit = view.container.querySelector<HTMLButtonElement>(
+      'form.provider-connect button[type="submit"]',
+    );
+    expect(submit?.disabled).toBe(true);
+
+    release();
+    await waitFor(() => expect(view.container.querySelector(".setup")).toBeNull());
+    expect(view.container.querySelector(".select-chat")).toBeTruthy();
+  });
+
+  it("offers a read-only try again after a Provider write whose reread fails", async () => {
+    space.providers = [];
+    space.models = [];
+    space.chats = [];
+    space.welcomeBot = false;
+    space.vendors = [openaiVendor];
+    const view = renderApp();
+
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    choose(view, "vendor", "openai");
+    type(view, "api_key", "sk-test");
+    space.refuse.provider_list = new ProtocolError("internal", "unavailable");
+
+    press(view, "Connect Provider");
+    await waitFor(() =>
+      expect(view.container.querySelector('.setup .banner[role="alert"]')).toBeTruthy(),
+    );
+    const form = view.container.querySelector<HTMLFormElement>("form.provider-connect");
+    expect(form).toBeTruthy();
+    expect(form?.closest(".panel")?.hasAttribute("hidden")).toBe(true);
+    expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    expect(button(view, "Try again")).toBeTruthy();
+
+    space.refuse.provider_list = undefined;
+    press(view, "Try again");
+    await waitFor(() => expect(view.container.querySelector(".setup")).toBeNull());
+    expect(view.container.querySelector(".select-chat")).toBeTruthy();
+  });
+
+  it("keeps an unsent Provider draft across an unrelated read failure", async () => {
+    space.providers = [];
+    space.models = [];
+    space.chats = [];
+    space.vendors = [];
+    const view = renderApp();
+
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    type(view, "base_url", "http://127.0.0.1:8000/v1");
+    type(view, "api_key", "sk-draft");
+    type(view, "model", "draft-model");
+    space.refuse.provider_list = new ProtocolError("internal", "unavailable");
+    record("neha.computer.created", {
+      computer: "remote",
+      owner: "u3",
+      kind: "hosted",
+      name: "Remote Box",
+    });
+
+    await waitFor(() =>
+      expect(view.container.querySelector('.setup .banner[role="alert"]')).toBeTruthy(),
+    );
+    const form = view.container.querySelector<HTMLFormElement>("form.provider-connect");
+    expect(form?.closest(".panel")?.hasAttribute("hidden")).toBe(true);
+    expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+
+    space.refuse.provider_list = undefined;
+    press(view, "Try again");
+    await waitFor(() => expect(view.container.querySelector(".panel:not([hidden])")).toBeTruthy());
+    expect(field<HTMLInputElement>(view, "base_url").value).toBe("http://127.0.0.1:8000/v1");
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-draft");
+    expect(field<HTMLInputElement>(view, "model").value).toBe("draft-model");
+    await waitFor(() => expect(button(view, "Connect Provider")).toBeTruthy());
+    expect(button(view, "Connect Provider").disabled).toBe(false);
   });
 
   it("keeps custom setup available when the catalog cannot be read", async () => {

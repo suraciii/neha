@@ -159,8 +159,9 @@ describe("App bots", () => {
     await openNewBot(view, "");
     expect(element(doc(), '[name="bot_name"]')).toBeTruthy();
     expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
-    // A name that is not there yet sends nothing.
-    expect(pressed(view, "Create Bot").disabled).toBe(true);
+    // A name that is not there yet sends nothing, and the form says why when
+    // the enabled action is pressed.
+    expect(pressed(view, "Create Bot").disabled).toBe(false);
   });
 
   it("makes no Bot where the Space has no Provider", async () => {
@@ -442,8 +443,19 @@ describe("App bots", () => {
     const view = await openBotsList();
 
     await openNewBot(view, "");
-    expect(pressed(view, "Create Bot").disabled).toBe(true);
+    expect(pressed(view, "Create Bot").disabled).toBe(false);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() =>
+      expect(element(doc(), ".field__error").textContent).toBe("Give the Bot a name first."),
+    );
+    const input = element<HTMLInputElement>(doc(), '[name="bot_name"]');
+    const described = input.getAttribute("aria-describedby");
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(described).toBeTruthy();
+    expect(document.getElementById(described ?? "")?.textContent).toBe(
+      "Give the Bot a name first.",
+    );
     await drain();
 
     expect(frames("bot_create")).toHaveLength(0);
@@ -471,6 +483,23 @@ describe("App bots", () => {
     // the one the User already had.
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     expect(space.chats).toHaveLength(1);
+  });
+
+  it("names a refused value without the generic sentence", async () => {
+    // The Space refused a value, not the command shape. The form says what to
+    // fix; the shared invalid-argument sentence never reaches the User.
+    space.refuse.bot_create = new ProtocolError("invalid_argument", "invalid");
+    const view = await openBotsList();
+
+    await openNewBot(view);
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+
+    await waitFor(() =>
+      expect(element(doc(), ".roster__form-error").textContent).toBe(
+        "The Bot was not created. Check the name and picture, then try again.",
+      ),
+    );
+    expect(element(doc(), '[name="bot_name"]')).toHaveProperty("value", "Nova");
   });
 
   it("clears the form's own error when it is opened again", async () => {
