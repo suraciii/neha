@@ -317,7 +317,7 @@ async fn handle_socket(
                 // A lagged connection reconnects and reloads all its views.
                 let Ok(computer) = changed else { break; };
                 let readable = {
-                    let state = server.state.lock().expect("state lock");
+                    let state = server.state.read().expect("state lock");
                     state.computers.get(&computer).is_some_and(|c| c.owner == account.id)
                         || state.bots.values().any(|bot| bot.computer == computer && state.can_use_bot(bot.id, account.id).is_some())
                 };
@@ -519,11 +519,11 @@ async fn handle_socket(
                         // assignments inside the command.
                         let admit = match &command {
                             CommandCall::BotMove { bot, .. } if !replayed => {
-                                let observed = server.state.lock().ok().and_then(|state| {
+                                let observed = server.state.read().ok().and_then(|state| {
                                     state.bots.get(bot).map(|bot| bot.computer)
                                 });
                                 let guard = server.runs.admit(*bot).await;
-                                let current = server.state.lock().ok().and_then(|state| {
+                                let current = server.state.read().ok().and_then(|state| {
                                     state.bots.get(bot).map(|bot| bot.computer)
                                 });
                                 if current != observed {

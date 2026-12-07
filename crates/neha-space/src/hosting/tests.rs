@@ -1582,16 +1582,16 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         assert!(
             server
                 .state
-                .lock()
+                .read()
                 .unwrap()
                 .standing_work
                 .contains_key(&standing.work)
         );
-        assert!(server.state.lock().unwrap().bots.contains_key(&bot_id));
+        assert!(server.state.read().unwrap().bots.contains_key(&bot_id));
         assert!(
             server
                 .state
-                .lock()
+                .read()
                 .unwrap()
                 .pages
                 .contains_key(&private_page)
@@ -1599,7 +1599,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         assert!(
             server
                 .state
-                .lock()
+                .read()
                 .unwrap()
                 .pages
                 .contains_key(&shared_page)
@@ -1771,7 +1771,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         assert_eq!(refused_bot.status(), StatusCode::UNAUTHORIZED);
 
         {
-            let state = server.state.lock().unwrap();
+            let state = server.state.read().unwrap();
             assert!(!state.users.contains_key(&member_local.id));
             assert!(!state.bots.contains_key(&bot_id));
             assert!(!state.computers.contains_key(&local_id));
@@ -1949,7 +1949,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .get(&space_key)
             .cloned()
             .expect("the replayed Space");
-        let state = runtime.server.state.lock().unwrap();
+        let state = runtime.server.state.read().unwrap();
         assert!(state.pages.contains_key(&shared_page));
         assert!(!state.pages.contains_key(&private_page));
         assert!(!state.computers.contains_key(&space_computer));
@@ -1991,7 +1991,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .get(&space_key)
             .cloned()
             .expect("the Space after the second leave");
-        let state = runtime.server.state.lock().unwrap();
+        let state = runtime.server.state.read().unwrap();
         assert!(!state.pages.contains_key(&shared_bot_private_page));
     }
     let reinvitation = fixture

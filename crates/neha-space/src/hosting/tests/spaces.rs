@@ -632,7 +632,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
     runtime
         .server
         .state
-        .lock()
+        .write()
         .expect("state lock")
         .computers
         .insert(
@@ -1137,7 +1137,7 @@ async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs()
     runtime
         .server
         .state
-        .lock()
+        .write()
         .expect("the Space state")
         .runs
         .insert(run_id, run);
@@ -1251,7 +1251,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
     runtime
         .server
         .state
-        .lock()
+        .write()
         .expect("the Space state")
         .runs
         .insert(run_id, running_run(bot, run_id));
@@ -2129,7 +2129,7 @@ async fn a_pending_legacy_import_rejects_mutations_before_append() {
     assert!(
         server
             .state
-            .lock()
+            .read()
             .unwrap()
             .providers
             .contains_key(&provider)
@@ -2137,7 +2137,7 @@ async fn a_pending_legacy_import_rejects_mutations_before_append() {
     assert!(
         server
             .state
-            .lock()
+            .read()
             .unwrap()
             .mcps
             .iter()

@@ -151,7 +151,7 @@ struct Inner {
 
 /// The screens this Space relays, by session.
 pub struct Screens {
-    state: Option<Arc<Mutex<crate::state::State>>>,
+    state: Option<crate::state::SharedState>,
     inner: Mutex<Inner>,
     /// How long control survives its viewer's disconnect, in milliseconds.
     grace: AtomicU64,
@@ -205,7 +205,7 @@ pub struct Closed {
 }
 
 impl Screens {
-    pub(crate) fn with_state(state: Arc<Mutex<crate::state::State>>) -> Self {
+    pub(crate) fn with_state(state: crate::state::SharedState) -> Self {
         Self {
             state: Some(state),
             ..Self::default()

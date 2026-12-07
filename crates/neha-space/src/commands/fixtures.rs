@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::Mutex;
 
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind, RuleEffect};
@@ -33,7 +32,7 @@ pub(super) struct TestSpace {
     pub(super) home: Home,
     pub(super) local: LocalSandboxRoot,
     pub(super) store: Arc<ProjectedStore>,
-    pub(super) state: Arc<Mutex<State>>,
+    pub(super) state: crate::state::SharedState,
     pub(super) runtime: SharedRuntime,
     pub(super) blobs: Blobs,
     pub(super) secrets: Secrets,
@@ -243,7 +242,7 @@ impl TestSpace {
                 "settles_command": false,
             }),
         };
-        crate::state::apply_event::<State>(&mut self.state.lock().unwrap(), &event)
+        crate::state::apply_event::<State>(&mut self.state.write().unwrap(), &event)
             .expect("the test Run is valid");
         run
     }

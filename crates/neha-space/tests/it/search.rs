@@ -154,7 +154,7 @@ async fn seeded() -> Seeded {
         .await
         .unwrap();
     {
-        let mut state = fields.state.lock().unwrap();
+        let mut state = fields.state.write().unwrap();
         for event in &appended.events {
             state.apply(event).unwrap();
         }

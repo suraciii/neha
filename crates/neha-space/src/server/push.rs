@@ -47,7 +47,7 @@ pub(super) async fn push_status(
 
     let space_muted = server
         .state
-        .lock()
+        .read()
         .map(|state| state.muted(account.id, neha::record::NotificationScope::Space))
         .map_err(|_| ApiError::internal("state lock"))?;
 

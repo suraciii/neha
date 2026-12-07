@@ -336,7 +336,7 @@ pub(super) fn spawn_forwarder(
                     // a later reconnect neither repeats nor misses it.
                     let view = server
                         .state
-                        .lock()
+                        .read()
                         .map(|state| sparse_visibility(&state, account, &event))
                         .unwrap_or_default();
                     let Some(event) =
@@ -1071,7 +1071,7 @@ pub(crate) struct Visibility {
 
 /// Reads the visibility snapshot one account has now.
 fn visibility(server: &SpaceServer, account: Id) -> Visibility {
-    match server.state.lock() {
+    match server.state.read() {
         Ok(state) => full_visibility(&state, account),
         Err(_) => Visibility {
             readable_chats_known: false,
@@ -3005,7 +3005,7 @@ mod tests {
             .issue_session(account.id, SessionClient::new("cli", "test"))
             .await
             .unwrap();
-        running.server.state.lock().unwrap().users.insert(
+        running.server.state.write().unwrap().users.insert(
             account.id,
             crate::state::UserView {
                 id: account.id,
@@ -3030,14 +3030,14 @@ mod tests {
             .await
             .unwrap();
         for event in &appended.events {
-            running.server.state.lock().unwrap().apply(event).unwrap();
+            running.server.state.write().unwrap().apply(event).unwrap();
         }
         let last = running.server.store.last_seq().await.unwrap();
         let reader = running.server.store.reader();
         let (out, mut frames) = mpsc::channel(8);
         let capabilities = HashSet::new();
         let allows = || {
-            let state = running.server.state.lock().unwrap();
+            let state = running.server.state.read().unwrap();
             full_visibility(&state, account.id)
         };
         let context = CatchUp {
@@ -3095,7 +3095,7 @@ mod tests {
             .issue_session(account.id, SessionClient::new("cli", "test"))
             .await
             .unwrap();
-        running.server.state.lock().unwrap().users.insert(
+        running.server.state.write().unwrap().users.insert(
             account.id,
             crate::state::UserView {
                 id: account.id,

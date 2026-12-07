@@ -1985,7 +1985,7 @@ async fn a_wait_recorded_after_the_move_resumes_on_the_runs_own_computer() {
         "the action the run stood before never ran"
     );
     assert_eq!(
-        running.test_fields().state.lock().unwrap().runs[&run].computer,
+        running.test_fields().state.read().unwrap().runs[&run].computer,
         Some(computer),
         "the run keeps the Computer it started on"
     );
@@ -2107,7 +2107,7 @@ async fn a_skipped_event_never_hides_an_earlier_visible_one() {
     let owner = *running
         .test_fields()
         .state
-        .lock()
+        .read()
         .unwrap()
         .users
         .keys()

@@ -448,7 +448,7 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     assert_eq!(count(&pool, "proj_messages").await, 2);
     assert_eq!(count(&pool, "proj_messages_fts").await, 2);
 
-    let before_state = projected.shared_state().lock().unwrap().clone();
+    let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
     let rollback_tables = ["events", "commands", "space_entities", "proj_messages"];
     let mut before_counts = Vec::new();
@@ -480,7 +480,7 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
             .unwrap();
     assert_eq!(marker_after_rollback.as_deref(), Some("21"));
     assert_eq!(projected.wakeup(), before_wakeup);
-    assert_eq!(&*projected.shared_state().lock().unwrap(), &before_state);
+    assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
     for (table, before) in before_counts {
         let after = count(&pool, table).await;
         assert_eq!(after, before, "{table} changed across rollback");
@@ -1837,7 +1837,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     let reloaded = ProjectedStore::open(record).await.unwrap();
     {
         let shared = reloaded.shared_state();
-        let state = shared.lock().unwrap();
+        let state = shared.read().unwrap();
         assert_eq!(
             state
                 .subagent_answer(&(ids.run, 1, "call-subagent".to_owned()))
@@ -1943,7 +1943,7 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
             .fetch_all(&pool)
             .await
             .unwrap();
-    let before_state = projected.shared_state().lock().unwrap().clone();
+    let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
     let before_seq = record.last_seq().await.unwrap();
     let failing = AppendRequest::new(
@@ -1955,7 +1955,7 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
     assert!(projected.append(failing.clone()).await.is_err());
     assert_eq!(record.last_seq().await.unwrap(), before_seq);
     assert_eq!(projected.wakeup(), before_wakeup);
-    assert_eq!(&*projected.shared_state().lock().unwrap(), &before_state);
+    assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
     for (table, expected) in before {
         assert_eq!(count(&pool, table).await, expected, "{table} changed");
     }
@@ -2317,7 +2317,7 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
     .await
     .unwrap()
     .flatten();
-    let before_state = projected.shared_state().lock().unwrap().clone();
+    let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
     let before_seq = record.last_seq().await.unwrap();
     let failing = AppendRequest::new(
@@ -2329,7 +2329,7 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
     assert!(projected.append(failing.clone()).await.is_err());
     assert_eq!(record.last_seq().await.unwrap(), before_seq);
     assert_eq!(projected.wakeup(), before_wakeup);
-    assert_eq!(&*projected.shared_state().lock().unwrap(), &before_state);
+    assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
     for (table, expected) in before {
         let count: i64 = crate::postgres::space_raw_query_scalar(
             space,
@@ -2596,7 +2596,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     .await
     .unwrap();
     assert_eq!(updated, "conflict update");
-    let before_state = projected.shared_state().lock().unwrap().clone();
+    let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
     let rollback_tables = ["events", "commands", "space_entities", "proj_messages"];
     let mut before_counts = Vec::new();
@@ -2626,7 +2626,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     assert!(projected.append(failing.clone()).await.is_err());
     assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(21).unwrap());
     assert_eq!(projected.wakeup(), before_wakeup);
-    assert_eq!(&*projected.shared_state().lock().unwrap(), &before_state);
+    assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
     for (table, expected) in before_counts {
         let count: i64 = crate::postgres::space_raw_query_scalar(
             space,

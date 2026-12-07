@@ -44,7 +44,7 @@ pub(crate) struct RedactingRuntime<'a> {
     /// The Computer the run works on: its actions run there, and a User may
     /// hold its screen.
     pub(crate) computer: Id,
-    pub(crate) state: &'a Mutex<State>,
+    pub(crate) state: crate::state::StateRef<'a>,
     /// The record and its current Vault values.
     pub(crate) store: &'a Store,
     /// The local Package-data root, absent for Worker-backed Spaces.
@@ -158,7 +158,7 @@ impl RedactingRuntime<'_> {
             return redacted_result(result, self.scrubbed(&selection.values));
         };
         let previous = {
-            let Ok(state) = self.state.lock() else {
+            let Ok(state) = self.state.read() else {
                 // A projection that cannot be read cannot vouch for this
                 // Computer's history: withholding is the safe answer.
                 return withheld_vault_result(result);
@@ -238,7 +238,7 @@ impl RedactingRuntime<'_> {
                 &rows,
             );
             let current = {
-                let Ok(state) = self.state.lock() else {
+                let Ok(state) = self.state.read() else {
                     return None;
                 };
                 state
@@ -337,7 +337,7 @@ impl RedactingRuntime<'_> {
         let skill = {
             let state = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| "the Space state is locked".to_owned())?;
             state
                 .skill_named(self.bot, name)
@@ -392,7 +392,7 @@ impl RedactingRuntime<'_> {
     ) -> Result<neha_loop::ScriptIdentity, String> {
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| "the Space state is locked".to_owned())?;
         let run = state
             .runs
@@ -428,7 +428,7 @@ impl RedactingRuntime<'_> {
     ) -> Result<(), String> {
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| "the Space state is locked".to_owned())?;
         let live = state
             .skills_of(self.bot)
@@ -481,7 +481,7 @@ impl RedactingRuntime<'_> {
             return None;
         }
         self.state
-            .lock()
+            .read()
             .ok()
             .and_then(|state| state.run_decision(self.run))
     }
@@ -498,7 +498,7 @@ impl RedactingRuntime<'_> {
     /// a change lands in the moment before it executes.
     pub(super) async fn screen_input_is_refused(&self, expected: Option<u64>) -> bool {
         let _ordering = self.screens.lock_control(self.computer, self.bot).await;
-        let Ok(state) = self.state.lock() else {
+        let Ok(state) = self.state.read() else {
             return true;
         };
         if state.observation_required(self.run) {
@@ -510,7 +510,7 @@ impl RedactingRuntime<'_> {
 
     /// Records that one run owes a fresh screenshot after a refused input.
     fn require_observation(&self) {
-        if let Ok(mut state) = self.state.lock() {
+        if let Ok(mut state) = self.state.write() {
             state.require_observation(self.run);
         }
     }
@@ -534,7 +534,7 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
             // screen. An action that never runs records no Vault use.
             if matches!(&action, neha_computer::Action::Screen { command } if command.is_app())
                 && !self.log.as_ref().is_some_and(|log| {
-                    self.state.lock().is_ok_and(|state| {
+                    self.state.read().is_ok_and(|state| {
                         state
                             .computers
                             .get(&self.computer)
@@ -614,7 +614,7 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
 impl neha_loop::run::Runtime for RedactingRuntime<'_> {
     fn may_finish_silently(&self) -> bool {
         self.state
-            .lock()
+            .read()
             .is_ok_and(|state| state.run_may_finish_silently(self.run))
     }
 
@@ -851,7 +851,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
     // the picture the run holds now, so a screenshot inside that reply cannot
     // count as the look the Model decided from.
     fn begin_decision(&self) {
-        if let Ok(mut state) = self.state.lock() {
+        if let Ok(mut state) = self.state.write() {
             state.begin_decision(self.run, self.computer, self.bot);
         }
     }
@@ -874,7 +874,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
             && screen_input
             && self
                 .state
-                .lock()
+                .read()
                 .is_ok_and(|state| state.screen_input_is_stale(self.run, self.computer, self.bot));
         #[cfg(any(test, feature = "test-support"))]
         let bot = self.bot;

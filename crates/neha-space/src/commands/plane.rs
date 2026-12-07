@@ -1,8 +1,8 @@
 //! The shared command authority used by client commands and Bot tools.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
 use tokio::sync::broadcast;
@@ -144,7 +144,7 @@ impl DepartureImpact {
 /// validation, locks, or event writes.
 pub struct CommandPlane {
     pub(crate) store: Arc<ProjectedStore>,
-    pub(crate) state: Arc<Mutex<State>>,
+    pub(crate) state: crate::state::SharedState,
     pub(crate) runtime: SharedRuntime,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
@@ -202,7 +202,7 @@ impl CommandPlane {
 
     /// Counts what leaving disposes, without naming any private resource.
     pub(crate) fn departure_impact(&self, account: Id) -> DepartureImpact {
-        DepartureImpact::for_state(&self.state.lock().expect("state lock"), account)
+        DepartureImpact::for_state(&self.state.read().expect("state lock"), account)
     }
 
     /// Stops every Run that acts for one Account or uses one of its Bots.
@@ -260,7 +260,7 @@ impl CommandPlane {
     pub(crate) fn acting_account(&self, acting: Id) -> Result<Account, ApiError> {
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let user = state
             .users

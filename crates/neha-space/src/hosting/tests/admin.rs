@@ -397,7 +397,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         .unwrap()
     );
     {
-        let state = server.state.lock().unwrap();
+        let state = server.state.read().unwrap();
         assert_eq!(
             state.runs[&run].status,
             crate::state::RunStatus::Cancelled,

@@ -28,11 +28,11 @@ async fn members_list_installed_packages() {
         plugin_list(&context, &account(false)).unwrap().result,
         listed.result
     );
-    assert_eq!(space.state.lock().unwrap().plugins[0].source_identity, None);
+    assert_eq!(space.state.read().unwrap().plugins[0].source_identity, None);
     let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
-    let replayed = std::sync::Mutex::new(crate::state::State::default());
+    let replayed = std::sync::RwLock::new(crate::state::HotControlState::default());
     super::super::apply(&replayed, &page.events).unwrap();
-    assert_eq!(replayed.lock().unwrap().plugins[0].source_identity, None);
+    assert_eq!(replayed.read().unwrap().plugins[0].source_identity, None);
 }
 
 #[tokio::test]
@@ -72,7 +72,7 @@ async fn only_the_admin_offers_a_package() {
     assert_eq!(disabled.result["plugin"], json!(plugin));
     assert_eq!(disabled.result["enabled"], json!(false));
     assert!(disabled.committed.is_some());
-    assert!(!space.state.lock().unwrap().plugins[0].enabled);
+    assert!(!space.state.read().unwrap().plugins[0].enabled);
 
     // Disabling it again appends nothing and answers the same.
     let cursor = space.store.last_seq().await.unwrap();
@@ -116,7 +116,7 @@ async fn only_the_admin_offers_a_package() {
     .await
     .unwrap();
     assert_eq!(enabled.result["enabled"], json!(true));
-    assert!(space.state.lock().unwrap().plugins[0].enabled);
+    assert!(space.state.read().unwrap().plugins[0].enabled);
 
     let absent = refused(
         plugin_set_enabled(&context, &admin, Id::new(), fingerprint, Id::new(), true).await,
@@ -142,7 +142,7 @@ async fn only_the_admin_removes_a_package_that_exists() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::Forbidden);
-    assert_eq!(space.state.lock().unwrap().plugins.len(), 1);
+    assert_eq!(space.state.read().unwrap().plugins.len(), 1);
 
     let error =
         refused(plugin_remove(&context, &admin, Id::new(), "remove".to_owned(), Id::new()).await);
@@ -155,7 +155,7 @@ async fn only_the_admin_removes_a_package_that_exists() {
     assert_eq!(removed.result["plugin"], json!(plugin));
     assert_eq!(removed.result["name"], json!("reports"));
     assert!(removed.committed.is_some());
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(
         !space.home.plugins_dir().exists(),
         "removal creates no package directory"
@@ -536,7 +536,7 @@ async fn the_admin_previews_a_package_without_installing_it() {
     assert_eq!(view["skipped"], json!([]));
 
     // Reading a package is the whole preview: nothing is recorded.
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
 }
 
 #[cfg(target_os = "linux")]
@@ -569,7 +569,7 @@ async fn the_install_refuses_a_package_this_neha_version_is_outside() {
         error.to_string().contains("supports Neha ^9.0.0"),
         "{error}"
     );
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
 }
 
 #[cfg(target_os = "linux")]
@@ -972,7 +972,7 @@ async fn the_install_refuses_a_source_that_changed_after_it_was_read() {
         error.to_string().contains("changed since it was read"),
         "{error}"
     );
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     let published =
         std::fs::read_dir(space.home.plugins_dir()).map_or(0, |entries| entries.count());
     assert_eq!(published, 0);
@@ -1194,7 +1194,7 @@ async fn the_admin_installs_a_package_from_a_directory() {
     // The projection holds the package, its server with the package's
     // headers, and its skill with the script stored by digest.
     let (server, skill) = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.plugins.len(), 1);
         let view = &state.plugins[0];
         assert_eq!(view.plugin, plugin);
@@ -1321,7 +1321,7 @@ async fn a_long_directory_source_identity_survives_preview_and_install() {
         .unwrap();
     assert_eq!(installation.data["source_identity"], json!(identity));
     assert_eq!(
-        space.state.lock().unwrap().plugins[0]
+        space.state.read().unwrap().plugins[0]
             .source_identity
             .as_deref(),
         Some(identity.as_str())
@@ -1409,7 +1409,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
             !space.home.plugin_data_dir("stdio.tools").is_dir(),
             "a package with no registered stdio server leaves no data directory"
         );
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.mcps.len(), 1, "only the HTTP server is registered");
         assert_eq!(state.mcps[0].name, "stdio-tools-remote");
         return;
@@ -1436,7 +1436,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
     // The projection keeps the transport's fields: an HTTP address, or a
     // launch configuration relative to the roots the launch resolves.
     let (local, remote) = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.plugins.len(), 1);
         let view = &state.plugins[0];
         assert_eq!(view.servers.len(), 2);
@@ -1526,7 +1526,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
     assert_ne!(local_v2, local.server);
     assert_eq!(upgraded.result["servers"][0]["command"], json!("node"));
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.mcp(local.server).is_none());
         let updated = state.mcp(local_v2).unwrap();
         assert_eq!(updated.command.as_deref(), Some("node"));
@@ -1598,7 +1598,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
         serde_json::from_value(upgraded_again.result["servers"][0]["server"].clone()).unwrap();
     assert_ne!(local_v3, local_v2);
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.mcp(local_v2).is_none());
         let updated = state.mcp(local_v3).unwrap();
         assert_eq!(updated.command.as_deref(), Some("node"));
@@ -1656,7 +1656,7 @@ async fn a_containerized_space_refuses_stdio_install_and_keeps_http_packages_wor
             .to_string()
             .contains("Local or non-containerized Standalone")
     );
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(space.store.last_seq().await.unwrap() == Seq::ZERO);
 
     let http = write_package_source(&space, "1.0.0");
@@ -1776,7 +1776,7 @@ async fn a_package_stdio_working_directory_is_checked_against_the_published_root
     let plugin_root = crate::plugins::planned_package_root();
     let plugin_data = space.home.plugin_data_dir("cwd.tools");
     let recorded = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.mcps.len(), 1, "only the contained server registers");
         state.mcps[0]
             .stdio()
@@ -2019,7 +2019,7 @@ async fn installing_a_package_again_replaces_it() {
         "the File store keeps the replaced package's immutable archive"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.plugins.len(), 1, "a Space holds one package per name");
         assert_eq!(state.plugins[0].plugin, second_plugin);
         assert_eq!(state.plugins[0].version.as_deref(), Some("2.0.0"));
@@ -2354,7 +2354,7 @@ async fn package_removal_rechecks_the_admins_role_after_waiting() {
             .iter()
             .all(|event| event.kind != EventKind::RuleRemoved)
     );
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     assert_eq!(state.plugins.len(), 1);
     assert_eq!(state.rules.len(), 2);
 }
@@ -2437,7 +2437,7 @@ async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot(
     assert_eq!(installed.result["plugin"], json!(plugin));
     assert_eq!(installed.result["servers"][0]["server"], json!(old_server));
     assert_eq!(
-        space.state.lock().unwrap().mcps.len(),
+        space.state.read().unwrap().mcps.len(),
         crate::state::MAX_MCP_SERVERS
     );
 }
@@ -2607,7 +2607,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     );
 
     let (script_sha256, reference_sha256, asset_sha256) = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.plugins.len(), 1);
         assert_eq!(state.plugins[0].plugin, plugin);
         assert_eq!(state.plugins[0].version.as_deref(), Some("2.0.0"));
@@ -2718,7 +2718,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     assert!(!update_kinds.contains(&EventKind::PluginRemoved));
 
     let (live_plugins, live_mcps, live_skills, live_rules, live_bot_mcps, live_bot_skills) = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         (
             state.plugins.clone(),
             state.mcps.clone(),
@@ -2799,7 +2799,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         "the previous digest stays in the File store"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(
             state.mcp(reports_latest).unwrap().url.as_deref(),
             Some("https://example.com/latest")
@@ -2869,7 +2869,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         third_archive
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.plugins.is_empty());
         assert!(state.mcps.is_empty());
         assert!(state.skills.is_empty());
@@ -2968,7 +2968,7 @@ async fn changing_a_package_source_replaces_every_component_identity() {
     assert_ne!(new_server, old_server);
     assert_ne!(new_skill, old_skill);
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.plugins[0].plugin, plugin);
         assert!(state.mcp(old_server).is_none());
         assert!(state.skill(old_skill).is_none());
@@ -3102,7 +3102,7 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
     assert_ne!(new_server, old_server);
     assert_ne!(new_skill, old_skill);
     assert_eq!(
-        space.state.lock().unwrap().plugins[0]
+        space.state.read().unwrap().plugins[0]
             .source_identity
             .as_deref(),
         Some(identity.as_str())
@@ -3135,7 +3135,7 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_credential_hi
     let mut space = TestSpace::open().await;
     let admin = account(true);
     let (plugin, old_server, package) = install_one_server_package(&mut space, admin.id).await;
-    let old_digest = space.state.lock().unwrap().plugins[0].digest.clone();
+    let old_digest = space.state.read().unwrap().plugins[0].digest.clone();
     let old_archive = space.blobs.get_plugin_archive(&old_digest).await.unwrap();
     space
         .secrets
@@ -3287,7 +3287,7 @@ async fn upgrading_after_a_standalone_skill_removal_cleans_its_old_rule() {
     )
     .await
     .unwrap();
-    assert_eq!(space.state.lock().unwrap().rules.len(), 2);
+    assert_eq!(space.state.read().unwrap().rules.len(), 2);
 
     write_upgrade_package_source(
         &space,
@@ -3309,7 +3309,7 @@ async fn upgrading_after_a_standalone_skill_removal_cleans_its_old_rule() {
         serde_json::from_value(upgraded.result["skills"][0]["skill"].clone()).unwrap();
     assert_ne!(new_skill, old_skill);
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.skill(old_skill).is_none());
         assert!(state.skill(new_skill).is_some());
         assert!(
@@ -3323,7 +3323,7 @@ async fn upgrading_after_a_standalone_skill_removal_cleans_its_old_rule() {
     super::super::plugin_remove(&context, &admin, Id::new(), "remove".to_owned(), plugin)
         .await
         .unwrap();
-    assert!(space.state.lock().unwrap().skills.is_empty());
+    assert!(space.state.read().unwrap().skills.is_empty());
 }
 
 #[cfg(target_os = "linux")]
@@ -3450,7 +3450,7 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
     assert_eq!(upgraded.result["servers"], json!([]));
     assert_eq!(upgraded.result["skipped"], json!([]));
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.mcp(server).is_none());
         assert!(state.skill(skill).is_some());
         assert_eq!(state.rules.len(), 1);
@@ -3542,7 +3542,7 @@ async fn a_package_part_the_space_already_holds_is_skipped() {
         skipped.iter().any(|line| line.contains("summarize")),
         "{skipped:?}"
     );
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     assert_eq!(state.plugins.len(), 1);
     assert!(state.plugins[0].servers.is_empty());
     assert!(state.plugins[0].skills.is_empty());
@@ -3608,7 +3608,7 @@ async fn a_package_header_that_carries_a_credential_skips_the_server() {
     );
     // Only the server entry is refused: the rest of the package installs.
     assert_eq!(installed.result["skills"][0]["name"], json!("summarize"));
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     assert!(state.mcps.is_empty(), "no server entered the record");
     assert_eq!(state.skills.len(), 1, "the package's skill still installs");
 }
@@ -3671,7 +3671,7 @@ async fn a_package_server_drops_a_header_the_client_generates() {
         !installed.result.to_string().contains("*/*"),
         "the dropped value never enters the answer"
     );
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     let server = state.mcps.first().expect("the server entered the record");
     assert_eq!(
         server.headers.get("X-Tenant").map(String::as_str),
@@ -3724,7 +3724,7 @@ async fn a_broken_mcp_configuration_does_not_stop_a_packages_skills() {
         "{skipped:?}"
     );
     assert_eq!(installed.result["skills"][0]["name"], json!("summarize"));
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     assert!(state.mcps.is_empty(), "no MCP server entered the record");
     assert_eq!(state.skills.len(), 1, "the package's skill still installs");
 }
@@ -3820,7 +3820,7 @@ async fn a_failed_archive_write_leaves_no_record_and_a_retry_installs() {
         space.store.command(command).await.unwrap().is_none(),
         "a failed archive write records no command"
     );
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(!space.home.plugins_dir().exists());
 
     // With the blocking file gone, the same command installs.
@@ -4029,7 +4029,7 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
         "the active package's archive stays after the replayed removal"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.plugins.len(), 1);
         assert_eq!(state.plugins[0].plugin, second_plugin);
         assert_eq!(state.plugins[0].servers, vec![second_server]);
@@ -4635,7 +4635,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
         json!(crate::plugins::index_source_identity(&server.base))
     );
     assert_eq!(
-        space.state.lock().unwrap().plugins[0]
+        space.state.read().unwrap().plugins[0]
             .source_identity
             .as_deref(),
         Some(crate::plugins::index_source_identity(&server.base).as_str())
@@ -4682,7 +4682,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
     .await
     .unwrap();
     assert_eq!(replaced.result["plugin"], json!(plugin));
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     assert_eq!(state.plugins.len(), 1);
     assert_eq!(state.plugins[0].name, "reports");
 }
@@ -4765,7 +4765,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
     .unwrap();
     assert_eq!(moved.result["plugin"], json!(plugin));
     assert_eq!(moved.result["digest"], json!(installed_digest));
-    let before = space.state.lock().unwrap().plugins.clone();
+    let before = space.state.read().unwrap().plugins.clone();
     let before_seq = space.store.last_seq().await.unwrap();
     let error = refused(
         super::super::plugin_install_index(
@@ -4786,7 +4786,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
         error.to_string(),
         "the installed package changed; review the update again"
     );
-    assert_eq!(space.state.lock().unwrap().plugins, before);
+    assert_eq!(space.state.read().unwrap().plugins, before);
     assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
 
     // Another Admin replaces the package from another index, changing both its
@@ -4813,7 +4813,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
     .await
     .unwrap();
     assert_eq!(upgraded.result["version"], json!("1.3.0"));
-    let before = space.state.lock().unwrap().plugins.clone();
+    let before = space.state.read().unwrap().plugins.clone();
     let before_seq = space.store.last_seq().await.unwrap();
     let error = refused(
         super::super::plugin_install_index(
@@ -4834,7 +4834,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
         error.to_string(),
         "the installed package changed; review the update again"
     );
-    assert_eq!(space.state.lock().unwrap().plugins, before);
+    assert_eq!(space.state.read().unwrap().plugins, before);
     assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
 
     // A removal after the preview is the same lost race: the old click may not
@@ -4868,7 +4868,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
         error.to_string(),
         "the installed package changed; review the update again"
     );
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
 }
 
@@ -4955,7 +4955,7 @@ async fn an_update_from_the_same_source_requires_strictly_newer_precedence() {
         )
         .await
         .unwrap();
-        let before = space.state.lock().unwrap().plugins.clone();
+        let before = space.state.read().unwrap().plugins.clone();
         let before_seq = space.store.last_seq().await.unwrap();
         let error = refused(
             super::super::plugin_install_index(
@@ -4976,7 +4976,7 @@ async fn an_update_from_the_same_source_requires_strictly_newer_precedence() {
             error.to_string(),
             "the package offers an older version; remove it first or install a newer one"
         );
-        assert_eq!(space.state.lock().unwrap().plugins, before);
+        assert_eq!(space.state.read().unwrap().plugins, before);
         assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
     }
 
@@ -5017,7 +5017,7 @@ async fn an_archive_that_does_not_match_the_index_digest_is_refused() {
         message.contains("digest") || message.contains("match"),
         "{message}"
     );
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 }
 
@@ -5048,7 +5048,7 @@ async fn the_admin_previews_a_package_from_an_index_without_installing_it() {
     assert_eq!(view["source"], json!(archive_url));
     assert_eq!(view["plugin"], json!(null));
     assert!(view["digest"].is_string());
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 
     let installed = super::super::plugin_install_index(
@@ -5111,7 +5111,7 @@ async fn an_index_entry_that_names_another_package_than_its_archive_is_refused()
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 }
 
@@ -5158,7 +5158,7 @@ async fn an_install_whose_preview_digest_is_stale_is_refused() {
         "{error}"
     );
     assert_ne!(stale, "1".repeat(64));
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 }
 
@@ -5206,7 +5206,7 @@ async fn an_install_whose_previewed_source_changed_is_refused() {
             .contains("source changed since it was previewed"),
         "{error}"
     );
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 }
 
@@ -5228,7 +5228,7 @@ async fn a_demoted_admin_can_read_indexes_but_cannot_install_from_them() {
     // The command was admitted by the role the account held when it
     // arrived; the record changes the role while the fetch is out.
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         assert!(
             state
                 .users
@@ -5274,7 +5274,7 @@ async fn a_demoted_admin_can_read_indexes_but_cannot_install_from_them() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 }
 
@@ -5360,7 +5360,7 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
     // A duplicate that was already reading reaches the recorded answer
     // under the library lock; the Owner demotes the account meanwhile.
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         assert!(
             state
                 .users
@@ -5392,7 +5392,7 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
-    assert_eq!(space.state.lock().unwrap().plugins.len(), 1);
+    assert_eq!(space.state.read().unwrap().plugins.len(), 1);
 }
 
 #[tokio::test]
@@ -5436,7 +5436,7 @@ async fn members_read_package_indexes_but_cannot_install_from_them() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
 }
 
 #[tokio::test]
@@ -5481,7 +5481,7 @@ async fn an_index_that_cannot_be_read_is_reported() {
         error.to_string().contains("could not be fetched"),
         "{error}"
     );
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
 
     // An index the operator did not configure is refused before any read.
     let error = refused(
@@ -5568,7 +5568,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
     );
     assert_eq!(preview.result["skipped"], json!([]));
     assert_eq!(space.store.last_seq().await.unwrap(), before_preview);
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 
     let digest = preview.result["digest"].as_str().unwrap().to_owned();
@@ -5613,7 +5613,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
     }
     assert_eq!(space.store.last_seq().await.unwrap(), before_preview);
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 
     let command_id = Id::new();
@@ -5652,7 +5652,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         .unwrap();
     assert_eq!(server.data["url"], json!("https://mcp.context7.com/mcp"));
     assert_eq!(
-        space.state.lock().unwrap().plugins[0]
+        space.state.read().unwrap().plugins[0]
             .source_identity
             .as_deref(),
         Some(official)
@@ -5661,10 +5661,10 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         plugin_list(&context, &member).unwrap().result[0]["source_identity"],
         json!(official)
     );
-    let replayed = std::sync::Mutex::new(crate::state::State::default());
+    let replayed = std::sync::RwLock::new(crate::state::HotControlState::default());
     super::super::apply(&replayed, &page.events).unwrap();
     assert_eq!(
-        replayed.lock().unwrap().plugins[0]
+        replayed.read().unwrap().plugins[0]
             .source_identity
             .as_deref(),
         Some(official)
@@ -5868,7 +5868,7 @@ async fn an_index_preview_rechecks_the_role_after_its_fetch() {
         }
     }
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         assert!(
             state
                 .users
@@ -5948,5 +5948,5 @@ async fn disabling_the_official_directory_keeps_remote_indexes_working() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.state.read().unwrap().plugins.is_empty());
 }

@@ -16,7 +16,6 @@
 //! later stage; the Conversation and Run plans no longer do.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Mutex;
 
 use neha::id::Id;
 use neha::record::{
@@ -64,7 +63,7 @@ pub(crate) async fn message_send(
     }
     let is_group = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .groups
         .contains_key(&arguments.chat);
@@ -72,7 +71,7 @@ pub(crate) async fn message_send(
     let initial_bots = if is_group {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         resolve_group_route(&state, arguments.chat, account.id, &arguments)?.bots
     } else {
@@ -80,7 +79,7 @@ pub(crate) async fn message_send(
         vec![bot.id]
     };
     let intended_thread = if is_group {
-        context.state.lock().ok().and_then(|state| {
+        context.state.read().ok().and_then(|state| {
             arguments.reply_to.and_then(|reply| {
                 state
                     .messages
@@ -123,7 +122,7 @@ pub(crate) async fn message_send(
     let route = if is_group {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         {
             let route = resolve_group_route(&state, arguments.chat, account.id, &arguments)?;
@@ -147,7 +146,7 @@ pub(crate) async fn message_send(
     let question_candidates = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         still_pending(&state, question_candidates)
     };
@@ -223,7 +222,7 @@ async fn answered_send(
     }
     context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .reads_chat(chat, account.id)
         .ok_or_else(|| ApiError::not_found("no such Chat"))?;
@@ -245,7 +244,7 @@ fn check_send_rules(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !is_group
             && let Some(chat) = state.owned_chat(arguments.chat, account)
@@ -267,7 +266,7 @@ fn check_send_rules(
     if is_group && let Some(file) = arguments.file {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         require_group_file(&state, arguments.chat, file)?;
     }
@@ -279,7 +278,7 @@ fn check_send_rules(
     if let Some(reply) = arguments.reply_to {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         require_reply(&state, arguments.chat, reply)?;
     }
@@ -311,7 +310,7 @@ async fn stable_lock_plan(
         question_candidates = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             pending_question_candidates(&state, arguments.chat, account, intended_thread)
         };
@@ -340,7 +339,7 @@ async fn stable_lock_plan(
         if is_group {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if !state
                 .group_role(arguments.chat, account)
@@ -352,7 +351,7 @@ async fn stable_lock_plan(
         let current = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             pending_question_candidates(&state, arguments.chat, account, intended_thread)
         };
@@ -388,7 +387,7 @@ fn resolve_cwd(
     let cwd = if let Some(requested) = arguments.cwd.as_deref() {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot = state
             .bots
@@ -508,7 +507,7 @@ fn plan_send(
     // names its own working directory starts its own Run: a steer cannot
     // change where an active Run works.
     let effective_mode = arguments.in_flight_mode.unwrap_or_else(|| {
-        context.state.lock().map_or_else(
+        context.state.read().map_or_else(
             |_| InFlightMode::default(),
             |state| state.in_flight_mode(account),
         )
@@ -517,7 +516,7 @@ fn plan_send(
     for bot in &routing_bots {
         let steered = if may_steer {
             context.runs.active_run(*bot).filter(|run| {
-                context.state.lock().is_ok_and(|state| {
+                context.state.read().is_ok_and(|state| {
                     state.runs.get(run).is_some_and(|run| {
                         run.chat == arguments.chat
                             && run.acting == account
@@ -547,7 +546,7 @@ fn plan_send(
         let position = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             admission::queue_position(&state, *bot)?
         };
@@ -559,7 +558,7 @@ fn plan_send(
         let due = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             crate::expiry::due_request(
                 &state,
@@ -575,7 +574,7 @@ fn plan_send(
         let answer_text = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state.message_text(&arguments.text, arguments.file)
         };
@@ -594,7 +593,7 @@ fn plan_send(
             && arguments.reply_to.is_none()
             && context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .bot_subscription(arguments.chat, *bot)
                 == Some(GroupBotSubscription::NewThreads);
@@ -758,7 +757,7 @@ fn pending_question_candidates(
 /// The services a Bot's handoff writes through.
 pub(crate) struct HandoffDeps<'a> {
     pub(crate) store: &'a ProjectedStore,
-    pub(crate) state: &'a Mutex<State>,
+    pub(crate) state: crate::state::StateRef<'a>,
     pub(crate) runtime: &'a SharedRuntime,
     pub(crate) groups: &'a GroupLocks,
     pub(crate) runs: &'a RunQueue,
@@ -834,7 +833,7 @@ pub(crate) async fn bot_handoff_message(
         return Ok(outcome);
     }
     let (message, target_run, handoff, position) = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let run = state
             .runs
             .get(&token.run)

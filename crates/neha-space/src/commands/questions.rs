@@ -29,7 +29,7 @@ pub(super) async fn question_decide(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .question(question)
@@ -39,7 +39,7 @@ pub(super) async fn question_decide(
     let group = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let group = state.groups.contains_key(&view.chat);
         if group {
@@ -85,7 +85,7 @@ pub(super) async fn question_decide(
     let (view, run, due) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .question(question)

@@ -106,7 +106,7 @@ pub(super) async fn mcp_tools(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .mcp(server)

@@ -328,7 +328,7 @@ async fn turning_first_bot_off_offers_nothing() {
         running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .primary_bot(member_id),
         None,
@@ -388,7 +388,7 @@ async fn a_sign_in_offers_the_initial_bot_without_a_socket() {
         !running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .bots
             .values()
@@ -412,7 +412,7 @@ async fn a_sign_in_offers_the_initial_bot_without_a_socket() {
 
     // The sign-in answer carries the offer; no socket was opened.
     let (name, bot, primary) = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         let offered: Vec<_> = state
             .bots
             .values()

@@ -6,8 +6,8 @@
 //! is [`super::execution`]'s.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 use neha::record::ActionStatus as RecordedActionStatus;
@@ -69,7 +69,7 @@ pub(crate) async fn resume_run(
         ..
     } = deps;
     let store: &ProjectedStore = store;
-    let state: &Mutex<State> = state;
+    let state: crate::state::StateRef<'_> = state;
     let blobs: &Blobs = blobs;
     let local: Option<&LocalSandboxRoot> = local.as_ref();
     let instructions_only: bool = config.skills.instructions_only;
@@ -85,7 +85,7 @@ pub(crate) async fn resume_run(
         ));
     }
     let owner = state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .bots
         .get(&run.bot)
@@ -102,7 +102,7 @@ pub(crate) async fn resume_run(
         return finish_quiet_run(deps, pending).await;
     }
     let (resumable, recovering) = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         (state.is_resumable(run), state.is_recovering(run))
     };
     let recovering = recovering || recovered_at_takeover;
@@ -265,7 +265,7 @@ pub(crate) async fn resume_run(
                         // record under the new state: the answer is a completed
                         // step now, and the Run continues to read the Message.
                         let current = state
-                            .lock()
+                            .read()
                             .map_err(|_| ApiError::internal("state lock"))?
                             .runs
                             .get(&run.id)
@@ -393,24 +393,24 @@ pub(crate) fn recovery_input<'a>(
 
 /// Rebuilds the Messages and the [`Resume`] one waiting run continues from.
 pub(crate) fn prepare_resume(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let input = recovery_input(&state, run, mcp);
     plan_resume(&state, run, input, pictures)
 }
 
 /// Plans how one run this Space start found interrupted continues.
 pub(crate) fn prepare_recovery(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
-    let state = state.lock().map_err(|_| "the state is locked".to_owned())?;
+    let state = state.read().map_err(|_| "the state is locked".to_owned())?;
     let input = recovery_input(&state, run, mcp);
     plan_recovery(&state, run, input, pictures)
 }
@@ -420,7 +420,7 @@ pub(crate) fn prepare_recovery(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_recovered_action(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     events: &tokio::sync::broadcast::Sender<Event>,
     fanout: &FanoutRouter,
     pending: &PendingRun,
@@ -441,7 +441,7 @@ pub(super) struct CommandRecovery;
 impl RunRecoveryPlanner for CommandRecovery {
     fn prepare_recovery(
         &self,
-        state: &Mutex<State>,
+        state: crate::state::StateRef<'_>,
         run: &crate::state::RunView,
         mcp: &McpCatalog,
         pictures: &HashMap<String, neha_computer::Picture>,

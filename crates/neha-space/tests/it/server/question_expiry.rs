@@ -177,7 +177,7 @@ async fn group_member(fixture: &mut Fixture, group: Id, name: &str) -> (Socket, 
     .await;
     let id: Id = serde_json::from_value(joined["account"]["id"].clone()).unwrap();
     let bots: Vec<Id> = {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         state.groups[&group]
             .members
             .iter()
@@ -627,7 +627,7 @@ async fn an_ordinary_message_answers_without_stopping_or_requeuing_the_run() {
         "Use Staging"
     ));
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         let answer = state
             .messages
             .iter()
@@ -768,7 +768,7 @@ async fn a_message_waiting_for_the_gate_answers_a_new_question_instead_of_stoppi
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     assert_eq!(finished.data["status"], "succeeded");
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert_eq!(
             state.question(second_question).unwrap().decision,
             Some(QuestionDecision::Answered {
@@ -810,7 +810,7 @@ async fn a_question_then_plan_resume_records_the_plan_once() {
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     assert_eq!(finished.data["status"], "succeeded");
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert_eq!(state.runs[&run].plan.len(), 1);
         assert_eq!(state.runs[&run].plan[0].title, "Ship the release");
     }
@@ -854,7 +854,7 @@ async fn a_question_then_forget_credential_resume_removes_the_entry() {
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     assert_eq!(finished.data["status"], "succeeded");
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert!(state.vault_entry(entry).is_none());
     }
     let events = fixture
@@ -892,7 +892,7 @@ async fn an_attended_question_has_no_deadline_and_does_not_expire() {
     .await;
     wait_for_observations(&fixture.clock, before + 1).await;
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert_eq!(state.runs[&run].status, neha_space::RunStatus::Waiting);
         assert!(state.questions.values().all(|question| !question.expired));
     }
@@ -1041,7 +1041,7 @@ async fn start_handoff_on(
         next_record_event(fixture, EventKind::RunFinished, source).await;
     }
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         let source = state.runs[&run].message;
         assert!(
             matches!(
@@ -1094,7 +1094,7 @@ async fn an_unattended_approval_expires_without_executing_and_the_run_continues(
         "expired"
     ));
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert!(state.approval(approval).unwrap().expired);
         assert!(
             state.runs[&run]
@@ -1156,7 +1156,7 @@ async fn an_unattended_question_expires_and_returns_expired_to_the_loop() {
         "expired"
     ));
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert!(state.question(question).unwrap().expired);
         assert_eq!(
             state.question_answer(run, 1, &state.question(question).unwrap().call),
@@ -1346,7 +1346,7 @@ async fn an_unaddressed_group_message_answers_the_only_pending_question() {
     next_event(&mut fixture.events, EventKind::QuestionDecided, Some(run)).await;
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert_eq!(
             state.question(question).unwrap().decision,
             Some(QuestionDecision::Answered {
@@ -1394,7 +1394,7 @@ async fn a_group_writer_message_answers_the_question_and_addresses_another_bot()
     );
     wait_for_requests(&fixture.recorded, 2).await;
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert_eq!(
             state.question(question).unwrap().decision,
             Some(QuestionDecision::Answered {
@@ -1474,7 +1474,7 @@ async fn an_unaddressed_group_writer_message_answers_the_question() {
     fixture.gates[0].open();
     wait_status(&mut fixture.local.socket, run, "succeeded").await;
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert_eq!(
             state.question(question).unwrap().decision,
             Some(QuestionDecision::Answered {
@@ -1663,7 +1663,7 @@ async fn a_file_answer_uses_the_same_rendering_on_first_resume_and_replay() {
         &expected
     ));
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         let question = state
             .question(serde_json::from_value::<Id>(requested.data["question"].clone()).unwrap())
             .unwrap();
@@ -1714,7 +1714,7 @@ async fn an_expired_credential_saves_no_value_and_continues() {
         "expired"
     ));
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert!(state.vault_requests[&request].expired);
         assert!(state.vault.is_empty(), "expiry never saves a Vault value");
     }
@@ -1757,7 +1757,7 @@ async fn a_question_that_expires_while_the_space_is_down_is_scanned_at_start() {
 
     let restarted = start_with_clock(home, 0, clock).await.unwrap();
     {
-        let state = restarted.test_fields().state.lock().unwrap();
+        let state = restarted.test_fields().state.read().unwrap();
         assert!(state.question(question).unwrap().expired);
         assert_eq!(state.runs[&run].status, neha_space::RunStatus::Running);
     }
@@ -1841,7 +1841,7 @@ async fn a_mixed_question_then_approval_resumes_once_across_a_restart() {
     .await;
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert_eq!(
             state.runs[&run]
                 .actions
@@ -1925,7 +1925,7 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_
     .await;
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         let shells: Vec<_> = state.runs[&run]
             .actions
             .iter()

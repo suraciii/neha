@@ -323,7 +323,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
         .await;
     let rule = ask(neha_loop::tools::RUN_SKILL_SCRIPT, None, None);
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         let mut rule = rule;
         rule.bot = bot;
         rule.skill = Some(skill);
@@ -357,7 +357,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
     assert_eq!(shown.result["bot"], json!(bot));
     assert!(shown.result["plugin"].is_null());
     assert!(
-        space.state.lock().unwrap().bots[&bot]
+        space.state.read().unwrap().bots[&bot]
             .skills
             .contains(&skill)
     );
@@ -400,7 +400,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
         json!(crate::blobs::digest(b"printf new"))
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.bots[&bot].skills.contains(&skill));
         assert!(
             state

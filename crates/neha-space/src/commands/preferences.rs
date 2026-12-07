@@ -20,7 +20,7 @@ pub(super) fn preference_list(
 ) -> Result<Outcome, ApiError> {
     let mode = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .in_flight_mode(account.id);
     Ok(Outcome {

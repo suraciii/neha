@@ -5,7 +5,9 @@
 //! the existing per-Bot run queue. Startup scans the same projection, so a
 //! restart catches up latest-only and expires work that never left its queue.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Mutex;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -135,7 +137,7 @@ pub(crate) struct StandingOps<'a> {
     /// The append-only record.
     pub store: &'a dyn StandingAppend,
     /// The projection.
-    pub state: &'a Mutex<State>,
+    pub state: crate::state::StateRef<'a>,
     /// The live event stream.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
     /// The run queue whose Bot gates serialize a stale end with a start.
@@ -180,7 +182,7 @@ impl<'a> StandingOps<'a> {
         // slot, so pausing cannot be used to bypass the cap.
         let count = self
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .standing_work
             .values()
@@ -274,7 +276,7 @@ impl<'a> StandingOps<'a> {
         let _gate = self.runs.gate(view.bot).await;
         let queued: Vec<crate::state::RunView> = self
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .standing_active_runs(work)
             .into_iter()
@@ -359,7 +361,7 @@ impl<'a> StandingOps<'a> {
     /// Returns a view after an append.
     pub fn view(&self, work: Id) -> Result<StandingWorkView, ApiError> {
         self.state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .standing_work
             .get(&work)
@@ -371,7 +373,7 @@ impl<'a> StandingOps<'a> {
     pub fn manageable(&self, account: Id, work: Id) -> Result<StandingWorkView, ApiError> {
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .standing_work
@@ -462,7 +464,7 @@ impl<'a> StandingOps<'a> {
         let (work, existing_check) = {
             let state = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let work = state
                 .standing_work
@@ -501,7 +503,7 @@ impl<'a> StandingOps<'a> {
         if let Some(server) = self.server {
             let owner = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .bots
                 .get(&work.bot)
@@ -539,7 +541,7 @@ impl<'a> StandingOps<'a> {
         let bot_online = {
             let state = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if let Some(server) = self.server {
                 server.runtime.lock().is_ok_and(|runtime| {
@@ -558,7 +560,7 @@ impl<'a> StandingOps<'a> {
             None
         } else {
             self.state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .standing_active_runs(work_id)
                 .into_iter()
@@ -630,7 +632,7 @@ impl<'a> StandingOps<'a> {
     async fn cancel_superseded(&self, run: &crate::state::RunView) -> Result<(), ApiError> {
         if !self
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .runs
             .get(&run.id)
@@ -693,7 +695,7 @@ impl<'a> StandingOps<'a> {
     ) -> Result<Admission, ApiError> {
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.standing_work_paused
             || state
@@ -883,7 +885,7 @@ impl<'a> StandingOps<'a> {
         scheduled_at: Timestamp,
     ) -> Result<StandingOutcome, ApiError> {
         self.state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .standing_firings
             .get(&work)
@@ -905,7 +907,7 @@ impl<'a> StandingOps<'a> {
         let (work_id, bot, scheduled_at, manual, current, previous) = {
             let state = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let run = state
                 .runs
@@ -963,7 +965,7 @@ impl<'a> StandingOps<'a> {
         if let Some(server) = self.server {
             let owner = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .bots
                 .get(&work.bot)
@@ -1140,7 +1142,7 @@ impl<'a> StandingOps<'a> {
         let stale: Vec<(Id, Id, Id, Option<Timestamp>, bool)> = {
             let state = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state
                 .runs
@@ -1170,7 +1172,7 @@ impl<'a> StandingOps<'a> {
             // A start may have won while this scan waited for the Bot gate.
             if !self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .runs
                 .get(&run)
@@ -1236,7 +1238,7 @@ impl<'a> StandingOps<'a> {
         let work = {
             let state = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let Some(work) = state.standing_work.get(&work_id).cloned() else {
                 return Ok(());
@@ -1313,12 +1315,12 @@ fn invalid_event(error: neha::record::EventDataError) -> ApiError {
 }
 
 fn state_has_firing(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     work: Id,
     scheduled_at: Timestamp,
 ) -> Result<bool, ApiError> {
     Ok(state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .standing_fired(work, scheduled_at))
 }
@@ -1615,7 +1617,7 @@ async fn on_event(server: &Arc<SpaceServer>, event: &Event) -> Result<(), String
             serde_json::from_value(event.data.clone()).map_err(|error| error.to_string())?;
         let run = server
             .state
-            .lock()
+            .read()
             .map_err(|_| "state lock".to_owned())?
             .runs
             .get(&finished.run)
@@ -1644,7 +1646,7 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
     ops.scan_stale().await.map_err(|error| error.to_string())?;
     let work_ids: Vec<Id> = server
         .state
-        .lock()
+        .read()
         .map_err(|_| "state lock".to_owned())?
         .standing_work
         .keys()
@@ -1660,7 +1662,7 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
     }
     let now = server.expiry.clock().now();
     let due: Vec<(Id, Timestamp)> = {
-        let state = server.state.lock().map_err(|_| "state lock".to_owned())?;
+        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
         state
             .standing_work
             .values()
@@ -1680,7 +1682,7 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
     // A crash may have committed a quiet run's end without its firing. Rebuild
     // the outcome from the recorded Action rather than executing the command again.
     let checks: Vec<Id> = {
-        let state = server.state.lock().map_err(|_| "state lock".to_owned())?;
+        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
         state
             .runs
             .values()
@@ -1713,7 +1715,7 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
 fn wake_standing_bots(server: &Arc<SpaceServer>) {
     let bots: Vec<Id> = server
         .state
-        .lock()
+        .read()
         .ok()
         .map(|state| {
             let mut bots: Vec<Id> = state
@@ -1735,7 +1737,7 @@ fn wake_standing_bots(server: &Arc<SpaceServer>) {
 }
 
 fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
-    let state = server.state.lock().ok()?;
+    let state = server.state.read().ok()?;
     let mut next = state
         .standing_work
         .values()

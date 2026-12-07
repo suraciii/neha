@@ -133,7 +133,7 @@ impl RedactingRuntime<'_> {
         }
         let scrubbed = self.scrubbed(&selection.values);
         let (identity, chat, server) = {
-            let state = match self.state.lock() {
+            let state = match self.state.read() {
                 Ok(state) => state,
                 Err(_) => return ActionResult::failed("the Space state is locked"),
             };

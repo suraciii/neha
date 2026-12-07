@@ -1338,7 +1338,7 @@ async fn an_older_handshake_skips_the_install_report_and_reads_on() {
     let (mut owner_socket, token) = admin(&running, &invite).await;
     let fields = running.test_fields();
     let owner = {
-        let state = fields.state.lock().unwrap();
+        let state = fields.state.read().unwrap();
         state
             .users
             .iter()
@@ -1432,7 +1432,7 @@ async fn every_admin_sees_a_package_and_a_demoted_admin_stops_seeing_it() {
     let mut owner_socket = admin_socket(&running, &invite).await;
     let fields = running.test_fields();
     let owner = {
-        let state = fields.state.lock().unwrap();
+        let state = fields.state.read().unwrap();
         state
             .users
             .iter()
@@ -1638,7 +1638,7 @@ async fn a_personal_credential_attachment_stays_the_members_own() {
     // scope describes the credential change, and the projection ignores
     // it for the server's own scope and user.
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         let view = state.mcp(server).expect("the server stays connected");
         assert_eq!(
             view.scope,

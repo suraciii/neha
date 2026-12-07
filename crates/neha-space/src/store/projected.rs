@@ -43,7 +43,7 @@ struct ProjectionCache {
 struct ProjectedStoreInner {
     record: Arc<Store>,
     write_lock: tokio::sync::Mutex<()>,
-    state: Arc<Mutex<State>>,
+    state: crate::state::SharedState,
     cache: Arc<Mutex<ProjectionCache>>,
     publisher: RwLock<Option<CommitPublisher>>,
     commit_observers: Mutex<Vec<CommitObserver>>,
@@ -110,7 +110,7 @@ impl ProjectedStore {
                     wakeup_dirty: false,
                     valid: true,
                 })),
-                state: Arc::new(Mutex::new(state)),
+                state: Arc::new(std::sync::RwLock::new(state)),
                 publisher: RwLock::new(None),
                 commit_observers: Mutex::new(Vec::new()),
                 fatal_handlers: Mutex::new(Vec::new()),
@@ -132,7 +132,7 @@ impl ProjectedStore {
     }
 
     /// Returns the one State handle shared with commands, runs, and screens.
-    pub fn shared_state(&self) -> Arc<Mutex<State>> {
+    pub fn shared_state(&self) -> crate::state::SharedState {
         Arc::clone(&self.inner.state)
     }
 
@@ -282,7 +282,7 @@ impl ProjectedStore {
         self.drain().await;
         let snapshot = (|| {
             let state =
-                self.inner.state.lock().map_err(|_| {
+                self.inner.state.read().map_err(|_| {
                     StoreError::FatalProjection("the Space state is locked".to_owned())
                 })?;
             let mut cache = self.inner.cache.lock().map_err(|_| {
@@ -355,7 +355,7 @@ impl ProjectedStoreInner {
             .append_planned(
                 request,
                 Box::new(move |expected_seq, events, now| {
-                    let state = state.lock().map_err(|_| {
+                    let state = state.read().map_err(|_| {
                         StoreError::FatalProjection("the Space state is locked".to_owned())
                     })?;
                     let mut cache = cache.lock().map_err(|_| {
@@ -408,7 +408,7 @@ impl ProjectedStoreInner {
         let applied = (|| {
             let mut state = self
                 .state
-                .lock()
+                .write()
                 .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
             let mut cache = self.cache.lock().map_err(|_| {
                 StoreError::FatalProjection("the projection cache is locked".to_owned())
@@ -446,7 +446,7 @@ impl ProjectedStoreInner {
         self.publish_recorded(&result.events);
         if let Some(next_wakeup_at) = snapshot {
             let snapshot =
-                self.state.lock().map(|state| state.clone()).map_err(|_| {
+                self.state.read().map(|state| state.clone()).map_err(|_| {
                     StoreError::FatalProjection("the Space state is locked".to_owned())
                 });
             if let Err(error) = match snapshot {
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(appended.events[0].seq, Seq::from_i64(1).unwrap());
         assert_eq!(projected.seq(), Seq::from_i64(1).unwrap());
         assert_eq!(
-            projected.shared_state().lock().unwrap().user_order,
+            projected.shared_state().read().unwrap().user_order,
             vec![user]
         );
         assert_eq!(events.recv().await.unwrap().seq, appended.events[0].seq);
@@ -615,7 +615,7 @@ mod tests {
         assert!(repeated.existing);
         projected.publish_recorded(&repeated.events);
         assert_eq!(
-            projected.shared_state().lock().unwrap().user_order,
+            projected.shared_state().read().unwrap().user_order,
             vec![user]
         );
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
@@ -684,7 +684,7 @@ mod tests {
         assert_eq!(count, 2);
 
         let before_state =
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
         sqlx::query(
             "CREATE TRIGGER reject_entity_write BEFORE INSERT ON space_entities \
              BEGIN SELECT RAISE(ABORT, 'injected entity failure'); END",
@@ -700,7 +700,7 @@ mod tests {
         assert!(projected.append(failing.clone()).await.is_err());
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
         assert_eq!(
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
             before_state
         );
         for table in ["events", "commands", "space_entities"] {
@@ -814,7 +814,7 @@ mod tests {
             .await
             .unwrap();
         let before_state =
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
         sqlx::query(
             "CREATE TRIGGER reject_entity_delete BEFORE DELETE ON space_entities \
              BEGIN SELECT RAISE(ABORT, 'injected entity delete failure'); END",
@@ -834,7 +834,7 @@ mod tests {
         assert!(projected.append(failing.clone()).await.is_err());
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(2).unwrap());
         assert_eq!(
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
             before_state
         );
         for table in ["events", "commands", "space_entities"] {
@@ -1070,7 +1070,7 @@ mod tests {
         let appended = projected.append(request.clone()).await.unwrap();
         assert!(!appended.existing);
         assert_eq!(
-            projected.shared_state().lock().unwrap().user_order,
+            projected.shared_state().read().unwrap().user_order,
             vec![user]
         );
         assert_eq!(events.recv().await.unwrap().seq, appended.events[0].seq);
@@ -1102,14 +1102,14 @@ mod tests {
         );
         projected.publish_recorded(&repeated.events);
         assert_eq!(
-            projected.shared_state().lock().unwrap().user_order,
+            projected.shared_state().read().unwrap().user_order,
             vec![user]
         );
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
         assert!(events.try_recv().is_err());
 
         let before_state =
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
         let before_wakeup = projected.wakeup();
         let error = projected
             .append(AppendRequest::new(
@@ -1146,7 +1146,7 @@ mod tests {
         );
         assert_eq!(projected.wakeup(), before_wakeup);
         assert_eq!(
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
             before_state
         );
         assert!(events.try_recv().is_err());
@@ -1243,7 +1243,7 @@ mod tests {
         assert_eq!(row.count, 2);
 
         let before_state =
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
         let before_wakeup = projected.wakeup();
         sqlx::query(sqlx::AssertSqlSafe(
             "CREATE FUNCTION reject_entity_write() RETURNS trigger LANGUAGE plpgsql \
@@ -1268,7 +1268,7 @@ mod tests {
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
         assert_eq!(projected.wakeup(), before_wakeup);
         assert_eq!(
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
             before_state
         );
         for table in ["events", "commands", "space_entities"] {
@@ -1632,7 +1632,7 @@ mod tests {
         let recovered = Id::new();
         projected
             .shared_state()
-            .lock()
+            .write()
             .unwrap()
             .resume_notes
             .insert(recovered, "snapshot-marker".to_owned());
@@ -1669,7 +1669,7 @@ mod tests {
         .unwrap();
         let shared = reopened.shared_state();
         {
-            let state = shared.lock().unwrap();
+            let state = shared.read().unwrap();
             assert_eq!(state.resume_note(recovered), Some("snapshot-marker"));
             assert!(state.users.contains_key(&user));
         }
@@ -1752,7 +1752,7 @@ mod tests {
             .unwrap();
         let _ = events.recv().await.unwrap();
         let before_state =
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
         let before_wakeup = projected.wakeup();
         let before_seq = projected.seq();
 
@@ -1783,7 +1783,7 @@ mod tests {
         assert_eq!(projected.seq(), before_seq);
         assert_eq!(projected.wakeup(), before_wakeup);
         assert_eq!(
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
             before_state
         );
         assert!(events.try_recv().is_err());
@@ -1858,7 +1858,7 @@ mod tests {
         assert!(record.vault_values_for(&[entry]).await.unwrap().is_empty());
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
         assert_eq!(
-            projected.shared_state().lock().unwrap().user_order,
+            projected.shared_state().read().unwrap().user_order,
             vec![first]
         );
     }
@@ -1935,7 +1935,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            projected.shared_state().lock().unwrap().user_order,
+            projected.shared_state().read().unwrap().user_order,
             appended.iter().map(|(_, user)| *user).collect::<Vec<_>>()
         );
         for (seq, _) in appended {
@@ -1943,6 +1943,57 @@ mod tests {
         }
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(16).unwrap());
         assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn concurrent_readers_share_state_with_the_append_writer() {
+        let (_directory, _record, projected) = sqlite_store().await;
+        let shared = projected.shared_state();
+        let reader_count = 4;
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let release = Arc::new(std::sync::Barrier::new(reader_count + 1));
+        let mut readers = Vec::new();
+        for _ in 0..reader_count {
+            let shared = Arc::clone(&shared);
+            let ready_tx = ready_tx.clone();
+            let release = Arc::clone(&release);
+            readers.push(std::thread::spawn(move || {
+                let state = shared.read().unwrap();
+                ready_tx.send(()).unwrap();
+                release.wait();
+                assert!(state.users.is_empty());
+            }));
+        }
+        drop(ready_tx);
+        for _ in 0..reader_count {
+            ready_rx.recv().unwrap();
+        }
+        assert!(shared.try_write().is_err());
+
+        let writer = tokio::spawn({
+            let projected = Arc::clone(&projected);
+            async move {
+                let user = Id::new();
+                projected
+                    .append(AppendRequest::new(
+                        Id::new(),
+                        "join:concurrent-readers".to_owned(),
+                        vec![joined(user, "Ada")],
+                    ))
+                    .await
+                    .unwrap();
+                user
+            }
+        });
+        release.wait();
+        let user = writer.await.unwrap();
+        for reader in readers {
+            reader.join().unwrap();
+        }
+        assert_eq!(
+            projected.shared_state().read().unwrap().user_order,
+            vec![user]
+        );
     }
 
     #[tokio::test]
@@ -1959,7 +2010,7 @@ mod tests {
         projected.wait_for_in_flight().await;
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
         assert_eq!(
-            projected.shared_state().lock().unwrap().user_order,
+            projected.shared_state().read().unwrap().user_order,
             vec![user]
         );
         assert_eq!(events.recv().await.unwrap().seq, Seq::from_i64(1).unwrap());
@@ -2059,7 +2110,7 @@ mod tests {
         for event in &appended.events {
             direct.apply(event).unwrap();
         }
-        assert_eq!(*projected.shared_state().lock().unwrap(), direct);
+        assert_eq!(*projected.shared_state().read().unwrap(), direct);
         assert_eq!(
             projected.wakeup().next_wakeup_at(now),
             crate::standing::next_wakeup_at(&direct, now)

@@ -3569,7 +3569,7 @@ fn projected_generation(running: &Running, entry: Id) -> Option<Id> {
     running
         .test_fields()
         .state
-        .lock()
+        .read()
         .unwrap()
         .vault_entry(entry)
         .and_then(|entry| entry.sealed)
@@ -3579,7 +3579,7 @@ fn projected_generation(running: &Running, entry: Id) -> Option<Id> {
 async fn projected_vault_value(running: &Running, entry: Id) -> Option<String> {
     let fields = running.test_fields();
     let (owner, sealed) = {
-        let state = fields.state.lock().unwrap();
+        let state = fields.state.read().unwrap();
         let view = state.vault_entry(entry)?;
         (view.owner, view.sealed?)
     };
@@ -4064,7 +4064,7 @@ async fn seed_rule(running: &Running, bot: Id, tool: &str) {
 /// Computer, so a test writes the shape the command refuses.
 async fn seed_rule_with(running: &Running, bot: Id, tool: &str, effect: neha::record::RuleEffect) {
     let owner = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         *state.users.keys().next().expect("the Space has an Admin")
     };
     let rule = Id::new();

@@ -171,11 +171,11 @@ async fn import_legacy_package(
 /// metadata alone. A normal restart therefore downloads no Package bodies.
 pub(crate) async fn migrate_installed_packages(
     home: &Home,
-    state: &std::sync::Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     blobs: &Blobs,
 ) {
     let packages: Vec<_> = state
-        .lock()
+        .read()
         .map(|state| {
             state
                 .plugins
@@ -910,7 +910,7 @@ pub(super) async fn plugin_detail(
     let (recorded, servers, skills) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let recorded = state
             .plugins
@@ -1048,7 +1048,7 @@ fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outco
     let plan = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state.plugins.iter().find(|view| view.name == name);
         plan_package(
@@ -1417,7 +1417,7 @@ pub(super) async fn install_read(
     let rule_drafts = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         rule_removals(&state, &components, account.id)
     };
@@ -1578,7 +1578,7 @@ fn plan_install(
     let (replaced, old_servers, old_skills, plan) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state
             .plugins
@@ -1990,7 +1990,7 @@ pub(super) async fn plugin_browse(
     let installed: Vec<InstalledPackage> = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .plugins
@@ -2140,7 +2140,7 @@ pub(super) async fn plugin_remove(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .plugins
@@ -2183,7 +2183,7 @@ pub(super) async fn plugin_remove(
     let rule_drafts = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .rules
@@ -2269,7 +2269,7 @@ pub(super) async fn plugin_set_enabled(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .plugins
@@ -2515,7 +2515,7 @@ async fn cleanup_removed_packages(
     let mut failures = Vec::new();
     let active: Option<ActiveServers> = context
         .state
-        .lock()
+        .read()
         .map(|state| ActiveServers(state.mcps.iter().map(|view| view.server).collect()))
         .ok();
     let Some(active) = active else {
@@ -2615,7 +2615,7 @@ mod tests {
 
         assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
         assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.plugins.len(), 1);
         assert_eq!(state.plugins[0].digest, first.result["digest"]);
         assert_eq!(state.plugins[0].version.as_deref(), Some("1.0.0"));

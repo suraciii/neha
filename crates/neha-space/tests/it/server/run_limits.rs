@@ -404,7 +404,7 @@ async fn a_recovered_run_whose_pump_dies_is_closed_after_the_handoff() {
     let mut socket = open_socket(&restarted, &token).await;
     wait_requests(&recorded, 2).await;
     {
-        let state = restarted.test_fields().state.lock().unwrap();
+        let state = restarted.test_fields().state.read().unwrap();
         assert!(
             !state.is_recovering(&state.runs[&run]),
             "the recovery pump clears the handoff marker when it takes over"
@@ -1076,7 +1076,7 @@ async fn bot_usage_keeps_billed_replies_of_a_cancelled_waiting_run_and_replays()
     let live_usage = running
         .test_fields()
         .state
-        .lock()
+        .read()
         .unwrap()
         .bot_usage(local.bot, clock.now());
     let replayed_usage = replayed.bot_usage(local.bot, clock.now());

@@ -570,7 +570,7 @@ async fn a_group_bot_hands_work_to_another_bot_with_thread_reply() {
     group_run(&mut fixture.owner, run, "succeeded").await;
 
     let helper_run = {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         let run = state
             .runs
             .values()
@@ -640,13 +640,13 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
     )
     .await;
     let before = {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         (state.messages.len(), state.runs.len())
     };
     let refused = bot_handoff(&fixture, &scout_token, helper, "three").await;
     assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert_eq!((state.messages.len(), state.runs.len()), before);
     }
 
@@ -1109,7 +1109,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let found = {
-                let state = fixture.running.test_fields().state.lock().unwrap();
+                let state = fixture.running.test_fields().state.read().unwrap();
                 state
                     .runs
                     .values()
@@ -1167,7 +1167,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let found = {
-                let state = fixture.running.test_fields().state.lock().unwrap();
+                let state = fixture.running.test_fields().state.read().unwrap();
                 state
                     .runs
                     .values()
@@ -1221,7 +1221,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let found = {
-                let state = fixture.running.test_fields().state.lock().unwrap();
+                let state = fixture.running.test_fields().state.read().unwrap();
                 state
                     .runs
                     .values()
@@ -1250,7 +1250,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
     )
     .await;
     {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         assert_eq!(
             state.tasks[&third_task].state,
             neha::record::TaskState::Canceled

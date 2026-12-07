@@ -117,7 +117,7 @@ pub(crate) struct RunDeps {
     /// Keeps the home exclusive until the last pump ends.
     pub(crate) _home_lock: Arc<crate::home::HomeLock>,
     pub(crate) store: Arc<ProjectedStore>,
-    pub(crate) state: Arc<Mutex<crate::state::State>>,
+    pub(crate) state: crate::state::SharedState,
     pub(crate) runtime: crate::state::SharedRuntime,
     pub(crate) config: Arc<SpaceConfig>,
     pub(crate) local: Option<LocalSandboxRoot>,
@@ -303,7 +303,7 @@ impl RunQueue {
         &self,
         key: FirstUseKey,
         owner: Id,
-        state: &Mutex<crate::state::State>,
+        state: crate::state::StateRef<'_>,
     ) -> FirstUseClaim<'_> {
         self.claim_first_use_inner(key, owner, Some(state)).await
     }
@@ -312,7 +312,7 @@ impl RunQueue {
         &self,
         key: FirstUseKey,
         owner: Id,
-        state: Option<&Mutex<crate::state::State>>,
+        state: Option<crate::state::StateRef<'_>>,
     ) -> FirstUseClaim<'_> {
         loop {
             let (token, wait) = {
@@ -323,7 +323,7 @@ impl RunQueue {
                 match existing {
                     Some((existing_owner, existing_token, receiver)) => {
                         let stale = state.is_some_and(|state| {
-                            state.lock().is_ok_and(|state| {
+                            state.read().is_ok_and(|state| {
                                 state.runs.get(&existing_owner).is_none_or(|run| {
                                     !matches!(
                                         run.status,
@@ -585,7 +585,7 @@ impl RunQueue {
         if !Arc::ptr_eq(&pump.wake, wake) {
             return false;
         }
-        let has_work = match deps.state.lock() {
+        let has_work = match deps.state.read() {
             Ok(state) => state.runs.values().any(|run| {
                 run.bot == bot
                     && run.subagent == Some(subagent)
@@ -623,7 +623,7 @@ impl RunQueue {
         // A queued Subagent Run needs its own lane: the main pump would not
         // see it while the parent Conversation stays busy.
         let subagents: Vec<Id> = {
-            let Ok(state) = deps.state.lock() else {
+            let Ok(state) = deps.state.read() else {
                 return;
             };
             let mut subagents: Vec<Id> = state
@@ -683,7 +683,7 @@ impl RunQueue {
     /// the lane that just released a concurrency slot.
     pub(crate) fn wake_queued_subagents(&self, deps: &RunDeps, bot: Id, except: Option<Id>) {
         let subagents: Vec<Id> = {
-            let Ok(state) = deps.state.lock() else {
+            let Ok(state) = deps.state.read() else {
                 return;
             };
             let mut subagents: Vec<Id> = state
@@ -747,7 +747,7 @@ impl RunQueue {
             return;
         }
         let bots: Vec<Id> = {
-            let Ok(state) = deps.state.lock() else {
+            let Ok(state) = deps.state.read() else {
                 return;
             };
             let mut bots: Vec<Id> = state
@@ -1017,7 +1017,7 @@ async fn pause_work(bot: Id) {
 /// queue instead of waiting for a wake that may not come.
 async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> QueuedSweep {
     let queued = {
-        let Ok(state) = deps.state.lock() else {
+        let Ok(state) = deps.state.read() else {
             return QueuedSweep::default();
         };
         let mut runs = state
@@ -1035,7 +1035,7 @@ async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> Queu
             Ok(true) => {
                 let owner = deps
                     .state
-                    .lock()
+                    .read()
                     .ok()
                     .and_then(|state| state.bots.get(&bot).map(|bot| bot.owner));
                 let Some(owner) = owner.filter(|owner| *owner != run.acting) else {
@@ -1154,7 +1154,7 @@ fn working_directory_refusal(
 ///
 /// A Waiting Run keeps its claim: its first-use card is still unanswered.
 fn release_first_use_if_terminal(deps: &RunDeps, run: Id) {
-    let terminal = deps.state.lock().is_ok_and(|state| {
+    let terminal = deps.state.read().is_ok_and(|state| {
         state.runs.get(&run).is_some_and(|view| {
             matches!(
                 view.status,
@@ -1225,7 +1225,7 @@ async fn work(
             // any wait and before the run itself, so commands and the run never
             // block each other.
             let admit = deps.runs.admit(bot).await;
-            let work = deps.state.lock().ok().and_then(|state| {
+            let work = deps.state.read().ok().and_then(|state| {
                 let runtime = deps.runtime.lock().ok()?;
                 next_work(&state, &deps.links, &runtime, bot, lane)
             });
@@ -1292,7 +1292,7 @@ async fn work(
                     drop(admit);
                     let recovering = deps
                         .state
-                        .lock()
+                        .read()
                         .ok()
                         .is_some_and(|state| state.is_recovering(&run));
                     // The Run the pump is about to continue holds the Bot's
@@ -1302,7 +1302,7 @@ async fn work(
                     {
                         let _gate = deps.runs.gate(bot).await;
                         deps.runs.set_active(bot, lane, run.id);
-                        if recovering && let Ok(mut state) = deps.state.lock() {
+                        if recovering && let Ok(mut state) = deps.state.write() {
                             state.clear_recovered(run.id);
                         }
                     }
@@ -1360,7 +1360,7 @@ async fn work(
                                     "a resumed steered run returned without continuing"
                                 );
                             });
-                            if let Ok(mut state) = deps.state.lock() {
+                            if let Ok(mut state) = deps.state.write() {
                                 state.mark_recovered(run.id);
                             }
                             deps.runs.enqueue_deps(&deps, bot);
@@ -1402,7 +1402,7 @@ async fn work(
                     if lane == Lane::Main
                         && deps
                             .state
-                            .lock()
+                            .read()
                             .is_ok_and(|state| state.groups.contains_key(&run.chat))
                     {
                         match commands::schedule_group(
@@ -1475,7 +1475,7 @@ async fn work(
                     }
                     let owner = deps
                         .state
-                        .lock()
+                        .read()
                         .ok()
                         .and_then(|state| state.bots.get(&run.bot).map(|bot| bot.owner));
                     if let Some(owner) = owner.filter(|owner| *owner != run.acting) {
@@ -1523,7 +1523,7 @@ async fn work(
                         }
                     }
                     if lane != Lane::Main {
-                        let at_limit = if let Ok(state) = deps.state.lock() {
+                        let at_limit = if let Ok(state) = deps.state.read() {
                             let active = state
                                 .runs
                                 .values()
@@ -1592,7 +1592,7 @@ async fn work(
                     // leaves the run queued instead of starting and failing it
                     // after the owner already saw success.
                     let revoking = deps.links.lock_revocations().await;
-                    let still_online = deps.state.lock().is_ok_and(|state| {
+                    let still_online = deps.state.read().is_ok_and(|state| {
                         deps.runtime.lock().is_ok_and(|runtime| {
                             bot_computer_online(&state, &deps.links, &runtime, pending.bot.id)
                         })
@@ -1762,7 +1762,7 @@ async fn work(
                                     "a steered run returned without continuing"
                                 );
                             });
-                            if let Ok(mut state) = deps.state.lock() {
+                            if let Ok(mut state) = deps.state.write() {
                                 state.mark_recovered(run.id);
                             }
                             deps.runs.enqueue_deps(&deps, bot);
@@ -1804,7 +1804,7 @@ async fn work(
                     if lane == Lane::Main
                         && deps
                             .state
-                            .lock()
+                            .read()
                             .is_ok_and(|state| state.groups.contains_key(&run.chat))
                     {
                         match commands::schedule_group(
@@ -1847,7 +1847,7 @@ fn log_run_finish(
 ) {
     let (outcome, usage) = deps
         .state
-        .lock()
+        .read()
         .ok()
         .and_then(|state| state.runs.get(&run.id).cloned())
         .map_or(("unknown", None), |record| {
@@ -2085,7 +2085,7 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
     let children = {
         let state = deps
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.unconsumed_subagent_runs(bot)
     };
@@ -2094,7 +2094,7 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
         let thread = {
             let state = deps
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             message_thread(&state, child.message)
         };
@@ -2112,7 +2112,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     let child = {
         let state = deps
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(child) = state.runs.get(&child.id).cloned() else {
             return Ok(());
@@ -2135,7 +2135,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     let needs = {
         let state = deps
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         delivery_needed(&state, bot, child)
     };
@@ -2147,7 +2147,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     let needs = {
         let state = deps
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(current) = state.runs.get(&child.id) else {
             return Ok(());
@@ -2586,7 +2586,7 @@ mod tests {
     #[tokio::test]
     async fn a_stale_owner_claim_is_replaced() {
         let queue = super::RunQueue::new();
-        let state = std::sync::Mutex::new(crate::state::State::default());
+        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
         let key = (
             neha::id::Id::new(),
             neha::id::Id::new(),
@@ -2606,7 +2606,9 @@ mod tests {
         use std::sync::Arc;
 
         let queue = Arc::new(super::RunQueue::new());
-        let state = Arc::new(super::Mutex::new(crate::state::State::default()));
+        let state = Arc::new(std::sync::RwLock::new(
+            crate::state::HotControlState::default(),
+        ));
         let owner_a = neha::id::Id::new();
         let owner_b = neha::id::Id::new();
         let key = (
@@ -2615,7 +2617,7 @@ mod tests {
             neha::id::Id::new(),
         );
         state
-            .lock()
+            .write()
             .unwrap()
             .runs
             .insert(owner_a, delivery_view(owner_a, None, RunStatus::Running));
@@ -2632,7 +2634,13 @@ mod tests {
         };
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(!waiter.is_finished(), "the waiter subscribes behind A");
-        state.lock().unwrap().runs.get_mut(&owner_a).unwrap().status = RunStatus::Cancelled;
+        state
+            .write()
+            .unwrap()
+            .runs
+            .get_mut(&owner_a)
+            .unwrap()
+            .status = RunStatus::Cancelled;
         tokio::time::timeout(std::time::Duration::from_secs(3), waiter)
             .await
             .expect("a cancelled owner wakes the waiting lane")

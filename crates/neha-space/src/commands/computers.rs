@@ -237,10 +237,10 @@ pub(super) fn list_computers(
 
 /// Returns the caller's paired Local Computer, earliest first.
 pub(super) fn local_computer(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     owner: Id,
 ) -> Result<Option<ComputerView>, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let local = state
         .computer_order
         .iter()
@@ -427,7 +427,7 @@ fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Resul
     let usage = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         desktop_usage(&state, worker.limits(), account.id)
     };
@@ -454,7 +454,7 @@ pub(super) fn ensure_space_computer(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(view) = state
             .computers
@@ -627,7 +627,7 @@ pub(super) async fn computer_update(
     let current = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .computers
@@ -720,7 +720,7 @@ pub(super) async fn computer_rename(
     let current = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .computers
@@ -794,7 +794,7 @@ pub(super) async fn computer_reset(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .computers
@@ -816,7 +816,7 @@ pub(super) async fn computer_reset(
     let (workspace, bots) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runtime = context
             .runtime
@@ -1322,7 +1322,7 @@ pub(super) async fn computer_revoke(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .computers
@@ -1376,7 +1376,7 @@ fn owned_hosted_computer(
 ) -> Result<ComputerView, ApiError> {
     let state = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let view = state
         .computers
@@ -1440,7 +1440,7 @@ pub(super) async fn computer_stop(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let busy = state.runs.values().any(|run| {
             matches!(
@@ -1515,7 +1515,7 @@ pub(super) fn computer_admin_inventory(
     };
     let state = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let owner_name = |owner: Id| {
         state
@@ -1592,7 +1592,7 @@ pub(super) async fn computer_admin_stop(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .computers
@@ -1699,7 +1699,7 @@ async fn computer_delete_with_space(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .computers
@@ -2061,7 +2061,7 @@ mod tests {
 
         assert!(result.is_err());
         assert!(space.runtime.lock().unwrap().hosted_workspaces.is_empty());
-        assert!(space.state.lock().unwrap().computers.is_empty());
+        assert!(space.state.read().unwrap().computers.is_empty());
     }
 
     #[tokio::test]

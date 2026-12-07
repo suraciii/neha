@@ -75,7 +75,7 @@ async fn a_restart_answers_an_interrupted_run() {
 
     let running = crate::start(home, 0).await.unwrap();
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         let recovered = &state.runs[&run];
 
         assert_eq!(recovered.status, neha_space::state::RunStatus::Failed);
@@ -1072,7 +1072,7 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     let provider = *running
         .test_fields()
         .state
-        .lock()
+        .read()
         .unwrap()
         .providers
         .keys()
@@ -2607,7 +2607,7 @@ async fn a_waiting_subagent_lane_sleeps_and_retires() {
     running
         .test_fields()
         .state
-        .lock()
+        .write()
         .unwrap()
         .runs
         .insert(child, view);
@@ -2625,7 +2625,7 @@ async fn a_waiting_subagent_lane_sleeps_and_retires() {
     running
         .test_fields()
         .state
-        .lock()
+        .write()
         .unwrap()
         .runs
         .remove(&child);

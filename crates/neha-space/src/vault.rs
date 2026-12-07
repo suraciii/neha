@@ -6,7 +6,6 @@
 //! bounded number of generations when a replacement lands during a read.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use neha::id::Id;
 use neha::vault::{VaultBots, VaultKind, secret_variable};
@@ -219,7 +218,7 @@ pub(super) async fn vault_list_json(
     listing: VaultListing,
     store: &Store,
     secrets: &Secrets,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
 ) -> Value {
     let ids: Vec<Id> = listing.entries.iter().map(|entry| entry.entry).collect();
     let mut values = store.vault_values_for(&ids).await.unwrap_or_else(|error| {
@@ -295,7 +294,7 @@ pub(super) async fn vault_list_json(
 pub(super) async fn vault_entry_readable(
     store: &Store,
     secrets: &Secrets,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     entry: Id,
     mut owner: Id,
     mut sealed: Option<Id>,
@@ -303,7 +302,7 @@ pub(super) async fn vault_entry_readable(
 ) -> bool {
     for _ in 0..VAULT_DELIVERY_ATTEMPTS {
         let readable = open_stored_vault_value(secrets, entry, owner, sealed, values).is_ok();
-        let current = state.lock().ok().and_then(|state| {
+        let current = state.read().ok().and_then(|state| {
             state
                 .vault_entry(entry)
                 .map(|view| (view.owner, view.sealed))
@@ -361,12 +360,12 @@ pub(super) async fn refresh_vault_value(
 ///
 /// `None` means the entry is gone or this Bot may no longer use it.
 fn current_vault_value(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     owner: Id,
     bot: Id,
     entry: Id,
 ) -> Result<Option<VaultValueRef>, ()> {
-    let state = state.lock().map_err(|_| ())?;
+    let state = state.read().map_err(|_| ())?;
     Ok(state
         .usable_vault_entries(owner, bot)
         .into_iter()
@@ -387,7 +386,7 @@ fn current_vault_value(
 /// replacement re-reads only this entry before the bounded retry expires.
 pub(super) async fn read_selected_vault_value(
     store: &Store,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     owner: Id,
     bot: Id,
@@ -413,7 +412,7 @@ pub(super) async fn read_selected_vault_value(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn read_selected_vault_value_bounded(
     store: &Store,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     owner: Id,
     bot: Id,
@@ -468,7 +467,7 @@ pub(super) async fn read_selected_vault_value_bounded(
 /// unreadable.
 pub(super) async fn secret_environment(
     store: &Store,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     owner: Id,
     bot: Id,
@@ -521,12 +520,12 @@ pub(super) async fn secret_environment(
 /// from the record now, so an entry the User removed while the run works is
 /// already gone.
 fn vault_secret_entries(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     owner: Id,
     bot: Id,
 ) -> Result<Vec<(VaultValueRef, String)>, String> {
     let state = state
-        .lock()
+        .read()
         .map_err(|_| "the Space state is locked".to_owned())?;
 
     Ok(state

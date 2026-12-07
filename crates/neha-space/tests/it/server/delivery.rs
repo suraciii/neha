@@ -136,7 +136,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
     .await
     .unwrap();
     {
-        let mut state = running.test_fields().state.lock().unwrap();
+        let mut state = running.test_fields().state.write().unwrap();
         state.bots.insert(
             bot,
             neha_space::state::BotView {
@@ -354,7 +354,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
     .await
     .unwrap();
     {
-        let mut state = running.test_fields().state.lock().unwrap();
+        let mut state = running.test_fields().state.write().unwrap();
         state.bots.insert(
             bot,
             neha_space::state::BotView {
@@ -475,7 +475,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
     running
         .test_fields()
         .state
-        .lock()
+        .write()
         .unwrap()
         .notification_mutes
         .insert((account, neha::record::NotificationScope::Space), true);
@@ -574,7 +574,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
     .await
     .unwrap();
     {
-        let mut state = running.test_fields().state.lock().unwrap();
+        let mut state = running.test_fields().state.write().unwrap();
         state.bots.insert(
             bot,
             neha_space::state::BotView {

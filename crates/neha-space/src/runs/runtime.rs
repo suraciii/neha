@@ -7,7 +7,6 @@
 //! never depends on command handlers.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
 use neha::id::Id;
@@ -34,7 +33,7 @@ use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::server::FanoutRouter;
 use crate::state::{
-    ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, SharedRuntime, State,
+    ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, SharedRuntime,
 };
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
@@ -69,7 +68,7 @@ pub(crate) trait RunMcpCapabilities: Send + Sync {
     /// Resolves one stdio server's launch specification.
     fn stdio_spec<'a>(
         &'a self,
-        state: &'a Mutex<State>,
+        state: crate::state::StateRef<'a>,
         local: Option<&'a LocalSandboxRoot>,
         secrets: &'a Secrets,
         bot: Id,
@@ -83,7 +82,7 @@ pub(crate) trait RunRecoveryPlanner: Send + Sync {
     /// Rebuilds the recovery plan from the record and the run's tool catalog.
     fn prepare_recovery(
         &self,
-        state: &Mutex<State>,
+        state: crate::state::StateRef<'_>,
         run: &RunView,
         mcp: &McpCatalog,
         pictures: &HashMap<String, Picture>,
@@ -112,7 +111,7 @@ pub(crate) trait ActionScrubber {
 /// The prepared inputs and capabilities one Model execution uses.
 pub(crate) struct RunExecution<'a, R> {
     pub(crate) store: &'a ProjectedStore,
-    pub(crate) state: &'a Mutex<State>,
+    pub(crate) state: crate::state::StateRef<'a>,
     pub(crate) model: &'a ModelClient,
     pub(crate) events: &'a tokio::sync::broadcast::Sender<Event>,
     pub(crate) blobs: &'a Blobs,
@@ -152,7 +151,7 @@ pub enum Finished {
 /// after the cut. A conversation with no span to cut, or one whose summary
 /// failed, keeps its whole history: the run goes on either way.
 pub(crate) async fn compact_history(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     log: &RunLog<'_>,
     compactor: &Compactor<'_>,
     pending: &PendingRun,
@@ -178,7 +177,7 @@ pub(crate) async fn compact_history(
         return history;
     }
     let cutoff = {
-        let Ok(state) = state.lock() else {
+        let Ok(state) = state.read() else {
             return history;
         };
         state
@@ -188,7 +187,7 @@ pub(crate) async fn compact_history(
             .unwrap_or(Seq::ZERO)
     };
     let plan = {
-        let Ok(state) = state.lock() else {
+        let Ok(state) = state.read() else {
             return history;
         };
         compaction_span(
@@ -224,7 +223,7 @@ pub(crate) async fn compact_history(
         );
         return history;
     }
-    let Ok(state) = state.lock() else {
+    let Ok(state) = state.read() else {
         return history;
     };
 
@@ -252,7 +251,7 @@ pub(crate) async fn compact_history(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn finish_recovered_final(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     events: &tokio::sync::broadcast::Sender<Event>,
     fanout: &FanoutRouter,
     run: &crate::state::RunView,
@@ -267,7 +266,7 @@ pub(crate) async fn finish_recovered_final(
     // The plan was built before the gate: a stop or a steer may have landed
     // since. The record under the gate decides which of the three it is.
     let current = state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .runs
         .get(&run.id)
@@ -281,7 +280,7 @@ pub(crate) async fn finish_recovered_final(
     }
     if succeeded {
         let can_finish = state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .can_finish_run(run.id);
         if !can_finish {
@@ -305,12 +304,12 @@ pub(crate) async fn finish_recovered_final(
         .await?;
     }
     let usage = state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .finished_usage(run.id, Some(usage));
     let silent = run.subagent.is_some()
         || succeeded && {
-            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             text.trim().is_empty() && allows_silent(&state, run)
         };
     let reply = if silent {
@@ -374,7 +373,7 @@ pub(crate) async fn finish_recovered_final(
 /// No action is recorded for the one the run stood before.
 pub(crate) async fn record_standing_aside(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     _events: &tokio::sync::broadcast::Sender<Event>,
     _fanout: &FanoutRouter,
     pending: &PendingRun,
@@ -400,7 +399,7 @@ pub(crate) async fn record_standing_aside(
     // screen against the observation the Model decided from.
     data["decision"] = json!(
         state
-            .lock()
+            .read()
             .ok()
             .and_then(|state| state.run_decision(pending.run))
     );
@@ -425,7 +424,7 @@ pub(crate) async fn record_standing_aside(
 /// Writes the final events of a run that answered or failed.
 pub(crate) async fn finish_completion(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     pending: &PendingRun,
     outcome: RunOutcome,
     runs: &RunQueue,
@@ -462,7 +461,7 @@ pub(crate) async fn finish_completion(
     // the next step with it.
     if succeeded {
         let can_finish = {
-            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             state.can_finish_run(pending.run)
         };
         if !can_finish {
@@ -476,7 +475,7 @@ pub(crate) async fn finish_completion(
     // and the parent decides what the User sees.
     let silent = pending.subagent.is_some()
         || succeeded && text.trim().is_empty() && {
-            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             pending.allow_silent || state.run_may_finish_silently(pending.run)
         };
     let (drafts, result) = completion_drafts(state, pending, text, usage, succeeded, silent)?;
@@ -496,7 +495,7 @@ pub(crate) async fn finish_completion(
 }
 
 fn completion_drafts(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     pending: &PendingRun,
     text: String,
     usage: neha::usage::Usage,
@@ -504,7 +503,7 @@ fn completion_drafts(
     silent: bool,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .finished_usage(pending.run, Some(usage));
     let status = if succeeded {
@@ -567,13 +566,13 @@ fn completion_drafts(
 
 /// Records the Task transitions that belong to a finishing Board Run.
 fn completion_task_drafts(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     run: Id,
     bot: Id,
     acting: Id,
     succeeded: bool,
 ) -> Result<Vec<EventDraft>, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let Some(task) = state
         .tasks
         .values()
@@ -634,7 +633,7 @@ fn completion_task_drafts(
 
 /// Constructs the final Bot Message for both live completion and recovery.
 fn final_message_draft(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     chat: Id,
     bot: Id,
     acting: Id,
@@ -643,7 +642,7 @@ fn final_message_draft(
 ) -> Result<(Id, EventDraft), ApiError> {
     let message = Id::new();
     let mentions = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let standing = state
             .runs
             .get(&run)
@@ -664,13 +663,13 @@ fn final_message_draft(
 /// The token is issued per run and lives only in this process; the environment
 /// reaches only the shell action, never a Model request or the record.
 pub(crate) fn bot_environment(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     runtime: &SharedRuntime,
     pending: &PendingRun,
     workers: bool,
     links: &ComputerLinks,
 ) -> Result<Vec<(String, String)>, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let Some(url) = runtime
         .lock()
         .map_err(|_| ApiError::internal("runtime state lock"))?
@@ -763,7 +762,7 @@ pub(crate) fn run_access(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_recovered_step(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     _events: &tokio::sync::broadcast::Sender<Event>,
     _fanout: &FanoutRouter,
     bot: Id,
@@ -773,7 +772,7 @@ pub(crate) async fn record_recovered_step(
     usage: neha::usage::Usage,
 ) -> Result<(), ApiError> {
     let already = state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .runs
         .get(&run)
@@ -851,7 +850,7 @@ pub(crate) fn unrecoverable_action_reply(detail: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
     store: &ProjectedStore,
-    _state: &Mutex<State>,
+    _state: crate::state::StateRef<'_>,
     _events: &tokio::sync::broadcast::Sender<Event>,
     _fanout: &FanoutRouter,
     pending: &PendingRun,
@@ -927,14 +926,14 @@ struct SteeredContinuation {
 /// stopped after the answer was recorded returns `Ok(None)`.
 async fn steered_continuation(
     store: &Store,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     blobs: &Blobs,
     pending: &PendingRun,
     mcp: &McpCatalog,
     planner: &dyn RunRecoveryPlanner,
 ) -> Result<Option<SteeredContinuation>, ApiError> {
     let current = state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .runs
         .get(&pending.run)
@@ -1101,11 +1100,11 @@ pub(crate) enum ScreenOffer {
 }
 
 pub(crate) fn screens_offered(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     pending: &crate::runs::PendingRun,
     links: &ComputerLinks,
 ) -> ScreenOffer {
-    let Ok(state) = state.lock() else {
+    let Ok(state) = state.read() else {
         return ScreenOffer::None;
     };
     match state.computers.get(&pending.computer) {
@@ -1185,7 +1184,7 @@ pub(crate) fn mcp_tool_fits_run(tool: &crate::mcp::McpTool, credential: Option<&
 /// and sandbox rules a Run uses.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_server_tools(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     local: Option<&LocalSandboxRoot>,
     secrets: &Secrets,
     bot: Id,
@@ -1277,7 +1276,7 @@ pub(crate) async fn discover_server_tools(
 /// instead of falling back to the Space's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_tools(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     local: Option<&LocalSandboxRoot>,
     secrets: &Secrets,
     bot: Id,
@@ -1287,7 +1286,7 @@ pub(crate) async fn discover_tools(
     mcp: &dyn RunMcpCapabilities,
 ) -> OfferedTools {
     let (mut tools, skills) = run_tools_and_skills(state, bot, acting, instructions_only, screens);
-    let servers: Vec<crate::state::McpServerView> = match state.lock() {
+    let servers: Vec<crate::state::McpServerView> = match state.read() {
         Ok(state) => state.mcps_of(bot, acting).into_iter().cloned().collect(),
         Err(_) => Vec::new(),
     };
@@ -1521,7 +1520,7 @@ async fn pause_wait_before_record(bot: Id) {
 /// is an internal inconsistency rather than a reason to keep running.
 async fn finish_failed_completion(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     pending: &PendingRun,
     text: String,
     usage: neha::usage::Usage,
@@ -1614,7 +1613,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                             }
                         }
                         let current = state
-                            .lock()
+                            .read()
                             .map_err(|_| ApiError::internal("state lock"))?
                             .runs
                             .get(&pending.run)
@@ -1763,7 +1762,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     // before it acts: the coordinates of the reply it stood in changed while
     // the User held the keyboard and mouse.
     let observe_before_input = state
-        .lock()
+        .read()
         .is_ok_and(|state| state.is_handoff_resume(pending.run));
     let allow_silent = pending.allow_silent;
     // A successful answer that raced a steer does not end the Run: the answer

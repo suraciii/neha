@@ -7,7 +7,6 @@
 //! module.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
 
 use neha::id::Id;
 use neha::record::{
@@ -65,7 +64,7 @@ pub(super) async fn group_create(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         for user in std::iter::once(&account.id).chain(users.iter()) {
             if !state.users.contains_key(user) {
@@ -165,7 +164,7 @@ pub(super) async fn group_member_add(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .groups
@@ -314,7 +313,7 @@ async fn end_group_runs(
     let bots = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .groups
@@ -342,7 +341,7 @@ async fn end_group_runs(
     let runs = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .chat_all_active_runs(group)
@@ -382,7 +381,7 @@ async fn remove_group_member(
     let (bots, keep_post) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .groups
@@ -470,7 +469,7 @@ async fn remove_group_member(
     let runs = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .chat_all_active_runs(group)
@@ -538,7 +537,7 @@ pub(super) async fn group_delete(
     let (bots, members, public) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .reads_group(group, account.id)
@@ -581,7 +580,7 @@ pub(super) async fn group_delete(
     let runs = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .chat_all_active_runs(group)
@@ -683,7 +682,7 @@ pub(super) async fn chat_open(
     let chat = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .can_use_bot(bot, account.id)
@@ -737,7 +736,7 @@ async fn open_chat_outcome(
     let chat = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // `chat_open` is an act: it answers only while the Bot still lets the
         // User use it. Retained history reads use `owned_chat` instead.
@@ -772,7 +771,7 @@ pub(crate) struct PreparedFile {
 
 /// Checks and stores a File without holding any Conversation or Bot lock.
 pub(crate) async fn prepare_file(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     blobs: &Blobs,
     owner: Id,
     chat: Id,
@@ -784,7 +783,7 @@ pub(crate) async fn prepare_file(
         bytes,
     } = upload;
     {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         require_file_post(&state, owner, chat)?;
     }
     // The name and type are refused before the bytes take any room.
@@ -810,14 +809,14 @@ pub(crate) async fn prepare_file(
 /// corresponding Group or Bot lock across this permission check and append.
 pub(crate) async fn record_prepared_file(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     owner: Id,
     author: Author,
     chat: Id,
     prepared: PreparedFile,
 ) -> Result<Outcome, ApiError> {
     {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         require_file_post(&state, owner, chat)?;
     }
     let PreparedFile {
@@ -829,7 +828,7 @@ pub(crate) async fn record_prepared_file(
     // A retried upload answers with the File it already recorded: the same
     // bytes, name, and type in the same Chat are the same File.
     let recorded = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         state
             .files_of(chat, None)
             .into_iter()
@@ -1029,7 +1028,7 @@ pub(super) async fn group_grant_set(
     let affected = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .groups
@@ -1223,7 +1222,7 @@ async fn revoke_everyone(
     let affected = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .groups
@@ -1334,7 +1333,7 @@ pub(super) async fn group_bot_subscribe(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(held) = state.group_role(group, account.id) else {
             return Err(ApiError::not_found("no such Group"));

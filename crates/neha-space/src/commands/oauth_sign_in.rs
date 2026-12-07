@@ -8,7 +8,6 @@
 //! discards its late token; the replacement starts pending on its own.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -21,7 +20,6 @@ use serde_json::{Value, json};
 
 use crate::oauth::{OAuthClient, SignInPlan};
 use crate::secrets::Secrets;
-use crate::state::State;
 use crate::store::ProjectedStore;
 
 use super::{
@@ -240,7 +238,7 @@ pub(crate) fn sweep_sign_ins(signins: &mut HashMap<Id, PendingSignIn>) {
 /// returned events to the open clients.
 pub(crate) async fn record_sign_in(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     drafts: Vec<EventDraft>,
 ) -> Result<Vec<Event>, super::ApiError> {
     let appended = super::append(
@@ -336,7 +334,7 @@ pub(crate) struct SignInWrites<'a> {
     /// The record.
     pub store: &'a ProjectedStore,
     /// The in-process projection.
-    pub state: &'a Mutex<State>,
+    pub state: crate::state::StateRef<'a>,
     /// The Vault.
     pub secrets: &'a Secrets,
     /// Serializes library changes.
@@ -363,7 +361,7 @@ pub(crate) async fn complete_sign_in(
         Some(existing) => {
             let found = writes
                 .state
-                .lock()
+                .read()
                 .ok()
                 .and_then(|state| state.mcp(existing).cloned());
             let Some(found) = found else {
@@ -400,7 +398,7 @@ pub(crate) async fn complete_sign_in(
             {
                 let state = writes
                     .state
-                    .lock()
+                    .read()
                     .map_err(|_| "the Space cannot read its state".to_owned())?;
                 if state.mcp_named(name).is_some() {
                     return Err("the Space already holds an MCP server under this name".to_owned());
@@ -556,7 +554,7 @@ pub(super) async fn mcp_sign_in_start(
             let existing = {
                 let state = context
                     .state
-                    .lock()
+                    .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 state.mcp(server).cloned()
             };
@@ -636,7 +634,7 @@ pub(super) async fn mcp_sign_in_start(
             {
                 let state = context
                     .state
-                    .lock()
+                    .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 if state.mcp_named(&name).is_some() {
                     return Err(ApiError::invalid_argument(

@@ -134,7 +134,7 @@ pub(super) async fn run_stop(
     let target = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let target = state
             .runs
@@ -151,7 +151,7 @@ pub(super) async fn run_stop(
     let status = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         may_stop_run(&state, &target, account.id)?;
         state
@@ -247,7 +247,7 @@ fn stop_end_events_with_task(
     let mut drafts = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .runs
@@ -311,10 +311,10 @@ fn stop_end_events_with_task(
 
 /// The Task event that returns a stopped Run's Task to ready.
 pub(crate) fn task_ready_draft(
-    state: &std::sync::Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
 ) -> Result<Option<EventDraft>, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     Ok(state
         .tasks
         .values()
@@ -477,7 +477,7 @@ mod tests {
             state: neha::record::PlanState::Done,
         }];
         {
-            let mut state = space.state.lock().unwrap();
+            let mut state = space.state.write().unwrap();
             state.runs.insert(run.id, run.clone());
             state.replies.insert(run.id, Vec::new());
             state.run_steers.insert(run.id, Vec::new());

@@ -270,7 +270,7 @@ pub(super) fn vault_runtime<'a>(
     workspace: &std::path::Path,
 ) -> super::super::RedactingRuntime<'a> {
     let (access, computer, bot_name) = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let request = pending(&state, bot, chat, owner);
         (
             request.access,
@@ -463,7 +463,7 @@ pub(super) fn vault_recorder<'a>(
     calls: Vec<LoopCall>,
 ) -> super::super::RunRecorder<'a> {
     let request = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     let log = super::super::RunLog {

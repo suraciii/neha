@@ -733,7 +733,7 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
     let work = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let ready = {
-                let state = fixture.running.test_fields().state.lock().unwrap();
+                let state = fixture.running.test_fields().state.read().unwrap();
                 state.standing_work.values().find_map(|work| {
                     (work.conversation == private_chat
                         && !state.runs.values().any(|run| {
@@ -1677,7 +1677,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let ready = {
-                let state = fixture.running.test_fields().state.lock().unwrap();
+                let state = fixture.running.test_fields().state.read().unwrap();
                 state.standing_work.len() == 2
                     && !state.runs.values().any(|run| {
                         run.bot == bot
@@ -1698,7 +1698,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     .await
     .expect("both Standing Work creations finish");
     let work = {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         state
             .standing_work
             .values()

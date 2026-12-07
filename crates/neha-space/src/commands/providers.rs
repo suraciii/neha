@@ -196,7 +196,7 @@ pub(super) async fn provider_update(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.providers.contains_key(&arguments.provider) {
             return Err(ApiError::not_found("no such Provider"));
@@ -296,7 +296,7 @@ pub(super) async fn provider_remove(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.providers.contains_key(&provider) {
             return Err(ApiError::not_found("no such Provider"));
@@ -360,7 +360,7 @@ pub(super) async fn model_default(
         let (provider, models) = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let selected = state
                 .models

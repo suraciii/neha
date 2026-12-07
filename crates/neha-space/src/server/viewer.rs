@@ -47,7 +47,7 @@ pub(super) async fn screen(
         return Err(ApiError::not_found("no such Bot"));
     };
     let (computer, owner) = {
-        let state = server.state.lock().expect("the state is not poisoned");
+        let state = server.state.read().expect("the state is not poisoned");
         let Some(bot) = state.bots.get(&bot) else {
             return Err(ApiError::not_found("no such Bot"));
         };
@@ -86,7 +86,7 @@ pub(super) async fn screen(
                 // assignment here.
                 let _assignment = server.computer_assignments.lock().await;
                 let (current, kind) = {
-                    let state = server.state.lock().expect("the state is not poisoned");
+                    let state = server.state.read().expect("the state is not poisoned");
                     (
                         state.bots.get(&bot).map(|bot| bot.computer),
                         state
@@ -207,7 +207,7 @@ async fn serve_viewer(
             // session. Only the Bot's assignment says which reason the viewer
             // gets: a Bot that left is not an offline Computer.
             let moved = {
-                let state = server.state.lock().expect("the state is not poisoned");
+                let state = server.state.read().expect("the state is not poisoned");
                 state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
             };
             let text = if moved {
@@ -233,7 +233,7 @@ async fn serve_viewer(
     {
         let _assignment = server.computer_assignments.lock().await;
         let current = {
-            let state = server.state.lock().expect("the state is not poisoned");
+            let state = server.state.read().expect("the state is not poisoned");
             state.bots.get(&bot).map(|bot| bot.computer)
         };
         if current != Some(computer) || *cancelled.borrow() {
@@ -406,7 +406,7 @@ async fn serve_viewer(
                 // connection without a word. The `Moved` event and this
                 // cancellation race, so either path sends the same frame.
                 let moved = {
-                    let state = server.state.lock().expect("the state is not poisoned");
+                    let state = server.state.read().expect("the state is not poisoned");
                     state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
                 };
                 if moved {

@@ -215,7 +215,7 @@ async fn authenticate_computer(
 fn recorded_computer_owner(server: &SpaceServer, computer: Id) -> Option<Id> {
     server
         .state
-        .lock()
+        .read()
         .ok()?
         .computers
         .get(&computer)
@@ -526,7 +526,7 @@ async fn handle_computer_socket(
                         if access.path_style == neha::folder::PathStyle::Windows
                             && let HostFrame::Action { bot, access, .. } = &mut frame
                         {
-                            let Ok(state) = writer_server.state.lock() else { break; };
+                            let Ok(state) = writer_server.state.read() else { break; };
                             if state.computers.get(&computer).is_some_and(|view| view.kind == "local") {
                                 let Ok(bot) = bot.parse::<Id>() else { break; };
                                 // A run may have pinned grants before a revoke or a Bot move.

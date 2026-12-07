@@ -5,8 +5,6 @@
 //! The Model execution loops stay with the command-run implementation until
 //! their wider dependencies can move together.
 
-use std::sync::Mutex;
-
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind};
 use neha::surface::ThinkingLevel;
@@ -22,7 +20,7 @@ use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::server::FanoutRouter;
 use crate::standing::StandingControl;
-use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
+use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView};
 use crate::store::{AppendRequest, ProjectedStore};
 
 /// A run the queue is about to work.
@@ -156,7 +154,7 @@ fn run_deadline_at(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_run(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     _events: &tokio::sync::broadcast::Sender<Event>,
     _fanout: &FanoutRouter,
     pending: &PendingRun,
@@ -168,7 +166,7 @@ pub(crate) async fn start_run(
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
     let queued = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         state
             .runs
             .get(&pending.run)
@@ -233,12 +231,12 @@ pub(crate) async fn start_run(
 /// The Chat, the Provider, or its key may be gone; the caller records the run
 /// as failed then, so a restored queue never keeps a run that cannot start.
 pub async fn resume_pending(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
     let (bot, model, provider, thinking, chat) = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         if let Some(chat) = state.chats.get(&run.chat) {
             let bot = state
                 .bots
@@ -323,7 +321,7 @@ pub async fn resume_pending(
 /// waiting run and its command hanging.
 pub async fn fail_queued_run(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     _events: &tokio::sync::broadcast::Sender<Event>,
     _fanout: &FanoutRouter,
     run: &RunView,
@@ -396,7 +394,7 @@ pub async fn fail_queued_run(
 /// The caller publishes the returned events exactly once.
 pub async fn fail_denied_run(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     run: &RunView,
     runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
@@ -450,7 +448,7 @@ pub async fn fail_denied_run(
 /// The caller publishes the returned events exactly once.
 pub(crate) async fn fail_resume(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     run: &RunView,
     runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
@@ -470,7 +468,7 @@ pub(crate) async fn fail_resume(
 /// The caller publishes the returned events exactly once.
 pub(crate) async fn fail_run(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     run: &RunView,
     text: &str,
     error: &str,
@@ -486,7 +484,7 @@ pub(crate) async fn fail_run(
 /// same gate that starts a Run, so it cannot fail a Run that just became live.
 pub(crate) async fn fail_run_locked(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     run: &RunView,
     text: &str,
     error: &str,
@@ -556,8 +554,8 @@ pub(crate) async fn fail_run_locked(
 ///
 /// A run whose end is recorded is finished or stopped: a late reply, failure,
 /// or end must not be written after that event.
-pub(crate) fn run_is_active(state: &Mutex<State>, run: Id) -> Result<bool, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+pub(crate) fn run_is_active(state: crate::state::StateRef<'_>, run: Id) -> Result<bool, ApiError> {
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
 
     Ok(state.runs.get(&run).is_some_and(|run| {
         matches!(
@@ -567,8 +565,8 @@ pub(crate) fn run_is_active(state: &Mutex<State>, run: Id) -> Result<bool, ApiEr
     }))
 }
 
-pub(crate) fn known_usage(state: &Mutex<State>, run: Id) -> neha::usage::Usage {
-    let Ok(state) = state.lock() else {
+pub(crate) fn known_usage(state: crate::state::StateRef<'_>, run: Id) -> neha::usage::Usage {
+    let Ok(state) = state.read() else {
         return neha::usage::Usage::default();
     };
     state.run_usage(run)

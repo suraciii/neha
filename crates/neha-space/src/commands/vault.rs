@@ -72,7 +72,7 @@ pub(super) async fn vault_set(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.vault_count(account.id) >= MAX_VAULT_ENTRIES {
             return Err(ApiError::conflict(
@@ -154,7 +154,7 @@ pub(super) async fn vault_remove(
     let entry = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .vault_entry(entry)
@@ -219,7 +219,7 @@ pub(super) async fn vault_update(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .vault_entry(entry)
@@ -244,7 +244,7 @@ pub(super) async fn vault_update(
     if let VaultBots::Chosen(chosen) = &bots {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(missing) = chosen.iter().find(|bot| !state.bots.contains_key(bot)) {
             return Err(ApiError::invalid_argument(format!(
@@ -308,7 +308,7 @@ pub(super) async fn vault_replace(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .vault_entry(entry)
@@ -386,7 +386,7 @@ pub(super) async fn vault_submit(
     let request = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let request = state
             .vault_requests
@@ -458,7 +458,7 @@ pub(super) async fn vault_submit(
     let due = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let current = state
             .vault_requests
@@ -594,7 +594,7 @@ pub(super) async fn vault_decline(
     let request = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .vault_requests
@@ -621,7 +621,7 @@ pub(super) async fn vault_decline(
     let (request, run, due) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let request = state
             .vault_requests

@@ -61,7 +61,7 @@ pub(crate) async fn rule_add(
     let path_style = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .owned_bot(bot, account.id)
@@ -106,7 +106,7 @@ pub(crate) async fn rule_add(
     let resolved = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         resolve_rule(&state, bot, account.id, &rule, effect, validated_server)?
     };
@@ -323,7 +323,7 @@ async fn discover_unnamed_tool(
     let (owned, servers) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
             state.owned_bot(bot, account).is_some(),
@@ -389,7 +389,7 @@ async fn discover_server_tool(
     let (owned, target, usable) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let target = state.mcp_named(name.trim()).map(|view| view.server);
         let usable = target.is_some_and(|server| {
@@ -639,7 +639,7 @@ pub(crate) async fn rule_remove(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // The maker or the Bot's owner is part of the lookup: a rule another
         // account cannot remove looks exactly like a rule that does not

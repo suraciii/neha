@@ -120,7 +120,7 @@ pub(super) async fn run_now(
     let (creator, bot) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .standing_work
@@ -130,7 +130,7 @@ pub(super) async fn run_now(
     };
     let bot_owner = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .bots
         .get(&bot)
@@ -236,7 +236,7 @@ pub(crate) async fn tool(
     let (bot, conversation, time_zone) = {
         let state = log
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let run = state
             .runs
@@ -269,7 +269,7 @@ pub(crate) async fn tool(
         neha_loop::tools::StandingWorkCall::List => {
             let state = log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let mut work: Vec<_> = state
                 .standing_work
@@ -317,7 +317,7 @@ pub(crate) async fn tool(
             let (creator, bot) = {
                 let state = log
                     .state
-                    .lock()
+                    .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 let view = state
                     .standing_work
@@ -327,7 +327,7 @@ pub(crate) async fn tool(
             };
             let owner = log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .bots
                 .get(&bot)

@@ -323,7 +323,7 @@ impl SpaceServer {
         if let Some(workers) = &self.worker_runtime {
             let computers = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| "the Space state is locked".to_owned())?
                 .computers
                 .values()
@@ -691,7 +691,7 @@ pub mod test_support {
     }
 
     /// Returns the runtime's projection.
-    pub fn state(server: &SpaceServer) -> &std::sync::Mutex<State> {
+    pub fn state(server: &SpaceServer) -> crate::state::StateRef<'_> {
         &server.state
     }
 
@@ -795,7 +795,7 @@ pub mod test_support {
         };
         server
             .state
-            .lock()
+            .write()
             .expect("passivation test state")
             .runs
             .insert(id, run);
@@ -934,7 +934,7 @@ pub mod test_support {
         /// The record.
         pub store: &'a Store,
         /// The in-process projection.
-        pub state: &'a std::sync::Mutex<State>,
+        pub state: crate::state::StateRef<'a>,
         /// The Provider keys.
         pub secrets: &'a Secrets,
         /// Accounts, device tokens, and pairings.
@@ -1004,7 +1004,7 @@ pub mod test_support {
             }),
         };
         crate::state::apply_event::<crate::state::State>(
-            &mut server.state.lock().expect("state lock"),
+            &mut server.state.write().expect("state lock"),
             &event,
         )
         .expect("the test Run is valid");
@@ -1123,7 +1123,7 @@ pub mod test_support {
                 data: serde_json::json!({"run": run, "status": "cancelled"}),
             };
             crate::state::apply_event::<crate::state::State>(
-                &mut self.server.state.lock().expect("state lock"),
+                &mut self.server.state.write().expect("state lock"),
                 &event,
             )
             .expect("the test Run is active");

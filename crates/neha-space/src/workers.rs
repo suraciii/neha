@@ -1294,7 +1294,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
 
 /// Returns the Hosted Computers and the Computers with active work.
 fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
-    let Ok(state) = server.state.lock() else {
+    let Ok(state) = server.state.read() else {
         return (Vec::new(), HashSet::new());
     };
     let Ok(runtime) = server.runtime.lock() else {
@@ -2665,7 +2665,7 @@ mod tests {
         let home = crate::home::Home::open(directory.path()).unwrap();
         let server = Arc::new(crate::server::SpaceServer::open(home).await.unwrap());
         let computer = Id::new();
-        server.state.lock().unwrap().computers.insert(
+        server.state.write().unwrap().computers.insert(
             computer,
             serde_json::from_value(json!({
                 "id": computer,

@@ -315,7 +315,7 @@ impl Hosting {
                 None => target_local,
             };
             let (target_owns, caller_role) = {
-                let state = context.state.lock().map_err(|_| {
+                let state = context.state.read().map_err(|_| {
                     HostingError::Unavailable("the Space state is locked".to_owned())
                 })?;
                 (
@@ -340,7 +340,7 @@ impl Hosting {
                             .and_then(|id| {
                                 context
                                     .state
-                                    .lock()
+                                    .read()
                                     .ok()?
                                     .users
                                     .get(&id)
