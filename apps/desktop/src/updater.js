@@ -421,7 +421,36 @@ function createUpdater(options) {
     }
   }
 
+  function installerMissing() {
+    let installerPath;
+    try {
+      installerPath = autoUpdater?.installerPath;
+    } catch {
+      return false;
+    }
+    if (typeof installerPath !== "string" || installerPath === "") return false;
+    try {
+      if (!fs.existsSync(installerPath)) return true;
+      return typeof fs.statSync === "function" && !fs.statSync(installerPath).isFile();
+    } catch {
+      return true;
+    }
+  }
+
   async function runInstall(task) {
+    if (installerMissing()) {
+      const message = "The downloaded installer is missing. Check for updates again.";
+      update({
+        status: STATUS.ERROR,
+        availableVersion: null,
+        progress: 0,
+        error: message,
+        reason: "installer-missing",
+        releaseUrl: RELEASES_URL,
+      });
+      log("the desktop update installer is missing:", message);
+      return { ok: false, error: message, reason: "installer-missing" };
+    }
     const quitState = getQuitState();
     const resumeChecks = firstTimer !== null ? "first" : intervalTimer !== null ? "interval" : null;
     failedLibraryQuit = false;

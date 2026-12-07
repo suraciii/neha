@@ -202,4 +202,22 @@ describe("DesktopUpdateFooter", () => {
     );
     expect(button(view, "Restart to update")).toBeTruthy();
   });
+
+  it("offers a fresh check when the downloaded installer disappeared", async () => {
+    bridge({
+      ...idle,
+      status: "error",
+      manual: true,
+      error: "missing",
+      reason: "installer-missing",
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "The downloaded installer is missing.",
+      ),
+    );
+    expect(button(view, "Retry")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("Restart to update");
+  });
 });

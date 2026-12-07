@@ -73,6 +73,8 @@ export default function DesktopUpdateFooter() {
         return t("desktop.update.error.installFailed");
       case "install-timeout":
         return t("desktop.update.error.installTimeout");
+      case "installer-missing":
+        return t("desktop.update.error.installerMissing");
       case "download-failed":
         return t("desktop.update.error.downloadFailed");
       default:

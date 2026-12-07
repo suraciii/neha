@@ -514,6 +514,32 @@ test("installation quiesces a Local Computer that starts during cleanup", async 
   assert.equal(vm.runInContext("cleanupDone", main.context), true);
 });
 
+test("a missing installer aborts before cleanup and can be downloaded again", async (t) => {
+  const clock = fakeClock();
+  const main = loadMain(t, { timers: clock });
+  const local = localSpaceStarter(main, clock);
+  const child = await local.start(20_000);
+  const updater = readyUpdater(main, clock, main.home);
+  t.after(() => updater.dispose());
+  updater.__autoUpdater.installerPath = path.join(main.home, "missing-installer.exe");
+  await updater.check({ manual: true });
+
+  const answer = await updater.install({ confirmed: true });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "installer-missing");
+  assert.equal(updater.getState().status, STATUS.ERROR);
+  assert.equal(updater.getState().availableVersion, null);
+  assert.equal(child.killed, false, "the running Local Space is not stopped");
+  assert.equal(vm.runInContext("server", main.context), child);
+  assert.equal(vm.runInContext("quitting", main.context), false);
+  assert.equal(vm.runInContext("cleanupDone", main.context), false);
+  assert.equal(main.quitCalls(), 0);
+
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(updater.getState().availableVersion, "0.2.1");
+});
+
 test("a late NSIS library quit is blocked after failure and a retry can launch", async (t) => {
   const clock = fakeClock();
   const main = loadMain(t, { timers: clock });

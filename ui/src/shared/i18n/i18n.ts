@@ -144,6 +144,8 @@ const en = {
     "The update could not be installed. Neha will keep running.",
   "desktop.update.error.installTimeout":
     "The update installer did not start. Neha is still running; try again.",
+  "desktop.update.error.installerMissing":
+    "The downloaded installer is missing. Check for updates again.",
   "desktop.update.error.downloadFailed": "The update could not be downloaded.",
 
   "desktop.spaces.title": "Your Spaces",
@@ -2378,6 +2380,7 @@ const zh: Record<MessageKey, string> = {
     "无法保存本地 Space 数据库。Neha 将继续运行；请清理空间后重试。",
   "desktop.update.error.installFailed": "无法安装更新。Neha 将继续运行。",
   "desktop.update.error.installTimeout": "未能启动更新安装。Neha 仍在运行；请重试。",
+  "desktop.update.error.installerMissing": "更新安装文件不可用，请重新检查更新。",
   "desktop.update.error.downloadFailed": "无法下载更新。",
 
   "desktop.spaces.title": "你的 Spaces",

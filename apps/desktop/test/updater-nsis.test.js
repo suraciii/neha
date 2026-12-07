@@ -57,6 +57,8 @@ test("real NsisUpdater late quit is blocked after EPERM and retry reaches launch
     downloadedFileInfo: { isAdminRightsRequired: false },
     packageFile: null,
   };
+  fs.writeFileSync(path.join(home, "Neha-Setup-0.2.1.exe"), "installer");
+  assert.equal(nsis.installerPath, path.join(home, "Neha-Setup-0.2.1.exe"));
   nsis.checkForUpdates = async () => {
     nsis.emit("checking-for-update");
     const info = { version: "0.2.1" };
