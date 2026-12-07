@@ -199,7 +199,13 @@ public class NehaSpacePlugin extends Plugin {
                 AppUpdater updater = updater(call);
                 if (updater == null) return;
                 call.setKeepAlive(true);
-                updater.check(true, () -> call.resolve(updateState(updater)));
+                updater.check(
+                    true,
+                    () -> {
+                        call.setKeepAlive(false);
+                        call.resolve(updateState(updater));
+                    }
+                );
             }
         );
     }

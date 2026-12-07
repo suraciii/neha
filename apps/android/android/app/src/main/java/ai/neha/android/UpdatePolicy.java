@@ -6,8 +6,24 @@ import java.io.File;
 final class UpdatePolicy {
 
     static final long CHECK_COOLDOWN_MS = 12L * 60L * 60L * 1000L;
+    static final long FIRST_CHECK_DELAY_MS = 5000L;
+    static final long BUSY_CHECK_RETRY_MS = 30000L;
 
     private UpdatePolicy() {
+    }
+
+    static boolean acceptsInstallResult(String ignoredAction, boolean hasStatusExtra) {
+        // PackageInstaller receipts carry EXTRA_STATUS, not an Intent action.
+        return hasStatusExtra;
+    }
+
+    static boolean shouldContinueAfterResume(boolean awaitingPermissionResult, boolean granted) {
+        return awaitingPermissionResult && granted;
+    }
+
+    static long nextAutomaticCheckDelayMs(boolean busy, long nowMs, long lastCheckMs) {
+        if (busy) return BUSY_CHECK_RETRY_MS;
+        return Math.max(FIRST_CHECK_DELAY_MS, silentCheckDelayMs(nowMs, lastCheckMs));
     }
 
     static boolean shouldCheckSilently(long nowMs, long lastCheckMs) {

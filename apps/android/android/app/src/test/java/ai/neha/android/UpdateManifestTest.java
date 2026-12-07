@@ -28,7 +28,9 @@ public class UpdateManifestTest {
             manifest.apkUrl()
         );
         assertEquals("https://github.com/suraciii/neha/releases", UpdateManifest.releasesPageUrl());
+        assertEquals("https://github.com/suraciii/neha/releases/tag/v0.2.1", UpdateManifest.releasePageUrl("0.2.1"));
         assertEquals(20001, UpdateManifest.versionCodeOf("0.2.1"));
+        assertEquals(100000, UpdateManifest.versionCodeOf("0.10.0"));
     }
 
     @Test
@@ -60,6 +62,10 @@ public class UpdateManifestTest {
         assertInvalid(json("0.2.1", 0, 24, "Neha-0.2.1-release.apk", 1, SHA));
         assertInvalid(json("0.2.1", 20001, 0, "Neha-0.2.1-release.apk", 1, SHA));
         assertInvalid(json("0.2.1", 2147483648L, 24, "Neha-0.2.1-release.apk", 1, SHA));
+        assertInvalid(json("0.2.1", 20002, 24, "Neha-0.2.1-release.apk", 1, SHA));
+        assertInvalid(json("0.1000.0", 10000000, 24, "Neha-0.1000.0-release.apk", 1, SHA));
+        assertInvalid(json("0.0.10000", 10000, 24, "Neha-0.0.10000-release.apk", 1, SHA));
+        assertInvalid(json("215.0.0", 2147483647L, 24, "Neha-215.0.0-release.apk", 1, SHA));
         assertInvalid(json("0.2.1", 20001, 24, "Neha-0.2.1-release.apk", 0, SHA));
         assertInvalid(json("0.2.1", 20001, 24, "Neha-0.2.1-release.apk", UpdateManifest.MAX_APK_BYTES + 1, SHA));
         assertEquals(
@@ -88,8 +94,11 @@ public class UpdateManifestTest {
         assertFalse(manifest.isNewerThan(20000, "not-a-version"));
         assertFalse(manifest.isNewerThan(0, "0.1.0"));
 
-        UpdateManifest nextMinor = UpdateManifest.parse(json("0.10.0", 100000000, 24, "Neha-0.10.0-release.apk", 1, SHA));
+        UpdateManifest nextMinor = UpdateManifest.parse(json("0.10.0", 100000, 24, "Neha-0.10.0-release.apk", 1, SHA));
         assertTrue(nextMinor.isNewerThan(20999, "0.9.9"));
+
+        UpdateManifest upperMinor = UpdateManifest.parse(json("0.999.9999", 9999999, 24, "Neha-0.999.9999-release.apk", 1, SHA));
+        assertEquals(9999999, upperMinor.versionCode());
     }
 
     @Test

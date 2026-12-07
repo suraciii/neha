@@ -34,8 +34,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,7 +46,6 @@ final class AppUpdater {
     private static final String LAST_CHECK = "last_check_ms";
     private static final String DISMISSED = "dismissed_version_code";
     private static final String AVAILABLE_MANIFEST = "available_manifest";
-    private static final long FIRST_CHECK_DELAY_MS = 5000L;
     private static final int NETWORK_TIMEOUT_MS = 15000;
     private static final int MAX_MANIFEST_BYTES = 16 * 1024;
     private static final int MAX_REDIRECTS = 5;
@@ -86,6 +83,7 @@ final class AppUpdater {
         NONE,
         CLOSE,
         CANCEL_DOWNLOAD,
+        CANCEL_PERMISSION,
         RETRY_CHECK,
         START_DOWNLOAD,
         OPEN_SETTINGS,
@@ -98,7 +96,7 @@ final class AppUpdater {
     private final File cacheDirectory;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io;
-    private final List<Runnable> checkCallbacks = new ArrayList<>();
+    private final UpdateCheckCallbacks checkCallbacks = new UpdateCheckCallbacks();
     private final View spaceShell;
     private final View bannerRow;
     private final View bannerDivider;
@@ -117,7 +115,9 @@ final class AppUpdater {
     private volatile boolean destroyed;
     private boolean spaceVisible;
     private boolean dialogRequested;
+    private boolean awaitingPermissionResult;
     private AlertDialog dialog;
+    private View dialogButtonPanel;
     private TextView dialogMessage;
     private ProgressBar dialogProgress;
     private Button dialogPositive;
@@ -163,11 +163,14 @@ final class AppUpdater {
 
     void start() {
         restoreCache();
-        if (automaticUpdatesEnabled()) scheduleAutomaticCheck(FIRST_CHECK_DELAY_MS);
+        if (automaticUpdatesEnabled()) scheduleAutomaticCheck(UpdatePolicy.FIRST_CHECK_DELAY_MS);
     }
 
     void onResume() {
-        if (state == State.PERMISSION_REQUIRED && hasInstallPermission()) continueInstall();
+        if (UpdatePolicy.shouldContinueAfterResume(awaitingPermissionResult, hasInstallPermission())) {
+            awaitingPermissionResult = false;
+            continueInstall();
+        }
     }
 
     void onConfigurationChanged() {
@@ -188,7 +191,9 @@ final class AppUpdater {
 
     void destroy() {
         destroyed = true;
-        main.removeCallbacksAndMessages(null);
+        awaitingPermissionResult = false;
+        main.removeCallbacks(automaticCheck);
+        checkCallbacks.finishAll();
         downloadCancelled = true;
         HttpURLConnection connection = downloadConnection;
         if (connection != null) connection.disconnect();
@@ -260,6 +265,8 @@ final class AppUpdater {
             if (manual) {
                 dialogRequested = true;
                 changed();
+            } else {
+                scheduleAutomaticCheck(UpdatePolicy.BUSY_CHECK_RETRY_MS);
             }
             if (callback != null) callback.run();
             return;
@@ -268,11 +275,12 @@ final class AppUpdater {
         long now = System.currentTimeMillis();
         long lastCheck = preferences.getLong(LAST_CHECK, 0);
         if (!manual && !UpdatePolicy.shouldCheckSilently(now, lastCheck)) {
-            scheduleAutomaticCheck(Math.max(FIRST_CHECK_DELAY_MS, UpdatePolicy.silentCheckDelayMs(now, lastCheck)));
+            scheduleAutomaticCheck(UpdatePolicy.nextAutomaticCheckDelayMs(false, now, lastCheck));
             if (callback != null) callback.run();
             return;
         }
 
+        if (callback != null) checkCallbacks.add(callback);
         preferences.edit().putLong(LAST_CHECK, now).apply();
         state = State.CHECKING;
         failure = null;
@@ -325,11 +333,15 @@ final class AppUpdater {
     }
 
     void openReleases() {
+        if (destroyed) return;
         if (Looper.myLooper() != Looper.getMainLooper()) {
             main.post(this::openReleases);
             return;
         }
-        activity.openExternal(Uri.parse(UpdateManifest.releasesPageUrl()));
+        UpdateManifest manifest = available;
+        boolean list = manifest == null || failure == Failure.CONFLICT || failure == Failure.UNSUPPORTED;
+        String url = list ? UpdateManifest.releasesPageUrl() : UpdateManifest.releasePageUrl(manifest.version());
+        activity.openExternal(Uri.parse(url));
     }
 
     private boolean automaticUpdatesEnabled() {
@@ -352,20 +364,13 @@ final class AppUpdater {
 
     private void rescheduleAutomaticCheck() {
         long now = System.currentTimeMillis();
-        long delay = UpdatePolicy.silentCheckDelayMs(now, preferences.getLong(LAST_CHECK, 0));
-        scheduleAutomaticCheck(Math.max(FIRST_CHECK_DELAY_MS, delay));
+        scheduleAutomaticCheck(
+            UpdatePolicy.nextAutomaticCheckDelayMs(false, now, preferences.getLong(LAST_CHECK, 0))
+        );
     }
 
     private void finishCheckCallbacks() {
-        List<Runnable> callbacks = new ArrayList<>(checkCallbacks);
-        checkCallbacks.clear();
-        for (Runnable callback : callbacks) {
-            try {
-                callback.run();
-            } catch (RuntimeException ignored) {
-                // A closed plugin call must not stop the updater.
-            }
-        }
+        checkCallbacks.finishAll();
     }
 
     private void onCheckWithoutUpdate(boolean manual) {
@@ -684,6 +689,8 @@ final class AppUpdater {
             return;
         }
         if (!hasInstallPermission()) {
+            awaitingPermissionResult = false;
+            failure = null;
             state = State.PERMISSION_REQUIRED;
             dialogRequested = true;
             changed();
@@ -792,11 +799,20 @@ final class AppUpdater {
                     Uri.parse("package:" + activity.getPackageName())
                 )
             );
+            awaitingPermissionResult = true;
         } catch (RuntimeException refused) {
+            awaitingPermissionResult = false;
             state = State.ERROR;
             failure = Failure.PERMISSION;
             changed();
         }
+    }
+
+    private void cancelPermissionPrompt() {
+        awaitingPermissionResult = false;
+        state = cached ? State.READY_TO_INSTALL : State.AVAILABLE;
+        dialogRequested = false;
+        changed();
     }
 
     static void deliverInstallResult(Context context, int status, Intent confirmation) {
@@ -996,7 +1012,7 @@ final class AppUpdater {
                 positive = text("Open settings", "前往设置");
                 positiveAction = DialogAction.OPEN_SETTINGS;
                 negative = text("Cancel", "取消");
-                negativeAction = DialogAction.CLOSE;
+                negativeAction = DialogAction.CANCEL_PERMISSION;
                 break;
             case INSTALLING:
                 message = text("Follow Android's prompt to install Neha v" + available.version() + ".", "请按 Android 提示安装 Neha v" + available.version() + "。");
@@ -1061,6 +1077,10 @@ final class AppUpdater {
         bindButton(dialogPositive, positive, positiveAction);
         bindButton(dialogNegative, negative, negativeAction);
         bindButton(dialogNeutral, neutral, neutralAction);
+        boolean hasActions = positiveAction != DialogAction.NONE
+            || negativeAction != DialogAction.NONE
+            || neutralAction != DialogAction.NONE;
+        if (dialogButtonPanel != null) dialogButtonPanel.setVisibility(hasActions ? View.VISIBLE : View.GONE);
     }
 
     private void createDialog() {
@@ -1090,6 +1110,8 @@ final class AppUpdater {
             ignored -> {
                 if (state == State.DOWNLOADING) {
                     cancelDownload();
+                } else if (state == State.PERMISSION_REQUIRED) {
+                    cancelPermissionPrompt();
                 } else {
                     dialogRequested = false;
                     renderDialog();
@@ -1097,6 +1119,7 @@ final class AppUpdater {
             }
         );
         dialog.show();
+        dialogButtonPanel = dialog.findViewById(androidx.appcompat.R.id.buttonPanel);
         dialogPositive = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
         dialogNegative = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
         dialogNeutral = dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
@@ -1120,6 +1143,9 @@ final class AppUpdater {
                 break;
             case CANCEL_DOWNLOAD:
                 cancelDownload();
+                break;
+            case CANCEL_PERMISSION:
+                cancelPermissionPrompt();
                 break;
             case RETRY_CHECK:
                 check(true, null);

@@ -16,7 +16,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ANDROID = ROOT / "apps" / "android"
 JAVA_DIR = ANDROID / "android" / "app" / "src" / "main" / "java" / "ai" / "neha" / "android"
-JAVA_SOURCES = ("SpaceAddress.java", "SpaceList.java", "UpdateManifest.java", "UpdatePolicy.java")
+JAVA_SOURCES = (
+    "SpaceAddress.java",
+    "SpaceList.java",
+    "UpdateManifest.java",
+    "UpdatePolicy.java",
+    "UpdateCheckCallbacks.java",
+)
 JSON_CONFIGS = ("capacitor.config.json", "package.json")
 
 

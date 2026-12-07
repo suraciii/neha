@@ -23,6 +23,31 @@ public class UpdatePolicyTest {
     }
 
     @Test
+    public void installResultsAreAcceptedByTheirStatusExtraWithoutAnAction() {
+        assertTrue(UpdatePolicy.acceptsInstallResult(null, true));
+        assertTrue(UpdatePolicy.acceptsInstallResult("unexpected.action", true));
+        assertFalse(UpdatePolicy.acceptsInstallResult(null, false));
+        assertFalse(UpdatePolicy.acceptsInstallResult("android.content.pm.extra.STATUS", false));
+    }
+
+    @Test
+    public void permissionResumeContinuesOnlyTheFlowThatOpenedSettings() {
+        assertFalse(UpdatePolicy.shouldContinueAfterResume(false, true));
+        assertFalse(UpdatePolicy.shouldContinueAfterResume(true, false));
+        assertTrue(UpdatePolicy.shouldContinueAfterResume(true, true));
+    }
+
+    @Test
+    public void automaticChecksWaitForBusyWorkAndOtherwiseUseTheCooldown() {
+        long now = 9_000_000_000L;
+        long last = now - UpdatePolicy.CHECK_COOLDOWN_MS;
+        assertEquals(UpdatePolicy.BUSY_CHECK_RETRY_MS, UpdatePolicy.nextAutomaticCheckDelayMs(true, now, last));
+        assertEquals(UpdatePolicy.CHECK_COOLDOWN_MS, UpdatePolicy.nextAutomaticCheckDelayMs(false, now, now));
+        assertEquals(UpdatePolicy.FIRST_CHECK_DELAY_MS, UpdatePolicy.nextAutomaticCheckDelayMs(false, now, last));
+        assertEquals(UpdatePolicy.FIRST_CHECK_DELAY_MS, UpdatePolicy.nextAutomaticCheckDelayMs(false, now, now + 1));
+    }
+
+    @Test
     public void dismissalIsScopedToTheExactVersionCode() {
         assertFalse(UpdatePolicy.isDismissed(20002, 20001));
         assertTrue(UpdatePolicy.isDismissed(20001, 20001));

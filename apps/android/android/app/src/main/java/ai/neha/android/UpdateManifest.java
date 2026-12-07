@@ -97,6 +97,7 @@ final class UpdateManifest {
         if (!SHA256.matcher(sha256).matches()) throw invalid();
         Matcher apkMatcher = APK.matcher(apk);
         if (!apkMatcher.matches() || !version.equals(apkMatcher.group(1))) throw invalid();
+        if (versionCode != versionCodeOf(version)) throw invalid();
 
         return new UpdateManifest(version, versionCode, minSdk, apk, size, sha256);
     }
@@ -145,6 +146,10 @@ final class UpdateManifest {
         return RELEASES;
     }
 
+    static String releasePageUrl(String version) {
+        return RELEASES + "/tag/v" + version;
+    }
+
     static boolean isApkName(String value) {
         return value != null && APK.matcher(value).matches();
     }
@@ -155,14 +160,19 @@ final class UpdateManifest {
         return matcher.matches() ? matcher.group(1) : null;
     }
 
-    /** The deterministic Android version code used by release artifacts and cache names. */
+    /** The one deterministic Android version-code formula used by releases and cache cleanup. */
     static int versionCodeOf(String version) {
         if (version == null) throw invalid();
         Matcher matcher = VERSION.matcher(version);
         if (!matcher.matches()) throw invalid();
-        BigInteger code = new BigInteger(matcher.group(1)).multiply(BigInteger.valueOf(10_000_000L));
-        code = code.add(new BigInteger(matcher.group(2)).multiply(BigInteger.valueOf(10_000L)));
-        code = code.add(new BigInteger(matcher.group(3)));
+        BigInteger major = new BigInteger(matcher.group(1));
+        BigInteger minor = new BigInteger(matcher.group(2));
+        BigInteger patch = new BigInteger(matcher.group(3));
+        if (minor.compareTo(BigInteger.valueOf(999)) > 0) throw invalid();
+        if (patch.compareTo(BigInteger.valueOf(9999)) > 0) throw invalid();
+        BigInteger code = major.multiply(BigInteger.valueOf(10_000_000L));
+        code = code.add(minor.multiply(BigInteger.valueOf(10_000L)));
+        code = code.add(patch);
         if (code.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0) throw invalid();
         return code.intValue();
     }
