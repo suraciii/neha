@@ -35,6 +35,8 @@ A Space Computer is the Hosted Computer its owner receives by default. A Space C
 
 The Space sends each action with an id, and the Computer answers that id with the action's result. Each action has a time limit, including one that moves a File's bytes, and an action that runs past its limit ends as timed out.
 
+When the Space stops waiting because a time limit elapsed or a run stopped, it sends a `Cancel` frame to a Computer that supports it. The Computer drops queued work or stops the running action instead of blocking later requests.
+
 A connection that ends makes every action in flight unknown. The process reconnects while it runs, and the Space shows the Computer offline until it does.
 
 The greeting a Computer sends when its channel opens states whether its machine serves granted folders, whether it serves a Bot's full access, and whether it fences a Bot's run. A greeting that names neither takes both from its `sandbox` flag: a machine that fences its Bots serves both, and one that does not serves neither.
@@ -291,7 +293,9 @@ A File crosses between a Workspace and the Space only as a copy: a Bot takes byt
 
 A Computer is online while its channel is up. The Space shows it as offline after its channel has been down for longer than a set time.
 
-Channel version 11 carries `path_style` and `supports_cwd` with the access capabilities. A greeting that omits either field uses POSIX paths and derives working-directory support from its grant capability. A Computer view projects the last declared access values after the channel disconnects.
+Channel version 12 adds `HostFrame::Cancel` for queued and in-flight cancellation; a Space sends no `Cancel` frame to a version 11 Computer. Both versions carry `path_style`, `supports_cwd`, screen capabilities, and permissions.
+
+A greeting that omits `path_style` or `supports_cwd` uses POSIX paths and derives working-directory support from its grant capability. A Computer view projects the last declared access values after the channel disconnects.
 
 A Space accepts its own Worker channel version and, during a Cluster rolling upgrade, the adjacent N-1 version. It refuses other versions.
 
