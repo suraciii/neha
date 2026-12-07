@@ -7,6 +7,15 @@ def releaseKeyPassword = System.getenv("NEHA_ANDROID_KEY_PASSWORD")
 def releaseVersionCode = System.getenv("NEHA_ANDROID_VERSION_CODE")
 def releaseVersionName = System.getenv("NEHA_ANDROID_VERSION_NAME")
 
+def updateChannelFor = { String fallback ->
+    def configured = System.getenv("NEHA_ANDROID_UPDATE_CHANNEL")
+    def channel = configured == null || configured.trim().isEmpty() ? fallback : configured.trim()
+    if (!(channel in ["debug", "nightly", "stable"])) {
+        throw new GradleException("NEHA_ANDROID_UPDATE_CHANNEL must be debug, nightly, or stable.")
+    }
+    return channel
+}
+
 if (releaseKeystore != null && (releaseStorePassword == null || releaseKeyAlias == null || releaseKeyPassword == null)) {
     throw new GradleException("NEHA_ANDROID_KEYSTORE also needs NEHA_ANDROID_KEYSTORE_PASSWORD, NEHA_ANDROID_KEY_ALIAS, and NEHA_ANDROID_KEY_PASSWORD.")
 }
@@ -15,6 +24,9 @@ android {
     namespace = "ai.neha.android"
     compileSdk = rootProject.ext.compileSdkVersion
     buildToolsVersion = "36.0.0"
+    buildFeatures {
+        buildConfig true
+    }
     defaultConfig {
         applicationId "ai.neha.android"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -42,7 +54,11 @@ android {
         }
     }
     buildTypes {
+        debug {
+            buildConfigField "String", "UPDATE_CHANNEL", "\"${updateChannelFor('debug')}\""
+        }
         release {
+            buildConfigField "String", "UPDATE_CHANNEL", "\"${updateChannelFor('stable')}\""
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             if (releaseKeystore != null) {

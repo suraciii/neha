@@ -96,6 +96,10 @@ desktop-check: desktop-deps
 android-lint:
     python3 scripts/check_android.py
 
+# Validate Stable release versions and the Android update manifest contract.
+check-android-release:
+    python3 scripts/test_android_release.py
+
 # Install the Android shell's locked dependencies.
 android-deps:
     pnpm --dir apps/android install --frozen-lockfile
@@ -132,7 +136,7 @@ check-specs-tests:
     python3 scripts/test_check_specs.py
 
 # The gate's fast half; none of it starts the sandbox or the S3 store.
-checks: check-python-cache check-python check-specs fmt check-postgres-build clippy wire-types deny doc ui-check desktop-check android-lint test-deploy
+checks: check-python-cache check-python check-specs fmt check-postgres-build clippy wire-types deny doc ui-check desktop-check android-lint check-android-release test-deploy
 
 # Check the container deployment's Supervisor request construction.
 test-deploy:
