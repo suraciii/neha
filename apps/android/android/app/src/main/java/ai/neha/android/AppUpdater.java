@@ -954,7 +954,7 @@ final class AppUpdater {
         bannerDivider.setVisibility(show ? View.VISIBLE : View.GONE);
         bannerUpdate.setText(text("Update", "更新"));
         bannerLater.setText(text("Not now", "稍后"));
-        if (show) bannerText.setText(UpdatePolicy.bannerText(manifest.version(), manifest.size(), textIsChinese()));
+        if (show) bannerText.setText(UpdatePolicy.bannerText(manifest.version(), manifest.size()));
         boolean enabled = !isBusy() && state != State.CHECKING;
         bannerUpdate.setEnabled(enabled);
         bannerLater.setEnabled(enabled);

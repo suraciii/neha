@@ -48,9 +48,8 @@ public class UpdatePolicyTest {
     }
 
     @Test
-    public void bannerNamesTheVersionAndDownloadSizeInBothLanguages() {
-        assertEquals("Neha v0.2.1 available (8.4 MB)", UpdatePolicy.bannerText("0.2.1", 8812544, false));
-        assertEquals("Neha v0.2.1 可用（8.4 MB）", UpdatePolicy.bannerText("0.2.1", 8812544, true));
+    public void bannerKeepsTheVersionAndDownloadSizeFirstForNarrowScreens() {
+        assertEquals("Neha v0.2.1 · 8.4 MB", UpdatePolicy.bannerText("0.2.1", 8812544));
     }
 
     @Test
