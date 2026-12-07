@@ -1,0 +1,723 @@
+// The desktop shell's update state machine.
+//
+// This module owns the update lifecycle and the small, separate dismissal file.
+// Electron and electron-updater are loaded only by `createDesktopUpdater`, so the
+// state machine can run under node --test with a fake updater, filesystem, clock,
+// and shutdown orchestration.
+const FIRST_CHECK_MS = 20_000;
+const CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
+const CLEANUP_TIMEOUT_MS = 15_000;
+const INSTALL_WATCHDOG_MS = 15_000;
+const RELEASES_URL = "https://github.com/suraciii/neha/releases";
+const UPDATE_FILE = "desktop-update.json";
+
+const STATUS = Object.freeze({
+  IDLE: "idle",
+  CHECKING: "checking",
+  DOWNLOADING: "downloading",
+  READY: "ready",
+  INSTALLING: "installing",
+  UP_TO_DATE: "upToDate",
+  ERROR: "error",
+});
+
+function parseVersion(value) {
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(String(value ?? ""));
+  if (!match) return null;
+  const parts = match.slice(1).map(Number);
+  return parts.every(Number.isSafeInteger) ? parts : null;
+}
+
+/** A strict SemVer comparison: -1, 0, 1, or null for an invalid version. */
+function compareVersions(left, right) {
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  if (a === null || b === null) return null;
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] < b[index]) return -1;
+    if (a[index] > b[index]) return 1;
+  }
+  return 0;
+}
+
+function isNewerVersion(remoteVersion, currentVersion) {
+  return compareVersions(remoteVersion, currentVersion) === 1;
+}
+
+function releaseUrlFor(version) {
+  const normalized = String(version ?? "").replace(/^v/, "");
+  return normalized ? `${RELEASES_URL}/tag/v${normalized}` : RELEASES_URL;
+}
+
+function errorMessage(error) {
+  return error?.message ? String(error.message) : String(error);
+}
+
+function buildSupport(app, env) {
+  if (app.isPackaged !== true) return { supported: false, reason: "development" };
+  const version = String(app.getVersion?.() ?? "0.0.0");
+  const channel = String(env.NEHA_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL ?? "").toLowerCase();
+  // Nightly builds historically carried the workspace's 0.0.0 placeholder;
+  // release packaging injects the workspace version. Prereleases are tests too.
+  if (
+    channel === "nightly" ||
+    version === "0.0.0" ||
+    version.includes("-") ||
+    parseVersion(version) === null
+  ) {
+    return { supported: false, reason: "nightly" };
+  }
+  return { supported: true, reason: null };
+}
+
+function unsupportedMessage(reason) {
+  return reason === "development"
+    ? "This is a development build. Automatic updates are unavailable."
+    : "This is a test build. Automatic updates are unavailable.";
+}
+
+function createUpdater(options) {
+  const fs = options.fs;
+  const path = options.path;
+  const autoUpdater = options.autoUpdater;
+  const electronAutoUpdater = options.electronAutoUpdater ?? null;
+  const app = options.app;
+  const env = options.env ?? {};
+  const userDataDir = options.userDataDir;
+  const spaceHome = options.spaceHome;
+  const quiesce = options.quiesce ?? options.cleanup;
+  const getQuitState = options.getQuitState;
+  const setQuitState = options.setQuitState;
+  const onInstallAborted = options.onInstallAborted ?? (() => {});
+  const waitForInstallExit = options.waitForInstallExit ?? (() => new Promise(() => {}));
+  const localState = options.localState ?? (() => ({}));
+  const log = options.log ?? (() => {});
+  const openExternal = options.openExternal;
+  const timers = options.timers;
+  const support = options.support ?? buildSupport(app, env);
+  const currentVersion = String(options.currentVersion ?? app.getVersion?.() ?? "0.0.0");
+  const updateFile = path.join(userDataDir(), UPDATE_FILE);
+
+  const listeners = new Set();
+  const updaterListeners = [];
+  const electronUpdaterListeners = [];
+  let firstTimer = null;
+  let intervalTimer = null;
+  let scheduled = false;
+  let activeTask = null;
+  let activeInstall = null;
+  let libraryQuitPending = false;
+  let failedLibraryQuit = false;
+
+  const state = {
+    status: STATUS.IDLE,
+    currentVersion,
+    availableVersion: null,
+    progress: 0,
+    dismissedVersion: readDismissedVersion(),
+    manual: false,
+    error: null,
+    releaseUrl: RELEASES_URL,
+    supported: support.supported,
+    reason: support.reason,
+  };
+
+  function snapshot() {
+    return { ...state };
+  }
+
+  function emit() {
+    const next = snapshot();
+    for (const listener of [...listeners]) {
+      try {
+        listener(next);
+      } catch (error) {
+        log("an update listener failed:", errorMessage(error));
+      }
+    }
+  }
+
+  function update(patch) {
+    Object.assign(state, patch);
+    emit();
+  }
+
+  function readDismissedVersion() {
+    try {
+      if (!fs.existsSync(updateFile)) return null;
+      const body = JSON.parse(fs.readFileSync(updateFile, "utf8"));
+      const parsed = parseVersion(body?.dismissedVersion);
+      return parsed === null ? null : parsed.join(".");
+    } catch {
+      return null;
+    }
+  }
+
+  function persistDismissedVersion(version) {
+    try {
+      fs.mkdirSync(userDataDir(), { recursive: true });
+      fs.writeFileSync(
+        updateFile,
+        JSON.stringify({ version: 1, dismissedVersion: version }, null, 2),
+        { mode: 0o600 },
+      );
+      try { fs.chmodSync(updateFile, 0o600); } catch {}
+    } catch (error) {
+      // Dismissal still works for this session when the small state file cannot
+      // be written. The update itself remains usable.
+      log("could not save the update dismissal:", errorMessage(error));
+    }
+  }
+
+  function subscribe(callback) {
+    listeners.add(callback);
+    return () => listeners.delete(callback);
+  }
+
+  function onUpdater(event, callback) {
+    if (!autoUpdater?.on) return;
+    autoUpdater.on(event, callback);
+    updaterListeners.push([event, callback]);
+  }
+
+  function onElectronUpdater(event, callback) {
+    if (!electronAutoUpdater?.on) return;
+    electronAutoUpdater.on(event, callback);
+    electronUpdaterListeners.push([event, callback]);
+  }
+
+  function start() {
+    if (!state.supported || scheduled) return;
+    scheduled = true;
+    firstTimer = timers.setTimeout(() => {
+      firstTimer = null;
+      void check({ manual: false });
+      scheduleInterval();
+    }, FIRST_CHECK_MS);
+  }
+
+  function scheduleInterval() {
+    if (!state.supported || intervalTimer !== null) return;
+    scheduled = true;
+    intervalTimer = timers.setInterval(() => {
+      void check({ manual: false });
+    }, CHECK_INTERVAL_MS);
+  }
+
+  function stop() {
+    scheduled = false;
+    if (firstTimer !== null) timers.clearTimeout(firstTimer);
+    if (intervalTimer !== null) timers.clearInterval(intervalTimer);
+    firstTimer = null;
+    intervalTimer = null;
+  }
+
+  function finishWithoutUpdate(task) {
+    if (task.previousStatus === STATUS.READY) {
+      update({
+        status: STATUS.READY,
+        availableVersion: task.previousAvailableVersion,
+        progress: task.previousProgress,
+        releaseUrl: task.previousReleaseUrl,
+        error: null,
+        reason: null,
+      });
+      return;
+    }
+    update({
+      status: task.manual ? STATUS.UP_TO_DATE : STATUS.IDLE,
+      availableVersion: null,
+      progress: 0,
+      error: null,
+      reason: null,
+      releaseUrl: RELEASES_URL,
+    });
+  }
+
+  function markReady(version) {
+    if (state.dismissedVersion !== version) {
+      state.dismissedVersion = null;
+      persistDismissedVersion(null);
+    }
+    update({
+      status: STATUS.READY,
+      availableVersion: version,
+      progress: 100,
+      error: null,
+      reason: null,
+      releaseUrl: releaseUrlFor(version),
+    });
+  }
+
+  async function runCheck(task) {
+    update({
+      status: STATUS.CHECKING,
+      manual: task.manual,
+      availableVersion: null,
+      progress: 0,
+      error: null,
+      reason: null,
+      releaseUrl: RELEASES_URL,
+    });
+    try {
+      if (!autoUpdater?.checkForUpdates || !autoUpdater?.downloadUpdate) {
+        throw new Error("The update service is unavailable.");
+      }
+      // electron-updater starts downloading from its update-available listener.
+      // Disable that automatic step only while reading the manifest, validate
+      // strict SemVer and forward-only ordering, then restore autoDownload and
+      // start the normal background download ourselves.
+      autoUpdater.autoDownload = false;
+      autoUpdater.allowPrerelease = false;
+      autoUpdater.allowDowngrade = false;
+      const result = await autoUpdater.checkForUpdates();
+      const info = result?.updateInfo ?? task.candidate;
+      const version = String(info?.version ?? "").replace(/^v/, "");
+      if (parseVersion(version) === null || !isNewerVersion(version, currentVersion)) {
+        finishWithoutUpdate(task);
+        return { ok: true, status: state.status };
+      }
+
+      update({
+        status: STATUS.DOWNLOADING,
+        availableVersion: version,
+        progress: 0,
+        releaseUrl: releaseUrlFor(version),
+      });
+      autoUpdater.autoDownload = true;
+      await autoUpdater.downloadUpdate();
+      // Real electron-updater emits update-downloaded before its download
+      // promise resolves. Keep the state machine correct for a compliant fake
+      // or a future updater that resolves without that final event.
+      if (state.status === STATUS.DOWNLOADING) markReady(version);
+      return { ok: true, status: state.status, version: state.availableVersion };
+    } catch (error) {
+      const message = errorMessage(error);
+      const visible = task.manual;
+      const failureReason = state.status === STATUS.DOWNLOADING
+        ? "download-failed"
+        : "check-failed";
+      if (task.previousStatus === STATUS.READY && failureReason === "check-failed") {
+        update({
+          status: STATUS.READY,
+          availableVersion: task.previousAvailableVersion,
+          progress: task.previousProgress,
+          releaseUrl: task.previousReleaseUrl,
+          error: visible ? message : null,
+          reason: visible ? failureReason : null,
+        });
+      } else {
+        update({
+          status: visible ? STATUS.ERROR : STATUS.IDLE,
+          availableVersion: null,
+          progress: 0,
+          error: visible ? message : null,
+          reason: visible ? failureReason : null,
+        });
+      }
+      log("the desktop update failed:", message);
+      return { ok: false, error: message, reason: state.reason };
+    } finally {
+      if (autoUpdater) autoUpdater.autoDownload = true;
+      if (activeTask === task) activeTask = null;
+    }
+  }
+
+  function check({ manual = false } = {}) {
+    if (!state.supported) {
+      const message = unsupportedMessage(state.reason);
+      update({ manual: true, error: null });
+      return Promise.resolve({ ok: false, supported: false, reason: state.reason, message });
+    }
+    if (activeTask !== null) {
+      activeTask.manual ||= manual;
+      if (manual && !state.manual) update({ manual: true });
+      return activeTask.promise;
+    }
+    if (state.status === STATUS.INSTALLING) {
+      if (activeInstall !== null) return activeInstall.promise;
+      return Promise.resolve({ ok: false, message: "An update is already being installed." });
+    }
+
+    let resolveTask;
+    let rejectTask;
+    const task = {
+      manual,
+      candidate: null,
+      previousStatus: state.status,
+      previousAvailableVersion: state.availableVersion,
+      previousProgress: state.progress,
+      previousReleaseUrl: state.releaseUrl,
+      promise: new Promise((resolve, reject) => {
+        resolveTask = resolve;
+        rejectTask = reject;
+      }),
+    };
+    activeTask = task;
+    void runCheck(task).then(resolveTask, rejectTask);
+    return task.promise;
+  }
+
+  function confirmation() {
+    const local = localState();
+    return {
+      required: Boolean(local.spaceRunning || local.computerRunning),
+      remoteSession: Boolean(local.remoteSession),
+    };
+  }
+
+  function withTimeout(promise, message, code) {
+    return new Promise((resolve, reject) => {
+      const timer = timers.setTimeout(() => {
+        const error = new Error(message);
+        error.code = code;
+        reject(error);
+      }, CLEANUP_TIMEOUT_MS);
+      Promise.resolve(promise).then(
+        (value) => {
+          timers.clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          timers.clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  function backupDatabase() {
+    const source = path.join(spaceHome(), "db", "neha.sqlite3");
+    if (!fs.existsSync(source)) return;
+
+    const directory = userDataDir();
+    const temporary = path.join(directory, "space-db-backup.tmp");
+    const backup = path.join(directory, "space-db-backup");
+    const previous = path.join(directory, "space-db-backup.old");
+    fs.rmSync(temporary, { recursive: true, force: true });
+    fs.mkdirSync(temporary, { recursive: true });
+    try {
+      for (const suffix of ["", "-wal", "-shm"]) {
+        const from = `${source}${suffix}`;
+        if (fs.existsSync(from)) fs.copyFileSync(from, path.join(temporary, `neha.sqlite3${suffix}`));
+      }
+
+      // Publish a complete directory with one rename. Keep the prior backup
+      // until the new directory is in place, and restore it if publication fails.
+      fs.rmSync(previous, { recursive: true, force: true });
+      if (fs.existsSync(backup)) fs.renameSync(backup, previous);
+      fs.renameSync(temporary, backup);
+      if (fs.existsSync(previous)) {
+        try { fs.rmSync(previous, { recursive: true, force: true }); } catch (error) {
+          log("could not remove the previous Space database backup:", errorMessage(error));
+        }
+      }
+    } catch (error) {
+      try { fs.rmSync(temporary, { recursive: true, force: true }); } catch {}
+      if (fs.existsSync(previous) && !fs.existsSync(backup)) {
+        try { fs.renameSync(previous, backup); } catch {}
+      }
+      throw error;
+    }
+  }
+
+  function installerMissing() {
+    let installerPath;
+    try {
+      installerPath = autoUpdater?.installerPath;
+    } catch {
+      return false;
+    }
+    if (typeof installerPath !== "string" || installerPath === "") return false;
+    try {
+      if (!fs.existsSync(installerPath)) return true;
+      return typeof fs.statSync === "function" && !fs.statSync(installerPath).isFile();
+    } catch {
+      return true;
+    }
+  }
+
+  async function runInstall(task) {
+    const quitState = getQuitState();
+    const resumeChecks = firstTimer !== null ? "first" : intervalTimer !== null ? "interval" : null;
+    try {
+      if (installerMissing()) {
+        const message = "The downloaded installer is missing. Check for updates again.";
+        update({
+          status: STATUS.ERROR,
+          availableVersion: null,
+          progress: 0,
+          error: message,
+          reason: "installer-missing",
+          releaseUrl: RELEASES_URL,
+        });
+        log("the desktop update installer is missing:", message);
+        return { ok: false, error: message, reason: "installer-missing" };
+      }
+      failedLibraryQuit = false;
+      update({
+        status: STATUS.INSTALLING,
+        error: null,
+        reason: null,
+        manual: false,
+      });
+      stop();
+      await withTimeout(
+        Promise.resolve().then(quiesce),
+        "Neha could not stop the Local Space or Local Computer within 15 seconds. Quit Neha manually and try again.",
+        "CLEANUP_TIMEOUT",
+      );
+      if (getQuitState().userQuitting) {
+        return { ok: false, message: "Neha is quitting." };
+      }
+      try {
+        backupDatabase();
+      } catch (error) {
+        error.code = "BACKUP_FAILED";
+        throw error;
+      }
+      setQuitState({ quitting: true, cleanupDone: true });
+      task.installStarted = true;
+      task.exitController = new AbortController();
+      const watchdogError = new Error("The update installer did not start or exit. Neha is still running; try again.");
+      watchdogError.code = "INSTALL_WATCHDOG";
+      const watchdog = new Promise((resolve) => {
+        task.watchdogTimer = timers.setTimeout(() => resolve(watchdogError), INSTALL_WATCHDOG_MS);
+      });
+      const exited = Promise.resolve().then(() => waitForInstallExit(task.exitController.signal));
+      try {
+        autoUpdater.quitAndInstall(true, true);
+      } catch (error) {
+        // BaseUpdater.install reports most failures through the error event and
+        // returns false. A synchronous throw is still a supported failure path.
+        task.fail(error);
+      }
+      const outcome = await Promise.race([
+        task.failure.then((error) => ({ error })),
+        exited.then(() => ({ ok: true })),
+        watchdog.then((error) => ({ error })),
+      ]);
+      if (outcome.error) throw outcome.error;
+      return { ok: true };
+    } catch (error) {
+      if (task.installStarted) {
+        failedLibraryQuit = true;
+        // BaseUpdater keeps this latch after a failed spawn. Leave it set and a
+        // retry is ignored before it can reach the installer again.
+        if (autoUpdater) autoUpdater.quitAndInstallCalled = false;
+      }
+      const currentQuit = getQuitState();
+      if (!currentQuit.userQuitting) {
+        // An aborted install restores the pre-transaction flags and asks the
+        // main process to make stopped local services startable again.
+        setQuitState(quitState);
+        try { onInstallAborted(error); } catch (recoveryError) {
+          log("could not recover local services after the update abort:", errorMessage(recoveryError));
+        }
+        if (resumeChecks === "first") start();
+        else if (resumeChecks === "interval") scheduleInterval();
+      }
+      const reason = error?.code === "CLEANUP_TIMEOUT"
+        ? "cleanup-timeout"
+        : error?.code === "BACKUP_FAILED"
+          ? "backup-failed"
+          : error?.code === "INSTALL_WATCHDOG"
+            ? "install-timeout"
+            : "install-failed";
+      update({ status: STATUS.READY, error: errorMessage(error), reason });
+      log("the desktop update was not installed:", errorMessage(error));
+      return { ok: false, error: errorMessage(error), reason };
+    } finally {
+      if (task.watchdogTimer !== null) timers.clearTimeout(task.watchdogTimer);
+      task.exitController?.abort();
+      if (activeInstall === task) activeInstall = null;
+    }
+  }
+
+  function install({ confirmed = false } = {}) {
+    if (activeInstall !== null) return activeInstall.promise;
+    if (state.status !== STATUS.READY || !state.availableVersion) {
+      return Promise.resolve({ ok: false, message: "No update is ready to install." });
+    }
+    if (!confirmed) {
+      const ask = confirmation();
+      if (ask.required) {
+        return Promise.resolve({
+          ok: false,
+          confirmationRequired: true,
+          remoteSession: ask.remoteSession,
+        });
+      }
+    }
+
+    let resolveInstall;
+    let rejectInstall;
+    let failInstall;
+    const task = {
+      failure: new Promise((resolve) => { failInstall = resolve; }),
+      fail: (error) => failInstall(error),
+      installStarted: false,
+      watchdogTimer: null,
+      exitController: null,
+      promise: new Promise((resolve, reject) => {
+        resolveInstall = resolve;
+        rejectInstall = reject;
+      }),
+    };
+    activeInstall = task;
+    void runInstall(task).then(resolveInstall, rejectInstall);
+    return task.promise;
+  }
+
+  function dismiss() {
+    if (state.status !== STATUS.READY || !state.availableVersion) {
+      return { ok: false, message: "No update is ready to dismiss." };
+    }
+    state.dismissedVersion = state.availableVersion;
+    persistDismissedVersion(state.dismissedVersion);
+    emit();
+    return { ok: true };
+  }
+
+  async function openReleaseNotes() {
+    const target = state.availableVersion ? state.releaseUrl : RELEASES_URL;
+    if (!target.startsWith(`${RELEASES_URL}/`) && target !== RELEASES_URL) {
+      throw new Error("The release address is not allowed.");
+    }
+    await openExternal(target);
+    return { ok: true };
+  }
+
+  onUpdater("checking-for-update", () => {
+    if (activeTask !== null) update({ status: STATUS.CHECKING, progress: 0, error: null });
+  });
+  onUpdater("update-available", (info) => {
+    if (activeTask !== null) activeTask.candidate = info;
+  });
+  onUpdater("download-progress", (progress) => {
+    if (state.status !== STATUS.DOWNLOADING || !Number.isFinite(progress?.percent)) return;
+    update({ progress: Math.max(0, Math.min(100, progress.percent)) });
+  });
+  onUpdater("update-downloaded", (info) => {
+    if (activeTask === null || parseVersion(info?.version) === null) return;
+    if (!isNewerVersion(info.version, currentVersion)) return;
+    const expected = activeTask.candidate?.version ?? state.availableVersion;
+    if (expected && compareVersions(info.version, expected) !== 0) return;
+    markReady(String(info.version).replace(/^v/, ""));
+  });
+  onElectronUpdater("before-quit-for-update", () => {
+    libraryQuitPending = true;
+  });
+  onUpdater("error", (error) => {
+    if (activeInstall?.installStarted) {
+      activeInstall.fail(error);
+      return;
+    }
+    // checkForUpdates/downloadUpdate reject with the same error. Keep a log for
+    // an error emitted outside either promise without turning it into a dialog.
+    if (activeTask === null) log("the desktop updater reported an error:", errorMessage(error));
+  });
+
+  if (autoUpdater) {
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = false;
+    autoUpdater.allowPrerelease = false;
+    autoUpdater.allowDowngrade = false;
+  }
+
+  return {
+    getState: snapshot,
+    subscribe,
+    start,
+    stop,
+    check,
+    install,
+    dismiss,
+    openReleaseNotes,
+    confirmation,
+    consumeLibraryQuit() {
+      const fromLibrary = libraryQuitPending;
+      const failed = fromLibrary && failedLibraryQuit;
+      libraryQuitPending = false;
+      failedLibraryQuit = false;
+      return { fromLibrary, failed };
+    },
+    dispose() {
+      stop();
+      listeners.clear();
+      for (const [event, callback] of updaterListeners) autoUpdater?.removeListener?.(event, callback);
+      for (const [event, callback] of electronUpdaterListeners) {
+        electronAutoUpdater?.removeListener?.(event, callback);
+      }
+    },
+  };
+}
+
+/** Production wiring. Unsupported builds never load electron-updater. */
+function createDesktopUpdater(options = {}) {
+  const fs = options.fs ?? require("node:fs");
+  const path = options.path ?? require("node:path");
+  const electron = options.electron ?? require("electron");
+  const app = options.app ?? electron.app;
+  const env = options.env ?? process.env;
+  const support = options.support ?? buildSupport(app, env);
+  const autoUpdater = options.autoUpdater !== undefined
+    ? options.autoUpdater
+    : support.supported
+      ? require("electron-updater").autoUpdater
+      : null;
+  const electronAutoUpdater = options.electronAutoUpdater !== undefined
+    ? options.electronAutoUpdater
+    : support.supported
+      ? electron.autoUpdater ?? null
+      : null;
+  const timers = options.timers ?? {
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  };
+  return createUpdater({
+    ...options,
+    fs,
+    path,
+    app,
+    env,
+    support,
+    autoUpdater,
+    electronAutoUpdater,
+    timers,
+    userDataDir: options.userDataDir ?? (() => app.getPath("userData")),
+    spaceHome: options.spaceHome ?? (() => process.env.NEHA_HOME || path.join(app.getPath("userData"), "space")),
+    openExternal: options.openExternal ?? ((url) => electron.shell.openExternal(url)),
+    waitForInstallExit: options.waitForInstallExit ?? ((signal) => new Promise((resolve) => {
+      if (signal.aborted || typeof app.once !== "function") {
+        resolve();
+        return;
+      }
+      const done = () => {
+        signal.removeEventListener("abort", done);
+        app.removeListener("will-quit", done);
+        resolve();
+      };
+      app.once("will-quit", done);
+      signal.addEventListener("abort", done, { once: true });
+    })),
+  });
+}
+
+module.exports = {
+  CHECK_INTERVAL_MS,
+  CLEANUP_TIMEOUT_MS,
+  FIRST_CHECK_MS,
+  INSTALL_WATCHDOG_MS,
+  RELEASES_URL,
+  STATUS,
+  buildSupport,
+  compareVersions,
+  createDesktopUpdater,
+  createUpdater,
+  isNewerVersion,
+  parseVersion,
+  releaseUrlFor,
+};

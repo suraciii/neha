@@ -225,6 +225,13 @@ test("a Space sign-in moves through an independent root view and returns without
   assert.equal(saved.remotes.length, 1);
   assert.equal(await ipc.get("desktop:hosted-root")({ sender: rootView.webContents }), null);
   assert.equal(await ipc.get("desktop:local-computer-id")({ sender: rootView.webContents }), null);
+  for (const sender of [rootView.webContents, spaceView.webContents]) {
+    assert.equal(await ipc.get("updater:state")({ sender }), null);
+    assert.equal((await ipc.get("updater:check")({ sender })).ok, false);
+    assert.equal((await ipc.get("updater:install")({ sender }, { confirmed: true })).ok, false);
+    assert.equal((await ipc.get("updater:dismiss")({ sender })).ok, false);
+    assert.equal((await ipc.get("updater:release-notes")({ sender })).ok, false);
+  }
   const computerDir = path.join(home, "cli");
   fs.mkdirSync(computerDir, { recursive: true });
   fs.writeFileSync(
@@ -281,6 +288,19 @@ test("a Space sign-in moves through an independent root view and returns without
     view.webContents.loads.includes("neha://ui/desktop.html"),
   );
   assert.ok(launcherView, "the launcher is a trusted catalog reader");
+  const updateState = await ipc.get("updater:state")({ sender: launcherView.webContents });
+  assert.equal(updateState.supported, false);
+  assert.equal(updateState.reason, "development");
+  assert.equal(
+    await ipc.get("updater:state")({
+      sender: launcherView.webContents,
+      senderFrame: { url: "https://untrusted.example/" },
+    }),
+    null,
+    "a trusted view still cannot use updater IPC from a non-neha frame",
+  );
+  const updateMenu = menu.find((item) => item.label === "Neha");
+  assert.ok(updateMenu.submenu.some((item) => item.label === "Neha v0.0.0" && item.enabled === false));
 
   now += 1_000;
   await ipc.get("desktop:spaces-list")({ sender: launcherView.webContents });

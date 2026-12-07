@@ -1,0 +1,223 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  DesktopUpdateResult,
+  DesktopUpdaterBridge,
+  DesktopUpdateState,
+} from "@/shared/desktop";
+import { setLocale } from "@/shared/i18n";
+import DesktopUpdateFooter from "./DesktopUpdateFooter";
+
+const idle: DesktopUpdateState = {
+  status: "idle",
+  currentVersion: "0.2.0",
+  availableVersion: null,
+  progress: 0,
+  dismissedVersion: null,
+  manual: false,
+  error: null,
+  releaseUrl: "https://github.com/suraciii/neha/releases",
+  supported: true,
+  reason: null,
+};
+
+function bridge(initial: DesktopUpdateState = idle) {
+  let current = initial;
+  let changed: ((state: DesktopUpdateState) => void) | undefined;
+  const api = {
+    state: vi.fn(async () => current),
+    check: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true, status: "upToDate" })),
+    install: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
+    dismiss: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
+    openReleaseNotes: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
+    onChanged: vi.fn((callback: (state: DesktopUpdateState) => void) => {
+      changed = callback;
+      return () => {
+        changed = undefined;
+      };
+    }),
+  } satisfies DesktopUpdaterBridge;
+  window.nehaUpdater = api;
+  return {
+    api,
+    emit(next: DesktopUpdateState) {
+      current = next;
+      changed?.(next);
+    },
+  };
+}
+
+function button(view: ReturnType<typeof render>, text: string): HTMLButtonElement {
+  const found = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === text,
+  );
+  if (!found) throw new Error(`no ${text} button in the update footer`);
+  return found;
+}
+
+afterEach(() => {
+  cleanup();
+  delete window.nehaUpdater;
+  flush(() => setLocale("en-US"));
+  vi.restoreAllMocks();
+});
+
+describe("DesktopUpdateFooter", () => {
+  it("draws nothing without the trusted desktop bridge", () => {
+    const view = render(() => <DesktopUpdateFooter />);
+    expect(view.container.innerHTML).toBe("");
+  });
+
+  it("shows the version, check, progress, latest, and retry states", async () => {
+    const shell = bridge();
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.0"));
+
+    fireEvent.click(button(view, "Check for updates"));
+    await waitFor(() => expect(shell.api.check).toHaveBeenCalledTimes(1));
+
+    flush(() => shell.emit({ ...idle, status: "checking" }));
+    expect(view.container.textContent).toContain("Checking for updates…");
+    expect(view.container.querySelector("button")).toBeNull();
+
+    flush(() =>
+      shell.emit({ ...idle, status: "downloading", availableVersion: "0.2.1", progress: 42.4 }),
+    );
+    expect(view.container.textContent).toContain("Downloading v0.2.1 (42%)");
+
+    flush(() => shell.emit({ ...idle, status: "upToDate", manual: true }));
+    expect(view.container.textContent).toContain("Up to date");
+    expect(button(view, "Check for updates")).toBeTruthy();
+
+    flush(() =>
+      shell.emit({
+        ...idle,
+        status: "error",
+        manual: true,
+        error: "offline",
+        reason: "check-failed",
+      }),
+    );
+    expect(view.container.textContent).toContain("Could not check for updates");
+    fireEvent.click(button(view, "Retry"));
+    await waitFor(() => expect(shell.api.check).toHaveBeenCalledTimes(2));
+  });
+
+  it("offers restart and release notes when a version is ready", async () => {
+    const shell = bridge({ ...idle, status: "ready", availableVersion: "0.2.1", progress: 100 });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.1 is ready"));
+
+    fireEvent.click(button(view, "Restart to update"));
+    await waitFor(() => expect(shell.api.install).toHaveBeenCalledTimes(1));
+    fireEvent.click(button(view, "Release notes"));
+    await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
+  });
+
+  it("reports a release-notes bridge refusal instead of swallowing it", async () => {
+    const shell = bridge({ ...idle, status: "ready", availableVersion: "0.2.1", progress: 100 });
+    shell.api.openReleaseNotes.mockResolvedValue({ ok: false, message: "denied" });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.1 is ready"));
+
+    fireEvent.click(button(view, "Release notes"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "Release notes could not be opened.",
+      ),
+    );
+  });
+
+  it("uses inline confirmation for local services and names a remote session", async () => {
+    const shell = bridge({ ...idle, status: "ready", availableVersion: "0.2.1", progress: 100 });
+    shell.api.install
+      .mockResolvedValueOnce({ ok: false, confirmationRequired: true, remoteSession: true })
+      .mockResolvedValueOnce({ ok: true });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.1 is ready"));
+
+    fireEvent.click(button(view, "Restart to update"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".inline-confirm__hint")?.textContent).toContain(
+        "The current remote viewing or control session will disconnect.",
+      ),
+    );
+    expect(shell.api.install).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(button(view, "Restart to update"));
+    await waitFor(() => expect(shell.api.install).toHaveBeenCalledTimes(2));
+    expect(shell.api.install).toHaveBeenLastCalledWith(true);
+  });
+
+  it("explains a development build only after a manual check", async () => {
+    const shell = bridge({ ...idle, supported: false, reason: "development" });
+    shell.api.check.mockResolvedValue({ ok: false, supported: false, reason: "development" });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.0"));
+    expect(view.container.textContent).not.toContain("Development builds");
+
+    fireEvent.click(button(view, "Check for updates"));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Development builds do not update automatically",
+      ),
+    );
+    fireEvent.click(button(view, "View releases"));
+    await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps a ready update available after an aborted install", async () => {
+    bridge({
+      ...idle,
+      status: "ready",
+      availableVersion: "0.2.1",
+      progress: 100,
+      error: "cleanup timed out",
+      reason: "cleanup-timeout",
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "within 15 seconds",
+      ),
+    );
+    expect(button(view, "Restart to update")).toBeTruthy();
+  });
+
+  it("names an installer watchdog failure and keeps restart available", async () => {
+    bridge({
+      ...idle,
+      status: "ready",
+      availableVersion: "0.2.1",
+      progress: 100,
+      error: "watchdog",
+      reason: "install-timeout",
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "The update installer did not start.",
+      ),
+    );
+    expect(button(view, "Restart to update")).toBeTruthy();
+  });
+
+  it("offers a fresh check when the downloaded installer disappeared", async () => {
+    bridge({
+      ...idle,
+      status: "error",
+      manual: true,
+      error: "missing",
+      reason: "installer-missing",
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "The downloaded installer is missing.",
+      ),
+    );
+    expect(button(view, "Retry")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("Restart to update");
+  });
+});

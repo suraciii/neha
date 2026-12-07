@@ -3,8 +3,8 @@
 // The shell keeps several Spaces and shows one at a time. Each Space is its own
 // view, so switching keeps every Space's session and every page keeps reporting
 // the work it waits on through its title. The launcher and the Spaces picker are
-// the only trusted pages; a Space page gets three narrow methods and never the
-// list.
+// the only trusted pages; a Space page gets narrow methods and never the list
+// or the shell updater.
 const {
   app,
   BrowserWindow,
@@ -31,6 +31,7 @@ const { parseStartupLine } = require("./startup");
 const { localComputerId, localComputerStatus, stopComputerDaemon, STATUS_TARGET } = require("./local-computer");
 const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const logs = require("./logs");
+const updater = require("./updater");
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const DRIVER_LABEL = {
@@ -71,6 +72,7 @@ let stoppedFromMenu = false;
 let pairing;
 let loginWatcher;
 let driverTask = Promise.resolve();
+let driverTasksRunning = 0;
 let driverState;
 let mainWindow;
 let launcherView;
@@ -82,11 +84,19 @@ let rootReturnKey = null;
 let localOrigin;
 let localUrl = null;
 let localListening;
+let spaceStopTask = null;
+let pairingStopTask = null;
+let localRecoveryTask = null;
 let activeKey = null;
 let pickerOpen = false;
 let pickerAnchor = null;
 let quitting = false;
+let userQuitting = false;
 let cleanupDone = false;
+let cleanupTask = null;
+let cleanupGeneration = 0;
+let desktopUpdater = null;
+let confirmingInstall = false;
 
 /** One Space's live view and what the shell knows about it. */
 const spaces = new Map();
@@ -553,6 +563,7 @@ function startSpace(useLocalComputer) {
       windowsHide: true,
     });
     server = child;
+    markLocalServiceStarted();
 
     const finish = () => {
       if (settled) return;
@@ -615,14 +626,31 @@ function killTree(child) {
   child.kill("SIGTERM");
 }
 
-async function stopSpace() {
+function waitForChildClose(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => child.once("close", resolve));
+}
+
+function stopSpace() {
+  if (spaceStopTask !== null) return spaceStopTask;
   const child = server;
-  server = undefined;
-  if (child) killTree(child);
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    server = undefined;
+    return Promise.resolve();
+  }
+  const closed = waitForChildClose(child);
+  killTree(child);
+  const task = closed.finally(() => {
+    if (server === child) server = undefined;
+    if (spaceStopTask === task) spaceStopTask = null;
+  });
+  spaceStopTask = task;
+  return task;
 }
 
 /** Starts the bundled Local Space once and remembers the page it serves. */
 async function ensureLocalSpace(useLocalComputer) {
+  if (localRecoveryTask !== null) await localRecoveryTask;
   if (localUrl) return localUrl;
   log("starting the local Space");
   const started = await startSpace(useLocalComputer);
@@ -633,7 +661,33 @@ async function ensureLocalSpace(useLocalComputer) {
   localListening = started.listening;
   localUrl = started.invite ? (started.browser || started.invite) : `${origin}/`;
   if (useLocalComputer) watchForLocalLogin(origin, started.listening);
+  markLocalServiceStarted();
   return localUrl;
+}
+
+/** A stopped Local Space must be started again after an aborted install. */
+function recoverLocalSpaceAfterAbortedInstall() {
+  const pendingCleanup = cleanupTask;
+  invalidateCleanup();
+  localUrl = null;
+  localOrigin = null;
+  localListening = null;
+  const entry = spaces.get(selection.LOCAL_KEY);
+  if (entry) {
+    spaces.delete(selection.LOCAL_KEY);
+    entry.view.webContents.close();
+  }
+  if (activeKey === selection.LOCAL_KEY) {
+    activeKey = null;
+    if (mainWindow) showLauncher();
+    else installMenu();
+  }
+  if (localRecoveryTask === null && pendingCleanup !== null) {
+    const recovery = pendingCleanup.then(() => {}, () => {}).finally(() => {
+      if (localRecoveryTask === recovery) localRecoveryTask = null;
+    });
+    localRecoveryTask = recovery;
+  }
 }
 
 /**
@@ -863,6 +917,17 @@ function refreshSpaceLists() {
   }
 }
 
+/** Update state belongs only to the two trusted `neha:` pages. */
+function broadcastUpdaterState() {
+  if (!desktopUpdater) return;
+  const state = desktopUpdater.getState();
+  for (const view of [launcherView, pickerView]) {
+    if (view && !view.webContents.isDestroyed()) {
+      view.webContents.send("updater:changed", state);
+    }
+  }
+}
+
 /** Drops the least recently used Space beyond the cap, never the active one. */
 function evictBeyondCap() {
   while (spaces.size > MAX_RESIDENT) {
@@ -1032,16 +1097,25 @@ function stopLocalComputer(force = false) {
     loginWatcher = undefined;
   }
   driverState = undefined;
+  let pairingClosed = Promise.resolve();
   if (pairing) {
     const child = pairing;
     pairing = undefined;
+    const closed = waitForChildClose(child);
+    const task = closed.finally(() => {
+      if (pairingStopTask === task) pairingStopTask = null;
+    });
+    pairingClosed = task;
+    pairingStopTask = task;
     killTree(child);
+  } else if (pairingStopTask !== null) {
+    pairingClosed = pairingStopTask;
   }
   // Keep the live status until that child closes. A failed termination leaves
   // the daemon visible and the Stop action available for a retry.
   const stopped = stopComputerDaemon(localComputer, { force, log });
   if (mainWindow) installMenu();
-  return stopped;
+  return Promise.all([stopped, pairingClosed]).then(() => undefined);
 }
 
 function installDriver() {
@@ -1050,6 +1124,8 @@ function installDriver() {
   if (!signal || signal.aborted || driverState === "installing") return;
   const retry = driverState === "unavailable";
   driverState = "installing";
+  driverTasksRunning += 1;
+  markLocalServiceStarted();
   installMenu();
   // A stopped session can still be cleaning its staging directory. Serialize
   // installs across sessions, without ever delaying pairing or the daemon.
@@ -1076,6 +1152,8 @@ function installDriver() {
       log("could not install the app control driver:", error.message);
     }
     installMenu();
+  }).finally(() => {
+    driverTasksRunning -= 1;
   });
 }
 
@@ -1108,6 +1186,7 @@ function watchForLocalLogin(origin, spaceUrl) {
   const cookieName = sessionCookieName(origin);
   const controller = new AbortController();
   loginWatcher = controller;
+  markLocalServiceStarted();
   installDriver();
   void (async () => {
     try {
@@ -1177,6 +1256,7 @@ async function runPairing(spaceUrl, ticketFile, signal) {
     windowsHide: true,
   });
   pairing = child;
+  markLocalServiceStarted();
   const abort = () => killTree(child);
   signal.addEventListener("abort", abort, { once: true });
   child.stdout.on("data", (chunk) => process.stdout.write(`[pair] ${chunk}`));
@@ -1243,6 +1323,7 @@ function runLocalComputer(spaceUrl) {
     windowsHide: true,
   });
   localComputer = child;
+  markLocalServiceStarted();
   child.stdin.on("error", (error) => log("the Local Computer stop pipe failed:", error.message));
   child.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
   readline.createInterface({ input: child.stderr }).on("line", (line) => {
@@ -1470,6 +1551,108 @@ function closePicker() {
 
 // ----------------------------------------------------------------------- menu ---
 
+function desktopUpdateMenuItems() {
+  const state = desktopUpdater?.getState();
+  const version = state?.currentVersion ?? app.getVersion?.() ?? "0.0.0";
+  const current = { label: `Neha v${version}`, enabled: false };
+  if (!state) return [current, { label: "Check for Updates…", enabled: false }];
+
+  let label = "Check for Updates…";
+  let enabled = true;
+  let click = () => void checkForUpdateFromMenu();
+  if (state.status === "checking") {
+    label = "Checking for Updates…";
+    enabled = false;
+  } else if (state.status === "downloading") {
+    label = `Downloading v${state.availableVersion} (${Math.round(state.progress)}%)…`;
+    enabled = false;
+  } else if (state.status === "ready") {
+    label = `Restart to Update to v${state.availableVersion}…`;
+    click = () => void installUpdateFromMenu();
+  } else if (state.status === "installing") {
+    label = "Installing Update…";
+    enabled = false;
+  }
+  return [current, { label, enabled, click }];
+}
+
+function desktopUpdateAvailableMenu() {
+  const state = desktopUpdater?.getState();
+  if (state?.status !== "ready" || state.availableVersion === state.dismissedVersion) return [];
+  return [{
+    label: "Update Available",
+    submenu: [
+      {
+        label: `Restart to Update to v${state.availableVersion}`,
+        click: () => void installUpdateFromMenu(),
+      },
+      { label: "Release Notes", click: () => void openReleaseNotesFromMenu() },
+      { label: "Later", click: () => desktopUpdater.dismiss() },
+    ],
+  }];
+}
+
+async function checkForUpdateFromMenu() {
+  if (!desktopUpdater) return;
+  const result = await desktopUpdater.check({ manual: true });
+  if (result.supported === false) {
+    const answer = await dialog.showMessageBox(mainWindow, {
+      type: "info",
+      buttons: ["View Releases", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      message: result.message,
+      detail: "Official Neha releases are available on GitHub.",
+    });
+    if (answer.response === 0) await openReleaseNotesFromMenu();
+  } else if (result.ok && result.status === "upToDate") {
+    await dialog.showMessageBox(mainWindow, {
+      type: "info",
+      buttons: ["OK"],
+      message: "Neha is up to date.",
+    });
+  } else if (!result.ok && result.error) {
+    dialog.showErrorBox("Neha update failed", result.error);
+  }
+}
+
+async function openReleaseNotesFromMenu() {
+  if (!desktopUpdater) return;
+  try {
+    await desktopUpdater.openReleaseNotes();
+  } catch (error) {
+    dialog.showErrorBox("Release notes could not be opened", error?.message || String(error));
+  }
+}
+
+async function installUpdateFromMenu() {
+  if (!desktopUpdater || confirmingInstall) return;
+  const first = await desktopUpdater.install();
+  if (!first.confirmationRequired) {
+    if (!first.ok && first.error) dialog.showErrorBox("Neha update failed", first.error);
+    return;
+  }
+  confirmingInstall = true;
+  try {
+    const state = desktopUpdater.getState();
+    const answer = await dialog.showMessageBox(mainWindow, {
+      type: "question",
+      buttons: ["Cancel", "Restart to Update"],
+      defaultId: 0,
+      cancelId: 0,
+      message: `Restart Neha to install v${state.availableVersion}?`,
+      detail: first.remoteSession
+        ? "The Local Space and Local Computer will stop temporarily. The current remote viewing or control session will disconnect."
+        : "The Local Space and Local Computer will stop temporarily.",
+    });
+    if (answer.response !== 1) return;
+    const result = await desktopUpdater.install({ confirmed: true });
+    if (!result.ok && result.error) dialog.showErrorBox("Neha update failed", result.error);
+  } finally {
+    confirmingInstall = false;
+  }
+}
+
 function installMenu() {
   const spaceItems = model.remotes.map((entry) => {
     const key = selection.originKey(entry.url);
@@ -1534,6 +1717,7 @@ function installMenu() {
           label: "Open Logs Folder",
           click: () => void shell.openPath(path.dirname(logs.logFile(app))),
         },
+        ...desktopUpdateMenuItems(),
         { type: "separator" },
         { role: "quit" },
       ],
@@ -1550,6 +1734,7 @@ function installMenu() {
       ],
     },
     { role: "editMenu" },
+    ...desktopUpdateAvailableMenu(),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -1576,6 +1761,19 @@ function isTrustedPage(sender) {
   if (launcherView && launcherView.webContents === sender) return true;
   if (pickerView && pickerView.webContents === sender) return true;
   return false;
+}
+
+/** Updater IPC is trusted-page-only and still checks the sender frame's scheme. */
+function isUpdaterSender(event) {
+  if (!isTrustedPage(event.sender)) return false;
+  const url = event.senderFrame?.url ?? event.sender.getURL?.();
+  if (typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === `${UI_SCHEME}:` && parsed.hostname === "ui";
+  } catch {
+    return false;
+  }
 }
 
 /** The deployment root the picker may open: its current Space first, then a recorded root. */
@@ -1746,22 +1944,95 @@ function registerIpc() {
     }
     return null;
   });
+
+  // The shell update never crosses into a Space or deployment-root page.
+  ipcMain.handle("updater:state", (event) => {
+    if (!isUpdaterSender(event)) return null;
+    return desktopUpdater?.getState() ?? null;
+  });
+
+  ipcMain.handle("updater:check", async (event) => {
+    if (!isUpdaterSender(event) || !desktopUpdater) return { ok: false };
+    return desktopUpdater.check({ manual: true });
+  });
+
+  ipcMain.handle("updater:install", async (event, options) => {
+    if (!isUpdaterSender(event) || !desktopUpdater) return { ok: false };
+    return desktopUpdater.install({ confirmed: options?.confirmed === true });
+  });
+
+  ipcMain.handle("updater:dismiss", (event) => {
+    if (!isUpdaterSender(event) || !desktopUpdater) return { ok: false };
+    return desktopUpdater.dismiss();
+  });
+
+  ipcMain.handle("updater:release-notes", async (event) => {
+    if (!isUpdaterSender(event) || !desktopUpdater) return { ok: false };
+    try {
+      return await desktopUpdater.openReleaseNotes();
+    } catch (error) {
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
 }
 
 // ------------------------------------------------------------------ lifecycle ---
 
 function fail(error) {
   log(error?.stack || String(error));
+  desktopUpdater?.stop();
   stopLocalComputer();
   void stopSpace();
   app.exit(1);
 }
 
-async function cleanup() {
-  if (cleanupDone) return;
-  cleanupDone = true;
-  await Promise.all([stopLocalComputer(), driverTask]);
-  await stopSpace();
+function hasLocalServices() {
+  return Boolean(
+    server ||
+    localComputer ||
+    pairing ||
+    loginWatcher ||
+    driverTasksRunning > 0 ||
+    spaceStopTask ||
+    pairingStopTask,
+  );
+}
+
+/** A new local service makes every older cleanup completion stale. */
+function invalidateCleanup() {
+  cleanupGeneration += 1;
+  cleanupTask = null;
+  cleanupDone = false;
+}
+
+function markLocalServiceStarted() {
+  invalidateCleanup();
+}
+
+function cleanup() {
+  if (cleanupDone) return Promise.resolve();
+  if (cleanupTask !== null) return cleanupTask;
+  const generation = ++cleanupGeneration;
+  const running = (async () => {
+    await Promise.all([stopLocalComputer(), driverTask]);
+    await stopSpace();
+  })();
+  const task = running.then(() => {
+    if (generation === cleanupGeneration && cleanupTask === task && !hasLocalServices()) {
+      cleanupDone = true;
+    }
+  }).finally(() => {
+    if (cleanupTask === task) cleanupTask = null;
+  });
+  cleanupTask = task;
+  return task;
+}
+
+/** Wait until the current local services are stopped and cleanup is complete. */
+async function quiesce() {
+  do {
+    await cleanup();
+  } while (!cleanupDone && hasLocalServices());
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -1776,10 +2047,25 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", (event) => {
+    const libraryQuit = desktopUpdater?.consumeLibraryQuit();
+    if (libraryQuit?.failed) {
+      // BaseUpdater can schedule app.quit before its spawned installer fails.
+      // The updater has already restored Ready; keep that recovered app open.
+      event.preventDefault();
+      return;
+    }
     if (quitting) return;
     quitting = true;
+    userQuitting = true;
     event.preventDefault();
-    void cleanup().finally(() => app.quit());
+    desktopUpdater?.stop();
+    void (async () => {
+      try {
+        await quiesce();
+      } finally {
+        app.quit();
+      }
+    })();
   });
 
   if (process.env.NEHA_DESKTOP_HOME) {
@@ -1793,6 +2079,31 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     archiveLegacyAutoAdmin();
     registerIpc();
+    desktopUpdater = updater.createDesktopUpdater({
+      app,
+      userDataDir,
+      spaceHome,
+      quiesce,
+      getQuitState: () => ({ quitting, cleanupDone, userQuitting }),
+      setQuitState: (next) => {
+        quitting = next.quitting;
+        cleanupDone = next.cleanupDone;
+      },
+      onInstallAborted: recoverLocalSpaceAfterAbortedInstall,
+      localState: () => ({
+        spaceRunning: Boolean(server),
+        computerRunning: Boolean(localComputer || pairing || loginWatcher),
+        remoteSession: computerStatus === "Being watched remotely" || computerStatus === "Controlled remotely",
+      }),
+      log,
+      openExternal: (url) => shell.openExternal(url),
+    });
+    desktopUpdater.subscribe(() => {
+      installMenu();
+      broadcastUpdaterState();
+    });
+    desktopUpdater.start();
+    installMenu();
     try {
       await openSavedSpace();
     } catch (error) {

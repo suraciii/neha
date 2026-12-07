@@ -235,6 +235,20 @@ describe("i18n", () => {
     }
   });
 
+  it("names the desktop shell update with its Neha version in both locales", () => {
+    expect(t("desktop.update.version", { version: "0.2.1" })).toBe("Neha v0.2.1");
+    expect(t("desktop.update.ready", { version: "0.2.1" })).toBe("Neha v0.2.1 is ready");
+    expect(t("desktop.update.downloading", { version: "0.2.1", progress: 42 })).toBe(
+      "Downloading v0.2.1 (42%)",
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(t("desktop.update.version", { version: "0.2.1" })).toBe("Neha v0.2.1");
+    expect(t("desktop.update.ready", { version: "0.2.1" })).toBe("Neha v0.2.1 已就绪");
+    expect(t("desktop.update.downloading", { version: "0.2.1", progress: 42 })).toBe(
+      "正在下载 v0.2.1（42%）",
+    );
+  });
+
   it("names CommandSnippet copy results without embedding the command", () => {
     expect(t("settings.command.copy")).toBe("Copy command");
     expect(t("settings.command.copied")).toBe("Command copied");

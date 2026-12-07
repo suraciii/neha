@@ -115,6 +115,48 @@ On Windows a restricted token at Low integrity fences granted shell commands.
 The Bot folder, private temporary directory, and accepted grants and run directory
 are writable. See [the platform write fences](../../docs/computer.md#the-local-computers-workspace-and-the-write-fence).
 
+## Updates
+
+Packaged Stable builds check the official GitHub Releases after 20 seconds and
+every 12 hours. A newer Strict SemVer release downloads in the background. The
+Neha menu and the feet of the trusted launcher and Spaces page show progress;
+when the download is ready, **Restart to Update** installs it. Closing Neha
+normally never starts the installer.
+
+Development builds and Nightly test builds do not check or self-update. A manual
+check says so and offers the official Releases page. There is no custom update
+source or channel switcher.
+
+Before restarting, Neha stops the Local Computer and the bundled Local Space and
+waits for them to exit. If they do not stop within 15 seconds, the update is
+cancelled. When `db/neha.sqlite3` exists, Neha copies it and any existing `-wal`
+and `-shm` files to `<userData>/space-db-backup/`; `blobs/` is never copied. A
+failed backup cancels the update and leaves Neha running. The dismissed version
+is stored separately in `<userData>/desktop-update.json`.
+
+An installer that reports an error, or does not exit Neha within the watchdog
+period, also cancels the transaction and leaves the update ready to retry. A
+Local Space stopped for the attempt starts again when the User chooses **This
+computer**.
+
+### Release checklist
+
+- Tag the release `vX.Y.Z`, with `X.Y.Z` equal to the workspace version in
+  `Cargo.toml`.
+- Build the Windows NSIS installer and publish `Neha-Setup-<version>.exe`,
+  `Neha-Setup-<version>.exe.blockmap`, and `latest.yml` to the same GitHub
+  Release. The release must be published, not a draft or prerelease.
+- Install the previous release on Windows, publish the newer release, and open
+  the older app. Check both the native menu and the launcher or Spaces footer.
+- Choose **Restart to Update**. Confirm that the new version starts, the Local
+  Space still opens, and `<userData>/space-db-backup/` contains only the database
+  files. Also verify that closing the app without choosing Restart does not run
+  the installer.
+
+Nightly packaging can set `NEHA_UPDATE_CHANNEL=nightly`; a prerelease version or
+the `0.0.0` packaging placeholder is also treated as a test build. Stable release
+packaging injects the workspace version.
+
 ## Older alpha data
 
 Older desktop alphas created an Admin with a generated password and signed in
@@ -144,11 +186,14 @@ pnpm test
 ```
 
 The unit tests cover startup-line parsing, Space-address validation, the saved
-Space list and its first shape, the title a Space page and the shell share, and the
-launcher's consent and remote choices. The nightly Windows installer job installs
-the app, captures the chooser, opens the local invitation page, and opens a
-remote invitation page. Windows runtime tests cover the Local Computer fence. A GUI
-session on a developer machine is still the place to inspect the window chrome.
+Space list and its first shape, the title a Space page and the shell share, the
+launcher's consent and remote choices, and the update state machine: build
+filtering, forward-only SemVer, check deduplication, dismissal, shutdown,
+database backup, and installer ordering. The nightly Windows installer job
+installs the app, captures the chooser, opens the local invitation page, and
+opens a remote invitation page. Windows runtime tests cover the Local Computer
+fence. A GUI session on a developer machine is still the place to inspect the
+window chrome and exercise a real release-to-release update.
 
 ## Logs
 
