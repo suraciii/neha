@@ -458,7 +458,9 @@ describe("App management", () => {
 
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".row__remove")));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
-    await waitFor(() => expect(anyPanelText(view, "Approval rules")).toContain("No rule is set."));
+    await waitFor(() =>
+      expect(anyPanelText(view, "Approval rules")).toContain("No Approval rule is set."),
+    );
 
     // A new rule names its effect, its tool, and what it covers. The tool comes
     // from the set every Bot has, so the page cannot name one the Space would
@@ -466,8 +468,8 @@ describe("App management", () => {
     choose(view, "rule_effect", "ask");
     choose(view, "rule_tool", "write_file");
     type(view, "rule_path", "/data");
-    await waitFor(() => expect(button(view, "Add rule").disabled).toBe(false));
-    press(view, "Add rule");
+    await waitFor(() => expect(button(view, "Add Approval rule").disabled).toBe(false));
+    press(view, "Add Approval rule");
     await waitFor(() => expect(space.ruleAdds).toHaveLength(1));
     expect(space.ruleAdds[0]).toMatchObject({
       bot: "b1",
@@ -528,8 +530,8 @@ describe("App management", () => {
     expect(
       rows().map((row) => row.querySelector(".row__remove")?.getAttribute("aria-label")),
     ).toEqual([
-      'Remove the rule for tool "search" on server "Search"',
-      'Remove the rule for tool "search" on server "Reports"',
+      'Remove the Approval rule for tool "search" on server "Search"',
+      'Remove the Approval rule for tool "search" on server "Reports"',
     ]);
 
     // Removing the second takes away that server's rule, not the first one's.
@@ -557,7 +559,7 @@ describe("App management", () => {
     const memory = () => memoryPanel(view).textContent ?? "";
     // The two kinds sit in one list, rules first, each with the room it has
     // left: what its entries use, against the kind's limit.
-    expect(memory().indexOf("Memory rules")).toBeLessThan(memory().indexOf("Notes"));
+    expect(memory().indexOf("Guidelines")).toBeLessThan(memory().indexOf("Notes"));
     expect(memory()).toContain("Always answer briefly.");
     expect(memory()).toContain("The project runs on Node 22.");
     expect(memory()).toContain(
@@ -642,27 +644,27 @@ describe("App management", () => {
         ?.querySelector(".memory__capacity")?.textContent ?? "";
     // Inside a kind, the owner's entries come before the ones that apply in one
     // Chat.
-    expect(memory().indexOf("Memory rules · Owner")).toBeGreaterThanOrEqual(0);
-    expect(memory().indexOf("Memory rules · User")).toBeGreaterThanOrEqual(0);
-    expect(memory().indexOf("Memory rules · Owner")).toBeLessThan(
-      memory().indexOf("Memory rules · User"),
+    expect(memory().indexOf("Guidelines · Owner")).toBeGreaterThanOrEqual(0);
+    expect(memory().indexOf("Guidelines · User")).toBeGreaterThanOrEqual(0);
+    expect(memory().indexOf("Guidelines · Owner")).toBeLessThan(
+      memory().indexOf("Guidelines · User"),
     );
-    // The Notes kind follows the Memory rules kind, and names its own scope.
-    expect(memory().indexOf("Memory rules · User")).toBeLessThan(memory().indexOf("Notes · Owner"));
+    // The Notes kind follows the Guidelines kind, and names its own scope.
+    expect(memory().indexOf("Guidelines · User")).toBeLessThan(memory().indexOf("Notes · Owner"));
     // Two Chats are two independent budgets, not one sum against the limit.
-    expect(memory()).toContain("Memory rules · User (h9)");
-    expect(memory()).toContain("Memory rules · User (h10)");
+    expect(memory()).toContain("Guidelines · User (h9)");
+    expect(memory()).toContain("Guidelines · User (h10)");
     // A scope the kind holds no entry in shows no group.
-    expect(memory()).not.toContain("Memory rules · Group");
+    expect(memory()).not.toContain("Guidelines · Group");
     expect(memory()).not.toContain("Notes · User");
     // Each scope counts the entries it groups against its kind's limit.
-    expect(scopeCapacity("Memory rules · Owner")).toBe(
+    expect(scopeCapacity("Guidelines · Owner")).toBe(
       `${formatBytes(ownerRule.size + secondOwnerRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
     );
-    expect(scopeCapacity("Memory rules · User")).toBe(
+    expect(scopeCapacity("Guidelines · User")).toBe(
       `${formatBytes(userRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
     );
-    expect(scopeCapacity("Memory rules · User (h10)")).toBe(
+    expect(scopeCapacity("Guidelines · User (h10)")).toBe(
       `${formatBytes(secondUserRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
     );
     expect(scopeCapacity("Notes · Owner")).toBe(
@@ -737,7 +739,7 @@ describe("App management", () => {
     // what each kind may hold.
     const memory = memoryPanel(view).textContent ?? "";
     expect(memory).toContain("Ask the Bot in a Chat to remember something.");
-    expect(memory).toContain("Memory rules");
+    expect(memory).toContain("Guidelines");
     expect(memory).toContain("Notes");
     // An empty memory still names the room each kind has left.
     expect(memory).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.rule)}`);
@@ -2767,14 +2769,14 @@ describe("App management", () => {
     // The page says which rules a Hosted Computer takes, and offers no form
     // for the Computer-action rules it would refuse.
     const rules = anyPanelText(view, "Approval rules");
-    expect(rules).toContain("takes only rules for actions the Space answers");
-    expect(rules).toContain("skills and MCP tools");
+    expect(rules).toContain("takes only Approval rules for actions the Space answers");
+    expect(rules).toContain("Skills and MCP tools");
     expect(rules).not.toContain("applies no Ask or Allow rule");
     expect(view.container.querySelector('[name="rule_effect"]')).toBeNull();
     expect(view.container.querySelector('[name="rule_tool"]')).toBeNull();
     expect(
       Array.from(view.container.querySelectorAll("button")).some(
-        (known) => known.textContent?.trim() === "Add rule",
+        (known) => known.textContent?.trim() === "Add Approval rule",
       ),
     ).toBe(false);
   });
@@ -2798,14 +2800,14 @@ describe("App management", () => {
     const rules = () => anyPanelText(view, t("bot.section.rules"));
 
     await waitFor(() =>
-      expect(rules()).toContain("takes only rules for actions the Space answers"),
+      expect(rules()).toContain("takes only Approval rules for actions the Space answers"),
     );
-    expect(rules()).toContain("skills and MCP tools");
-    expect(occurrences(rules(), "takes only rules for actions the Space answers")).toBe(1);
+    expect(rules()).toContain("Skills and MCP tools");
+    expect(occurrences(rules(), "takes only Approval rules for actions the Space answers")).toBe(1);
 
     flush(() => setLocale("zh-CN"));
-    await waitFor(() => expect(rules()).toContain("只接受 Skill 和 MCP 工具"));
-    expect(occurrences(rules(), "只接受 Skill 和 MCP 工具")).toBe(1);
+    await waitFor(() => expect(rules()).toContain("只接受由 Space 执行的审批规则"));
+    expect(occurrences(rules(), "只接受由 Space 执行的审批规则")).toBe(1);
     expect(rules()).not.toContain("暂不支持 Ask/Allow 规则");
   });
 
@@ -3128,7 +3130,7 @@ describe("App management", () => {
     await drain();
     expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill");
     expect(element(view, ".rows .row__name").textContent).toBe("write_file");
-    expect(anyPanelText(view, "Approval rules")).not.toContain("No rule is set.");
+    expect(anyPanelText(view, "Approval rules")).not.toContain("No Approval rule is set.");
     await drain();
   });
 
@@ -3168,13 +3170,13 @@ describe("App management", () => {
       "list_files",
     ]);
     // The form stays closed until a tool is chosen.
-    expect(button(view, "Add rule").disabled).toBe(true);
+    expect(button(view, "Add Approval rule").disabled).toBe(true);
     choose(view, "rule_tool", "read_file");
-    await waitFor(() => expect(button(view, "Add rule").disabled).toBe(false));
+    await waitFor(() => expect(button(view, "Add Approval rule").disabled).toBe(false));
 
     // A file rule covers a path prefix.
     type(view, "rule_path", "/data");
-    press(view, "Add rule");
+    press(view, "Add Approval rule");
     await waitFor(() => expect(space.ruleAdds).toHaveLength(1));
     expect(space.ruleAdds[0]).toMatchObject({ tool: "read_file", path_prefix: "/data" });
   });

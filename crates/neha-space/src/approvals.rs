@@ -150,7 +150,7 @@ pub(crate) fn derived_rule(
         neha_loop::tools::RUN_SKILL_SCRIPT => {
             let (Some(skill), Some(script)) = (view.skill, view.script.as_deref()) else {
                 return Err(ApiError::invalid_argument(
-                    "the action names no skill and script to make a rule from",
+                    "the action names no Skill and script to make an Approval rule from",
                 ));
             };
             Ok(DerivedRule {
@@ -169,7 +169,9 @@ pub(crate) fn derived_rule(
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let word = command.split_whitespace().next().ok_or_else(|| {
-                ApiError::invalid_argument("the action has no command to make a rule from")
+                ApiError::invalid_argument(
+                    "the action has no command to make an Approval rule from",
+                )
             })?;
 
             Ok(plain(Some(word.to_owned()), None))
@@ -185,7 +187,7 @@ pub(crate) fn derived_rule(
                 .is_none()
             {
                 return Err(ApiError::invalid_argument(
-                    "the action has no path to make a rule from",
+                    "the action has no path to make an Approval rule from",
                 ));
             }
             // The card and the rule share one computation, so the scope shown
@@ -193,7 +195,7 @@ pub(crate) fn derived_rule(
             let scope = lasting_rule_path_at_for(&view.arguments, cwd, style).ok_or_else(|| {
                 // A frightening path may be answered once, but it cannot
                 // become a lasting scope: its parent is not meaningful.
-                ApiError::invalid_argument("the action path cannot make a lasting rule")
+                ApiError::invalid_argument("the action path cannot make a lasting Approval rule")
             })?;
 
             Ok(plain(None, Some(scope)))
@@ -228,7 +230,7 @@ pub(crate) fn recorded_derived_rule(
             Some(ApprovalScope::Files { path }) => path.clone(),
             _ => {
                 return Err(ApiError::invalid_argument(
-                    "the approval records no path scope to make a rule from",
+                    "the approval records no path scope to make an Approval rule from",
                 ));
             }
         };
@@ -546,7 +548,7 @@ pub(crate) fn script_call(
     }))
 }
 
-/// Returns whether a lasting rule covers one action.
+/// Returns whether a lasting Approval rule covers one action.
 #[cfg(test)]
 pub(crate) fn rule_matches(rule: &RuleView, call: &LoopCall) -> bool {
     rule_matches_at_for(rule, call, None, None, PathStyle::Posix)

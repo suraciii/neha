@@ -77,29 +77,29 @@ pub(super) enum QuestionCommand {
 
 #[derive(Subcommand)]
 pub(super) enum RuleCommand {
-    /// List rules.
+    /// List Approval rules.
     List {
         /// Only the rules of this Bot.
         #[arg(long)]
         bot: Option<Id>,
     },
-    /// Add a rule that asks before, or allows, matching actions.
+    /// Add an Approval rule that asks before, or allows, matching actions.
     ///
     /// A Computer action is a built-in tool such as shell or write_file, which
-    /// only a Bot on a Local Computer can have a rule for. A Space-served call
+    /// only a Bot on a Local Computer can have an Approval rule for. A Space-served call
     /// is a skill's script (--tool run_skill_script with --skill and --script)
     /// or an MCP server's tool (--tool with --server, or --tool alone for every
     /// server that offers that tool name), and a Bot on either Computer can
-    /// have a rule for it. A rule names one of these kinds, and its prefixes
+    /// have an Approval rule for it. An Approval rule names one of these kinds, and its prefixes
     /// fit the tool it names.
     Add {
-        /// The Bot the rule applies to.
+        /// The Bot the Approval rule applies to.
         #[arg(long)]
         bot: Id,
-        /// What the rule does: ask before the action, or allow it.
+        /// What the Approval rule does: ask before the action, or allow it.
         #[arg(long, value_enum)]
         effect: RuleEffectChoice,
-        /// The tool the rule matches: a built-in tool such as shell or
+        /// The tool the Approval rule matches: a built-in tool such as shell or
         /// write_file, run_skill_script with --skill and --script, or the name
         /// of a tool an MCP server lists.
         #[arg(long)]
@@ -121,14 +121,14 @@ pub(super) enum RuleCommand {
         #[arg(long)]
         server: Option<String>,
     },
-    /// Remove one rule.
+    /// Remove one Approval rule.
     Remove {
-        /// The rule identifier.
+        /// The Approval rule identifier.
         rule: Id,
     },
 }
 
-/// The effect a `rule add` asks the Space for.
+/// The effect an `approval-rule add` asks the Space for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub(super) enum RuleEffectChoice {
     /// Ask before each matching action.
@@ -630,14 +630,14 @@ pub(super) fn write_approval_details(out: &mut impl Write, approval: &Value) -> 
         writeln!(out, "  chat {chat}")?;
     }
     if let Some(rule) = approval["rule"].as_str() {
-        writeln!(out, "  rule {rule}")?;
+        writeln!(out, "  Approval rule {rule}")?;
     }
     // The directory the run works in, when it named one: the action lands
     // there, so the User reads it before answering.
     if let Some(cwd) = approval["cwd"].as_str() {
         writeln!(out, "  cwd {}", escape_text(cwd))?;
     }
-    // An ambiguous approval cannot name one rule; saying so lets the User
+    // An ambiguous approval cannot name one Approval rule; saying so lets the User
     // know the answer may create a different lasting rule than expected.
     let ambiguous = approval["ambiguous"].as_bool().unwrap_or(false);
     writeln!(out, "  ambiguous {ambiguous}")?;
@@ -715,7 +715,7 @@ pub(super) async fn rule(command: RuleCommand) -> Result<()> {
                 .get("rule")
                 .and_then(Value::as_str)
                 .map_or_else(|| rule.to_string(), str::to_owned);
-            println!("Removed rule {shown}.");
+            println!("Removed Approval rule {shown}.");
         }
     }
 
@@ -725,7 +725,7 @@ pub(super) async fn rule(command: RuleCommand) -> Result<()> {
 /// One row per rule: rule, bot, effect, tool, and the matching prefix.
 pub(super) fn rule_rows(list: &Value) -> Result<Vec<String>> {
     list.as_array()
-        .context("no rules in the answer")?
+        .context("no Approval rules in the answer")?
         .iter()
         .map(rule_row)
         .collect()
@@ -774,7 +774,7 @@ pub(super) fn rule_add_line(
     script: Option<&str>,
     server: Option<&str>,
 ) -> String {
-    let mut line = format!("Added rule {rule} for Bot {bot}: {effect} {tool}");
+    let mut line = format!("Added Approval rule {rule} for Bot {bot}: {effect} {tool}");
     if let Some(prefix) = command_prefix {
         line.push_str(&format!(" (command-prefix {prefix:?})"));
     }
@@ -874,7 +874,7 @@ pub(super) fn validate_rule_arguments(
         bail!("--tool run_skill_script needs --skill and --script");
     }
     if server.is_some() && script_rule {
-        bail!("a server rule names a server's tool, not a skill's script");
+        bail!("an MCP server Approval rule names a server's tool, not a Skill's script");
     }
     if script_rule && (command_prefix.is_some() || path_prefix.is_some()) {
         bail!("--skill and --script take no command or path prefix");

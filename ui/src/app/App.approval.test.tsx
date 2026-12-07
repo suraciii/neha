@@ -293,7 +293,9 @@ describe("App with approvals", () => {
     space.approvals.push(byRule);
     const view = await openChat();
 
-    expect(lines(view, ".approval__reason")).toEqual(["A rule you set asks before this action."]);
+    expect(lines(view, ".approval__reason")).toEqual([
+      "An Approval rule you set asks before this action.",
+    ]);
     expect(buttons(view).map((button) => button.textContent)).toEqual([
       "Allow once",
       "Always allow",
@@ -319,13 +321,17 @@ describe("App with approvals", () => {
     // stack, and neither names a lasting range.
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
     expect(place(view)).toBe("1 of 2");
-    expect(lines(view, ".approval__reason")).toEqual(["A rule you set asks before this action."]);
+    expect(lines(view, ".approval__reason")).toEqual([
+      "An Approval rule you set asks before this action.",
+    ]);
     expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
     expect(view.container.querySelector(".approval__scope")).toBeNull();
 
     move(view, "next");
     expect(place(view)).toBe("2 of 2");
-    expect(lines(view, ".approval__reason")).toEqual(["A rule you set asks before this action."]);
+    expect(lines(view, ".approval__reason")).toEqual([
+      "An Approval rule you set asks before this action.",
+    ]);
     expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
     expect(view.container.querySelector(".approval__scope")).toBeNull();
   });
@@ -415,8 +421,8 @@ describe("App with approvals", () => {
 
     expect(place(view)).toBe("1 of 3");
     expect(cardLines(view, ".approval__reason", 3)).toEqual([
-      "This action has a form no rule can judge.",
-      "A rule you set asks before this action.",
+      "This action has a form no Approval rule can judge.",
+      "An Approval rule you set asks before this action.",
       "This is the first time Scout uses your Computer.",
     ]);
 
@@ -425,9 +431,9 @@ describe("App with approvals", () => {
     move(view, "previous");
     move(view, "previous");
     flush(() => setLocale("zh-CN"));
-    expect(lines(view, ".approval__reason")).toEqual(["规则无法判断这个操作的形式。"]);
+    expect(lines(view, ".approval__reason")).toEqual(["这个动作的形式无法由审批规则判断。"]);
     move(view, "next");
-    expect(lines(view, ".approval__reason")).toEqual(["你设置的规则要求先确认这个动作。"]);
+    expect(lines(view, ".approval__reason")).toEqual(["你设置的审批规则要求先确认这个动作。"]);
   });
 
   it("sends Allow once, waits for the Space, and then shows the outcome", async () => {

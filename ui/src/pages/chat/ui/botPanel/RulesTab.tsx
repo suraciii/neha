@@ -169,10 +169,12 @@ export default function RulesTab(props: RulesTabProps) {
   const groupUsedOf = (entries: MemoryEntry[]) =>
     entries.reduce((used, entry) => used + entry.size, 0);
   const limitOf = (kind: MemoryKind) => props.memories().limits[kind] ?? 0;
+  const kindLabel = (kind: MemoryKind) =>
+    t(kind === "rule" ? "bot.memory.guidelines" : "bot.memory.notes");
   const scopeTitle = (kind: MemoryKind, scope: MemoryScope, id: string) => {
     const name = t(`bot.memory.scope.${scope}`);
-    if (id === "none") return `${t(`bot.memory.${kind}s`)} · ${name}`;
-    return `${t(`bot.memory.${kind}s`)} · ${name} (${id.slice(0, 8)})`;
+    if (id === "none") return `${kindLabel(kind)} · ${name}`;
+    return `${kindLabel(kind)} · ${name} (${id.slice(0, 8)})`;
   };
 
   // Who wrote one entry: the Bot for a note, and the owner or another User
@@ -321,7 +323,7 @@ export default function RulesTab(props: RulesTabProps) {
             {(kind) => (
               <div class="memory__group">
                 <div class="memory__head">
-                  <h3 class="memory__kind">{t(`bot.memory.${kind}s`)}</h3>
+                  <h3 class="memory__kind">{kindLabel(kind)}</h3>
                   <span class="memory__capacity">
                     {t("bot.memory.capacity", {
                       used: formatBytes(usedOf(kind)),
@@ -466,9 +468,7 @@ export default function RulesTab(props: RulesTabProps) {
                 value={addKind()}
                 onChange={(event) => setAddKind(event.currentTarget.value as MemoryKind)}
               >
-                <For each={KINDS}>
-                  {(kind) => <option value={kind}>{t(`bot.memory.${kind}s`)}</option>}
-                </For>
+                <For each={KINDS}>{(kind) => <option value={kind}>{kindLabel(kind)}</option>}</For>
               </select>
             </label>
           </div>

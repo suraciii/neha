@@ -40,7 +40,7 @@ struct ResolvedRule {
     server_name: Option<String>,
 }
 
-/// Adds a lasting rule about a Bot the caller owns.
+/// Adds a lasting Approval rule about a Bot the caller owns.
 pub(crate) async fn rule_add(
     envelope: CommandEnvelope<'_>,
     bot: Id,
@@ -84,7 +84,7 @@ pub(crate) async fn rule_add(
     // A rule that names a server matches only that server's tool, so the
     // name is discovered against the server the Bot may call rather than
     // accepted from the command line alone. An unreachable server lists
-    // nothing, so a rule about one of its tools is refused like an unknown
+    // nothing, so an Approval rule about one of its tools is refused like an unknown
     // name; a built-in name still needs no discovery.
     //
     // The identifier the discovery validated is carried to the write below:
@@ -117,16 +117,16 @@ pub(crate) async fn rule_add(
     // rule about a Computer action would never match there: refuse to record
     // one the User would believe was in force. A call the Space serves itself
     // — a skill's script or an MCP server's tool — has its own approvals on
-    // every Computer kind, so a rule about it is recorded.
+    // every Computer kind, so an Approval rule about it is recorded.
     if resolved.hosted
         && resolved.server.is_none()
         && neha_loop::tools::is_builtin(&rule.tool)
         && rule.tool != neha_loop::tools::RUN_SKILL_SCRIPT
     {
         return Err(ApiError::invalid_argument(
-            "a rule about a Computer action applies only to a Bot on a Local Computer; \
+            "an Approval rule about a Computer action applies only to a Bot on a Local Computer; \
              a Hosted Computer never asks. A skill's script and an MCP server's tool are \
-             Space-served calls, so a rule about them is allowed on either Computer.",
+             Space-served calls, so an Approval rule about them is allowed on either Computer.",
         ));
     }
     if let Some(existing) = resolved.existing {
@@ -176,7 +176,7 @@ pub(crate) async fn rule_add(
         return recorded_outcome(context.store, command_id).await;
     }
     let Some(event) = appended.events.first() else {
-        return Err(ApiError::internal("the rule was not recorded"));
+        return Err(ApiError::internal("the Approval rule was not recorded"));
     };
 
     Ok(Outcome {
@@ -203,12 +203,12 @@ fn normalize_rule(
     } = input;
     let tool = tool.trim().to_owned();
     if tool.is_empty() {
-        return Err(ApiError::invalid_argument("a rule needs a tool"));
+        return Err(ApiError::invalid_argument("an Approval rule needs a tool"));
     }
     // A lasting rule covers a Computer action; a record tool is an operation
     // the rules never see. A Vault tool is one too: its call never asks the
-    // approvals, so a rule about it could never match. A server's tool may
-    // share a built-in name, and a server rule names its server, so only a
+    // approvals, so an Approval rule about it could never match. A server's tool may
+    // share a built-in name, and an MCP server Approval rule names its server, so only a
     // rule with no server can mistake one for a Computer action.
     if server.is_none()
         && skill.is_none()
@@ -219,7 +219,7 @@ fn normalize_rule(
             || neha_loop::tools::is_vault(&tool))
     {
         return Err(ApiError::invalid_argument(
-            "a lasting rule names a Computer action, not a record tool",
+            "a lasting Approval rule names a Computer action, not a record tool",
         ));
     }
     // A screen tool asks for the User's consent by itself on its first use, and
@@ -228,7 +228,7 @@ fn normalize_rule(
     if server.is_none() && skill.is_none() && script.is_none() && neha_loop::tools::is_screen(&tool)
     {
         return Err(ApiError::invalid_argument(
-            "a screen rule comes from the answer to the first screen use, not from a rule command",
+            "a screen Approval rule comes from the answer to the first screen use, not from a rule command",
         ));
     }
     let command_prefix = match command_prefix {
@@ -255,12 +255,12 @@ fn normalize_rule(
     };
     if command_prefix.is_some() && path_prefix.is_some() {
         return Err(ApiError::invalid_argument(
-            "a rule names a command prefix or a path prefix, not both",
+            "an Approval rule names a command prefix or a path prefix, not both",
         ));
     }
     if command_prefix.is_some() && tool != neha_loop::tools::SHELL {
         return Err(ApiError::invalid_argument(
-            "only a shell rule takes a command prefix",
+            "only a shell-tool Approval rule takes a command prefix",
         ));
     }
     if path_prefix.is_some()
@@ -272,7 +272,7 @@ fn normalize_rule(
         )
     {
         return Err(ApiError::invalid_argument(
-            "only a file rule takes a path prefix",
+            "only a file-tool Approval rule takes a path prefix",
         ));
     }
     let script_rule = skill.is_some() || script.is_some();
@@ -282,17 +282,17 @@ fn normalize_rule(
         // included; the server's id tells it from the built-in.
         if script_rule {
             return Err(ApiError::invalid_argument(
-                "a server rule names a server's tool, not a skill's script",
+                "an MCP server Approval rule names a server's tool, not a skill's script",
             ));
         }
         if command_prefix.is_some() || path_prefix.is_some() {
             return Err(ApiError::invalid_argument(
-                "a server rule takes no command or path prefix",
+                "an MCP server Approval rule takes no command or path prefix",
             ));
         }
     } else if script_rule != script_tool {
         return Err(ApiError::invalid_argument(
-            "a run_skill_script rule names its skill and its script, and no other tool does",
+            "a run_skill_script Approval rule names its skill and its script, and no other tool does",
         ));
     }
 
@@ -385,7 +385,7 @@ async fn discover_server_tool(
     let name = rule
         .server
         .as_deref()
-        .expect("a server rule names its server");
+        .expect("an MCP server Approval rule names its server");
     let (owned, target, usable) = {
         let state = context
             .state
@@ -408,7 +408,7 @@ async fn discover_server_tool(
     };
     if !usable {
         return Err(ApiError::invalid_argument(
-            "the Bot cannot call this server, so a rule about it would never match",
+            "the Bot cannot call this server, so an Approval rule about it would never match",
         ));
     }
     let offered = offered_tools(
@@ -454,12 +454,12 @@ fn resolve_rule(
     let (skill, script, skill_name) = if rule.script_rule {
         if rule.command_prefix.is_some() || rule.path_prefix.is_some() {
             return Err(ApiError::invalid_argument(
-                "a run_skill_script rule takes no command or path prefix",
+                "a run_skill_script Approval rule takes no command or path prefix",
             ));
         }
         let (Some(name), Some(script)) = (rule.skill.clone(), rule.script.clone()) else {
             return Err(ApiError::invalid_argument(
-                "a run_skill_script rule names its skill and its script",
+                "a run_skill_script Approval rule names its skill and its script",
             ));
         };
         // Only the Bot's owner may look at what its skills hold; and only
@@ -516,7 +516,7 @@ fn resolve_rule(
                     }
                     _ => {
                         return Err(ApiError::invalid_argument(
-                            "the MCP server changed while the rule was being checked",
+                            "the MCP server changed while the Approval rule was being checked",
                         ));
                     }
                 }
@@ -527,7 +527,7 @@ fn resolve_rule(
                 // trusted now.
                 if !rule.script_rule && !neha_loop::tools::is_builtin(&rule.tool) {
                     return Err(ApiError::invalid_argument(
-                        "the MCP server changed while the rule was being checked",
+                        "the MCP server changed while the Approval rule was being checked",
                     ));
                 }
                 let Some(view) = state.mcp_named(name.trim()) else {
@@ -539,7 +539,7 @@ fn resolve_rule(
                     .any(|server| server.server == view.server);
                 if !usable {
                     return Err(ApiError::invalid_argument(
-                        "the Bot cannot call this server, so a rule about it would never match",
+                        "the Bot cannot call this server, so an Approval rule about it would never match",
                     ));
                 }
                 (Some(view.server), Some(view.name.clone()))
@@ -624,7 +624,7 @@ fn rule_draft(
     (draft, result)
 }
 
-/// Removes a lasting rule its maker or the Bot's owner no longer wants.
+/// Removes a lasting Approval rule its maker or the Bot's owner no longer wants.
 pub(crate) async fn rule_remove(
     context: &CommandContext<'_>,
     account: &Account,

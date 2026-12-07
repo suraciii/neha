@@ -37,7 +37,7 @@ pub(crate) async fn approval_decide(
     };
     if group && lasting {
         return Err(ApiError::invalid_argument(
-            "a Group Approval cannot make a lasting rule",
+            "a Group Approval cannot make a lasting Approval rule",
         ));
     }
     let _group = if group {
@@ -299,12 +299,12 @@ fn refuse_non_owner_grant(
     Ok(())
 }
 
-/// Refuses an answer whose shape the approval cannot take: a lasting rule over
+/// Refuses an answer whose shape the approval cannot take: a lasting Approval rule over
 /// a Local Computer's first use, or a lasting denial.
 fn check_answer_shape(view: &ApprovalView, allow: bool, lasting: bool) -> Result<(), ApiError> {
     if lasting && view.reason == ApprovalReason::FirstUseLocal {
         return Err(ApiError::invalid_argument(
-            "a lasting rule cannot cover the first use of a Local Computer",
+            "a lasting Approval rule cannot cover the first use of a Local Computer",
         ));
     }
     if lasting && !allow {
@@ -742,7 +742,7 @@ fn decision_draft(
     (decision, result)
 }
 
-/// Refuses a lasting rule whose package component left while the card waited.
+/// Refuses a lasting Approval rule whose package component left while the card waited.
 fn ensure_lasting_target_exists(
     state: crate::state::StateRef<'_>,
     bot: Id,

@@ -812,9 +812,9 @@ impl ApprovalCard {
         if self.reason == "first_use_local" {
             "first use of your Local Computer".to_owned()
         } else if self.ambiguous {
-            "a form no rule can judge".to_owned()
+            "a form no Approval rule can judge".to_owned()
         } else if self.reason == "rule" {
-            "a rule you set".to_owned()
+            "an Approval rule you set".to_owned()
         } else if self.reason == "grant" {
             "a folder you have not granted".to_owned()
         } else if self.reason == "first_script_run" {
