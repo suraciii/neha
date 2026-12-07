@@ -911,11 +911,10 @@ async fn catch_up_checked(
                 );
                 StreamError::Store
             })?;
-        let routing = visibility.routing(reader, &page.events).await?;
+        let (routing, view) = visibility.authorize(reader, account, &page.events).await?;
         // Read the access after the page and its routing rows, not before
         // them: an event another socket wrote while those reads were in
         // flight is judged by the access that holds now.
-        let view = visibility.view(account, &page.events, routing.as_ref());
         if page.events.is_empty() {
             if page.next > cursor {
                 cursor = page.next;
@@ -1103,46 +1102,76 @@ pub(crate) struct Visibility {
 }
 
 impl VisibilitySource<'_> {
-    async fn routing(
+    async fn authorize(
         &self,
         reader: &StoreReader,
+        account: Id,
         events: &[neha::record::Event],
-    ) -> Result<Option<Routing>, StreamError> {
+    ) -> Result<(Option<Routing>, Visibility), StreamError> {
         match self {
-            Self::Hot(_) => {}
             #[cfg(any(test, feature = "test-support"))]
-            Self::Hook(_) => return Ok(None),
+            Self::Hook(visibility) => Ok((None, visibility())),
+            Self::Hot(state) => {
+                let ids = routing_ids(events);
+                let has_routing = !ids.runs.is_empty()
+                    || !ids.approvals.is_empty()
+                    || !ids.tasks.is_empty()
+                    || !ids.pages.is_empty();
+                let mut routing = if has_routing {
+                    Some(reader.routing_for(&ids).await.map_err(|error| {
+                        crate::metrics::install().store_error("subscription_routing");
+                        tracing::error!(
+                            target: "neha::store",
+                            event = "store.fail",
+                            operation = "subscription_routing",
+                            error_message = scrub_error(&error.to_string()).as_str(),
+                            "a subscription routing read failed"
+                        );
+                        StreamError::Store
+                    })?)
+                } else {
+                    None
+                };
+                let state = match state.read() {
+                    Ok(state) => state,
+                    Err(_) => {
+                        return Ok((
+                            None,
+                            Visibility {
+                                readable_chats_known: false,
+                                ..Visibility::default()
+                            },
+                        ));
+                    }
+                };
+                let requested_approvals = ids.approvals.into_iter().collect::<HashSet<_>>();
+                let (hot_approvals, approval_page) =
+                    hot_approval_page(&state, &requested_approvals);
+                if let Some(routing) = &mut routing {
+                    // This Hot read is the page's linearization point. A routing
+                    // row only enriches a resource Hot still owns; it never
+                    // recreates one deleted between the SQL and Hot reads.
+                    routing.runs.retain(|run, _| state.runs.contains_key(run));
+                    routing
+                        .approvals
+                        .retain(|approval, _| hot_approvals.contains(approval));
+                    routing
+                        .tasks
+                        .retain(|task, _| state.tasks.contains_key(task));
+                    routing
+                        .pages
+                        .retain(|page, _| state.pages.contains_key(page));
+                }
+                let view = page_visibility_with_state(
+                    &state,
+                    account,
+                    events,
+                    routing.as_ref(),
+                    &approval_page,
+                );
+                Ok((routing, view))
+            }
         }
-        let ids = routing_ids(events);
-        if ids.runs.is_empty()
-            && ids.approvals.is_empty()
-            && ids.tasks.is_empty()
-            && ids.pages.is_empty()
-        {
-            return Ok(None);
-        }
-        let mut routing = reader.routing_for(&ids).await.map_err(|error| {
-            crate::metrics::install().store_error("subscription_routing");
-            tracing::error!(
-                target: "neha::store",
-                event = "store.fail",
-                operation = "subscription_routing",
-                error_message = scrub_error(&error.to_string()).as_str(),
-                "a subscription routing read failed"
-            );
-            StreamError::Store
-        })?;
-        if let Self::Hot(state) = self
-            && let Ok(state) = state.read()
-        {
-            // A Page that is Hot now is authoritative for this whole page. If
-            // a later ACL event deletes it, a routing row read before that
-            // deletion must not resurrect its old ACL on the refresh.
-            routing
-                .pages
-                .retain(|page, _| !state.pages.contains_key(page));
-        }
-        Ok(Some(routing))
     }
 
     fn view(
@@ -1309,12 +1338,37 @@ fn routing_ids(events: &[neha::record::Event]) -> RoutingIds {
     }
 }
 
+/// The Hot Approval rows requested by one record page.
+#[derive(Default)]
+struct HotApprovalPage {
+    conversations: HashMap<Id, Id>,
+    runs: HashMap<Id, Id>,
+}
+
+fn hot_approval_page(state: &State, requested: &HashSet<Id>) -> (HashSet<Id>, HotApprovalPage) {
+    let mut ids = HashSet::new();
+    let mut page = HotApprovalPage::default();
+    if requested.is_empty() {
+        return (ids, page);
+    }
+    for approval in state
+        .approvals
+        .iter()
+        .filter(|approval| requested.contains(&approval.approval))
+    {
+        ids.insert(approval.approval);
+        page.conversations.insert(approval.approval, approval.chat);
+        page.runs.insert(approval.approval, approval.run);
+    }
+    (ids, page)
+}
+
 /// Builds the Visibility entries shared by one record page.
 ///
-/// Hot control rows win over projection routing rows. Routing fills only the
-/// historical rows Hot no longer retains; an absent row in both places is a
-/// deleted resource, not a database failure. The only narrow collection scan is
-/// the Board-to-Group audience lookup, for which Hot has no reverse index yet.
+/// Hot control rows are authoritative. Routing contributes only the anchored
+/// Thread for a Run that Hot still owns; it never recreates a missing resource.
+/// The Board-to-Group audience lookup is a narrow scan for Board creates and
+/// updates, for which Hot has no reverse index yet.
 fn page_visibility(
     state: &SharedState,
     account: Id,
@@ -1330,6 +1384,21 @@ fn page_visibility(
             };
         }
     };
+    let requested = routing_ids(events)
+        .approvals
+        .into_iter()
+        .collect::<HashSet<_>>();
+    let (_, approval_page) = hot_approval_page(&state, &requested);
+    page_visibility_with_state(&state, account, events, routing, &approval_page)
+}
+
+fn page_visibility_with_state(
+    state: &State,
+    account: Id,
+    events: &[neha::record::Event],
+    routing: Option<&Routing>,
+    approval_page: &HotApprovalPage,
+) -> Visibility {
     let mut view = Visibility {
         administers: state
             .users
@@ -1340,12 +1409,10 @@ fn page_visibility(
     };
     let mut conversations = HashSet::new();
     let mut runs = HashSet::new();
-    let mut approvals = HashSet::new();
     let mut tasks = HashSet::new();
     let mut pages = HashSet::new();
     let mut bots = HashSet::new();
     let mut boards = HashSet::new();
-    let mut approval_runs = HashMap::new();
     for event in events {
         for key in ["chat", "source_chat", "group"] {
             if let Some(conversation) = event_id(event, key) {
@@ -1361,97 +1428,61 @@ fn page_visibility(
         }
         for (key, ids) in [
             ("run", &mut runs),
-            ("approval", &mut approvals),
             ("task", &mut tasks),
             ("page", &mut pages),
             ("bot", &mut bots),
-            ("board", &mut boards),
         ] {
             if let Some(id) = event_id(event, key) {
                 ids.insert(id);
             }
         }
-        if let (Some(approval), Some(run)) = (event_id(event, "approval"), event_id(event, "run")) {
-            approval_runs.insert(approval, run);
+        if matches!(
+            event.kind,
+            EventKind::BoardCreated | EventKind::BoardUpdated
+        ) && let Some(board) = event_id(event, "board")
+        {
+            boards.insert(board);
         }
     }
 
-    for approval in approvals {
-        // Approval chat/run links are immutable. The Hot Run is the O(1)
-        // authority when present; the routing row fills evicted history without
-        // scanning Hot's approval Vec.
-        let route = routing.and_then(|routing| routing.approvals.get(&approval));
-        let run = route
-            .map(|route| route.run)
-            .or_else(|| approval_runs.get(&approval).copied());
-        let Some(run) = run else {
-            continue;
-        };
-        let conversation = state
-            .runs
-            .get(&run)
-            .map(|run| run.chat)
-            .or_else(|| route.map(|route| route.chat))
-            .or_else(|| {
-                routing
-                    .and_then(|routing| routing.runs.get(&run))
-                    .map(|run| run.chat)
-            });
-        let Some(conversation) = conversation else {
-            continue;
-        };
-        view.approval_conversations.insert(approval, conversation);
-        view.approval_runs.insert(approval, run);
-        conversations.insert(conversation);
-        runs.insert(run);
+    for (approval, conversation) in &approval_page.conversations {
+        view.approval_conversations.insert(*approval, *conversation);
+        conversations.insert(*conversation);
+        if let Some(run) = approval_page.runs.get(approval) {
+            view.approval_runs.insert(*approval, *run);
+            runs.insert(*run);
+        }
     }
 
     for run in runs {
-        let route = routing.and_then(|routing| routing.runs.get(&run));
-        let (chat, acting, title, thread) = if let Some(run_view) = state.runs.get(&run) {
-            // Hot has no Message-id index, so the projection's anchored Thread
-            // is the only O(1) source; every other Run field comes from Hot.
-            (
-                run_view.chat,
-                run_view.acting,
-                run_view.subagent_title.clone(),
-                route.and_then(|route| route.thread_id),
-            )
-        } else if let Some(route) = route {
-            (
-                route.chat,
-                route.acting,
-                route.subagent_title.clone(),
-                route.thread_id,
-            )
-        } else {
+        let Some(run_view) = state.runs.get(&run) else {
             continue;
         };
-        view.run_conversations.insert(run, chat);
-        if let Some(title) = title {
-            view.run_subagent_titles.insert(run, title);
-        }
+        // Hot has no Message-id index, so the projection's anchored Thread is
+        // the only O(1) source; every other Run field comes from Hot.
+        let thread = routing
+            .and_then(|routing| routing.runs.get(&run))
+            .and_then(|route| route.thread_id);
+        view.run_conversations.insert(run, run_view.chat);
         view.run_threads.insert(run, thread);
-        conversations.insert(chat);
-        if acting == account
-            && (state.reads_chat(chat, account).is_some()
-                || state.reads_group(chat, account).is_some())
+        conversations.insert(run_view.chat);
+        if let Some(title) = &run_view.subagent_title {
+            view.run_subagent_titles.insert(run, title.clone());
+        }
+        if run_view.acting == account
+            && (state.reads_chat(run_view.chat, account).is_some()
+                || state.reads_group(run_view.chat, account).is_some())
         {
             view.readable_runs.insert(run);
         }
     }
 
     for task in tasks {
-        let group = state.tasks.get(&task).map(|task| task.group).or_else(|| {
-            routing
-                .and_then(|routing| routing.tasks.get(&task))
-                .map(|task| task.group)
-        });
-        let Some(group) = group else {
+        let Some(task) = state.tasks.get(&task) else {
             continue;
         };
-        view.task_groups.insert(task, group);
-        conversations.insert(group);
+        view.task_groups.insert(task.task, task.group);
+        conversations.insert(task.group);
     }
 
     for conversation in conversations {
@@ -1485,19 +1516,8 @@ fn page_visibility(
     }
 
     for page in pages {
-        if state.pages.contains_key(&page) {
-            if state.reads_page(page, account).is_some() {
-                view.readable_pages.insert(page);
-            }
-            continue;
-        }
-        if let Some(route) = routing.and_then(|routing| routing.pages.get(&page)) {
-            let readable = route.access.allows(route.owner, account)
-                || (route.access == neha::record::PageAccess::Group
-                    && state.user_in_group(route.chat, account));
-            if readable {
-                view.readable_pages.insert(page);
-            }
+        if state.reads_page(page, account).is_some() {
+            view.readable_pages.insert(page);
         }
     }
 
@@ -2327,6 +2347,7 @@ mod tests {
         routing: Routing,
         fail_routing: bool,
         routing_calls: std::sync::atomic::AtomicUsize,
+        after_routing: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl crate::store::ReadBackend for FakeBackend {
@@ -2355,6 +2376,11 @@ mod tests {
                 } else {
                     Ok(self.routing.clone())
                 }
+                .inspect(|_| {
+                    if let Some(after) = self.after_routing.lock().unwrap().take() {
+                        after();
+                    }
+                })
             })
         }
     }
@@ -2413,6 +2439,15 @@ mod tests {
         routing: Routing,
         fail_routing: bool,
     ) -> (StoreReader, Arc<FakeBackend>) {
+        routed_reader_after(events, routing, fail_routing, None)
+    }
+
+    fn routed_reader_after(
+        events: Vec<Event>,
+        routing: Routing,
+        fail_routing: bool,
+        after_routing: Option<Box<dyn FnOnce() + Send>>,
+    ) -> (StoreReader, Arc<FakeBackend>) {
         let next = events.last().map(|event| event.seq).unwrap_or(Seq::ZERO);
         let backend = Arc::new(FakeBackend {
             pages: std::sync::Mutex::new(std::collections::VecDeque::from([EventPage {
@@ -2422,6 +2457,7 @@ mod tests {
             routing,
             fail_routing,
             routing_calls: std::sync::atomic::AtomicUsize::new(0),
+            after_routing: std::sync::Mutex::new(after_routing),
         });
         (StoreReader::from_backend(backend.clone()), backend)
     }
@@ -3431,6 +3467,162 @@ mod tests {
                 .routing_calls
                 .load(std::sync::atomic::Ordering::SeqCst),
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn catch_up_discards_routes_deleted_between_sql_and_hot() {
+        let fixture = fixture();
+        let run = fixture.group_run;
+        let approval = fixture.approval;
+        let task = fixture.task;
+        let page = fixture.page;
+        let events = [
+            (
+                EventKind::RunFinished,
+                Author::Bot(fixture.bot),
+                json!({"run": run, "status": "succeeded"}),
+                Some(fixture.stranger),
+            ),
+            (
+                EventKind::ApprovalExpired,
+                Author::Bot(fixture.bot),
+                json!({"approval": approval, "run": run}),
+                Some(fixture.stranger),
+            ),
+            (
+                EventKind::TaskUpdated,
+                Author::User(fixture.owner),
+                json!({"task": task, "tags": []}),
+                None,
+            ),
+            (
+                EventKind::PageSaved,
+                Author::Bot(fixture.bot),
+                json!({"page": page, "version": 2}),
+                Some(fixture.stranger),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (kind, author, data, acting))| {
+            let mut event = event(kind, author, data);
+            event.seq = Seq::from_i64(index as i64 + 1).unwrap();
+            event.acting = acting;
+            event
+        })
+        .collect::<Vec<_>>();
+        let last = events.last().unwrap().seq;
+        let routing = fixture_routing(&fixture);
+        let state = Arc::new(std::sync::RwLock::new(fixture.state));
+        let hook_state = Arc::clone(&state);
+        let after_routing = Box::new(move || {
+            let mut state = hook_state.write().unwrap();
+            state.runs.remove(&run);
+            state.approvals.retain(|known| known.approval != approval);
+            state.tasks.remove(&task);
+            state.pages.remove(&page);
+        });
+        let (reader, backend) = routed_reader_after(events, routing, false, Some(after_routing));
+        let (cursor, actual) =
+            captured_events(&state, &reader, fixture.member, &all_capabilities()).await;
+        assert_eq!(cursor, last);
+        assert!(
+            actual.is_empty(),
+            "stale routes must not recreate resources deleted after the SQL read"
+        );
+        assert_eq!(
+            backend
+                .routing_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn catch_up_keeps_terminal_deletions_but_filters_their_old_content() {
+        let mut fixture = fixture();
+        let bot = fixture.bot;
+        let group = fixture.group;
+        let page = fixture.page;
+        let admin = fixture.admin;
+        fixture.state.bots.get_mut(&bot).unwrap().access =
+            serde_json::from_value(json!({"kind": "named", "users": [admin]})).unwrap();
+        fixture.state.pages.get_mut(&page).unwrap().view.access =
+            PageAccess::People { users: vec![admin] };
+        let events = [
+            (
+                EventKind::BotUpdated,
+                Author::User(fixture.owner),
+                json!({
+                    "bot": bot,
+                    "picture": {"shape": "heart", "colour": "cyan", "value": 1},
+                }),
+            ),
+            (
+                EventKind::BotDeleted,
+                Author::User(fixture.owner),
+                json!({"bot": bot, "groups": [group]}),
+            ),
+            (
+                EventKind::InvitationChanged,
+                Author::User(fixture.owner),
+                json!({}),
+            ),
+            (
+                EventKind::UserRemoved,
+                Author::User(fixture.owner),
+                json!({"user": admin, "owner": fixture.owner}),
+            ),
+            (
+                EventKind::PageSaved,
+                Author::Bot(bot),
+                json!({"page": page, "version": 2}),
+            ),
+            (
+                EventKind::PageDeleted,
+                Author::User(fixture.owner),
+                json!({
+                    "page": page,
+                    "access": PageAccess::People { users: vec![admin] },
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (kind, author, data))| {
+            let mut event = event(kind, author, data);
+            event.seq = Seq::from_i64(index as i64 + 1).unwrap();
+            event.acting = (kind == EventKind::PageSaved).then_some(fixture.owner);
+            event
+        })
+        .collect::<Vec<_>>();
+        let last = events.last().unwrap().seq;
+        let routing = fixture_routing(&fixture);
+        let state = Arc::new(std::sync::RwLock::new(fixture.state));
+        let hook_state = Arc::clone(&state);
+        let after_routing = Box::new(move || {
+            let mut state = hook_state.write().unwrap();
+            state.bots.remove(&bot);
+            state.users.remove(&admin);
+            state
+                .groups
+                .get_mut(&group)
+                .unwrap()
+                .members
+                .retain(|member| member.member != neha::record::GroupMemberRef::User { id: admin });
+            state.pages.remove(&page);
+        });
+        let (reader, _) = routed_reader_after(events, routing, false, Some(after_routing));
+        let (cursor, actual) = captured_events(&state, &reader, admin, &all_capabilities()).await;
+        assert_eq!(cursor, last);
+        assert_eq!(
+            actual.iter().map(|event| event.kind).collect::<Vec<_>>(),
+            vec![
+                EventKind::BotDeleted,
+                EventKind::UserRemoved,
+                EventKind::PageDeleted,
+            ]
         );
     }
 

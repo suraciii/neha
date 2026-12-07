@@ -2537,6 +2537,8 @@ mod tests {
         let page = Id::new();
         let owner = Id::new();
         let group = Id::new();
+        let other_owner = Id::new();
+        let other_group = Id::new();
         insert_routing_run(&pool, space, run, chat, Some("Research")).await;
         insert_routing_run(&pool, other_space, run, other_chat, None).await;
         space_raw_query(
@@ -2588,6 +2590,55 @@ mod tests {
         .execute(&*pool)
         .await
         .unwrap();
+        space_raw_query(
+            other_space,
+            "INSERT INTO proj_approvals (\
+                 space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary,\
+                 reason, expired, seq, handoff, card_json\
+             ) VALUES ($1, $2, $3, $4, $5, $6, 'shell', 'summary', 'rule', 0, 1, 0, '{}')",
+        )
+        .bind(*other_space.as_uuid())
+        .bind(approval.to_string())
+        .bind(run.to_string())
+        .bind(other_chat.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            other_space,
+            "INSERT INTO proj_tasks (\
+                 space_id, task_id, group_id, root_message_id, thread_id, owner_id, state,\
+                 created, changed_seq, tags_json, needs_json\
+             ) VALUES ($1, $2, $3, $4, $5, $6, 'ready', 0, 1, '[]', '[]')",
+        )
+        .bind(*other_space.as_uuid())
+        .bind(task.to_string())
+        .bind(other_group.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(other_owner.to_string())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            other_space,
+            "INSERT INTO proj_pages (\
+                 space_id, page_id, chat_id, owner_id, bot_id, title, access, read_only,\
+                 current_version, media_type, size, sha256, created, updated, seq\
+             ) VALUES ($1, $2, $3, $4, $5, 'Page', $6, 0, 1, 'text/html', 1, $7, 0, 0, 1)",
+        )
+        .bind(*other_space.as_uuid())
+        .bind(page.to_string())
+        .bind(other_chat.to_string())
+        .bind(other_owner.to_string())
+        .bind(Id::new().to_string())
+        .bind(serde_json::to_string(&PageAccess::OwnerOnly).unwrap())
+        .bind("b".repeat(64))
+        .execute(&*pool)
+        .await
+        .unwrap();
 
         let ids = RoutingIds {
             runs: vec![run],
@@ -2621,9 +2672,12 @@ mod tests {
         assert_eq!(other.runs.len(), 1);
         assert_eq!(other.runs[&run].chat, other_chat);
         assert_eq!(other.runs[&run].subagent_title, None);
-        assert!(other.approvals.is_empty());
-        assert!(other.tasks.is_empty());
-        assert!(other.pages.is_empty());
+        assert_eq!(other.approvals[&approval].chat, other_chat);
+        assert_eq!(other.approvals[&approval].run, run);
+        assert_eq!(other.tasks[&task].group, other_group);
+        assert_eq!(other.pages[&page].owner, other_owner);
+        assert_eq!(other.pages[&page].access, PageAccess::OwnerOnly);
+        assert!(!other.pages[&page].read_only);
     }
 
     #[tokio::test]
