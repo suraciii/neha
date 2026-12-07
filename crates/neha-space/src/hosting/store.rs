@@ -8,9 +8,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::future::BoxFuture;
+use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
 use serde::Serialize;
+use sha2::Sha256;
 use thiserror::Error;
 
 #[cfg(feature = "postgres")]
@@ -35,6 +39,17 @@ pub(crate) fn random_device_id() -> String {
 /// Returns the digest that binds a device code without retaining it.
 pub(crate) fn device_code_hash(code: &str) -> [u8; 32] {
     hash_token(&normalize_device_code(code))
+}
+
+/// Derives the bearer token for one invitation from its immutable id and the
+/// Deployment key. Retrying the same live label and creator can therefore
+/// return the same link without storing plaintext or making tokens guessable.
+pub(crate) fn space_invitation_token(key: &[u8; 32], invitation: Id) -> Result<String, HostError> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)
+        .map_err(|_| HostError::Invalid("the invitation key is unavailable".to_owned()))?;
+    mac.update(b"neha-space-invitation-v1\0");
+    mac.update(invitation.as_uuid().as_bytes());
+    Ok(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
 }
 
 /// The file the deployment database lives in.
@@ -383,7 +398,7 @@ pub struct HostSpaceInvitationSummary {
 }
 
 impl HostSpaceInvitation {
-    fn status(&self, now: i64) -> SpaceInvitationStatus {
+    pub(crate) fn status(&self, now: i64) -> SpaceInvitationStatus {
         if self.revoked_at.is_some() {
             SpaceInvitationStatus::Revoked
         } else if self.used_at.is_some() {
@@ -704,6 +719,8 @@ pub trait HostBackend: Send + Sync {
     /// Returns every live Session of one Account, oldest first.
     fn sessions_for(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSession>, HostError>>;
     fn session_active(&self, session: Id) -> BoxFuture<'_, Result<bool, HostError>>;
+    /// Returns live Space credentials with their Host Sessions and Memberships.
+    fn live_space_sessions(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<(Id, Id)>, HostError>>;
     /// Returns the live Account a Host Session admits to one active Space.
     fn host_session_account(
         &self,
@@ -793,11 +810,14 @@ pub trait HostBackend: Send + Sync {
         space_id: Id,
         account_id: Id,
     ) -> BoxFuture<'_, Result<Option<String>, HostError>>;
+    /// Replaces one Space's cached directory and, for a single-Space Deployment,
+    /// makes its Owner the only Operator in the same transaction.
     fn apply_space_directory<'a>(
         &'a self,
         space_id: Id,
         owner: Id,
         roles: &'a [(Id, &'a str)],
+        operator_owner: Option<Id>,
     ) -> BoxFuture<'a, Result<(), HostError>>;
     fn space_role(
         &self,
@@ -820,6 +840,17 @@ pub trait HostBackend: Send + Sync {
         ttl: Duration,
         label: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(String, HostSpaceInvitation), HostError>>;
+    /// Creates an invitation for an explicit request id, or returns its
+    /// redacted stored answer when that request is replayed.
+    fn create_space_invitation_idempotent<'a>(
+        &'a self,
+        created_by: Id,
+        space_id: Id,
+        ttl: Duration,
+        label: Option<&'a str>,
+        requested_id: Option<Id>,
+        token_key: &'a [u8; 32],
+    ) -> BoxFuture<'a, Result<(Option<String>, HostSpaceInvitation), HostError>>;
     fn list_space_invitations(
         &self,
         space_id: Id,

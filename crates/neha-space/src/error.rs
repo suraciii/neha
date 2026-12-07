@@ -18,6 +18,8 @@ pub struct ApiError {
     code: ErrorCode,
     message: String,
     cause: &'static str,
+    /// A route-specific stable code that is not a Command-surface code.
+    wire_code: Option<&'static str>,
 }
 
 impl ApiError {
@@ -27,6 +29,7 @@ impl ApiError {
             code,
             message: message.into(),
             cause: "internal",
+            wire_code: None,
         }
     }
 
@@ -95,6 +98,12 @@ impl ApiError {
     pub(crate) fn code(&self) -> ErrorCode {
         self.code
     }
+
+    /// Uses a route-specific stable code in the JSON error body.
+    pub(crate) fn with_wire_code(mut self, code: &'static str) -> Self {
+        self.wire_code = Some(code);
+        self
+    }
 }
 
 impl std::fmt::Display for ApiError {
@@ -106,7 +115,7 @@ impl std::fmt::Display for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = serde_json::json!({
-            "code": self.code,
+            "code": self.wire_code.unwrap_or_else(|| self.code.as_str()),
             "message": self.message,
         });
 

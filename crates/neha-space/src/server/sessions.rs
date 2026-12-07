@@ -915,12 +915,13 @@ pub(super) async fn logout_space(
     }
     if server.auth_mode.is_delegated() {
         server.revoke_space_session(session.id).await?;
+    } else {
+        server
+            .identity
+            .end_session(account.id, session.id)
+            .await
+            .map_err(identity_error)?;
     }
-    server
-        .identity
-        .end_session(account.id, session.id)
-        .await
-        .map_err(identity_error)?;
     let _ = server.revocations.send(session.id);
     let mut response = Json(serde_json::json!({"signed_out": true})).into_response();
     if browser_request(&server, &headers) {

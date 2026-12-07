@@ -727,6 +727,23 @@ pub(super) async fn invitation_revoke(
     }
 }
 
+/// Synchronously reconciles the directory after a role Event commits. The
+/// caller retries the same command after a failure; its recorded Event is not
+/// written twice.
+async fn sync_record_directory(context: &CommandContext<'_>) -> Result<(), ApiError> {
+    let Some(space_id) = context.auth_mode.space_id() else {
+        return Ok(());
+    };
+    let directory = context
+        .auth_mode
+        .space_directory()
+        .ok_or_else(|| ApiError::internal("this Space has no Settings directory"))?;
+    directory
+        .sync_record_directory(space_id)
+        .await
+        .map_err(ApiError::from)
+}
+
 /// Changes a User's role; only the Space Owner may.
 pub(super) async fn user_set_role(
     context: &CommandContext<'_>,
@@ -738,6 +755,7 @@ pub(super) async fn user_set_role(
 ) -> Result<Outcome, ApiError> {
     let _roles = context.roles.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        sync_record_directory(context).await?;
         return Ok(outcome);
     }
     if !owns_space(context.state, account.id)? {
@@ -798,6 +816,7 @@ pub(super) async fn user_set_role(
     )
     .await?;
     if appended.existing {
+        sync_record_directory(context).await?;
         return recorded_outcome(context.store, command_id).await;
     }
     context
@@ -805,6 +824,7 @@ pub(super) async fn user_set_role(
         .set_role(target, role)
         .await
         .map_err(identity_error)?;
+    sync_record_directory(context).await?;
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -824,6 +844,7 @@ pub(super) async fn user_transfer(
 ) -> Result<Outcome, ApiError> {
     let _roles = context.roles.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        sync_record_directory(context).await?;
         return Ok(outcome);
     }
     if !owns_space(context.state, account.id)? {
@@ -877,6 +898,7 @@ pub(super) async fn user_transfer(
     )
     .await?;
     if appended.existing {
+        sync_record_directory(context).await?;
         return recorded_outcome(context.store, command_id).await;
     }
     context
@@ -889,6 +911,7 @@ pub(super) async fn user_transfer(
         .set_role(user, neha::role::Role::Owner)
         .await
         .map_err(identity_error)?;
+    sync_record_directory(context).await?;
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

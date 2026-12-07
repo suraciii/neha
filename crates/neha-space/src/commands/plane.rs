@@ -57,7 +57,7 @@ pub(crate) async fn member_active(
 /// The preview names no Bot, Page, Group, or Standing Work: the caller only
 /// learns how much will change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct DepartureImpact {
+pub struct DepartureImpact {
     /// Bots the Member owns.
     pub owned_bots: usize,
     /// Owned Bots other Members may use.

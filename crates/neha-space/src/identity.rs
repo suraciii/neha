@@ -161,6 +161,8 @@ pub trait IdentityBackend: Send + Sync {
     fn owner_account(&self) -> BoxFuture<'_, Result<Option<Account>, IdentityError>>;
     fn account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
     fn forget_account(&self, account: Id) -> BoxFuture<'_, Result<(), IdentityError>>;
+    /// Drops an unrecorded delegated Membership without touching Space Sessions.
+    fn forget_delegated_account(&self, account: Id) -> BoxFuture<'_, Result<(), IdentityError>>;
     fn set_role(&self, account: Id, role: Role) -> BoxFuture<'_, Result<bool, IdentityError>>;
     fn sync_roles<'a>(
         &'a self,
@@ -272,18 +274,6 @@ pub trait IdentityBackend: Send + Sync {
         display_name: &'a str,
         role: Role,
     ) -> BoxFuture<'a, Result<Account, IdentityError>>;
-    fn ensure_delegated_session<'a>(
-        &'a self,
-        account: Id,
-        session: Id,
-        token: &'a str,
-        client: SessionClient,
-    ) -> BoxFuture<'a, Result<(), IdentityError>>;
-    fn forget_session(&self, session: Id) -> BoxFuture<'_, Result<(), IdentityError>>;
-    fn end_sessions_for_account(
-        &self,
-        account: Id,
-    ) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
     fn delegated_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
     fn delegated_subject(
         &self,

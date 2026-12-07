@@ -1558,6 +1558,92 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .status,
         "disabled"
     );
+
+    let transfer = fixture
+        .host
+        .reserve_space(
+            Id::new(),
+            "operator-transfer",
+            "Transfer",
+            owner.id,
+            1,
+            None,
+        )
+        .await
+        .unwrap();
+    fixture.host.activate_space(transfer.id).await.unwrap();
+    fixture
+        .host
+        .ensure_space_member(transfer.id, member.id, "member")
+        .await
+        .unwrap();
+    fixture
+        .host
+        .apply_space_directory(
+            transfer.id,
+            member.id,
+            &[(owner.id, "admin"), (member.id, "owner")],
+            Some(member.id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .host
+            .space(transfer.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .owner_account_id,
+        member.id
+    );
+    assert!(
+        !fixture
+            .host
+            .account(owner.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_operator
+    );
+    assert!(
+        fixture
+            .host
+            .account(member.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_operator
+    );
+    let requested = Id::from_deterministic(0, &[b"contract-request".as_slice()]);
+    let (first_token, first) = fixture
+        .host
+        .create_space_invitation_idempotent(
+            member.id,
+            transfer.id,
+            Duration::from_secs(60),
+            Some("retry"),
+            Some(requested),
+            &[9; 32],
+        )
+        .await
+        .unwrap();
+    let (second_token, second) = fixture
+        .host
+        .create_space_invitation_idempotent(
+            member.id,
+            transfer.id,
+            Duration::from_secs(60),
+            Some("retry"),
+            Some(requested),
+            &[9; 32],
+        )
+        .await
+        .unwrap();
+    assert!(first_token.is_some());
+    assert_eq!(second_token, None);
+    assert_eq!(first.id, requested);
+    assert_eq!(first.id, second.id);
 }
 
 macro_rules! contract_tests {

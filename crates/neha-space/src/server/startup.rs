@@ -358,6 +358,7 @@ impl SpaceServer {
         proxy: ProxyConfig,
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
+        directory: Arc<dyn super::SpaceDirectory>,
         cluster_node: Option<ClusterNodeHandle>,
         policy: DeploymentPolicy,
         shared: Arc<crate::hosting::SharedTransport>,
@@ -372,7 +373,11 @@ impl SpaceServer {
             proxy,
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
-            super::AuthMode::Delegated { space_id, auth },
+            super::AuthMode::Delegated {
+                space_id,
+                auth,
+                directory,
+            },
             policy,
             cluster_node,
             None,
@@ -409,6 +414,7 @@ impl SpaceServer {
         proxy: ProxyConfig,
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
+        directory: Arc<dyn super::SpaceDirectory>,
         cluster_node: Option<ClusterNodeHandle>,
         policy: DeploymentPolicy,
         pool: sqlx::PgPool,
@@ -433,7 +439,11 @@ impl SpaceServer {
             proxy,
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
-            super::AuthMode::Delegated { space_id, auth },
+            super::AuthMode::Delegated {
+                space_id,
+                auth,
+                directory,
+            },
             policy,
             cluster_node,
             Some(crate::postgres::Database::Postgres(pools)),
@@ -1120,6 +1130,36 @@ impl SpaceServer {
             .route("/api", any(api_not_found))
             .route("/api/", any(api_not_found))
             .route("/api/{*rest}", any(api_not_found));
+        if self.delegated() {
+            use super::directory;
+            router = router
+                .route("/api/space/members", get(directory::members))
+                .route(
+                    "/api/space/members/{local_user_id}/remove-impact",
+                    get(directory::remove_impact).post(directory::remove_impact),
+                )
+                .route(
+                    "/api/space/members/{local_user_id}/remove",
+                    post(directory::remove_member),
+                )
+                .route(
+                    "/api/space/members/{local_user_id}/reset-authenticator",
+                    post(directory::reset_authenticator),
+                )
+                .route(
+                    "/api/space/leave-impact",
+                    get(directory::leave_impact).post(directory::leave_impact),
+                )
+                .route("/api/space/leave", post(directory::leave_space))
+                .route(
+                    "/api/space/invitations",
+                    get(directory::invitations).post(directory::create_invitation),
+                )
+                .route(
+                    "/api/space/invitations/{invitation_id}/revoke",
+                    post(directory::revoke_invitation),
+                );
+        }
         if self.delegated() && !self.single_origin() {
             router = router.route("/__auth", get(super::delegated::host_auth));
         } else if !self.delegated() {
@@ -1964,7 +2004,11 @@ async fn reconcile_identity(
     }
     for account in &accounts {
         if !recorded.contains_key(account) {
-            identity.forget_account(*account).await?;
+            if identity.delegated_subject(*account).await?.is_some() {
+                identity.forget_delegated_account(*account).await?;
+            } else {
+                identity.forget_account(*account).await?;
+            }
         }
     }
     for account in recorded.keys() {
@@ -2378,6 +2422,74 @@ mod projected_store_tests {
             !source[start..end].contains(".clone()"),
             "{}",
             &source[start..end]
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_cleanup_leaves_legacy_sessions_untouched_for_delegated_identities() {
+        let directory = tempfile::tempdir().unwrap();
+        let identity = Identity::open(&Home::open(directory.path()).unwrap())
+            .await
+            .unwrap();
+        let account = identity
+            .create_delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                "unrecorded-subject",
+                "Unrecorded",
+                neha::role::Role::Member,
+            )
+            .await
+            .unwrap();
+        let session = Id::new();
+        sqlx::query(
+            "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES (?, ?, ?, 'browser', '', 0, 0)",
+        )
+        .bind(session.to_string())
+        .bind([7_u8; 32].as_slice())
+        .bind(account.id.to_string())
+        .execute(crate::identity::sqlite::test_support::pool(&identity))
+        .await
+        .unwrap();
+
+        reconcile_identity(&identity, &std::collections::HashMap::new())
+            .await
+            .unwrap();
+
+        assert!(identity.account_ids().await.unwrap().is_empty());
+        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(crate::identity::sqlite::test_support::pool(&identity))
+            .await
+            .unwrap();
+        assert_eq!(
+            sessions, 1,
+            "delegated cleanup must not touch Space Sessions"
+        );
+
+        let (local, _) = identity
+            .create_invited(Id::new(), "Local", "correct horse battery")
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions WHERE account_id = ?")
+                .bind(local.id.to_string())
+                .fetch_one(crate::identity::sqlite::test_support::pool(&identity))
+                .await
+                .unwrap()
+                > 0
+        );
+        reconcile_identity(&identity, &std::collections::HashMap::new())
+            .await
+            .unwrap();
+        let local_sessions: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE account_id = ?")
+                .bind(local.id.to_string())
+                .fetch_one(crate::identity::sqlite::test_support::pool(&identity))
+                .await
+                .unwrap();
+        assert_eq!(
+            local_sessions, 0,
+            "Local cleanup still deletes its Sessions"
         );
     }
 

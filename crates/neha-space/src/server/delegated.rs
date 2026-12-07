@@ -1,6 +1,7 @@
 //! Delegated authentication: handoffs, token resolution, and liveness.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -29,79 +30,20 @@ impl SpaceServer {
             )
     }
 
-    /// Returns the account and session a token signs in, resolving a delegated
-    /// token the first time this Space sees it.
+    /// Returns the account and session a token signs in.
     ///
-    /// A local Space keeps its existing behaviour. A delegated Space first
-    /// asks its own sessions, then the hosting layer; every answer is checked
-    /// against the host session's liveness, so a revoked device stops acting
-    /// at the next request even when its local row remains.
+    /// A local Space reads its own sessions. A delegated Space synthesizes the
+    /// Session from Control Plane facts and never reads or writes a Space row.
     pub(crate) async fn authenticate_token(
         &self,
         token: &str,
     ) -> Result<Option<Authenticated>, ApiError> {
-        if self.single_origin() {
-            let (space_id, auth) = self
-                .auth_mode
-                .delegated()
-                .ok_or_else(|| ApiError::internal("this Space has no delegated authority"))?;
-            let Some(identity) = auth
-                .resolve_token(space_id, token)
-                .await
-                .map_err(delegated_error)?
-            else {
-                return Ok(None);
-            };
-            let Some(account) = self
-                .identity
-                .delegated_account(DELEGATED_ISSUER, &identity.subject)
-                .await
-                .map_err(identity_error)?
-            else {
-                return Ok(None);
-            };
-            return Ok(Some(Authenticated {
-                account,
-                session: Session {
-                    id: identity.host_session_id,
-                    kind: identity.kind,
-                    name: identity.name,
-                    created_at: identity.created_at,
-                    last_seen: identity.last_seen,
-                },
-            }));
-        }
-        if let Some(authenticated) = self
-            .identity
-            .authenticate_session(token)
-            .await
-            .map_err(identity_error)?
-        {
-            if let Some((space_id, auth)) = self.auth_mode.delegated() {
-                // The local row can outlive a host-side revoke. Check the exact
-                // token digest, not just any live credential for this host
-                // session, so a later re-entry cannot revive the old token.
-                let Some(identity) = auth
-                    .resolve_token(space_id, token)
-                    .await
-                    .map_err(delegated_error)?
-                else {
-                    return Ok(None);
-                };
-                if identity.host_session_id != authenticated.session.id
-                    || !self
-                        .host_session_active(authenticated.account.id, authenticated.session.id)
-                        .await?
-                {
-                    return Ok(None);
-                }
-                let _ = auth.touch_session(authenticated.session.id).await;
-            }
-            return Ok(Some(authenticated));
-        }
-
         let Some((space_id, auth)) = self.auth_mode.delegated() else {
-            return Ok(None);
+            return self
+                .identity
+                .authenticate_session(token)
+                .await
+                .map_err(identity_error);
         };
         let Some(identity) = auth
             .resolve_token(space_id, token)
@@ -118,43 +60,35 @@ impl SpaceServer {
         else {
             return Ok(None);
         };
-        let active = auth
+        if !auth
             .space_session_active(space_id, &identity.subject, identity.host_session_id)
             .await
-            .map_err(delegated_error)?;
-        if !active {
+            .map_err(delegated_error)?
+        {
             return Ok(None);
         }
         let _ = auth.touch_session(identity.host_session_id).await;
-        self.identity
-            .ensure_delegated_session(
-                account.id,
-                identity.host_session_id,
-                token,
-                SessionClient::default(),
-            )
-            .await
-            .map_err(identity_error)?;
-
-        self.identity
-            .authenticate_session(token)
-            .await
-            .map_err(identity_error)
+        Ok(Some(Authenticated {
+            account,
+            session: Session {
+                id: identity.host_session_id,
+                kind: identity.kind,
+                name: identity.name,
+                created_at: identity.created_at,
+                last_seen: identity.last_seen,
+            },
+        }))
     }
 
     /// Returns whether a session still signs its account in, without marking
     /// it seen, and checks the host session in a delegated Space.
     pub(crate) async fn session_exists(&self, account: Id, session: Id) -> Result<bool, ApiError> {
-        if self.single_origin() {
-            return self.host_session_active(account, session).await;
-        }
-        let exists = self
-            .identity
-            .session_exists(account, session)
-            .await
-            .map_err(identity_error)?;
-        if !exists {
-            return Ok(false);
+        if !self.delegated() {
+            return self
+                .identity
+                .session_exists(account, session)
+                .await
+                .map_err(identity_error);
         }
         self.host_session_active(account, session).await
     }
@@ -168,20 +102,12 @@ impl SpaceServer {
 
     /// Returns whether a session still signs its account in, and marks it seen.
     pub(crate) async fn session_is_live(&self, account: Id, session: Id) -> Result<bool, ApiError> {
-        if self.single_origin() {
-            let active = self.host_session_active(account, session).await?;
-            if active {
-                self.touch_host_session(session).await;
-            }
-            return Ok(active);
-        }
-        let live = self
-            .identity
-            .session_is_live(account, session)
-            .await
-            .map_err(identity_error)?;
-        if !live {
-            return Ok(false);
+        if !self.delegated() {
+            return self
+                .identity
+                .session_is_live(account, session)
+                .await
+                .map_err(identity_error);
         }
         let active = self.host_session_active(account, session).await?;
         if active {
@@ -190,8 +116,7 @@ impl SpaceServer {
         Ok(active)
     }
 
-    /// Returns whether the hosting layer still admits this session, dropping
-    /// the local row when it does not.
+    /// Returns whether the Control Plane still admits this session.
     async fn host_session_active(&self, account: Id, session: Id) -> Result<bool, ApiError> {
         let Some((space_id, auth)) = self.auth_mode.delegated() else {
             return Ok(true);
@@ -204,68 +129,56 @@ impl SpaceServer {
         let Some(subject) = subject else {
             return Ok(false);
         };
-        let active = auth
-            .space_session_active(space_id, &subject, session)
+        auth.space_session_active(space_id, &subject, session)
             .await
-            .map_err(delegated_error)?;
-        if !active && !self.single_origin() {
-            let _ = self.identity.forget_session(session).await;
-        }
-
-        Ok(active)
+            .map_err(delegated_error)
     }
 
     /// Returns the live Session identifiers this Space admits for one Account.
     pub(crate) async fn live_session_ids(&self, account: Id) -> Result<HashSet<Id>, ApiError> {
-        if self.single_origin() {
-            let (space_id, auth) = self
-                .auth_mode
-                .delegated()
-                .ok_or_else(|| ApiError::internal("this Space has no delegated authority"))?;
-            let subject = self
+        let Some((space_id, auth)) = self.auth_mode.delegated() else {
+            return self
                 .identity
-                .delegated_subject(account)
+                .live_session_ids()
                 .await
-                .map_err(identity_error)?
-                .ok_or_else(|| {
-                    ApiError::new(
-                        StatusCode::UNAUTHORIZED,
-                        ErrorCode::Unauthorized,
-                        "this Account has no Membership",
-                    )
-                })?;
-            let sessions = auth
-                .live_sessions(space_id, &subject)
-                .await
-                .map_err(delegated_error)?;
-            return Ok(sessions.into_iter().collect());
-        }
-        self.identity
-            .live_session_ids()
+                .map_err(identity_error);
+        };
+        let subject = self
+            .identity
+            .delegated_subject(account)
             .await
-            .map_err(identity_error)
+            .map_err(identity_error)?
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    ErrorCode::Unauthorized,
+                    "this Account has no Membership",
+                )
+            })?;
+        let sessions = auth
+            .live_sessions(space_id, &subject)
+            .await
+            .map_err(delegated_error)?;
+        Ok(sessions.into_iter().collect())
     }
 
     /// Returns every live Session identifier this Space admits.
     pub(crate) async fn all_live_session_ids(&self) -> Result<HashSet<Id>, ApiError> {
-        if self.single_origin() {
-            let (space_id, auth) = self
-                .auth_mode
-                .delegated()
-                .ok_or_else(|| ApiError::internal("this Space has no delegated authority"))?;
-            let sessions = auth
-                .all_live_sessions(space_id)
+        let Some((space_id, auth)) = self.auth_mode.delegated() else {
+            return self
+                .identity
+                .live_session_ids()
                 .await
-                .map_err(delegated_error)?;
-            return Ok(sessions.into_iter().collect());
-        }
-        self.identity
-            .live_session_ids()
+                .map_err(identity_error);
+        };
+        let sessions = auth
+            .all_live_sessions(space_id)
             .await
-            .map_err(identity_error)
+            .map_err(delegated_error)?;
+        Ok(sessions.into_iter().collect())
     }
 
-    /// Consumes a handoff code and stores the local session it admits.
+    /// Consumes a handoff code and returns its Host-side Session facts.
     ///
     /// The Account's local Membership must already exist: the hosting layer
     /// decides who belongs to this Space, and this Space only resolves the
@@ -273,7 +186,7 @@ impl SpaceServer {
     pub(crate) async fn exchange_handoff(
         &self,
         code: &str,
-        client: SessionClient,
+        _client: SessionClient,
     ) -> Result<DelegatedSignIn, ApiError> {
         let Some((space_id, auth)) = self.auth_mode.delegated() else {
             return Err(ApiError::not_found("this Space does not accept a handoff"));
@@ -289,21 +202,19 @@ impl SpaceServer {
                 "the handoff is not usable",
             ));
         };
-        let account = match self
+        if self
             .identity
             .delegated_account(DELEGATED_ISSUER, &sign_in.identity.subject)
             .await
             .map_err(identity_error)?
+            .is_none()
         {
-            Some(account) => account,
-            None => {
-                self.provision_delegated_member(
-                    &sign_in.identity.subject,
-                    &sign_in.identity.display_name,
-                )
-                .await?
-            }
-        };
+            self.provision_delegated_member(
+                &sign_in.identity.subject,
+                &sign_in.identity.display_name,
+            )
+            .await?;
+        }
         let active = auth
             .space_session_active(
                 space_id,
@@ -319,16 +230,6 @@ impl SpaceServer {
                 "the handoff is not usable",
             ));
         }
-        self.identity
-            .ensure_delegated_session(
-                account.id,
-                sign_in.identity.host_session_id,
-                &sign_in.token,
-                client,
-            )
-            .await
-            .map_err(identity_error)?;
-
         Ok(sign_in)
     }
 
@@ -340,10 +241,6 @@ impl SpaceServer {
         auth.revoke_session(session)
             .await
             .map_err(delegated_error)?;
-        if !self.single_origin() {
-            let _ = self.identity.forget_session(session).await;
-        }
-
         Ok(())
     }
 
@@ -383,30 +280,33 @@ impl SpaceServer {
     /// Drops a session the hosting layer ended and tells every long-lived
     /// reader in this Space to stop.
     pub(crate) async fn end_delegated_session(&self, session: Id) {
-        if !self.single_origin() {
-            let _ = self.identity.forget_session(session).await;
-        }
         let _ = self.revocations.send(session);
     }
 
     /// Ends every local session and push device of one delegated Account.
     /// Returns whether push cleanup is still pending after sockets were
     /// revoked and the rest of the leave can proceed.
-    pub(crate) async fn end_delegated_sessions(&self, account: Id) -> Result<bool, ApiError> {
-        let sessions = if self.single_origin() {
-            self.fanout.sessions_for_account(account)
-        } else {
-            self.identity
-                .end_sessions_for_account(account)
-                .await
-                .map_err(identity_error)?
-        };
-        // Revoke live sockets before any best-effort push cleanup. A corrupt
-        // or unwritable push store must not keep the Member's Runs and
-        // Computers authorized.
+    pub(crate) async fn end_delegated_sessions(
+        self: &Arc<Self>,
+        account: Id,
+    ) -> Result<bool, ApiError> {
+        // Revoke command sockets before any cleanup that can wait on a screen
+        // guard or a Record append. A stalled release must not leave a departed
+        // Member's command socket usable while cleanup is pending.
+        let sessions = self.fanout.sessions_for_account(account);
         for session in sessions {
             let _ = self.revocations.send(session);
         }
+        // Screen readers do not register in the command fanout. Cancel their
+        // relays directly so departure never waits for the 30-second liveness
+        // poll, then settle held or reconnect-grace control through the
+        // recorded release path. A failed release remains retryable.
+        self.screens
+            .close_account(self, account)
+            .await
+            .map_err(|error| {
+                ApiError::internal(format!("screen control cleanup failed: {error}"))
+            })?;
         let push_pending = if let Err(error) = self.push.remove_account(account).await {
             tracing::warn!(
                 target: "neha::push",

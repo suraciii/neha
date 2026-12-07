@@ -1,4 +1,4 @@
-//! Delegated identities and the sessions they sign in.
+//! Delegated identities and their Space-local Membership projections.
 
 use std::collections::HashMap;
 
@@ -8,10 +8,7 @@ use neha::time::Timestamp;
 use sqlx::Row;
 
 use super::account::validate_display_name;
-use super::{
-    Account, IdentityError, SessionClient, SqliteIdentity, begin_immediate, digest,
-    finish_immediate, now,
-};
+use super::{Account, IdentityError, SqliteIdentity, begin_immediate, finish_immediate};
 
 impl SqliteIdentity {
     /// Returns the local Membership one delegated Account subject belongs to.
@@ -130,83 +127,6 @@ impl SqliteIdentity {
         finish_immediate(&mut connection, result).await
     }
 
-    /// Stores the local session a host handoff or a resolved token signs in.
-    ///
-    /// The session's identifier is the host session's, so the Space checks one
-    /// identifier against both tables. The token itself is stored only as its
-    /// digest.
-    pub async fn ensure_delegated_session(
-        &self,
-        account: Id,
-        session: Id,
-        token: &str,
-        client: SessionClient,
-    ) -> Result<(), IdentityError> {
-        let token_hash = digest(token);
-        let now = now();
-        sqlx::query(
-            "INSERT INTO sessions \
-             (id, token_hash, account_id, kind, name, created_at, last_seen) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(id) DO UPDATE SET \
-                 token_hash = excluded.token_hash, \
-                 account_id = excluded.account_id, \
-                 kind = excluded.kind, \
-                 name = excluded.name, \
-                 last_seen = excluded.last_seen",
-        )
-        .bind(session.to_string())
-        .bind(token_hash.as_slice())
-        .bind(account.to_string())
-        .bind(&client.kind)
-        .bind(&client.name)
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
-
-    /// Ends one local session by identifier, without checking its account.
-    ///
-    /// A delegated Space calls this after the hosting layer says the host
-    /// session is gone; the row is only a projection of that authority.
-    pub async fn forget_session(&self, session: Id) -> Result<(), IdentityError> {
-        sqlx::query("DELETE FROM sessions WHERE id = ?")
-            .bind(session.to_string())
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
-    }
-
-    /// Ends every local session of one Account without requiring a live
-    /// caller. The hosting layer uses this after it has authoritatively
-    /// removed the Account from one Space.
-    pub async fn end_sessions_for_account(&self, account: Id) -> Result<Vec<Id>, IdentityError> {
-        let mut connection = self.pool.acquire().await?;
-        begin_immediate(&mut connection).await?;
-        let result = async {
-            let rows =
-                sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE account_id = ?")
-                    .bind(account.to_string())
-                    .fetch_all(&mut *connection)
-                    .await?;
-            let mut sessions = Vec::with_capacity(rows.len());
-            for id in rows {
-                sessions.push(id.parse().map_err(|_| IdentityError::Corrupt)?);
-            }
-            sqlx::query("DELETE FROM sessions WHERE account_id = ?")
-                .bind(account.to_string())
-                .execute(&mut *connection)
-                .await?;
-            Ok(sessions)
-        }
-        .await;
-        finish_immediate(&mut connection, result).await
-    }
-
     /// Returns the account identifiers that hold a delegated identity.
     pub async fn delegated_account_ids(&self) -> Result<Vec<Id>, IdentityError> {
         let rows = sqlx::query_scalar::<_, String>("SELECT account_id FROM account_identities")
@@ -215,6 +135,33 @@ impl SqliteIdentity {
         rows.into_iter()
             .map(|id| id.parse().map_err(|_| IdentityError::Corrupt))
             .collect()
+    }
+
+    /// Drops an unrecorded delegated Membership without touching Space Sessions.
+    pub async fn forget_delegated_account(&self, account: Id) -> Result<(), IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            sqlx::query("DELETE FROM authenticators WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            sqlx::query("DELETE FROM passkeys WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            sqlx::query("DELETE FROM account_identities WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            sqlx::query("DELETE FROM accounts WHERE id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            Ok(())
+        }
+        .await;
+        finish_immediate(&mut connection, result).await
     }
 
     /// Returns the delegated subject bound to one local Membership.

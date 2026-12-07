@@ -71,6 +71,10 @@ use computer_socket::{computer_screen, computer_socket};
 pub(crate) use computer_socket::{
     pause_attach_for_test, pause_claim_for_test, pause_inherit_for_test, pause_restate_for_test,
 };
+pub(crate) use directory::{
+    SpaceDirectory, SpaceDirectoryError, SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated,
+    SpaceDirectoryMember,
+};
 pub(crate) use fanout::FanoutRouter;
 use files::{
     bot_file_download, bot_file_upload, bot_message, bot_page_create, bot_page_save, file_download,
@@ -127,6 +131,7 @@ mod card_sandbox;
 mod client;
 mod computer_socket;
 mod delegated;
+mod directory;
 pub(crate) mod fanout;
 mod files;
 mod guard;
@@ -292,7 +297,10 @@ impl SpaceServer {
     }
 
     /// Stops Runs for one delegated Account after the deployment froze it.
-    pub(crate) async fn freeze_delegated_account(&self, subject: &str) -> Result<bool, String> {
+    pub(crate) async fn freeze_delegated_account(
+        self: &Arc<Self>,
+        subject: &str,
+    ) -> Result<bool, String> {
         let stopped = self.stop_delegated_account_work(subject).await?;
         if stopped {
             let account = self
