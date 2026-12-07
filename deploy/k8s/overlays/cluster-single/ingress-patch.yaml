@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+spec:
+  tls:
+    - hosts:
+        - neha.example.com
+      secretName: neha-gateway-tls
+  rules:
+    - host: neha.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: neha-gateway
+                port:
+                  number: 7337

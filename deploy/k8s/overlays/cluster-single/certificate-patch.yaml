@@ -1,0 +1,13 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+spec:
+  secretName: neha-gateway-tls
+  dnsNames:
+    - neha.example.com
+  issuerRef:
+    name: neha-letsencrypt-dns01
+    kind: ClusterIssuer
+    group: cert-manager.io

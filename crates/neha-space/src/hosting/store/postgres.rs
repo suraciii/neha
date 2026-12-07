@@ -8,6 +8,7 @@ use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::time::Timestamp;
 use sha2::{Digest, Sha256};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgConnection, PgPool, Row};
 
 use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
@@ -15,10 +16,10 @@ use crate::postgres::{pg_query, pg_query_as, pg_query_scalar};
 
 use super::{
     DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal, HostError,
-    HostInvitation, HostMaintenanceLock, HostSession, HostSpace, HostSpaceInvitation,
-    HostSpaceInvitationSummary, HostSpaceMember, SessionRevocation, SpaceInvitationLookup,
-    SpaceLeave, SpaceSession, normalize_invitation_label, normalize_username,
-    space_invitation_token,
+    HostInvitation, HostMaintenanceLock, HostSession, HostSpace, HostSpaceDirectoryLock,
+    HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, SessionRevocation,
+    SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
+    normalize_username, space_invitation_token,
 };
 
 mod security;
@@ -27,6 +28,7 @@ mod security;
 pub(crate) struct PostgresHostStore {
     pool: PgPool,
     control_pool: PgPool,
+    directory_lock_pool: PgPool,
 }
 
 impl HostAccount {
@@ -137,7 +139,15 @@ impl PostgresHostStore {
         crate::postgres::verify_schema_versions(&pool)
             .await
             .map_err(|error| HostError::Invalid(error.to_string()))?;
-        Ok(Self { pool, control_pool })
+        let directory_lock_pool = PgPoolOptions::new()
+            .max_connections(16)
+            .connect_with(control_pool.connect_options().as_ref().clone())
+            .await?;
+        Ok(Self {
+            pool,
+            control_pool,
+            directory_lock_pool,
+        })
     }
 
     /// Reads the physical Host baseline version once at startup.
@@ -1944,19 +1954,67 @@ impl PostgresHostStore {
         operator_owner: Option<Id>,
     ) -> Result<(), HostError> {
         let mut transaction = self.pool.begin().await?;
+        lock_space_directory_in(&mut transaction, space_id).await?;
+        self.apply_space_directory_in(&mut transaction, space_id, owner, roles, operator_owner)
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Writes one directory in the transaction that already owns its Space lock.
+    pub(super) async fn apply_space_directory_locked(
+        &self,
+        lock: HostSpaceDirectoryLock,
+        space_id: Id,
+        owner: Id,
+        roles: &[(Id, &str)],
+        operator_owner: Option<Id>,
+    ) -> Result<(), HostError> {
+        let HostSpaceDirectoryLock::Postgres { mut transaction } = lock else {
+            return Err(HostError::Invalid(
+                "the PostgreSQL directory lock is unavailable".to_owned(),
+            ));
+        };
+        self.apply_space_directory_in(&mut transaction, space_id, owner, roles, operator_owner)
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Takes the per-Space advisory lock before the caller reads the Record.
+    pub(super) async fn lock_space_directory(
+        &self,
+        space_id: Id,
+    ) -> Result<HostSpaceDirectoryLock, HostError> {
+        // The business and control pools may both be at their two-connection
+        // minimum. Keep ordering leases on a dedicated pool so cold provisioning
+        // can still use the control pool for its temporary node registration.
+        let mut transaction = self.directory_lock_pool.begin().await?;
+        lock_space_directory_in(&mut transaction, space_id).await?;
+        Ok(HostSpaceDirectoryLock::Postgres { transaction })
+    }
+
+    async fn apply_space_directory_in(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        space_id: Id,
+        owner: Id,
+        roles: &[(Id, &str)],
+        operator_owner: Option<Id>,
+    ) -> Result<(), HostError> {
         if let Some(operator_owner) = operator_owner {
             pg_query("UPDATE host_accounts SET is_operator = 0")
-                .execute(&mut *transaction)
+                .execute(&mut **transaction)
                 .await?;
             pg_query("UPDATE host_accounts SET is_operator = 1 WHERE id = ?")
                 .bind(operator_owner.to_string())
-                .execute(&mut *transaction)
+                .execute(&mut **transaction)
                 .await?;
         }
         pg_query("UPDATE host_spaces SET owner_account_id = ? WHERE id = ?")
             .bind(owner.to_string())
             .bind(space_id.to_string())
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?;
         for (account, role) in roles {
             if !matches!(*role, "owner" | "admin" | "member") {
@@ -1971,10 +2029,9 @@ impl PostgresHostStore {
             .bind(account.to_string())
             .bind(*role)
             .bind(Timestamp::now().as_microseconds())
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?;
         }
-        transaction.commit().await?;
         Ok(())
     }
 
@@ -3528,6 +3585,17 @@ impl PostgresHostStore {
     }
 }
 
+async fn lock_space_directory_in(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    space_id: Id,
+) -> Result<(), HostError> {
+    pg_query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")
+        .bind(space_id.to_string())
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
 /// The columns every `HostAccount` read expects. Reads name their columns
 /// instead of `SELECT *`: SQLx's SQLite statement cache keeps the column
 /// metadata from prepare time, so a migration that widens a table can leave a
@@ -4567,6 +4635,24 @@ impl HostBackendInternal for PostgresHostStore {
                 Ok(None)
             }
         })
+    }
+
+    fn lock_space_directory(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<HostSpaceDirectoryLock, HostError>> {
+        Box::pin(self.lock_space_directory(space_id))
+    }
+
+    fn apply_space_directory_locked<'a>(
+        &'a self,
+        lock: HostSpaceDirectoryLock,
+        space_id: Id,
+        owner: Id,
+        roles: &'a [(Id, &'a str)],
+        operator_owner: Option<Id>,
+    ) -> BoxFuture<'a, Result<(), HostError>> {
+        Box::pin(self.apply_space_directory_locked(lock, space_id, owner, roles, operator_owner))
     }
 
     fn reset_password<'a>(

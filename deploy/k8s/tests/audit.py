@@ -237,6 +237,7 @@ def audit(cluster: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> None:
     assert space_image and space_image == supervisor_image, (
         "Space and Supervisor must pass the same Worker image"
     )
+
     assert space_env.get("NEHA_WORKER_SUPERVISOR_URL", {}).get("value"), (
         "Cluster Space Pods must configure the Kubernetes Supervisor"
     )
@@ -337,18 +338,45 @@ def audit(cluster: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> None:
     )
 
 
+def audit_single_origin(cluster: list[dict[str, Any]]) -> None:
+    gateway = one(cluster, "Deployment", "neha-gateway", SYSTEM)
+    gateway_env = env(pod_template(gateway)["spec"]["containers"][0])
+    assert value(gateway_env["NEHA_GATEWAY_SINGLE_SPACE_ADDRESS"]) == "default"
+    assert value(gateway_env["NEHA_GATEWAY_ROOT_UPSTREAMS"]) == (
+        "http://neha-host.neha-system.svc.cluster.local:7337"
+    )
+    for name, role in (("neha-host", "host"), ("neha-space", "space")):
+        deployment = one(cluster, "Deployment", name, SYSTEM)
+        container = pod_template(deployment)["spec"]["containers"][0]
+        assert container["args"] == ["--role", role, "--single-origin"]
+        settings = env(container)
+        assert value(settings["NEHA_MULTI_SPACE"]) == "0"
+        assert "NEHA_MASTER_KEY" not in settings
+    space = one(cluster, "Deployment", "neha-space", SYSTEM)
+    assert space["spec"]["strategy"]["rollingUpdate"] == {
+        "maxSurge": 1,
+        "maxUnavailable": 0,
+    }
+    ingress = one(cluster, "Ingress", "neha-gateway", SYSTEM)
+    assert {rule["host"] for rule in ingress["spec"]["rules"]} == {"neha.example.com"}
+    assert ingress["spec"]["tls"][0]["hosts"] == ["neha.example.com"]
+    certificate = one(cluster, "Certificate", "neha-gateway", SYSTEM)
+    assert certificate["spec"]["dnsNames"] == ["neha.example.com"]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--rendered-dir",
         type=Path,
-        help="read cluster.yaml, cluster-expand.yaml, and cluster-contract.yaml",
+        help="read cluster.yaml, cluster-single.yaml, and the migration Jobs",
     )
     args = parser.parse_args()
     if args.rendered_dir:
         if yaml is None:
             raise SystemExit("PyYAML is required for the rendered Cluster manifest audit")
         cluster = load(args.rendered_dir / "cluster.yaml")
+        cluster_single = load(args.rendered_dir / "cluster-single.yaml")
         expand = load(args.rendered_dir / "cluster-expand.yaml")
         contract = load(args.rendered_dir / "cluster-contract.yaml")
     else:
@@ -368,6 +396,7 @@ def main() -> None:
             rendered = Path(temporary)
             for name, path in (
                 ("cluster", ROOT / "overlays" / "cluster"),
+                ("cluster-single", ROOT / "overlays" / "cluster-single"),
                 ("cluster-expand", ROOT / "overlays" / "cluster" / "jobs" / "expand"),
                 ("cluster-contract", ROOT / "overlays" / "cluster" / "jobs" / "contract"),
             ):
@@ -375,9 +404,12 @@ def main() -> None:
                 with (rendered / f"{name}.yaml").open("w", encoding="utf-8") as stream:
                     yaml.safe_dump_all(documents, stream)
             cluster = load(rendered / "cluster.yaml")
+            cluster_single = load(rendered / "cluster-single.yaml")
             expand = load(rendered / "cluster-expand.yaml")
             contract = load(rendered / "cluster-contract.yaml")
     audit(cluster, [*expand, *contract])
+    audit(cluster_single, [*expand, *contract])
+    audit_single_origin(cluster_single)
 
 
 if __name__ == "__main__":

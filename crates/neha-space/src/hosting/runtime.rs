@@ -123,15 +123,7 @@ impl Hosting {
             self.pause_default_reservation().await;
         }
         if self.role == Role::Host && self.proxy.deployment().is_cluster() {
-            if let Err(error) = self
-                .space_backend
-                .provision_cold(id, &self.subject(id, owner.id), &owner.display_name)
-                .await
-            {
-                let _ = self.store.forget_space(id).await;
-                return Err(error.into());
-            }
-            self.store.activate_space(id).await?;
+            self.finish_cold_space(&space, owner).await?;
             return self
                 .store
                 .space(id)
@@ -169,6 +161,36 @@ impl Hosting {
                 Err(error)
             }
         }
+    }
+
+    /// Finishes cold bootstrap without opening a Space runtime. A retry after
+    /// another Host committed the Record only needs to activate the Host row.
+    pub(super) async fn finish_cold_space(
+        &self,
+        space: &HostSpace,
+        owner: &HostAccount,
+    ) -> Result<(), HostingError> {
+        let _provisioning = self.store.lock_space_directory(space.id).await?;
+        let subject = self.subject(space.id, owner.id);
+        self.space_backend
+            .provision_cold(space.id, &subject, &owner.display_name)
+            .await?;
+        #[cfg(feature = "test-support")]
+        pause_cold_provision(space.id).await;
+        let directory = self.space_backend.read_directory(space.id).await?;
+        let owner_id = directory.accounts.get(&subject).copied();
+        if !owner_id.is_some_and(|owner| {
+            directory
+                .roles
+                .iter()
+                .any(|(user, role)| *user == owner && role.owns())
+        }) {
+            return Err(HostingError::Unavailable(
+                "the cold Space Owner join is incomplete".to_owned(),
+            ));
+        }
+        self.store.activate_space(space.id).await?;
+        Ok(())
     }
 
     /// Makes the host directory current for one management action from the
@@ -1318,14 +1340,19 @@ impl Hosting {
     /// Wakes one active Space through the Gateway, or locally when none exists.
     #[cfg(feature = "postgres")]
     pub(super) async fn wake_space(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
-        if let Some(gateway) = std::env::var("NEHA_GATEWAY_URL")
-            .ok()
-            .map(|value| value.trim().trim_end_matches('/').to_owned())
-            .filter(|value| !value.is_empty())
-        {
+        if let Some(gateway) = self.gateway_url() {
             return self.wake_space_through_gateway(id, &gateway).await;
         }
         self.wake_space_local(id).await
+    }
+
+    fn gateway_url(&self) -> Option<String> {
+        self.gateway_url.get().cloned().or_else(|| {
+            std::env::var("NEHA_GATEWAY_URL")
+                .ok()
+                .map(|value| value.trim().trim_end_matches('/').to_owned())
+                .filter(|value| !value.is_empty())
+        })
     }
 
     /// Opens one active Space in this process without routing through the Gateway.
@@ -1443,11 +1470,7 @@ impl Hosting {
     /// Activates a restored Space through the Gateway or a healthy Space Pod.
     async fn unfreeze_space_through_gateway(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
         let path = format!("/internal/spaces/{id}/unfreeze");
-        if let Some(gateway) = std::env::var("NEHA_GATEWAY_URL")
-            .ok()
-            .map(|value| value.trim().trim_end_matches('/').to_owned())
-            .filter(|value| !value.is_empty())
-        {
+        if let Some(gateway) = self.gateway_url() {
             let url = reqwest::Url::parse(&format!("{gateway}{path}"))
                 .map_err(|error| HostingError::Message(format!("the Gateway URL: {error}")))?;
             return self.post_unfreeze(url, &path).await;

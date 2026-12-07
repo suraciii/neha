@@ -456,13 +456,56 @@ async fn root_requests_rotate_and_unknown_subdomains_expire_on_refresh() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_single_space_cluster_routes_the_root_origin_to_its_owner() {
-    let owner = server(Router::new().fallback(|| async { "owner" })).await;
-    let snapshot = snapshot(
-        vec![node(owner.addr, false)],
-        vec![placement(SPACE.parse().unwrap(), Some(owner.addr))],
+async fn an_unplaced_single_origin_default_is_unavailable() {
+    let host = server(Router::new().fallback(|| async { "host" })).await;
+    let snapshot = snapshot_at(
+        "default",
+        Vec::new(),
+        vec![placement(SPACE.parse().unwrap(), None)],
     );
-    let gateway = single_space_gateway(snapshot).await;
+    let (gateway, _directory, _roots) = single_space_gateway(vec![host], snapshot).await;
+    let status = reqwest::Client::new()
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_origin_owner_move_retries_the_default_with_the_validated_owner() {
+    let old_requests = Arc::new(Mutex::new(Vec::new()));
+    let new_requests = Arc::new(Mutex::new(Vec::new()));
+    let old_state = Arc::clone(&old_requests);
+    let new_state = Arc::clone(&new_requests);
+    let new = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&new_state);
+        async move {
+            record(&state, request).await;
+            "new owner"
+        }
+    }))
+    .await;
+    let new_addr = new.addr.to_string();
+    let old = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&old_state);
+        let owner = new_addr.clone();
+        async move {
+            record(&state, request).await;
+            misdirected(&owner)
+        }
+    }))
+    .await;
+    let snapshot = snapshot_at(
+        "default",
+        vec![node(old.addr, false), node(new.addr, false)],
+        vec![placement(SPACE.parse().unwrap(), Some(old.addr))],
+    );
+    let host = server(Router::new().fallback(|| async { "host" })).await;
+    let (gateway, _directory, _roots) = single_space_gateway(vec![host], snapshot).await;
     let text = reqwest::Client::new()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", DOMAIN)
@@ -472,7 +515,9 @@ async fn a_single_space_cluster_routes_the_root_origin_to_its_owner() {
         .text()
         .await
         .unwrap();
-    assert_eq!(text, "owner");
+    assert_eq!(text, "new owner");
+    assert_eq!(old_requests.lock().unwrap().len(), 1);
+    assert_eq!(new_requests.lock().unwrap().len(), 1);
     gateway.shutdown().await;
 }
 

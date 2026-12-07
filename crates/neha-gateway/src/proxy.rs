@@ -19,7 +19,6 @@ use axum::http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri, Version, header,
 };
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
 use http_body::Body as HttpBody;
 use http_body::Frame;
 use http_body_util::BodyExt as _;
@@ -159,8 +158,6 @@ async fn start(
     let state = Arc::new(State::new(config, directory).await?);
     let addr = listener.local_addr()?;
     let router = Router::new()
-        .route("/healthz", get(|| async { "ok" }))
-        .route("/readyz", get(ready))
         .fallback(handle)
         .layer(Extension(state.clone()))
         .into_make_service_with_connect_info::<SocketAddr>();
@@ -198,14 +195,6 @@ async fn start(
         server,
         refresh,
     })
-}
-
-async fn ready(Extension(state): Extension<Arc<State>>) -> Response {
-    if state.snapshot().is_ok() {
-        StatusCode::OK.into_response()
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE.into_response()
-    }
 }
 
 struct SnapshotCell {
@@ -345,6 +334,14 @@ impl State {
         &self.config.root_upstreams[index % self.config.root_upstreams.len()]
     }
 
+    fn health(&self, ready: bool) -> Response {
+        if !ready || self.snapshot().is_ok() {
+            StatusCode::OK.into_response()
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+
     fn spawn_tunnel<F>(&self, tunnel: F)
     where
         F: Future<Output = ()> + Send + 'static,
@@ -465,6 +462,19 @@ async fn handle(
     if request.uri().path().starts_with("/internal/") {
         return state.internal(request, peer).await;
     }
+    if matches!(request.uri().path(), "/healthz" | "/readyz") {
+        // Subdomain deployments keep the Gateway's local probe answers. In
+        // SingleOrigin the public root health endpoints belong to the Host,
+        // just like the rest of the Control Plane surface.
+        if state.config.single_space_address.is_some()
+            && let Ok(host) = single_host(request.headers())
+            && authority_host(&host).as_deref() == Some(state.config.domain.as_str())
+        {
+            let upstream = state.select_root().to_owned();
+            return state.forward_root(request, peer, &upstream).await;
+        }
+        return state.health(request.uri().path() == "/readyz");
+    }
     let host = match single_host(request.headers()) {
         Ok(host) => host,
         Err(status) => return status.into_response(),
@@ -475,6 +485,33 @@ async fn handle(
     };
     if hostname == state.config.domain {
         if let Some(address) = &state.config.single_space_address {
+            let path = request.uri().path();
+            if host_plane_path(path) {
+                let upstream = state.select_root().to_owned();
+                return state.forward_root(request, peer, &upstream).await;
+            }
+            let space_api = path == "/api" || path.starts_with("/api/");
+            if !space_api && !is_websocket_upgrade(request.headers()) {
+                let placed = state
+                    .snapshot()
+                    .ok()
+                    .and_then(|snapshot| snapshot.space(address).and_then(|space| space.owner));
+                let placed = if placed.is_some() {
+                    placed
+                } else {
+                    if state.refresh().await.is_ok() {
+                        state.snapshot().ok().and_then(|snapshot| {
+                            snapshot.space(address).and_then(|space| space.owner)
+                        })
+                    } else {
+                        None
+                    }
+                };
+                if placed.is_none() {
+                    let upstream = state.select_root().to_owned();
+                    return state.forward_root(request, peer, &upstream).await;
+                }
+            }
             return state
                 .space(
                     request,
@@ -502,6 +539,13 @@ async fn handle(
             RouteKind::Public,
         )
         .await
+}
+
+fn host_plane_path(path: &str) -> bool {
+    path == "/api/host"
+        || path.starts_with("/api/host/")
+        || matches!(path, "/metrics" | "/internal")
+        || path.starts_with("/internal/")
 }
 
 #[derive(Clone, Copy)]
@@ -596,7 +640,23 @@ impl State {
             };
             placement = selector.lookup(&snapshot).cloned();
         }
-        if placement.is_none() && matches!(route, RouteKind::Public | RouteKind::PublicSingle) {
+        if placement.is_none() && route == RouteKind::PublicSingle {
+            // The root origin is the deployment itself, not an unknown
+            // subdomain. A missing default Space means setup or placement is
+            // pending; it must not become a cacheable 404.
+            if self.refresh().await.is_err() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            snapshot = match self.snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(status) => return status.into_response(),
+            };
+            placement = selector.lookup(&snapshot).cloned();
+            if placement.is_none() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
+        if placement.is_none() && route == RouteKind::Public {
             let client_ip = forwarded(&self.config, peer, request.headers()).0;
             if !self.unknown.lock().expect("Gateway unknown limiter").allow(
                 &state_host(&request),
@@ -606,8 +666,7 @@ impl State {
             ) {
                 return rate_limited();
             }
-            if route == RouteKind::Public
-                && let SpaceSelector::Address(address) = selector
+            if let SpaceSelector::Address(address) = selector
                 && self
                     .negative
                     .lock()
@@ -625,7 +684,6 @@ impl State {
             };
             placement = selector.lookup(&snapshot).cloned();
             if placement.is_none()
-                && route == RouteKind::Public
                 && let SpaceSelector::Address(address) = selector
             {
                 self.negative

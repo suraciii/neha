@@ -70,19 +70,104 @@ impl Node {
         mailer: Option<Mailer>,
         storage: Storage,
     ) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let running = Hosting::start_postgres_for_test(
+        Self::start_with_multi(
+            directory,
+            pool,
+            control,
+            role,
+            worker_config,
+            mailer,
+            (storage, true),
+        )
+        .await
+    }
+
+    async fn start_single(
+        directory: TempDir,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        role: Role,
+    ) -> Self {
+        Self::start_with_multi(
+            directory,
+            pool,
+            control,
+            role,
+            None,
+            None,
+            (Storage::Local, false),
+        )
+        .await
+    }
+
+    async fn start_single_with_ui(
+        directory: TempDir,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        role: Role,
+        ui: Option<std::path::PathBuf>,
+    ) -> Self {
+        let root = directory.path().to_path_buf();
+        Self::start_with_config(
+            directory,
+            pool,
+            control,
+            role,
             Config {
-                root: directory.path().to_path_buf(),
+                root,
+                storage: Storage::Local,
+                domain: DOMAIN.to_owned(),
+                origin: ORIGIN.to_owned(),
+                ui,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+        )
+        .await
+    }
+
+    async fn start_with_multi(
+        directory: TempDir,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        role: Role,
+        worker_config: Option<WorkerConfig>,
+        mailer: Option<Mailer>,
+        mode: (Storage, bool),
+    ) -> Self {
+        let (storage, multi_space) = mode;
+        let root = directory.path().to_path_buf();
+        Self::start_with_config(
+            directory,
+            pool,
+            control,
+            role,
+            Config {
+                root,
                 storage,
                 domain: DOMAIN.to_owned(),
                 origin: ORIGIN.to_owned(),
                 ui: None,
-                multi_space: true,
+                multi_space,
                 worker_config,
                 mailer,
             },
+        )
+        .await
+    }
+
+    async fn start_with_config(
+        directory: TempDir,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        role: Role,
+        config: Config,
+    ) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let running = Hosting::start_postgres_for_test(
+            config,
             listener,
             role,
             pool,
@@ -677,7 +762,13 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
             json!({"token": token(space_invitation["url"].as_str().unwrap())}),
         )
         .await;
-    assert_eq!(accepted.status(), HttpStatus::OK);
+    let accepted_status = accepted.status();
+    if accepted_status != HttpStatus::OK {
+        panic!(
+            "invitation accept failed: {accepted_status} {}",
+            accepted.text().await.unwrap()
+        );
+    }
     let handoff = accepted.json::<Value>().await.unwrap();
     let member_space_cookie =
         exchange_handoff(&first, &address, handoff["url"].as_str().unwrap()).await;
@@ -892,6 +983,980 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
 
     first.running.shutdown().await;
     second.running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_control() {
+    let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        eprintln!("skipping PostgreSQL SingleOrigin Host test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    struct RestoreMetricsToken;
+    impl Drop for RestoreMetricsToken {
+        fn drop(&mut self) {
+            neha_space::metrics::restore_token_for_test();
+        }
+    }
+    let _metrics_token = RestoreMetricsToken;
+    neha_space::metrics::set_token_for_test(Some("cluster-single-metrics-token"));
+    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+
+    for origin in [
+        "http://neha.test",
+        "https://localhost",
+        "https://neha-abc.localhost",
+        "https://127.0.0.1",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let result = Hosting::start_postgres_for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: reqwest::Url::parse(origin)
+                    .unwrap()
+                    .host_str()
+                    .unwrap()
+                    .to_owned(),
+                origin: origin.to_owned(),
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            listener,
+            Role::Host,
+            (*pool).clone(),
+            control.clone(),
+            [1; 32],
+            SECRET,
+            "127.0.0.1/32",
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "Cluster SingleOrigin accepted Local origin {origin}"
+        );
+    }
+
+    let host = Node::start_single(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+    )
+    .await;
+    let owner = Node::start_single(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Space,
+    )
+    .await;
+    let other_owner = Node::start_single(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Space,
+    )
+    .await;
+    let setup_url = host.running.setup_url().expect("a SingleOrigin setup URL");
+    let setup_token = reqwest::Url::parse(setup_url)
+        .unwrap()
+        .fragment()
+        .unwrap()
+        .to_owned();
+    let setup = host
+        .root_post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": setup_token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), HttpStatus::OK, "{setup:?}");
+    let root_cookie = cookie(&setup, "__Host-neha_host");
+    assert!(
+        setup
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .all(|value| !value.starts_with("neha_host_"))
+    );
+    let config = host
+        .root_get("/api/host/config")
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(config["initialized"], json!(true));
+    assert_eq!(config["ux_mode"], json!("single"));
+    assert_eq!(config["address_mode"], json!("single_origin"));
+    assert_eq!(config["require_email"], json!(true));
+    let space_id = config["default_space_id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap();
+    assert!(
+        owner.running.space_server_for_test(space_id).is_none(),
+        "the stateless Host only provisions the cold default Space"
+    );
+    assert_eq!(
+        owner.root_get("/api/host/config").await.status(),
+        HttpStatus::NOT_FOUND
+    );
+
+    let me = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &root_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), HttpStatus::OK, "{me:?}");
+    let server = owner.running.space_server_for_test(space_id).unwrap();
+    let misdirected = other_owner
+        .client
+        .get(format!("{}/api/me", other_owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &root_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(misdirected.status(), HttpStatus::MISDIRECTED_REQUEST);
+    assert_eq!(
+        misdirected.headers().get("x-neha-owner-addr").unwrap(),
+        owner.authority()
+    );
+    let invitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({"label": "Cluster member"}),
+        )
+        .await;
+    assert_eq!(invitation.status(), HttpStatus::OK, "{invitation:?}");
+    let invitation = invitation.json::<Value>().await.unwrap();
+    let registered = host
+        .root_post(
+            "/api/host/space-invitations/register",
+            None,
+            json!({
+                "token": token(invitation["url"].as_str().unwrap()),
+                "email": "member@example.com",
+                "display_name": "Member",
+                "local_name": "Member",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(registered.status(), HttpStatus::OK, "{registered:?}");
+    let member_cookie = cookie(&registered, "__Host-neha_host");
+    let member_me = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(member_me.status(), HttpStatus::OK, "{member_me:?}");
+    let member_me = member_me.json::<Value>().await.unwrap();
+    assert_eq!(member_me["display_name"], json!("Member"));
+    let _member_socket = space_socket(&owner, DOMAIN, &member_cookie).await;
+    let second_invitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({"label": "Same Host name"}),
+        )
+        .await;
+    assert_eq!(second_invitation.status(), HttpStatus::OK);
+    let second_invitation = second_invitation.json::<Value>().await.unwrap();
+    let second_member = host
+        .root_post(
+            "/api/host/space-invitations/register",
+            None,
+            json!({
+                "token": token(second_invitation["url"].as_str().unwrap()),
+                "email": "member-two@example.com",
+                "display_name": "Member",
+                "local_name": "Other",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(second_member.status(), HttpStatus::OK, "{second_member:?}");
+    let second_member_cookie = cookie(&second_member, "__Host-neha_host");
+    let second_me = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &second_member_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second_me.status(), HttpStatus::OK, "{second_me:?}");
+    assert_eq!(
+        second_me.json::<Value>().await.unwrap()["display_name"],
+        json!("Other")
+    );
+    let conflict_invitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({"label": "Name conflict"}),
+        )
+        .await;
+    assert_eq!(conflict_invitation.status(), HttpStatus::OK);
+    let conflict_invitation = conflict_invitation.json::<Value>().await.unwrap();
+    let conflict_token = token(conflict_invitation["url"].as_str().unwrap());
+    let conflict = host
+        .root_post(
+            "/api/host/space-invitations/register",
+            None,
+            json!({
+                "token": conflict_token,
+                "email": "member-three@example.com",
+                "display_name": "Third",
+                "local_name": "Member",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    let conflict_status = conflict.status();
+    let conflict_cookie = cookie(&conflict, "__Host-neha_host");
+    assert_eq!(conflict_status, HttpStatus::CONFLICT, "{conflict:?}");
+    assert_eq!(
+        conflict.json::<Value>().await.unwrap()["code"],
+        json!("name_taken")
+    );
+    let renamed = host
+        .root_post(
+            "/api/host/space-invitations/accept",
+            Some(&conflict_cookie),
+            json!({"token": conflict_token, "display_name": "Renamed"}),
+        )
+        .await;
+    assert_eq!(renamed.status(), HttpStatus::OK, "{renamed:?}");
+    let renamed_me = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &conflict_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(renamed_me.status(), HttpStatus::OK, "{renamed_me:?}");
+    assert_eq!(
+        renamed_me.json::<Value>().await.unwrap()["display_name"],
+        json!("Renamed")
+    );
+    let owner_local = server_test::identity(&server)
+        .owner_account()
+        .await
+        .unwrap()
+        .unwrap();
+    let member_local = server_test::identity(&server)
+        .account_by_name("Member")
+        .await
+        .unwrap()
+        .unwrap();
+    server_test::execute_command(
+        &server,
+        &owner_local,
+        CommandCall::UserSetRole {
+            user: member_local.id,
+            role: neha::role::Role::Admin,
+        },
+    )
+    .await
+    .unwrap();
+    let removed = owner
+        .client
+        .post(format!(
+            "{}/api/space/members/{}/remove",
+            owner.base, member_local.id
+        ))
+        .header("host", DOMAIN)
+        .header("cookie", &root_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), HttpStatus::NO_CONTENT, "{removed:?}");
+    let reinvitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({"label": "Reinvite former Admin"}),
+        )
+        .await;
+    assert_eq!(reinvitation.status(), HttpStatus::OK);
+    let reinvitation = reinvitation.json::<Value>().await.unwrap();
+    let accepted = host
+        .root_post(
+            "/api/host/space-invitations/accept",
+            Some(&member_cookie),
+            json!({"token": token(reinvitation["url"].as_str().unwrap())}),
+        )
+        .await;
+    assert_eq!(accepted.status(), HttpStatus::OK, "{accepted:?}");
+    let repaired = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(repaired.status(), HttpStatus::OK, "{repaired:?}");
+    assert_eq!(
+        server_test::state(&server)
+            .read()
+            .unwrap()
+            .users
+            .get(&member_local.id)
+            .unwrap()
+            .role,
+        neha::role::Role::Member
+    );
+    let _repaired_socket = space_socket(&owner, DOMAIN, &member_cookie).await;
+    let owner_metrics = owner
+        .client
+        .get(format!("{}/metrics", owner.base))
+        .header("host", DOMAIN)
+        .bearer_auth("cluster-single-metrics-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(owner_metrics.status(), HttpStatus::OK);
+    let owner_metrics = owner_metrics.text().await.unwrap();
+    assert!(
+        owner_metrics.contains("neha_record_seq "),
+        "{owner_metrics}"
+    );
+    assert!(
+        owner_metrics.contains("neha_ws_clients 1"),
+        "{owner_metrics}"
+    );
+    let host_metrics = host
+        .client
+        .get(format!("{}/metrics", host.base))
+        .header("host", DOMAIN)
+        .bearer_auth("cluster-single-metrics-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(host_metrics.status(), HttpStatus::OK);
+    let ticket = owner
+        .client
+        .post(format!("{}/api/computer/ticket", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &root_cookie)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ticket.status(), HttpStatus::FORBIDDEN);
+
+    let internal_path = format!("/internal/spaces/{space_id}/freeze");
+    let unsigned = owner
+        .client
+        .post(format!("{}{internal_path}", owner.base))
+        .header("host", DOMAIN)
+        .json(&json!({"epoch": server_test::fencing_token_for_test(&server) + 1}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unsigned.status(), HttpStatus::FORBIDDEN);
+
+    let before_refresh = server_test::store(&server).last_seq().await.unwrap();
+    let invitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({"label": "Cluster SingleOrigin"}),
+        )
+        .await;
+    assert_eq!(invitation.status(), HttpStatus::OK, "{invitation:?}");
+    let after_refresh = server_test::store(&server).last_seq().await.unwrap();
+    assert!(
+        after_refresh > before_refresh,
+        "the Host's InvitationRefresh reaches the remote Owner"
+    );
+
+    let login = host
+        .root_post(
+            "/api/host/login",
+            None,
+            json!({
+                "identifier": "owner@example.com",
+                "password": "correct horse battery",
+                "client": {"kind": "cli", "name": "revoke-me"},
+            }),
+        )
+        .await;
+    assert_eq!(login.status(), HttpStatus::OK);
+    let revoked_cookie = cookie(&login, "__Host-neha_host");
+    let sessions = host
+        .client
+        .get(format!("{}/api/host/sessions", host.base))
+        .header("host", DOMAIN)
+        .header("cookie", &root_cookie)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let revoked_session = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["name"] == json!("revoke-me"))
+        .expect("the second Session")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut socket = space_socket(&owner, DOMAIN, &revoked_cookie).await;
+    let revoked = host
+        .client
+        .delete(format!("{}/api/host/sessions/{revoked_session}", host.base))
+        .header("host", DOMAIN)
+        .header("cookie", &root_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), HttpStatus::NO_CONTENT, "{revoked:?}");
+    assert_socket_ended(&mut socket).await;
+
+    drop(server);
+    other_owner.running.shutdown().await;
+    owner.running.shutdown().await;
+    host.running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
+    let Some(database_url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+        return;
+    };
+    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+    let host = Node::start_single(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+    )
+    .await;
+    let owner = Node::start_single(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control,
+        Role::Space,
+    )
+    .await;
+    let gateway_directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    gateway_directory.set(neha_gateway::ClusterSnapshot {
+        active: std::collections::HashMap::new(),
+        by_id: std::collections::HashMap::new(),
+        nodes: vec![neha_gateway::ClusterNode {
+            pod_id: uuid::Uuid::new_v4(),
+            addr: owner.running.addr,
+            draining: false,
+        }],
+    });
+    let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(
+        neha_gateway::Config {
+            domain: DOMAIN.to_owned(),
+            root_upstreams: vec![host.authority().to_owned()],
+            single_space_address: Some("default".to_owned()),
+            secret: SECRET.as_bytes().to_vec(),
+            trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
+            connect_timeout: Duration::from_millis(750),
+            response_header_timeout: Duration::from_secs(30),
+            refresh_interval: Duration::from_secs(1),
+            websocket_idle_timeout: Duration::from_secs(300),
+            unknown_rate_limit: 2,
+            unknown_rate_window: Duration::from_secs(10),
+        },
+        gateway_listener,
+        gateway_directory.clone(),
+    )
+    .await
+    .unwrap();
+    host.running
+        .set_gateway_url_for_test(format!("http://{}", gateway.addr));
+    let setup_url = host.running.setup_url().unwrap().to_owned();
+    let setup_token = reqwest::Url::parse(&setup_url)
+        .unwrap()
+        .fragment()
+        .unwrap()
+        .to_owned();
+    let setup = host
+        .root_post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": setup_token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), HttpStatus::OK, "{setup:?}");
+    let root_cookie = cookie(&setup, "__Host-neha_host");
+    let config = host
+        .root_get("/api/host/config")
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_id = config["default_space_id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap();
+    let placement = neha_gateway::SpacePlacement {
+        id: space_id,
+        owner: None,
+        active: true,
+    };
+    gateway_directory.set(neha_gateway::ClusterSnapshot {
+        active: std::collections::HashMap::from([("default".to_owned(), placement.clone())]),
+        by_id: std::collections::HashMap::from([(space_id, placement)]),
+        nodes: vec![neha_gateway::ClusterNode {
+            pod_id: uuid::Uuid::new_v4(),
+            addr: owner.running.addr,
+            draining: false,
+        }],
+    });
+    gateway.refresh().await.unwrap();
+    let invitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({"label": "Cold entry"}),
+        )
+        .await;
+    assert_eq!(invitation.status(), HttpStatus::OK);
+    let invitation = invitation.json::<Value>().await.unwrap();
+    let invitation_token = token(invitation["url"].as_str().unwrap());
+    let registered = host
+        .root_post(
+            "/api/host/space-invitations/register",
+            None,
+            json!({
+                "token": invitation_token,
+                "email": "member@example.com",
+                "display_name": "Member",
+                "local_name": "Chosen",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(registered.status(), HttpStatus::OK, "{registered:?}");
+    let member_cookie = cookie(&registered, "__Host-neha_host");
+    let me = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), HttpStatus::OK, "{me:?}");
+    assert_eq!(
+        me.json::<Value>().await.unwrap()["display_name"],
+        json!("Chosen")
+    );
+    gateway.shutdown().await;
+    owner.running.shutdown().await;
+    host.running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_member_provision_pending_survives_a_lease_release_race() {
+    let Some(database_url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+        return;
+    };
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
+        .await
+        .unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+    let host = Node::start_single(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+    )
+    .await;
+    let owner = Node::start_single(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control,
+        Role::Space,
+    )
+    .await;
+    let gateway_directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    gateway_directory.set(neha_gateway::ClusterSnapshot {
+        active: std::collections::HashMap::new(),
+        by_id: std::collections::HashMap::new(),
+        nodes: vec![neha_gateway::ClusterNode {
+            pod_id: uuid::Uuid::new_v4(),
+            addr: owner.running.addr,
+            draining: false,
+        }],
+    });
+    let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(
+        neha_gateway::Config {
+            domain: DOMAIN.to_owned(),
+            root_upstreams: vec![host.authority().to_owned()],
+            single_space_address: Some("default".to_owned()),
+            secret: SECRET.as_bytes().to_vec(),
+            trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
+            connect_timeout: Duration::from_millis(750),
+            response_header_timeout: Duration::from_secs(30),
+            refresh_interval: Duration::from_secs(1),
+            websocket_idle_timeout: Duration::from_secs(300),
+            unknown_rate_limit: 2,
+            unknown_rate_window: Duration::from_secs(10),
+        },
+        gateway_listener,
+        gateway_directory.clone(),
+    )
+    .await
+    .unwrap();
+    let host = Arc::new(host);
+    host.running
+        .set_gateway_url_for_test(format!("http://{}", gateway.addr));
+    let setup_url = host.running.setup_url().unwrap().to_owned();
+    let setup_token = reqwest::Url::parse(&setup_url)
+        .unwrap()
+        .fragment()
+        .unwrap()
+        .to_owned();
+    let setup = host
+        .root_post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": setup_token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), HttpStatus::OK, "{setup:?}");
+    let root_cookie = cookie(&setup, "__Host-neha_host");
+    let config = host
+        .root_get("/api/host/config")
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_id = config["default_space_id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap();
+    let placement = neha_gateway::SpacePlacement {
+        id: space_id,
+        owner: None,
+        active: true,
+    };
+    gateway_directory.set(neha_gateway::ClusterSnapshot {
+        active: std::collections::HashMap::from([("default".to_owned(), placement.clone())]),
+        by_id: std::collections::HashMap::from([(space_id, placement)]),
+        nodes: vec![neha_gateway::ClusterNode {
+            pod_id: uuid::Uuid::new_v4(),
+            addr: owner.running.addr,
+            draining: false,
+        }],
+    });
+    gateway.refresh().await.unwrap();
+    let opened = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &root_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opened.status(), HttpStatus::OK, "{opened:?}");
+    let invitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({"label": "Lease race"}),
+        )
+        .await;
+    assert_eq!(invitation.status(), HttpStatus::OK);
+    let invitation = invitation.json::<Value>().await.unwrap();
+    let invitation_token = token(invitation["url"].as_str().unwrap());
+    let (reached, release) =
+        neha_space::hosting::test_support::pause_member_provision_for_test(space_id);
+    let registering_host = Arc::clone(&host);
+    let registering_token = invitation_token.clone();
+    let registering = tokio::spawn(async move {
+        registering_host
+            .root_post(
+                "/api/host/space-invitations/register",
+                None,
+                json!({
+                    "token": registering_token,
+                    "email": "member@example.com",
+                    "display_name": "Member",
+                    "local_name": "Chosen",
+                    "password": "correct horse battery",
+                }),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), reached.notified())
+        .await
+        .expect("the Owner receives MemberProvision before rechecking its lease");
+    sqlx::query(
+        "UPDATE space_leases SET owner_id = NULL, owner_pod_id = NULL, heartbeat_at = NULL, draining = false WHERE space_id = $1",
+    )
+    .bind(*space_id.as_uuid())
+    .execute(&admin)
+    .await
+    .unwrap();
+    release.notify_one();
+    let pending = registering.await.unwrap();
+    assert_eq!(
+        pending.status(),
+        HttpStatus::SERVICE_UNAVAILABLE,
+        "{pending:?}"
+    );
+    let member_cookie = cookie(&pending, "__Host-neha_host");
+    assert_eq!(
+        pending.json::<Value>().await.unwrap()["code"],
+        json!("member_provision_pending")
+    );
+    owner.running.stop_runtime_for_test(space_id).await;
+    let retried = host
+        .root_post(
+            "/api/host/space-invitations/accept",
+            Some(&member_cookie),
+            json!({"token": invitation_token, "display_name": "Chosen"}),
+        )
+        .await;
+    assert_eq!(retried.status(), HttpStatus::OK, "{retried:?}");
+    let me = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), HttpStatus::OK, "{me:?}");
+    assert_eq!(
+        me.json::<Value>().await.unwrap()["display_name"],
+        json!("Chosen")
+    );
+    gateway.shutdown().await;
+    owner.running.shutdown().await;
+    let host = Arc::try_unwrap(host).ok().unwrap();
+    host.running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
+    let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        eprintln!("skipping Gateway SingleOrigin role test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+    let host_directory = tempfile::tempdir().unwrap();
+    let host_ui = host_directory.path().join("ui");
+    std::fs::create_dir_all(host_ui.join("assets")).unwrap();
+    std::fs::write(
+        host_ui.join("index.html"),
+        "<!doctype html><title>Host shell</title>",
+    )
+    .unwrap();
+    std::fs::write(host_ui.join("assets/app.js"), "host asset").unwrap();
+    let host = Node::start_single_with_ui(
+        host_directory,
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+        Some(host_ui),
+    )
+    .await;
+    let owner_directory = tempfile::tempdir().unwrap();
+    let owner_ui = owner_directory.path().join("ui");
+    std::fs::create_dir_all(owner_ui.join("assets")).unwrap();
+    std::fs::write(
+        owner_ui.join("index.html"),
+        "<!doctype html><title>Space shell</title>",
+    )
+    .unwrap();
+    std::fs::write(owner_ui.join("assets/app.js"), "space asset").unwrap();
+    let owner = Node::start_single_with_ui(
+        owner_directory,
+        (*pool).clone(),
+        control,
+        Role::Space,
+        Some(owner_ui),
+    )
+    .await;
+    let direct_shell = host
+        .client
+        .get(format!("{}/", host.base))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct_shell.status(), HttpStatus::OK, "{direct_shell:?}");
+
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    directory.set(neha_gateway::ClusterSnapshot::default());
+    let gateway_config = neha_gateway::Config {
+        domain: DOMAIN.to_owned(),
+        root_upstreams: vec![host.authority().to_owned()],
+        single_space_address: Some("default".to_owned()),
+        secret: SECRET.as_bytes().to_vec(),
+        trusted_proxies: Vec::new(),
+        connect_timeout: Duration::from_millis(750),
+        response_header_timeout: Duration::from_secs(30),
+        refresh_interval: Duration::from_secs(1),
+        websocket_idle_timeout: Duration::from_secs(300),
+        unknown_rate_limit: 2,
+        unknown_rate_window: Duration::from_secs(10),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(gateway_config, listener, directory.clone())
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for (path, expected) in [("/", "Host shell"), ("/assets/app.js", "host asset")] {
+        let response = client
+            .get(format!("http://{}{path}", gateway.addr))
+            .header("host", DOMAIN)
+            .send()
+            .await
+            .unwrap();
+        if response.status() != HttpStatus::OK {
+            panic!(
+                "{path} failed: {} {}",
+                response.status(),
+                response.text().await.unwrap()
+            );
+        }
+        assert!(response.text().await.unwrap().contains(expected), "{path}");
+    }
+
+    let setup_url = host.running.setup_url().unwrap();
+    let setup_token = reqwest::Url::parse(setup_url)
+        .unwrap()
+        .fragment()
+        .unwrap()
+        .to_owned();
+    let setup = client
+        .post(format!("http://{}/api/host/setup", gateway.addr))
+        .header("host", DOMAIN)
+        .header("origin", ORIGIN)
+        .json(&json!({
+            "token": setup_token,
+            "email": "owner@example.com",
+            "display_name": "Owner",
+            "password": "correct horse battery",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(setup.status(), HttpStatus::OK, "{setup:?}");
+    let root_cookie = cookie(&setup, "__Host-neha_host");
+    let config = client
+        .get(format!("http://{}/api/host/config", gateway.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(config.status(), HttpStatus::OK);
+    let config = config.json::<Value>().await.unwrap();
+    let space_id = config["default_space_id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap();
+    let placement = neha_gateway::SpacePlacement {
+        id: space_id,
+        owner: Some(owner.running.addr),
+        active: true,
+    };
+    directory.set(neha_gateway::ClusterSnapshot {
+        active: std::collections::HashMap::from([("default".to_owned(), placement.clone())]),
+        by_id: std::collections::HashMap::from([(space_id, placement)]),
+        nodes: vec![neha_gateway::ClusterNode {
+            pod_id: uuid::Uuid::new_v4(),
+            addr: owner.running.addr,
+            draining: false,
+        }],
+    });
+    gateway.refresh().await.unwrap();
+
+    for (path, expected) in [("/", "Space shell"), ("/assets/app.js", "space asset")] {
+        let response = client
+            .get(format!("http://{}{path}", gateway.addr))
+            .header("host", DOMAIN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), HttpStatus::OK, "{path}");
+        assert!(response.text().await.unwrap().contains(expected), "{path}");
+    }
+    let boot = client
+        .get(format!("http://{}/api/host/config", gateway.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(boot.status(), HttpStatus::OK);
+    let me = client
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", DOMAIN)
+        .header("cookie", &root_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), HttpStatus::OK, "{me:?}");
+    assert_eq!(
+        host.client
+            .get(format!("{}/api/me", host.base))
+            .header("host", DOMAIN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        HttpStatus::NOT_FOUND
+    );
+    gateway.shutdown().await;
+    owner.running.shutdown().await;
+    host.running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1163,13 +2228,28 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         .json::<Value>()
         .await
         .unwrap();
-    let accepted = host
+    let space_invitation_token = token(space_invitation["url"].as_str().unwrap());
+    let mut accepted = host
         .root_post(
             "/api/host/space-invitations/accept",
             Some(&member_cookie),
-            json!({"token": token(space_invitation["url"].as_str().unwrap())}),
+            json!({"token": space_invitation_token}),
         )
         .await;
+    if accepted.status() == HttpStatus::SERVICE_UNAVAILABLE {
+        space
+            .running
+            .open_runtime_for_test(&address)
+            .await
+            .expect("the Space Owner opens");
+        accepted = host
+            .root_post(
+                "/api/host/space-invitations/accept",
+                Some(&member_cookie),
+                json!({"token": space_invitation_token}),
+            )
+            .await;
+    }
     assert_eq!(accepted.status(), HttpStatus::OK, "{accepted:?}");
     let handoff = accepted.json::<Value>().await.unwrap();
 

@@ -19,6 +19,41 @@ use sqlx::Row;
 
 use super::{Hosting, HostingError, SpaceRuntime};
 
+#[cfg(feature = "test-support")]
+type ControlPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(feature = "test-support")]
+static MEMBER_PROVISION_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, ControlPause>>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "test-support")]
+pub(super) fn pause_member_provision_for_test(space_id: Id) -> ControlPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let mut pauses = MEMBER_PROVISION_PAUSES
+        .lock()
+        .expect("Member provision pause lock");
+    pauses
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(space_id, pause.clone());
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_member_provision(space_id: Id) {
+    let pause = MEMBER_PROVISION_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space_id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// One idempotent Owner-Pod action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum ControlRequest {
@@ -31,6 +66,12 @@ pub(super) enum ControlRequest {
         space_id: Id,
         account_id: Id,
         generation: i64,
+    },
+    /// Provision one already-admitted Member's Space-local identity.
+    MemberProvision {
+        space_id: Id,
+        account_id: Id,
+        display_name: String,
     },
     /// Close a disabled Account's sockets, Runs, and owned Workers.
     AccountFreeze { space_id: Id, account_id: Id },
@@ -51,6 +92,7 @@ impl ControlRequest {
             Self::Freeze { space_id, .. }
             | Self::Delete { space_id, .. }
             | Self::MemberCleanup { space_id, .. }
+            | Self::MemberProvision { space_id, .. }
             | Self::AccountFreeze { space_id, .. }
             | Self::SessionRevoke { space_id, .. }
             | Self::InvitationRefresh { space_id } => space_id,
@@ -62,6 +104,7 @@ impl ControlRequest {
             Self::Freeze { .. } => "freeze",
             Self::Delete { .. } => "delete",
             Self::MemberCleanup { .. } => "member-cleanup",
+            Self::MemberProvision { .. } => "member-provision",
             Self::AccountFreeze { .. } => "account-freeze",
             Self::SessionRevoke { .. } => "session-revoke",
             Self::InvitationRefresh { .. } => "invitation-refresh",
@@ -76,6 +119,11 @@ impl ControlRequest {
                 generation,
                 ..
             } => json!({"account_id": account_id, "generation": generation}),
+            Self::MemberProvision {
+                account_id,
+                display_name,
+                ..
+            } => json!({"account_id": account_id, "display_name": display_name}),
             Self::AccountFreeze { account_id, .. } => json!({"account_id": account_id}),
             Self::SessionRevoke {
                 account_id,
@@ -189,6 +237,39 @@ impl Hosting {
         request: ControlRequest,
     ) -> Result<ControlDelivery, HostingError> {
         self.deliver_control_inner(request, true).await
+    }
+
+    /// Makes one Member provisioning attempt and reports whether the Owner
+    /// confirmed it. A cold or moving Owner leaves the requested name pending.
+    pub(super) async fn deliver_member_provision_once(
+        &self,
+        space_id: Id,
+        account_id: Id,
+        display_name: &str,
+    ) -> Result<ControlDelivery, HostingError> {
+        #[cfg(feature = "postgres")]
+        {
+            let owner = self.owner(space_id).await?;
+            let delivery = self
+                .deliver_control_to(
+                    ControlRequest::MemberProvision {
+                        space_id,
+                        account_id,
+                        display_name: display_name.to_owned(),
+                    },
+                    owner,
+                    false,
+                )
+                .await?;
+            Ok(delivery)
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = (space_id, account_id, display_name);
+            Err(HostingError::Unavailable(
+                "Cluster Member provisioning needs PostgreSQL".to_owned(),
+            ))
+        }
     }
 
     async fn deliver_control_inner(
@@ -334,8 +415,17 @@ impl Hosting {
             .map_err(|error| {
                 HostingError::Unavailable(format!("the Owner Pod control request failed: {error}"))
             })?;
-        if response.status().is_success() || response.status() == StatusCode::CONFLICT {
+        if response.status().is_success() {
             Ok(())
+        } else if response.status() == StatusCode::CONFLICT {
+            if matches!(request, ControlRequest::MemberProvision { .. }) {
+                Err(HostingError::SpaceNameTaken)
+            } else {
+                Err(HostingError::Message(format!(
+                    "the Owner Pod control request returned {}",
+                    response.status()
+                )))
+            }
         } else if response.status() == StatusCode::MISDIRECTED_REQUEST {
             Err(HostingError::OwnerMoved)
         } else {
@@ -445,6 +535,16 @@ impl Hosting {
             } => {
                 let runtime = self.local_runtime(space_id).await?;
                 self.cleanup_space_member(space_id, *account_id, *generation, &runtime)
+                    .await?;
+                Ok(StatusCode::NO_CONTENT)
+            }
+            ControlRequest::MemberProvision {
+                account_id,
+                display_name,
+                ..
+            } => {
+                self.local_runtime(space_id).await?;
+                self.ensure_cluster_identity(space_id, *account_id, display_name)
                     .await?;
                 Ok(StatusCode::NO_CONTENT)
             }
@@ -769,6 +869,16 @@ impl Hosting {
                     generation: body.generation,
                 }
             }
+            "member-provision" => {
+                let Ok(body) = serde_json::from_slice::<MemberProvisionBody>(&bytes) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                ControlRequest::MemberProvision {
+                    space_id,
+                    account_id: body.account_id,
+                    display_name: body.display_name,
+                }
+            }
             "account-freeze" => {
                 let Ok(body) = serde_json::from_slice::<AccountFreezeBody>(&bytes) else {
                     return StatusCode::BAD_REQUEST.into_response();
@@ -792,9 +902,16 @@ impl Hosting {
             "invitation-refresh" => ControlRequest::InvitationRefresh { space_id },
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
+        #[cfg(feature = "test-support")]
+        if matches!(control, ControlRequest::MemberProvision { .. }) {
+            pause_member_provision(space_id).await;
+        }
         match self.internal_control(control).await {
             Ok(response) => response,
             Err(error) => {
+                if matches!(error, HostingError::SpaceNameTaken) {
+                    return StatusCode::CONFLICT.into_response();
+                }
                 tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.control.failed",
@@ -819,6 +936,8 @@ impl Hosting {
             Owner::Cold { epoch } => {
                 if control.fenced_epoch().is_some() {
                     Ok(self.apply_control(&control, epoch).await?.into_response())
+                } else if matches!(control, ControlRequest::MemberProvision { .. }) {
+                    Ok(StatusCode::SERVICE_UNAVAILABLE.into_response())
                 } else {
                     Ok(StatusCode::NO_CONTENT.into_response())
                 }
@@ -843,6 +962,12 @@ impl Hosting {
 struct MemberCleanupBody {
     account_id: Id,
     generation: i64,
+}
+
+#[derive(Deserialize)]
+struct MemberProvisionBody {
+    account_id: Id,
+    display_name: String,
 }
 
 #[derive(Deserialize)]

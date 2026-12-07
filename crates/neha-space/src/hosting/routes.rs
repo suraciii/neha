@@ -409,6 +409,12 @@ impl From<HostingError> for HostApiError {
                 code: "notification_pending",
                 message: "the Space notification is pending".to_owned(),
             },
+            HostingError::MemberProvisionPending => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "member_provision_pending",
+                message: "the Space Owner is not ready; retry joining with the same Space name"
+                    .to_owned(),
+            },
             HostingError::DirectoryUnavailable => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "space_directory_unavailable",
@@ -1987,6 +1993,22 @@ async fn register_space_invitation(
                 Json(json!({
                     "code": code,
                     "message": message,
+                    "account": account_json(&account),
+                })),
+            )
+                .into_response();
+            set_cookie(&mut response, hosting.session_cookie(&session_token));
+            Ok(response)
+        }
+        SpaceInvitationRegistration::Pending {
+            account,
+            session_token,
+        } => {
+            let mut response = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "code": "member_provision_pending",
+                    "message": "the Space Owner is not ready; retry joining with the same Space name",
                     "account": account_json(&account),
                 })),
             )

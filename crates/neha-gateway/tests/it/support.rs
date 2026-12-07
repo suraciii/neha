@@ -107,13 +107,16 @@ fn test_config(
     }
 }
 
-pub async fn single_space_gateway(snapshot: ClusterSnapshot) -> RunningGateway {
+pub async fn single_space_gateway(
+    roots: Vec<TestServer>,
+    snapshot: ClusterSnapshot,
+) -> (RunningGateway, Arc<MemoryDirectory>, Vec<TestServer>) {
     let directory = Arc::new(MemoryDirectory::default());
     directory.set(snapshot);
     let config = Config {
         domain: DOMAIN.to_owned(),
-        root_upstreams: Vec::new(),
-        single_space_address: Some("space".to_owned()),
+        root_upstreams: roots.iter().map(|root| root.addr.to_string()).collect(),
+        single_space_address: Some("default".to_owned()),
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: std::time::Duration::from_millis(750),
@@ -124,9 +127,10 @@ pub async fn single_space_gateway(snapshot: ClusterSnapshot) -> RunningGateway {
         unknown_rate_window: std::time::Duration::from_secs(10),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    serve_with_directory(config, listener, directory)
+    let running = serve_with_directory(config, listener, directory.clone())
         .await
-        .unwrap()
+        .unwrap();
+    (running, directory, roots)
 }
 
 pub fn node(addr: SocketAddr, draining: bool) -> ClusterNode {
@@ -146,11 +150,19 @@ pub fn placement(id: Id, owner: Option<SocketAddr>) -> SpacePlacement {
 }
 
 pub fn snapshot(nodes: Vec<ClusterNode>, spaces: Vec<SpacePlacement>) -> ClusterSnapshot {
+    snapshot_at("space", nodes, spaces)
+}
+
+pub fn snapshot_at(
+    address: &str,
+    nodes: Vec<ClusterNode>,
+    spaces: Vec<SpacePlacement>,
+) -> ClusterSnapshot {
     let mut active = HashMap::new();
     let mut by_id = HashMap::new();
     for space in spaces {
         if space.active {
-            active.insert("space".to_owned(), space.clone());
+            active.insert(address.to_owned(), space.clone());
         }
         by_id.insert(space.id, space);
     }

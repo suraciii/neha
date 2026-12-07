@@ -1,0 +1,13 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: gateway
+          env:
+            - name: NEHA_GATEWAY_SINGLE_SPACE_ADDRESS
+              value: default

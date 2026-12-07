@@ -218,6 +218,11 @@ pub(super) fn local_ticket_only(
     peer: SocketAddr,
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
+    if server.proxy.deployment().is_cluster() {
+        return Err(ApiError::forbidden(
+            "the local Computer ticket is unavailable in a Cluster deployment",
+        ));
+    }
     let host = headers.get(HOST).and_then(|value| value.to_str().ok());
     let local_authority = host.is_some_and(|host| {
         loopback_host(host)

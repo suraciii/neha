@@ -25,7 +25,43 @@ sampler_pid=
 watch_pid=
 delete_watch_pid=
 port_forward_pid=
+single_space_ws_pid=
 cluster_ready=0
+single_space=${NEHA_CHAOS_SINGLE_SPACE:-0}
+dry_run=${NEHA_CHAOS_DRY_RUN:-0}
+chaos_domain=${NEHA_CHAOS_DOMAIN:-neha.example.com}
+
+if [[ $single_space != 0 && $single_space != 1 ]]; then
+  echo "NEHA_CHAOS_SINGLE_SPACE must be 0 or 1" >&2
+  exit 1
+fi
+if [[ $dry_run != 0 && $dry_run != 1 ]]; then
+  echo "NEHA_CHAOS_DRY_RUN must be 0 or 1" >&2
+  exit 1
+fi
+chaos_domain=$(python3 - "$chaos_domain" <<'PY'
+import ipaddress
+import re
+import sys
+
+host = sys.argv[1].strip().lower().rstrip(".")
+labels = host.split(".")
+if not host or len(host) > 253 or any(
+    not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+    for label in labels
+):
+    raise SystemExit("NEHA_CHAOS_DOMAIN must be one bare host name")
+try:
+    address = ipaddress.ip_address(host)
+except ValueError:
+    address = None
+if host == "localhost" or host.endswith(".localhost") or (
+    address is not None and address.is_loopback
+):
+    raise SystemExit("Cluster chaos requires a non-Local NEHA_CHAOS_DOMAIN")
+print(host)
+PY
+)
 
 k() {
   "$kubectl_bin" --kubeconfig "$run_tmp/kubeconfig" --context "$context" "$@"
@@ -34,7 +70,7 @@ k() {
 cleanup() {
   local status=$?
   trap - EXIT
-  for pid in "$sampler_pid" "$watch_pid" "$delete_watch_pid" "$port_forward_pid"; do
+  for pid in "$sampler_pid" "$watch_pid" "$delete_watch_pid" "$port_forward_pid" "$single_space_ws_pid"; do
     if [[ -n "$pid" ]]; then
       kill "$pid" 2>/dev/null || true
       pkill -TERM -P "$pid" 2>/dev/null || true
@@ -46,7 +82,7 @@ cleanup() {
   if [[ $created_cluster == 1 && ${KEEP_CLUSTER:-0} != 1 ]]; then
     "$kind_bin" delete cluster --name "$cluster" >/dev/null 2>&1 || true
   fi
-  if [[ ${KEEP_CONTAINERS:-0} != 1 ]]; then
+  if [[ $dry_run != 1 && ${KEEP_CONTAINERS:-0} != 1 ]]; then
     "$docker_bin" rm -f "$pg_name" "$s3_name" >/dev/null 2>&1 || true
   fi
   if ! sanitize_evidence; then
@@ -91,13 +127,171 @@ trap 'exit 143' TERM INT
 trap 'echo "chaos.sh failed at line $LINENO" >&2' ERR
 exec > >(tee "$evidence/run.log") 2>&1
 
-for tool in "$kind_bin" "$kubectl_bin" "$docker_bin" curl python3 git; do
+tools=("$kubectl_bin" python3)
+if [[ $dry_run != 1 ]]; then
+  tools+=("$kind_bin" "$docker_bin" curl git base64)
+fi
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || {
     echo "$tool is required" >&2
     exit 1
   }
 done
 python3 -c 'import yaml' >/dev/null
+
+render_manifests() {
+  local pg_ip=$1
+  local s3_ip=$2
+  local overlay="$root/overlays/cluster"
+  if [[ $single_space == 1 ]]; then
+    overlay="$root/overlays/cluster-single"
+  fi
+  "$kubectl_bin" kustomize "$overlay" > "$run_tmp/cluster-raw.yaml"
+  "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/expand" > "$run_tmp/expand-raw.yaml"
+  "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/contract" > "$run_tmp/contract-raw.yaml"
+  {
+    cat "$run_tmp/cluster-raw.yaml"
+    printf '\n---\n'
+    cat "$run_tmp/expand-raw.yaml"
+    printf '\n---\n'
+    cat "$run_tmp/contract-raw.yaml"
+  } > "$run_tmp/all-raw.yaml"
+  python3 - "$run_tmp/all-raw.yaml" "$run_tmp/namespaces.yaml" \
+    "$run_tmp/resources.yaml" "$run_tmp/jobs" "$pg_ip" "$s3_ip" "$image" \
+    "$supervisor_image" "$run_id" "$gateway_port" "$chaos_domain" "$single_space" <<'PY'
+from pathlib import Path
+import sys
+import yaml
+
+(
+    source,
+    namespaces_path,
+    resources_path,
+    jobs_dir,
+    pg_ip,
+    s3_ip,
+    image,
+    supervisor_image,
+    run_id,
+    gateway_port,
+    chaos_domain,
+    single_space,
+) = sys.argv[1:]
+jobs_dir = Path(jobs_dir)
+jobs_dir.mkdir(parents=True, exist_ok=True)
+root_authority = f"{chaos_domain}:{gateway_port}"
+root_origin = f"https://{root_authority}"
+documents = [document for document in yaml.safe_load_all(Path(source).read_text()) if document]
+namespaces = []
+resources = []
+for document in documents:
+    kind = document.get("kind")
+    if kind in {"Ingress", "Certificate"}:
+        continue
+    metadata = document.setdefault("metadata", {})
+    metadata.setdefault("labels", {})["neha.chaos/run"] = run_id
+    if kind == "Namespace":
+        namespaces.append(document)
+        continue
+    if kind == "ConfigMap" and metadata.get("name") == "neha-space-config":
+        config = document["data"]["config.toml"].replace(
+            "https://s3.eu-central-1.amazonaws.com", f"http://{s3_ip}:8333"
+        ).replace('bucket = "replace-neha-spaces"', 'bucket = "chaos"')
+        document["data"]["config.toml"] = config
+    if kind == "NetworkPolicy":
+        name = metadata.get("name")
+        if name == "allow-cluster-postgres":
+            document["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] = f"{pg_ip}/32"
+        if name == "allow-cluster-object-store":
+            document["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] = f"{s3_ip}/32"
+            document["spec"]["egress"][0]["ports"][0]["port"] = 8333
+    if kind in {"Deployment", "Job"}:
+        for container in document["spec"]["template"]["spec"]["containers"]:
+            if "neha-space" in str(container.get("image", "")):
+                container["image"] = image
+                container["imagePullPolicy"] = "IfNotPresent"
+            elif "neha-supervisor-k8s" in str(container.get("image", "")):
+                container["image"] = supervisor_image
+                container["imagePullPolicy"] = "IfNotPresent"
+            for entry in container.get("env", []):
+                if entry["name"] in {"NEHA_DOMAIN", "NEHA_PUBLIC_HOST", "NEHA_BOT_HOST"}:
+                    entry["value"] = chaos_domain
+                elif entry["name"] == "NEHA_PUBLIC_URL":
+                    entry["value"] = root_origin
+                elif entry["name"] in {"NEHA_TRUSTED_PROXIES", "NEHA_GATEWAY_TRUSTED_PROXIES"}:
+                    entry["value"] = "10.244.0.0/16"
+            for probe_name in ("startupProbe", "readinessProbe", "livenessProbe"):
+                probe = container.get(probe_name, {}).get("httpGet", {})
+                for header in probe.get("httpHeaders", []):
+                    if header.get("name") == "Host":
+                        header["value"] = root_authority
+    if kind == "Job":
+        (jobs_dir / f"{metadata['name']}.yaml").write_text(yaml.safe_dump(document, sort_keys=False))
+    else:
+        resources.append(document)
+Path(namespaces_path).write_text(yaml.safe_dump_all(namespaces, sort_keys=False))
+Path(resources_path).write_text(yaml.safe_dump_all(resources, sort_keys=False))
+PY
+}
+
+validate_chaos_manifests() {
+  python3 - "$run_tmp/resources.yaml" "$run_tmp/jobs" "$single_space" \
+    "$chaos_domain" "$root_authority" "$root_origin" <<'PY'
+from pathlib import Path
+import sys
+import yaml
+
+resources_path, jobs_dir, single_space, domain, authority, origin = sys.argv[1:]
+documents = list(yaml.safe_load_all(Path(resources_path).read_text()))
+documents.extend(
+    document
+    for path in Path(jobs_dir).glob("*.yaml")
+    for document in yaml.safe_load_all(path.read_text())
+    if document
+)
+deployments = {
+    document["metadata"]["name"]: document
+    for document in documents
+    if document.get("kind") == "Deployment"
+}
+for document in documents:
+    if document.get("kind") not in {"Deployment", "Job"}:
+        continue
+    for container in document["spec"]["template"]["spec"]["containers"]:
+        settings = {entry["name"]: entry.get("value", "") for entry in container.get("env", [])}
+        for name in ("NEHA_DOMAIN", "NEHA_PUBLIC_HOST", "NEHA_BOT_HOST", "NEHA_PUBLIC_URL"):
+            if name in settings:
+                assert "localhost" not in settings[name].lower(), (name, settings[name])
+        if "NEHA_DOMAIN" in settings:
+            assert settings["NEHA_DOMAIN"] == domain
+        if "NEHA_PUBLIC_URL" in settings:
+            assert settings["NEHA_PUBLIC_URL"] == origin
+        for probe_name in ("startupProbe", "readinessProbe", "livenessProbe"):
+            for header in container.get(probe_name, {}).get("httpGet", {}).get("httpHeaders", []):
+                if header.get("name") == "Host":
+                    assert header["value"] == authority, header
+if single_space == "1":
+    gateway = deployments["neha-gateway"]["spec"]["template"]["spec"]["containers"][0]
+    gateway_env = {entry["name"]: entry.get("value", "") for entry in gateway["env"]}
+    assert gateway_env["NEHA_GATEWAY_SINGLE_SPACE_ADDRESS"] == "default"
+    for name, role in (("neha-host", "host"), ("neha-space", "space")):
+        container = deployments[name]["spec"]["template"]["spec"]["containers"][0]
+        assert container["args"] == ["--role", role, "--single-origin"]
+        settings = {entry["name"]: entry.get("value", "") for entry in container["env"]}
+        assert settings["NEHA_MULTI_SPACE"] == "0"
+print(f"Chaos manifests valid: mode={single_space} domain={domain} origin={origin}")
+PY
+}
+
+if [[ $dry_run == 1 ]]; then
+  gateway_port=${NEHA_CHAOS_GATEWAY_PORT:-54321}
+  root_authority="$chaos_domain:$gateway_port"
+  root_origin="https://$root_authority"
+  render_manifests 192.0.2.20 192.0.2.21
+  validate_chaos_manifests
+  echo "Chaos dry-run passed: mode=$single_space domain=$chaos_domain origin=$root_origin"
+  exit 0
+fi
 
 cat > "$run_tmp/kind.yaml" <<'YAML'
 kind: Cluster
@@ -138,6 +332,8 @@ pg_ip=$("$docker_bin" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddres
 s3_ip=$("$docker_bin" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$s3_name")
 [[ -n "$pg_ip" && -n "$s3_ip" ]]
 gateway_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+root_authority="$chaos_domain:$gateway_port"
+root_origin="https://$root_authority"
 
 "$docker_bin" exec -i "$pg_name" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
 DO $$ BEGIN
@@ -178,76 +374,8 @@ DOCKERFILE
 "$docker_bin" save "$image" neha-space:chaos-2 "$supervisor_image" -o "$run_tmp/image.tar"
 "$kind_bin" load image-archive --name "$cluster" "$run_tmp/image.tar"
 
-"$kubectl_bin" kustomize "$root/overlays/cluster" > "$run_tmp/cluster-raw.yaml"
-"$kubectl_bin" kustomize "$root/overlays/cluster/jobs/expand" > "$run_tmp/expand-raw.yaml"
-"$kubectl_bin" kustomize "$root/overlays/cluster/jobs/contract" > "$run_tmp/contract-raw.yaml"
-{
-  cat "$run_tmp/cluster-raw.yaml"
-  printf '\n---\n'
-  cat "$run_tmp/expand-raw.yaml"
-  printf '\n---\n'
-  cat "$run_tmp/contract-raw.yaml"
-} > "$run_tmp/all-raw.yaml"
-python3 - "$run_tmp/all-raw.yaml" "$run_tmp/namespaces.yaml" \
-  "$run_tmp/resources.yaml" "$run_tmp/jobs" "$pg_ip" "$s3_ip" "$image" "$supervisor_image" "$run_id" "$gateway_port" <<'PY'
-from pathlib import Path
-import sys
-import yaml
-
-source, namespaces_path, resources_path, jobs_dir, pg_ip, s3_ip, image, supervisor_image, run_id, gateway_port = sys.argv[1:]
-jobs_dir = Path(jobs_dir)
-jobs_dir.mkdir(parents=True, exist_ok=True)
-documents = [document for document in yaml.safe_load_all(Path(source).read_text()) if document]
-namespaces = []
-resources = []
-for document in documents:
-    kind = document.get("kind")
-    if kind in {"Ingress", "Certificate"}:
-        continue
-    metadata = document.setdefault("metadata", {})
-    metadata.setdefault("labels", {})["neha.chaos/run"] = run_id
-    if kind == "Namespace":
-        namespaces.append(document)
-        continue
-    if kind == "ConfigMap" and metadata.get("name") == "neha-space-config":
-        config = document["data"]["config.toml"].replace(
-            "https://s3.eu-central-1.amazonaws.com", f"http://{s3_ip}:8333"
-        ).replace('bucket = "replace-neha-spaces"', 'bucket = "chaos"')
-        document["data"]["config.toml"] = config
-    if kind == "NetworkPolicy":
-        name = metadata.get("name")
-        if name == "allow-cluster-postgres":
-            document["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] = f"{pg_ip}/32"
-        if name == "allow-cluster-object-store":
-            document["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] = f"{s3_ip}/32"
-            document["spec"]["egress"][0]["ports"][0]["port"] = 8333
-    if kind in {"Deployment", "Job"}:
-        for container in document["spec"]["template"]["spec"]["containers"]:
-            if "neha-space" in str(container.get("image", "")):
-                container["image"] = image
-                container["imagePullPolicy"] = "IfNotPresent"
-            elif "neha-supervisor-k8s" in str(container.get("image", "")):
-                container["image"] = supervisor_image
-                container["imagePullPolicy"] = "IfNotPresent"
-            for entry in container.get("env", []):
-                if entry["name"] in {"NEHA_DOMAIN", "NEHA_PUBLIC_HOST"}:
-                    entry["value"] = "localhost"
-                elif entry["name"] == "NEHA_PUBLIC_URL":
-                    entry["value"] = f"https://localhost:{gateway_port}"
-                elif entry["name"] in {"NEHA_TRUSTED_PROXIES", "NEHA_GATEWAY_TRUSTED_PROXIES"}:
-                    entry["value"] = "10.244.0.0/16"
-            for probe_name in ("startupProbe", "readinessProbe", "livenessProbe"):
-                probe = container.get(probe_name, {}).get("httpGet", {})
-                for header in probe.get("httpHeaders", []):
-                    if header.get("name") == "Host":
-                        header["value"] = header["value"].replace("neha.example.com", "localhost")
-    if kind == "Job":
-        (jobs_dir / f"{metadata['name']}.yaml").write_text(yaml.safe_dump(document, sort_keys=False))
-    else:
-        resources.append(document)
-Path(namespaces_path).write_text(yaml.safe_dump_all(namespaces, sort_keys=False))
-Path(resources_path).write_text(yaml.safe_dump_all(resources, sort_keys=False))
-PY
+render_manifests "$pg_ip" "$s3_ip"
+validate_chaos_manifests
 
 k apply -f "$run_tmp/namespaces.yaml"
 runtime_url="postgres://neha_runtime:neha_runtime@$pg_ip:5432/postgres"
@@ -295,17 +423,21 @@ start_port_forward() {
 start_port_forward &
 port_forward_pid=$!
 for _ in $(seq 1 60); do
-  if curl -fsS --max-time 2 -H 'Host: localhost' "http://127.0.0.1:$gateway_port/healthz" >/dev/null 2>&1; then
+  if curl -fsS --max-time 2 -H "Host: $root_authority" "http://127.0.0.1:$gateway_port/healthz" >/dev/null 2>&1; then
     break
   fi
   sleep 1
 done
-curl -fsS --max-time 5 -H 'Host: localhost' "http://127.0.0.1:$gateway_port/healthz" > "$evidence/gateway-healthz.json"
+curl -fsS --max-time 5 -H "Host: $root_authority" "http://127.0.0.1:$gateway_port/healthz" > "$evidence/gateway-healthz.json"
 
-operator_token=$(k -n neha-system exec deployment/neha-host -- cat /data/host/operator-token)
+if [[ $single_space == 1 ]]; then
+  operator_token=$(k -n neha-system get secret neha-operator-token -o jsonpath='{.data.token}' | base64 -d)
+else
+  operator_token=$(k -n neha-system exec deployment/neha-host -- cat /data/host/operator-token)
+fi
 OPERATOR_TOKEN="$operator_token" python3 - <<'PY' | curl -fsS --max-time 10 -X POST \
   "http://127.0.0.1:$gateway_port/api/host/setup" \
-  -H "Host: localhost:$gateway_port" -H "Origin: https://localhost:$gateway_port" \
+  -H "Host: $root_authority" -H "Origin: $root_origin" \
   -H 'Content-Type: application/json' --data @- \
   -D "$run_tmp/setup.headers" -o "$run_tmp/setup.json"
 import json
@@ -331,25 +463,84 @@ for line in Path(sys.argv[1]).read_text().splitlines():
 PY
 )
 [[ -n "$host_cookie" ]]
-curl -fsS --max-time 10 -X POST "http://127.0.0.1:$gateway_port/api/host/spaces" \
-  -H "Host: localhost:$gateway_port" -H "Origin: https://localhost:$gateway_port" \
-  -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
-  --data '{"name":"Home","address":"home"}' -o "$run_tmp/space.json"
-space_id=$(python3 - "$run_tmp/space.json" <<'PY'
+if [[ $single_space == 1 ]]; then
+  curl -fsS --max-time 10 -H "Host: $root_authority" \
+    -H "Cookie: $host_cookie" "http://127.0.0.1:$gateway_port/api/host/config" \
+    -o "$run_tmp/config.json"
+  space_id=$(python3 - "$run_tmp/config.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+print(json.loads(Path(sys.argv[1]).read_text())["default_space_id"])
+PY
+)
+  account_id=$(python3 - "$run_tmp/setup.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+print(json.loads(Path(sys.argv[1]).read_text())["id"])
+PY
+)
+  [[ -n "$space_id" && -n "$account_id" ]]
+  echo "Default Space bootstrapped at the root origin: $space_id"
+  protocol_version=$(python3 - "$repo/crates/neha/src/surface.rs" <<'PY'
+import re
+from pathlib import Path
+import sys
+match = re.search(r"pub const PROTOCOL_VERSION: u16 = (\d+);", Path(sys.argv[1]).read_text())
+assert match
+print(match.group(1))
+PY
+)
+  rm -f "$run_tmp/single-space-ws-stop"
+  NEHA_CHAOS_COOKIE="$host_cookie" python3 "$root/single-space-ws.py" \
+    --port "$gateway_port" --host "$root_authority" --protocol-version "$protocol_version" \
+    --space-id "$space_id" --account-id "$account_id" \
+    --stop-file "$run_tmp/single-space-ws-stop" \
+    --evidence "$evidence/single-space-ws.json" --timeout 180 \
+    > "$evidence/single-space-ws.log" 2>&1 &
+  single_space_ws_pid=$!
+  for _ in $(seq 1 60); do
+    if [[ -f "$evidence/single-space-ws.json" ]] \
+      && python3 - "$evidence/single-space-ws.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+evidence = json.loads(Path(sys.argv[1]).read_text())
+raise SystemExit(0 if evidence.get("connections", 0) >= 1 else 1)
+PY
+    then
+      break
+    fi
+    sleep 0.2
+  done
+  python3 - "$evidence/single-space-ws.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+evidence = json.loads(Path(sys.argv[1]).read_text())
+assert evidence.get("connections", 0) >= 1, evidence
+PY
+else
+  curl -fsS --max-time 10 -X POST "http://127.0.0.1:$gateway_port/api/host/spaces" \
+    -H "Host: $root_authority" -H "Origin: $root_origin" \
+    -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
+    --data '{"name":"Home","address":"home"}' -o "$run_tmp/space.json"
+  space_id=$(python3 - "$run_tmp/space.json" <<'PY'
 import json
 from pathlib import Path
 import sys
 print(json.loads(Path(sys.argv[1]).read_text())["space"]["id"])
 PY
 )
-[[ -n "$space_id" ]]
-echo "Space created: $space_id"
-curl -fsS --max-time 10 -X POST \
-  "http://127.0.0.1:$gateway_port/api/host/spaces/$space_id/enter" \
-  -H "Host: localhost:$gateway_port" -H "Origin: https://localhost:$gateway_port" \
-  -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
-  --data '{}' -o "$run_tmp/handoff.json"
-handoff_path=$(python3 - "$run_tmp/handoff.json" <<'PY'
+  [[ -n "$space_id" ]]
+  echo "Space created: $space_id"
+  curl -fsS --max-time 10 -X POST \
+    "http://127.0.0.1:$gateway_port/api/host/spaces/$space_id/enter" \
+    -H "Host: $root_authority" -H "Origin: $root_origin" \
+    -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
+    --data '{}' -o "$run_tmp/handoff.json"
+  handoff_path=$(python3 - "$run_tmp/handoff.json" <<'PY'
 from urllib.parse import urlsplit
 import json
 from pathlib import Path
@@ -358,12 +549,12 @@ url = urlsplit(json.loads(Path(sys.argv[1]).read_text())["url"])
 print(url.path + ("?" + url.query if url.query else ""))
 PY
 )
-curl -sS --max-time 10 --resolve "home.localhost:$gateway_port:127.0.0.1" \
-  -H "Referer: https://localhost:$gateway_port/" \
-  "http://home.localhost:$gateway_port$handoff_path" \
-  -D "$run_tmp/handoff.headers" -o /dev/null
-cp "$run_tmp/handoff.headers" "$evidence/handoff.headers"
-token=$(python3 - "$run_tmp/handoff.headers" "$space_id" <<'PY'
+  curl -sS --max-time 10 --resolve "home.$chaos_domain:$gateway_port:127.0.0.1" \
+    -H "Referer: $root_origin/" \
+    "http://home.$chaos_domain:$gateway_port$handoff_path" \
+    -D "$run_tmp/handoff.headers" -o /dev/null
+  cp "$run_tmp/handoff.headers" "$evidence/handoff.headers"
+  token=$(python3 - "$run_tmp/handoff.headers" "$space_id" <<'PY'
 from pathlib import Path
 import sys
 needle = f"neha_space_{sys.argv[2]}="
@@ -373,8 +564,9 @@ for line in Path(sys.argv[1]).read_text().splitlines():
         break
 PY
 )
-[[ -n "$token" ]]
-echo "Space handoff complete."
+  [[ -n "$token" ]]
+  echo "Space handoff complete."
+fi
 
 k get pods -n neha-system -w -o custom-columns='NAME:.metadata.name,PHASE:.status.phase,NODE:.spec.nodeName' \
   | while IFS= read -r line; do printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$line"; done \
@@ -382,10 +574,16 @@ k get pods -n neha-system -w -o custom-columns='NAME:.metadata.name,PHASE:.statu
 watch_pid=$!
 (
   while true; do
-    code=$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' \
-      --resolve "home.localhost:$gateway_port:127.0.0.1" \
-      -H "Authorization: Bearer $token" \
-      "http://home.localhost:$gateway_port/api/me" 2>/dev/null) || code=000
+    if [[ $single_space == 1 ]]; then
+      code=$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' \
+        -H "Host: $root_authority" -H "Cookie: $host_cookie" \
+        "http://127.0.0.1:$gateway_port/api/me" 2>/dev/null) || code=000
+    else
+      code=$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' \
+        --resolve "home.$chaos_domain:$gateway_port:127.0.0.1" \
+        -H "Authorization: Bearer $token" \
+        "http://home.$chaos_domain:$gateway_port/api/me" 2>/dev/null) || code=000
+    fi
     printf '%s,%s\n' "$(date +%s%3N)" "$code"
     sleep 0.2
   done
@@ -406,14 +604,30 @@ for deployment in neha-gateway neha-host neha-space; do
 done | tee "$evidence/rollout.txt"
 
 for _ in $(seq 1 60); do
-  if curl -fsS --max-time 2 -H 'Host: localhost' "http://127.0.0.1:$gateway_port/healthz" >/dev/null 2>&1; then
+  if curl -fsS --max-time 2 -H "Host: $root_authority" "http://127.0.0.1:$gateway_port/healthz" >/dev/null 2>&1; then
     break
   fi
   sleep 1
 done
-curl -fsS --max-time 5 --resolve "home.localhost:$gateway_port:127.0.0.1" \
-  -H "Authorization: Bearer $token" \
-  "http://home.localhost:$gateway_port/api/me" >/dev/null
+if [[ $single_space == 1 ]]; then
+  touch "$run_tmp/single-space-ws-stop"
+  wait "$single_space_ws_pid"
+  single_space_ws_pid=
+  python3 - "$evidence/single-space-ws.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+evidence = json.loads(Path(sys.argv[1]).read_text())
+assert evidence.get("completed") is True, evidence
+assert evidence.get("reconnects", 0) >= 1, evidence
+PY
+  curl -fsS --max-time 10 -H "Host: $root_authority" \
+    -H "Cookie: $host_cookie" "http://127.0.0.1:$gateway_port/api/me" >/dev/null
+else
+  curl -fsS --max-time 5 --resolve "home.$chaos_domain:$gateway_port:127.0.0.1" \
+    -H "Authorization: Bearer $token" \
+    "http://home.$chaos_domain:$gateway_port/api/me" >/dev/null
+fi
 old_owner=$("$docker_bin" exec "$pg_name" psql -U postgres -d postgres -Atc \
   "SELECT owner_pod_id FROM space_leases WHERE space_id = '$space_id'")
 [[ -n "$old_owner" ]]

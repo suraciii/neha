@@ -18,7 +18,7 @@ command -v "$python_bin" >/dev/null || {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-for overlay in kind production cluster; do
+for overlay in kind production cluster cluster-single; do
   echo "==> render $overlay"
   "$kubectl_bin" kustomize "$root/overlays/$overlay" > "$tmp/$overlay.yaml"
 
@@ -59,7 +59,7 @@ done
 "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/expand" > "$tmp/cluster-expand.yaml"
 "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/contract" > "$tmp/cluster-contract.yaml"
 
-"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" "$tmp/cluster-expand.yaml" "$tmp/cluster-contract.yaml" <<'PY'
+"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" "$tmp/cluster-single.yaml" "$tmp/cluster-expand.yaml" "$tmp/cluster-contract.yaml" <<'PY'
 import sys
 
 import yaml
@@ -89,8 +89,9 @@ def env(container):
 kind = load(sys.argv[1])
 production = load(sys.argv[2])
 cluster = load(sys.argv[3])
-cluster_expand = load(sys.argv[4])
-cluster_contract = load(sys.argv[5])
+cluster_single = load(sys.argv[4])
+cluster_expand = load(sys.argv[5])
+cluster_contract = load(sys.argv[6])
 
 assert not any(document["kind"] == "Job" for document in cluster)
 
@@ -316,10 +317,7 @@ assert host["spec"]["replicas"] == 2
 assert host["spec"]["template"]["spec"]["containers"][0]["args"] == ["--role", "host"]
 host_container = host["spec"]["template"]["spec"]["containers"][0]
 host_env = {entry["name"]: entry for entry in host_container["env"]}
-assert host_env["NEHA_KEK"]["valueFrom"]["secretKeyRef"] == {
-    "name": "neha-kek",
-    "key": "kek",
-}
+assert "NEHA_KEK" not in host_env
 assert host_env["NEHA_OPERATOR_TOKEN"]["valueFrom"]["secretKeyRef"] == {
     "name": "neha-operator-token",
     "key": "token",
@@ -444,6 +442,39 @@ assert cluster_object_store["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] == 
 assert cluster_object_store["spec"]["egress"][0]["ports"] == [
     {"protocol": "TCP", "port": 443}
 ]
+
+single_gateway = one(cluster_single, "Deployment", "neha-gateway", "neha-system")
+single_gateway_env = env(single_gateway["spec"]["template"]["spec"]["containers"][0])
+assert single_gateway_env["NEHA_GATEWAY_SINGLE_SPACE_ADDRESS"] == "default"
+assert single_gateway_env["NEHA_GATEWAY_ROOT_UPSTREAMS"] == (
+    "http://neha-host.neha-system.svc.cluster.local:7337"
+)
+for name, role in (("neha-host", "host"), ("neha-space", "space")):
+    deployment = one(cluster_single, "Deployment", name, "neha-system")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    assert container["args"] == ["--role", role, "--single-origin"]
+    settings = env(container)
+    assert settings["NEHA_MULTI_SPACE"] == "0"
+    assert "NEHA_MASTER_KEY" not in settings
+single_space = one(cluster_single, "Deployment", "neha-space", "neha-system")
+assert single_space["spec"]["strategy"]["rollingUpdate"] == {
+    "maxSurge": 1,
+    "maxUnavailable": 0,
+}
+single_ingress = one(cluster_single, "Ingress", "neha-gateway", "neha-system")
+assert {rule["host"] for rule in single_ingress["spec"]["rules"]} == {"neha.example.com"}
+assert single_ingress["spec"]["tls"][0]["hosts"] == ["neha.example.com"]
+single_certificate = one(cluster_single, "Certificate", "neha-gateway", "neha-system")
+assert single_certificate["spec"]["dnsNames"] == ["neha.example.com"]
+assert {
+    document["metadata"]["name"]
+    for document in cluster_single
+    if document["kind"] == "NetworkPolicy"
+} == {
+    document["metadata"]["name"]
+    for document in cluster
+    if document["kind"] == "NetworkPolicy"
+}
 
 print("Structural checks passed: single-active Deployments, scoped RBAC, deny-by-default policies, storage, and ingress.")
 PY
