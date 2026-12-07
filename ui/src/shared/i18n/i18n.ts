@@ -126,6 +126,7 @@ const en = {
   "desktop.update.ready": "Neha v{version} is ready",
   "desktop.update.restart": "Restart to update",
   "desktop.update.releaseNotes": "Release notes",
+  "desktop.update.releaseNotesFailed": "Release notes could not be opened.",
   "desktop.update.upToDate": "Up to date",
   "desktop.update.failed": "Could not check for updates",
   "desktop.update.retry": "Retry",
@@ -141,6 +142,8 @@ const en = {
     "The Local Space database could not be backed up. Neha will keep running; free disk space and try again.",
   "desktop.update.error.installFailed":
     "The update could not be installed. Neha will keep running.",
+  "desktop.update.error.installTimeout":
+    "The update installer did not start. Neha is still running; try again.",
   "desktop.update.error.downloadFailed": "The update could not be downloaded.",
 
   "desktop.spaces.title": "Your Spaces",
@@ -2360,6 +2363,7 @@ const zh: Record<MessageKey, string> = {
   "desktop.update.ready": "Neha v{version} 已就绪",
   "desktop.update.restart": "重启更新",
   "desktop.update.releaseNotes": "更新说明",
+  "desktop.update.releaseNotesFailed": "无法打开更新说明。",
   "desktop.update.upToDate": "已是最新版本",
   "desktop.update.failed": "无法检查更新",
   "desktop.update.retry": "重试",
@@ -2373,6 +2377,7 @@ const zh: Record<MessageKey, string> = {
   "desktop.update.error.backupFailed":
     "无法保存本地 Space 数据库。Neha 将继续运行；请清理空间后重试。",
   "desktop.update.error.installFailed": "无法安装更新。Neha 将继续运行。",
+  "desktop.update.error.installTimeout": "未能启动更新安装。Neha 仍在运行；请重试。",
   "desktop.update.error.downloadFailed": "无法下载更新。",
 
   "desktop.spaces.title": "你的 Spaces",

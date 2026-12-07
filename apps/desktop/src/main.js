@@ -85,11 +85,14 @@ let localUrl = null;
 let localListening;
 let spaceStopTask = null;
 let pairingStopTask = null;
+let localRecoveryTask = null;
 let activeKey = null;
 let pickerOpen = false;
 let pickerAnchor = null;
 let quitting = false;
+let userQuitting = false;
 let cleanupDone = false;
+let cleanupTask = null;
 let desktopUpdater = null;
 let confirmingInstall = false;
 
@@ -644,6 +647,7 @@ function stopSpace() {
 
 /** Starts the bundled Local Space once and remembers the page it serves. */
 async function ensureLocalSpace(useLocalComputer) {
+  if (localRecoveryTask !== null) await localRecoveryTask;
   if (localUrl) return localUrl;
   log("starting the local Space");
   const started = await startSpace(useLocalComputer);
@@ -655,6 +659,29 @@ async function ensureLocalSpace(useLocalComputer) {
   localUrl = started.invite ? (started.browser || started.invite) : `${origin}/`;
   if (useLocalComputer) watchForLocalLogin(origin, started.listening);
   return localUrl;
+}
+
+/** A stopped Local Space must be started again after an aborted install. */
+function recoverLocalSpaceAfterAbortedInstall() {
+  localUrl = null;
+  localOrigin = null;
+  localListening = null;
+  const entry = spaces.get(selection.LOCAL_KEY);
+  if (entry) {
+    spaces.delete(selection.LOCAL_KEY);
+    entry.view.webContents.close();
+  }
+  if (activeKey === selection.LOCAL_KEY) {
+    activeKey = null;
+    if (mainWindow) showLauncher();
+    else installMenu();
+  }
+  if (localRecoveryTask === null && cleanupTask !== null) {
+    const recovery = cleanupTask.then(() => {}, () => {}).finally(() => {
+      if (localRecoveryTask === recovery) localRecoveryTask = null;
+    });
+    localRecoveryTask = recovery;
+  }
 }
 
 /**
@@ -1565,6 +1592,12 @@ async function checkForUpdateFromMenu() {
       detail: "Official Neha releases are available on GitHub.",
     });
     if (answer.response === 0) await openReleaseNotesFromMenu();
+  } else if (result.ok && result.status === "upToDate") {
+    await dialog.showMessageBox(mainWindow, {
+      type: "info",
+      buttons: ["OK"],
+      message: "Neha is up to date.",
+    });
   } else if (!result.ok && result.error) {
     dialog.showErrorBox("Neha update failed", result.error);
   }
@@ -1940,11 +1973,20 @@ function fail(error) {
   app.exit(1);
 }
 
-async function cleanup() {
-  if (cleanupDone) return;
-  cleanupDone = true;
-  await Promise.all([stopLocalComputer(), driverTask]);
-  await stopSpace();
+function cleanup() {
+  if (cleanupDone) return Promise.resolve();
+  if (cleanupTask !== null) return cleanupTask;
+  const running = (async () => {
+    await Promise.all([stopLocalComputer(), driverTask]);
+    await stopSpace();
+  })();
+  const task = running.then(() => {
+    cleanupDone = true;
+  }).finally(() => {
+    if (cleanupTask === task) cleanupTask = null;
+  });
+  cleanupTask = task;
+  return task;
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -1961,6 +2003,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", (event) => {
     if (quitting) return;
     quitting = true;
+    userQuitting = true;
     event.preventDefault();
     desktopUpdater?.stop();
     void cleanup().finally(() => app.quit());
@@ -1982,11 +2025,12 @@ if (!app.requestSingleInstanceLock()) {
       userDataDir,
       spaceHome,
       cleanup,
-      getQuitState: () => ({ quitting, cleanupDone }),
+      getQuitState: () => ({ quitting, cleanupDone, userQuitting }),
       setQuitState: (next) => {
         quitting = next.quitting;
         cleanupDone = next.cleanupDone;
       },
+      onInstallAborted: recoverLocalSpaceAfterAbortedInstall,
       localState: () => ({
         spaceRunning: Boolean(server),
         computerRunning: Boolean(localComputer || pairing || loginWatcher),

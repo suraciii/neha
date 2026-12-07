@@ -8,6 +8,7 @@ const {
   CHECK_INTERVAL_MS,
   CLEANUP_TIMEOUT_MS,
   FIRST_CHECK_MS,
+  INSTALL_WATCHDOG_MS,
   STATUS,
   compareVersions,
   createUpdater,
@@ -101,6 +102,7 @@ function harness(t, options = {}) {
   fs.mkdirSync(spaceHome, { recursive: true });
   const clock = fakeClock();
   const flags = { quitting: false, cleanupDone: false };
+  let userQuitting = false;
   const events = [];
   const logs = [];
   const updaters = [];
@@ -120,8 +122,13 @@ function harness(t, options = {}) {
       events.push("cleanup");
       flags.cleanupDone = true;
     }),
-    getQuitState: () => ({ ...flags }),
-    setQuitState: (next) => Object.assign(flags, next),
+    getQuitState: () => ({ ...flags, userQuitting }),
+    setQuitState: (next) => {
+      flags.quitting = next.quitting;
+      flags.cleanupDone = next.cleanupDone;
+    },
+    onInstallAborted: options.onInstallAborted ?? (() => {}),
+    waitForInstallExit: options.waitForInstallExit ?? (async () => {}),
     localState: options.localState ?? (() => ({})),
     log: (...args) => logs.push(args.map(String).join(" ")),
     openExternal: async (url) => events.push(["openExternal", url]),
@@ -141,7 +148,17 @@ function harness(t, options = {}) {
     for (const updater of updaters) updater.dispose();
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { root, userData, spaceHome, clock, flags, events, logs, make };
+  return {
+    root,
+    userData,
+    spaceHome,
+    clock,
+    flags,
+    events,
+    logs,
+    make,
+    startUserQuit() { userQuitting = true; flags.quitting = true; },
+  };
 }
 
 test("strict SemVer comparison accepts only ordered stable versions", () => {
@@ -359,6 +376,115 @@ test("running local services require confirmation and name a remote session", as
   assert.equal(h.events[0], "cleanup");
 });
 
+test("an asynchronous installer error aborts the transaction and allows a retry", async (t) => {
+  let exited = false;
+  const h = harness(t, {
+    waitForInstallExit: () => exited ? Promise.resolve() : new Promise(() => {}),
+  });
+  const { updater, fake } = h.make();
+  await updater.check({ manual: true });
+  fake.api.quitAndInstall = (...args) => {
+    fake.calls.push(["quitAndInstall", ...args]);
+    setImmediate(() => fake.api.emit("error", new Error("installer missing")));
+  };
+
+  const answer = await updater.install({ confirmed: true });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "install-failed");
+  assert.match(answer.error, /installer missing/);
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(updater.getState().error, "installer missing");
+  assert.deepEqual(h.flags, { quitting: false, cleanupDone: false });
+
+  exited = true;
+  fake.api.quitAndInstall = (...args) => fake.calls.push(["quitAndInstall", ...args]);
+  assert.equal((await updater.install({ confirmed: true })).ok, true);
+  assert.deepEqual(h.flags, { quitting: true, cleanupDone: true });
+});
+
+test("a synchronous installer throw and a silent watchdog both restore Ready", async (t) => {
+  const thrown = harness(t);
+  const first = thrown.make("0.2.1", {
+    updaterOptions: { installError: new Error("spawn failed") },
+  });
+  await first.updater.check({ manual: true });
+  assert.equal((await first.updater.install({ confirmed: true })).reason, "install-failed");
+  assert.deepEqual(thrown.flags, { quitting: false, cleanupDone: false });
+  assert.equal(first.updater.getState().status, STATUS.READY);
+
+  const h = harness(t, { waitForInstallExit: () => new Promise(() => {}) });
+  const second = h.make();
+  second.updater.start();
+  await second.updater.check({ manual: true });
+  const installing = second.updater.install({ confirmed: true });
+  await flush();
+  assert.equal(second.updater.getState().status, STATUS.INSTALLING);
+  h.clock.advance(INSTALL_WATCHDOG_MS);
+  const answer = await installing;
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "install-timeout");
+  assert.equal(second.updater.getState().status, STATUS.READY);
+  assert.deepEqual(h.flags, { quitting: false, cleanupDone: false });
+  assert.deepEqual(h.clock.pending(), [FIRST_CHECK_MS]);
+});
+
+test("a user quit during cleanup wins over the update transaction", async (t) => {
+  let finishCleanup;
+  let recoveries = 0;
+  const h = harness(t, {
+    onInstallAborted: () => { recoveries += 1; },
+    cleanup: () => {
+      h.flags.cleanupDone = true;
+      return new Promise((resolve) => { finishCleanup = resolve; });
+    },
+  });
+  const { updater, fake } = h.make();
+  await updater.check({ manual: true });
+  const installing = updater.install({ confirmed: true });
+  await flush();
+  h.startUserQuit();
+  finishCleanup();
+  const answer = await installing;
+  assert.equal(answer.ok, false);
+  assert.match(answer.message, /quitting/i);
+  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  assert.equal(recoveries, 0);
+  assert.deepEqual(h.flags, { quitting: true, cleanupDone: true });
+});
+
+test("a failed newer download invalidates the old Ready installer", async (t) => {
+  const h = harness(t);
+  const { updater, fake } = h.make("0.2.1");
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(updater.getState().availableVersion, "0.2.1");
+
+  fake.api.checkForUpdates = async () => { throw new Error("metadata offline"); };
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY, "a check failure keeps the downloaded update");
+
+  fake.api.checkForUpdates = async () => {
+    fake.api.emit("checking-for-update");
+    const info = { version: "0.2.2" };
+    fake.api.emit("update-available", info);
+    return { updateInfo: info };
+  };
+  fake.api.downloadUpdate = async () => {
+    const error = new Error("new download failed");
+    fake.api.emit("error", error);
+    throw error;
+  };
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.ERROR);
+  assert.equal(updater.getState().availableVersion, null);
+  assert.equal(updater.getState().reason, "download-failed");
+  assert.match((await updater.install({ confirmed: true })).message, /No update is ready/);
+  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  await updater.check({ manual: false });
+  assert.equal(updater.getState().status, STATUS.IDLE);
+  assert.equal(updater.getState().availableVersion, null);
+});
+
 test("a cleanup timeout aborts installation and restores the quit flags", async (t) => {
   let finishCleanup;
   const h = harness(t, {
@@ -400,7 +526,8 @@ test("a cleanup exception and a backup failure both leave the app quit-safe", as
   assert.deepEqual(failedCleanup.flags, { quitting: false, cleanupDone: false });
   assert.equal(first.updater.getState().status, STATUS.READY);
 
-  const h = harness(t);
+  const recovered = [];
+  const h = harness(t, { onInstallAborted: (error) => recovered.push(error) });
   const db = path.join(h.spaceHome, "db");
   fs.mkdirSync(db, { recursive: true });
   fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
@@ -416,5 +543,7 @@ test("a cleanup exception and a backup failure both leave the app quit-safe", as
   assert.equal(second.updater.getState().status, STATUS.READY);
   assert.deepEqual(h.flags, { quitting: false, cleanupDone: false });
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].message, "disk full");
   assert.equal(second.fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
 });

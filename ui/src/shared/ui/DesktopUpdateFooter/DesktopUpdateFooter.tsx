@@ -71,6 +71,8 @@ export default function DesktopUpdateFooter() {
         return t("desktop.update.error.backupFailed");
       case "install-failed":
         return t("desktop.update.error.installFailed");
+      case "install-timeout":
+        return t("desktop.update.error.installTimeout");
       case "download-failed":
         return t("desktop.update.error.downloadFailed");
       default:
@@ -126,9 +128,10 @@ export default function DesktopUpdateFooter() {
   async function releaseNotes() {
     setActionError(null);
     try {
-      await api.openReleaseNotes();
+      const result = await api.openReleaseNotes();
+      if (!result.ok) setActionError(t("desktop.update.releaseNotesFailed"));
     } catch {
-      setActionError(t("desktop.update.releaseNotes"));
+      setActionError(t("desktop.update.releaseNotesFailed"));
     }
   }
 
@@ -148,7 +151,7 @@ export default function DesktopUpdateFooter() {
               )}
             </Show>
           </div>
-          <Show when={errorText(current()) ?? actionError()}>
+          <Show when={actionError() ?? errorText(current())}>
             {(error) => (
               <p class="desktop-update__error" role="alert">
                 {error()}
@@ -167,7 +170,9 @@ export default function DesktopUpdateFooter() {
             </Show>
             <Show
               when={
-                (current().status === "idle" || current().status === "error") &&
+                (current().status === "idle" ||
+                  current().status === "upToDate" ||
+                  current().status === "error") &&
                 (current().supported || !current().manual)
               }
             >

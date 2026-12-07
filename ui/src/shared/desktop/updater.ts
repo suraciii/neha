@@ -15,6 +15,7 @@ export type DesktopUpdateReason =
   | "cleanup-timeout"
   | "backup-failed"
   | "install-failed"
+  | "install-timeout"
   | "check-failed"
   | "download-failed"
   | null;

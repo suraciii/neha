@@ -88,6 +88,7 @@ describe("DesktopUpdateFooter", () => {
 
     flush(() => shell.emit({ ...idle, status: "upToDate", manual: true }));
     expect(view.container.textContent).toContain("Up to date");
+    expect(button(view, "Check for updates")).toBeTruthy();
 
     flush(() =>
       shell.emit({
@@ -112,6 +113,20 @@ describe("DesktopUpdateFooter", () => {
     await waitFor(() => expect(shell.api.install).toHaveBeenCalledTimes(1));
     fireEvent.click(button(view, "Release notes"));
     await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
+  });
+
+  it("reports a release-notes bridge refusal instead of swallowing it", async () => {
+    const shell = bridge({ ...idle, status: "ready", availableVersion: "0.2.1", progress: 100 });
+    shell.api.openReleaseNotes.mockResolvedValue({ ok: false, message: "denied" });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.1 is ready"));
+
+    fireEvent.click(button(view, "Release notes"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "Release notes could not be opened.",
+      ),
+    );
   });
 
   it("uses inline confirmation for local services and names a remote session", async () => {
@@ -165,6 +180,24 @@ describe("DesktopUpdateFooter", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
         "within 15 seconds",
+      ),
+    );
+    expect(button(view, "Restart to update")).toBeTruthy();
+  });
+
+  it("names an installer watchdog failure and keeps restart available", async () => {
+    bridge({
+      ...idle,
+      status: "ready",
+      availableVersion: "0.2.1",
+      progress: 100,
+      error: "watchdog",
+      reason: "install-timeout",
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "The update installer did not start.",
       ),
     );
     expect(button(view, "Restart to update")).toBeTruthy();

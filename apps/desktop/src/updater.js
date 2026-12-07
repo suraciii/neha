@@ -7,6 +7,7 @@
 const FIRST_CHECK_MS = 20_000;
 const CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const CLEANUP_TIMEOUT_MS = 15_000;
+const INSTALL_WATCHDOG_MS = 15_000;
 const RELEASES_URL = "https://github.com/suraciii/neha/releases";
 const UPDATE_FILE = "desktop-update.json";
 
@@ -86,6 +87,8 @@ function createUpdater(options) {
   const cleanup = options.cleanup;
   const getQuitState = options.getQuitState;
   const setQuitState = options.setQuitState;
+  const onInstallAborted = options.onInstallAborted ?? (() => {});
+  const waitForInstallExit = options.waitForInstallExit ?? (() => new Promise(() => {}));
   const localState = options.localState ?? (() => ({}));
   const log = options.log ?? (() => {});
   const openExternal = options.openExternal;
@@ -284,7 +287,7 @@ function createUpdater(options) {
       const failureReason = state.status === STATUS.DOWNLOADING
         ? "download-failed"
         : "check-failed";
-      if (task.previousStatus === STATUS.READY) {
+      if (task.previousStatus === STATUS.READY && failureReason === "check-failed") {
         update({
           status: STATUS.READY,
           availableVersion: task.previousAvailableVersion,
@@ -424,6 +427,9 @@ function createUpdater(options) {
         "Neha could not stop the Local Space or Local Computer within 15 seconds. Quit Neha manually and try again.",
         "CLEANUP_TIMEOUT",
       );
+      if (getQuitState().userQuitting) {
+        return { ok: false, message: "Neha is quitting." };
+      }
       try {
         backupDatabase();
       } catch (error) {
@@ -431,23 +437,53 @@ function createUpdater(options) {
         throw error;
       }
       setQuitState({ quitting: true, cleanupDone: true });
-      autoUpdater.quitAndInstall(true, true);
+      task.installStarted = true;
+      task.exitController = new AbortController();
+      const watchdogError = new Error("The update installer did not start or exit. Neha is still running; try again.");
+      watchdogError.code = "INSTALL_WATCHDOG";
+      const watchdog = new Promise((resolve) => {
+        task.watchdogTimer = timers.setTimeout(() => resolve(watchdogError), INSTALL_WATCHDOG_MS);
+      });
+      const exited = Promise.resolve().then(() => waitForInstallExit(task.exitController.signal));
+      try {
+        autoUpdater.quitAndInstall(true, true);
+      } catch (error) {
+        // BaseUpdater.install reports most failures through the error event and
+        // returns false. A synchronous throw is still a supported failure path.
+        task.fail(error);
+      }
+      const outcome = await Promise.race([
+        task.failure.then((error) => ({ error })),
+        exited.then(() => ({ ok: true })),
+        watchdog.then((error) => ({ error })),
+      ]);
+      if (outcome.error) throw outcome.error;
       return { ok: true };
     } catch (error) {
-      // cleanup() marks cleanupDone before its asynchronous work. An aborted
-      // install must restore both flags or a later normal quit skips cleanup.
-      setQuitState(quitState);
+      const currentQuit = getQuitState();
+      if (!currentQuit.userQuitting) {
+        // An aborted install restores the pre-transaction flags and asks the
+        // main process to make stopped local services startable again.
+        setQuitState(quitState);
+        try { onInstallAborted(error); } catch (recoveryError) {
+          log("could not recover local services after the update abort:", errorMessage(recoveryError));
+        }
+        if (resumeChecks === "first") start();
+        else if (resumeChecks === "interval") scheduleInterval();
+      }
       const reason = error?.code === "CLEANUP_TIMEOUT"
         ? "cleanup-timeout"
         : error?.code === "BACKUP_FAILED"
           ? "backup-failed"
-          : "install-failed";
+          : error?.code === "INSTALL_WATCHDOG"
+            ? "install-timeout"
+            : "install-failed";
       update({ status: STATUS.READY, error: errorMessage(error), reason });
       log("the desktop update was not installed:", errorMessage(error));
-      if (resumeChecks === "first") start();
-      else if (resumeChecks === "interval") scheduleInterval();
       return { ok: false, error: errorMessage(error), reason };
     } finally {
+      if (task.watchdogTimer !== null) timers.clearTimeout(task.watchdogTimer);
+      task.exitController?.abort();
       if (activeInstall === task) activeInstall = null;
     }
   }
@@ -470,7 +506,13 @@ function createUpdater(options) {
 
     let resolveInstall;
     let rejectInstall;
+    let failInstall;
     const task = {
+      failure: new Promise((resolve) => { failInstall = resolve; }),
+      fail: (error) => failInstall(error),
+      installStarted: false,
+      watchdogTimer: null,
+      exitController: null,
       promise: new Promise((resolve, reject) => {
         resolveInstall = resolve;
         rejectInstall = reject;
@@ -518,6 +560,10 @@ function createUpdater(options) {
     markReady(String(info.version).replace(/^v/, ""));
   });
   onUpdater("error", (error) => {
+    if (activeInstall?.installStarted) {
+      activeInstall.fail(error);
+      return;
+    }
     // checkForUpdates/downloadUpdate reject with the same error. Keep a log for
     // an error emitted outside either promise without turning it into a dialog.
     if (activeTask === null) log("the desktop updater reported an error:", errorMessage(error));
@@ -578,6 +624,19 @@ function createDesktopUpdater(options = {}) {
     userDataDir: options.userDataDir ?? (() => app.getPath("userData")),
     spaceHome: options.spaceHome ?? (() => process.env.NEHA_HOME || path.join(app.getPath("userData"), "space")),
     openExternal: options.openExternal ?? ((url) => require("electron").shell.openExternal(url)),
+    waitForInstallExit: options.waitForInstallExit ?? ((signal) => new Promise((resolve) => {
+      if (signal.aborted || typeof app.once !== "function") {
+        resolve();
+        return;
+      }
+      const done = () => {
+        signal.removeEventListener("abort", done);
+        app.removeListener("will-quit", done);
+        resolve();
+      };
+      app.once("will-quit", done);
+      signal.addEventListener("abort", done, { once: true });
+    })),
   });
 }
 
@@ -585,6 +644,7 @@ module.exports = {
   CHECK_INTERVAL_MS,
   CLEANUP_TIMEOUT_MS,
   FIRST_CHECK_MS,
+  INSTALL_WATCHDOG_MS,
   RELEASES_URL,
   STATUS,
   buildSupport,

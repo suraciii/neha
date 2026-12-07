@@ -134,6 +134,11 @@ and `-shm` files to `<userData>/space-db-backup/`; `blobs/` is never copied. A
 failed backup cancels the update and leaves Neha running. The dismissed version
 is stored separately in `<userData>/desktop-update.json`.
 
+An installer that reports an error, or does not exit Neha within the watchdog
+period, also cancels the transaction and leaves the update ready to retry. A
+Local Space stopped for the attempt starts again when the User chooses **This
+computer**.
+
 ### Release checklist
 
 - Tag the release `vX.Y.Z`, with `X.Y.Z` equal to the workspace version in
