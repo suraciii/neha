@@ -16,7 +16,7 @@ use neha::record::{Author, Event, EventDataError, EventDraft, EventKind, PageAcc
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use sqlx::postgres::{PgConnection, PgPool, PgRow};
-use sqlx::{Acquire as _, Row};
+use sqlx::{Acquire as _, FromRow as _, Row};
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::commit::CommitPlan;
@@ -35,11 +35,12 @@ use crate::projection::{
 };
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
-use crate::state::{State, WakeupState};
+use crate::state::{MessageView, State, WakeupState};
 
 use super::read::{
-    FILE_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
-    ReadRequest, ReadResponse, RunUsageRow, bot_usages, ordered_events, read_limit,
+    FILE_COLUMNS, FileSearch, FileSearchMatch, MessageSearch, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS,
+    PG_RUN_COLUMNS, PG_THREAD_COLUMNS, ReadRequest, ReadResponse, RunUsageRow, bot_usages,
+    ordered_events, read_limit, search_like_pattern,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2322,9 +2323,151 @@ async fn read_projection_snapshot(
                 ReadResponse::PluginEvents(ordered_events(events, limit))
             }
         }
+        ReadRequest::SearchMessages(search) => ReadResponse::SearchMessages(
+            search_postgres_messages(&mut transaction, space_id, search).await?,
+        ),
+        ReadRequest::SearchFiles(search) => ReadResponse::SearchFiles(
+            search_postgres_files(&mut transaction, space_id, search).await?,
+        ),
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn search_postgres_messages(
+    connection: &mut sqlx::postgres::PgConnection,
+    space_id: Id,
+    search: MessageSearch,
+) -> Result<Vec<MessageView>, StoreError> {
+    if search.chats.is_empty() || search.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut sql = format!(
+        "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+         WHERE space_id = $1 AND chat_id IN ({}) \
+         AND text_folded LIKE $2 ESCAPE '\\'",
+        (3..=search.chats.len() + 2)
+            .map(|parameter| format!("${parameter}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let mut parameter = search.chats.len() + 3;
+    if search.files_only {
+        sql.push_str(" AND file_id IS NOT NULL");
+    }
+    if search.since.is_some() {
+        sql.push_str(&format!(" AND at >= ${parameter}"));
+        parameter += 1;
+    }
+    if search.until.is_some() {
+        sql.push_str(&format!(" AND at <= ${parameter}"));
+        parameter += 1;
+    }
+    sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
+    let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
+    let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+        .bind(*space_id.as_uuid())
+        .bind(search_like_pattern(&search.query));
+    for chat in search.chats {
+        query = query.bind(chat.to_string());
+    }
+    if let Some(since) = search.since {
+        query = query.bind(since.as_microseconds());
+    }
+    if let Some(until) = search.until {
+        query = query.bind(until.as_microseconds());
+    }
+    let rows = query.bind(limit).fetch_all(connection).await?;
+    rows.into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, _>>()
+}
+
+async fn search_postgres_files(
+    connection: &mut sqlx::postgres::PgConnection,
+    space_id: Id,
+    search: FileSearch,
+) -> Result<Vec<FileSearchMatch>, StoreError> {
+    if search.chats.is_empty() || search.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut sql = format!(
+        "SELECT {FILE_COLUMNS}, \
+         (SELECT message_id FROM proj_messages \
+          WHERE space_id = proj_files.space_id AND chat_id = proj_files.chat_id \
+            AND file_id = proj_files.file_id \
+          ORDER BY seq ASC LIMIT 1) AS carrier_message_id \
+         FROM proj_files \
+         WHERE space_id = $1 AND chat_id IN ({}) \
+           AND name_folded LIKE $2 ESCAPE '\\'",
+        (3..=search.chats.len() + 2)
+            .map(|parameter| format!("${parameter}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let mut parameter = search.chats.len() + 3;
+    if search.since.is_some() {
+        sql.push_str(&format!(" AND at >= ${parameter}"));
+        parameter += 1;
+    }
+    if search.until.is_some() {
+        sql.push_str(&format!(" AND at <= ${parameter}"));
+        parameter += 1;
+    }
+    sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
+    let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
+    let mut query = space_raw_query(space_id, &sql)
+        .bind(*space_id.as_uuid())
+        .bind(search_like_pattern(&search.query));
+    for chat in search.chats {
+        query = query.bind(chat.to_string());
+    }
+    if let Some(since) = search.since {
+        query = query.bind(since.as_microseconds());
+    }
+    if let Some(until) = search.until {
+        query = query.bind(until.as_microseconds());
+    }
+    let candidates = query.bind(limit).fetch_all(&mut *connection).await?;
+    let mut rows = Vec::with_capacity(candidates.len());
+    let mut carrier_ids = Vec::new();
+    for candidate in candidates {
+        let carrier: Option<String> = candidate.try_get("carrier_message_id")?;
+        if let Some(carrier) = &carrier {
+            carrier_ids.push(carrier.clone());
+        }
+        rows.push((FileRow::from_row(&candidate)?, carrier));
+    }
+    let mut carriers = HashMap::new();
+    if !carrier_ids.is_empty() {
+        let placeholders = (2..=carrier_ids.len() + 1)
+            .map(|parameter| format!("${parameter}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = space_raw_query_as::<MessageRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+                 WHERE space_id = $1 AND message_id IN ({placeholders})"
+            ),
+        )
+        .bind(*space_id.as_uuid());
+        for carrier in carrier_ids {
+            query = query.bind(carrier);
+        }
+        for row in query.fetch_all(connection).await? {
+            let message = row.into_view()?;
+            carriers.insert(message.id.to_string(), message);
+        }
+    }
+    rows.into_iter()
+        .map(|(file, carrier)| {
+            Ok(FileSearchMatch {
+                file: file.into_view()?,
+                carrier: carrier.and_then(|id| carriers.remove(&id)),
+            })
+        })
+        .collect()
 }
 
 async fn read_raw_events(

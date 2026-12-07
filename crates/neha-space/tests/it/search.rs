@@ -12,7 +12,7 @@ use neha::time::Timestamp;
 use neha_space::commands;
 use neha_space::identity::{Account, Session};
 use neha_space::server::ApiError;
-use neha_space::store::{AppendRequest, Projection as _};
+use neha_space::store::AppendRequest;
 use neha_space::{Home, Running, start};
 use serde_json::json;
 
@@ -148,17 +148,10 @@ async fn seeded() -> Seeded {
             }),
         ),
     ];
-    let appended = fields
-        .store
-        .append(AppendRequest::new(Id::new(), "search-seed", drafts))
+    running
+        .append_for_test(AppendRequest::new(Id::new(), "search-seed", drafts))
         .await
         .unwrap();
-    {
-        let mut state = fields.state.write().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
 
     Seeded {
         directory,

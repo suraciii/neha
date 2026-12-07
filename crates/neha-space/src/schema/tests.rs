@@ -146,6 +146,52 @@ async fn the_event_kind_index_is_created_idempotently() {
 }
 
 #[tokio::test]
+async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE proj_messages DROP COLUMN file_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+    let indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(indexes, 0, "legacy messages have no file_id to index");
+
+    sqlx::query("ALTER TABLE proj_messages ADD COLUMN file_id TEXT")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    let indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(indexes, 1);
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('proj_messages_chat_file_seq') ORDER BY seqno",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(columns, ["chat_id", "file_id", "seq"]);
+}
+
+#[tokio::test]
 async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();

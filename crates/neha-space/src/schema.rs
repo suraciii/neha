@@ -351,6 +351,10 @@ const VERSION_THIRTY_SIX_STATEMENTS: [&str; 0] = [];
 pub(crate) const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(kind, seq)";
 
+/// Supports the first-carrier lookup used by File search without scanning a
+/// Conversation's complete Message history.
+pub(crate) const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(chat_id, file_id, seq)";
+
 /// Version 37 adds the entity cache and the core projection tables.
 ///
 /// Every table keeps SQLite's standard rowid so the offline migrator can page
@@ -706,6 +710,20 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .await?;
     if event_columns.iter().any(|column| column == "kind") {
         sqlx::query(V37_EVENT_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    // A legacy or partially restored projection may not have the File carrier
+    // columns yet. Add the search index only once all three columns exist.
+    let message_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if ["chat_id", "file_id", "seq"]
+        .iter()
+        .all(|column| message_columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V37_SEARCH_INDEX)
             .execute(&mut *connection)
             .await?;
     }

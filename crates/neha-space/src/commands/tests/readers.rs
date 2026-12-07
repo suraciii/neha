@@ -5,7 +5,7 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
-use neha::surface::{CommandCall, GroupCreate};
+use neha::surface::{CommandCall, GroupCreate, Search};
 use neha::time::Timestamp;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -341,12 +341,44 @@ impl Fixture {
         .execute(&**_pool)
         .await
         .unwrap();
+        let foreign_file = Id::new();
+        crate::postgres::space_raw_query(
+            foreign_space,
+            "INSERT INTO proj_files \
+             (space_id, file_id, chat_id, name, name_folded, media_type, sha256, size, \
+              author, at, seq) \
+             VALUES ($1, $2, $3, 'foreign', 'foreign', 'application/octet-stream', \
+                     $4, 1, $5, 0, 1)",
+        )
+        .bind(*foreign_space.as_uuid())
+        .bind(foreign_file.to_string())
+        .bind(foreign_chat.to_string())
+        .bind("f".repeat(64))
+        .bind(json!({"kind": "user", "id": Id::new()}).to_string())
+        .execute(&**_pool)
+        .await
+        .unwrap();
         let rows = self
             .reader()
             .messages_after(foreign_chat, None, Seq::ZERO, None)
             .await
             .unwrap();
         assert!(rows.is_empty(), "another Space's row leaked: {rows:?}");
+        let rows = self
+            .reader()
+            .search_messages("foreign", &[foreign_chat], false, None, None, 21)
+            .await
+            .unwrap();
+        assert!(
+            rows.is_empty(),
+            "another Space's search row leaked: {rows:?}"
+        );
+        let files = self
+            .reader()
+            .search_files("foreign", &[foreign_chat], None, None, 21)
+            .await
+            .unwrap();
+        assert!(files.is_empty(), "another Space's File leaked: {files:?}");
         assert_ne!(*space, foreign_space);
     }
 }
@@ -878,6 +910,510 @@ async fn content_contract(fixture: &Fixture) {
             .await
             .is_err()
     );
+}
+
+fn search_args(query: &str) -> Search {
+    Search {
+        query: query.to_owned(),
+        chat: None,
+        bot: None,
+        file: false,
+        since: None,
+        until: None,
+        older: false,
+    }
+}
+
+fn search_group<'a>(answer: &'a Value, kind: &str) -> Option<&'a Value> {
+    answer["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["kind"] == kind)
+}
+
+fn search_ids(answer: &Value, kind: &str) -> Vec<Id> {
+    search_group(answer, kind)
+        .map(|group| {
+            group["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|result| serde_json::from_value(result["id"].clone()).unwrap())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn search_value(fixture: &Fixture, user: &User, arguments: Search) -> Value {
+    fixture
+        .command_ok(user, CommandCall::Search(arguments))
+        .await
+}
+
+async fn socket_search(fixture: &Fixture, user: &User, arguments: Search) -> Value {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use neha::surface::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let mut request = format!("ws://{}/api/socket", fixture.running().addr)
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", user.token).parse().unwrap(),
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Hello {
+                version: PROTOCOL_VERSION,
+                capabilities: Vec::new(),
+                time_zone: None,
+                release: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let hello = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(hello, Message::Text(_)), "{hello:?}");
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command {
+                id: Id::new(),
+                command: CommandCall::Search(arguments),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    loop {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Message::Text(text) = message else {
+            continue;
+        };
+        match serde_json::from_str::<ServerFrame>(text.as_str()).unwrap() {
+            ServerFrame::Confirmed { result, .. } => return result,
+            ServerFrame::Error { message, .. } => panic!("socket search failed: {message}"),
+            ServerFrame::Accepted { .. }
+            | ServerFrame::Committed { .. }
+            | ServerFrame::Heartbeat { .. }
+            | ServerFrame::Event { .. }
+            | ServerFrame::Snapshot { .. } => {}
+            other => panic!("unexpected search frame: {other:?}"),
+        }
+    }
+}
+
+async fn search_contract(fixture: &Fixture) {
+    let base = base(fixture).await;
+    assert!(
+        fixture
+            .command(
+                &base.owner,
+                CommandCall::Search(search_args(&"a".repeat(257))),
+            )
+            .await
+            .is_err(),
+        "a query over the established byte cap is refused"
+    );
+    assert!(
+        fixture
+            .command(
+                &base.owner,
+                CommandCall::Search(Search {
+                    since: Some(Timestamp::from_microseconds(NOW_MICROS + 1).unwrap()),
+                    until: Some(Timestamp::from_microseconds(NOW_MICROS).unwrap()),
+                    ..search_args("range")
+                }),
+            )
+            .await
+            .is_err(),
+        "a backwards time range is refused"
+    );
+    let older = Timestamp::from_microseconds(NOW_MICROS - 100).unwrap();
+    let now = Timestamp::from_microseconds(NOW_MICROS).unwrap();
+    let newer = Timestamp::from_microseconds(NOW_MICROS + 100).unwrap();
+    let mut drafts = Vec::new();
+    let mut messages = std::collections::HashMap::new();
+    for (name, text) in [
+        ("one", "x"),
+        ("two", "xy"),
+        ("case", "Alpha abc"),
+        ("unicode_case", "Grüße"),
+        ("cjk_one", "中"),
+        ("cjk_two", "中文"),
+        ("cjk_three", "中文测"),
+        ("literal", "literal %_\\ and \"quoted\""),
+    ] {
+        let message = Id::new();
+        drafts.push(draft(
+            EventKind::MessageAdded,
+            Author::User(base.owner.account.id),
+            json!({"message": message, "chat": base.chat, "text": text}),
+        ));
+        messages.insert(name, message);
+    }
+    fixture.append(drafts, Some(older)).await;
+    let in_range = Id::new();
+    fixture
+        .append(
+            vec![draft(
+                EventKind::MessageAdded,
+                Author::User(base.owner.account.id),
+                json!({"message": in_range, "chat": base.chat, "text": "range marker"}),
+            )],
+            Some(now),
+        )
+        .await;
+    let group_message = Id::new();
+    fixture
+        .append(
+            vec![draft(
+                EventKind::MessageAdded,
+                Author::User(base.owner.account.id),
+                json!({"message": group_message, "chat": base.group, "text": "group budget"}),
+            )],
+            Some(newer),
+        )
+        .await;
+
+    for (query, expected) in [
+        ("x", vec![messages["two"], messages["one"]]),
+        ("xy", vec![messages["two"]]),
+        ("ALPHA", vec![messages["case"]]),
+        ("GRÜßE", vec![messages["unicode_case"]]),
+        (
+            "中",
+            vec![
+                messages["cjk_three"],
+                messages["cjk_two"],
+                messages["cjk_one"],
+            ],
+        ),
+        ("中文", vec![messages["cjk_three"], messages["cjk_two"]]),
+        ("中文测", vec![messages["cjk_three"]]),
+        ("%", vec![messages["literal"]]),
+        ("_", vec![messages["literal"]]),
+        ("\\", vec![messages["literal"]]),
+        ("%_\\", vec![messages["literal"]]),
+        ("\"quoted\"", vec![messages["literal"]]),
+    ] {
+        let answer = search_value(fixture, &base.owner, search_args(query)).await;
+        assert_eq!(search_ids(&answer, "message"), expected, "query {query:?}");
+    }
+    let ranged = Search {
+        since: Some(now),
+        until: Some(now),
+        ..search_args("range")
+    };
+    assert_eq!(
+        search_ids(&search_value(fixture, &base.owner, ranged).await, "message"),
+        [in_range]
+    );
+
+    let special_file = add_file(
+        fixture,
+        &base,
+        base.chat,
+        Author::User(base.owner.account.id),
+        "100%_report.txt",
+        b"report",
+    )
+    .await;
+    assert_eq!(
+        search_ids(
+            &search_value(fixture, &base.owner, search_args("%_")).await,
+            "file"
+        ),
+        [special_file]
+    );
+    let carrier_file = add_file(
+        fixture,
+        &base,
+        base.chat,
+        Author::User(base.owner.account.id),
+        "carrier.pdf",
+        b"pdf",
+    )
+    .await;
+    let first_carrier = Id::new();
+    let second_carrier = Id::new();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({"message": first_carrier, "chat": base.chat,
+                           "text": "first carrier", "file": carrier_file}),
+                ),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({"message": second_carrier, "chat": base.chat,
+                           "text": "second carrier", "file": carrier_file}),
+                ),
+            ],
+            Some(newer),
+        )
+        .await;
+    let carrier_answer = search_value(fixture, &base.owner, search_args("carrier")).await;
+    let carrier_result = &search_group(&carrier_answer, "file").unwrap()["results"][0];
+    assert_eq!(carrier_result["id"], json!(carrier_file));
+    assert_eq!(carrier_result["message"], json!(first_carrier));
+    assert_eq!(carrier_result["snippet"], json!("first carrier"));
+    assert_ne!(first_carrier, second_carrier);
+    let file_scoped = Search {
+        file: true,
+        ..search_args("carrier")
+    };
+    let file_scoped = search_value(fixture, &base.owner, file_scoped).await;
+    assert_eq!(
+        search_ids(&file_scoped, "message"),
+        [second_carrier, first_carrier]
+    );
+    assert_eq!(search_ids(&file_scoped, "file"), [carrier_file]);
+    let orphan_file = add_file(
+        fixture,
+        &base,
+        base.chat,
+        Author::User(base.owner.account.id),
+        "orphan.txt",
+        b"orphan",
+    )
+    .await;
+    let orphan_answer = search_value(fixture, &base.owner, search_args("orphan")).await;
+    let orphan_result = &search_group(&orphan_answer, "file").unwrap()["results"][0];
+    assert_eq!(orphan_result["id"], json!(orphan_file));
+    assert!(orphan_result["message"].is_null());
+
+    let group_file = add_file(
+        fixture,
+        &base,
+        base.group,
+        Author::User(base.owner.account.id),
+        "group-budget.txt",
+        b"group",
+    )
+    .await;
+    let member_group = search_value(fixture, &base.member, search_args("group")).await;
+    assert_eq!(search_ids(&member_group, "message"), [group_message]);
+    assert_eq!(search_ids(&member_group, "file"), [group_file]);
+    assert_eq!(
+        search_ids(
+            &search_value(fixture, &base.member, search_args("readers")).await,
+            "group"
+        ),
+        [base.group]
+    );
+    assert_eq!(
+        search_ids(
+            &search_value(fixture, &base.owner, search_args("scout")).await,
+            "bot"
+        ),
+        [base.bot]
+    );
+    let chat_scoped = Search {
+        chat: Some(base.chat),
+        ..search_args("group")
+    };
+    let chat_scoped = search_value(fixture, &base.owner, chat_scoped).await;
+    assert!(search_group(&chat_scoped, "message").is_none());
+    assert!(search_group(&chat_scoped, "file").is_none());
+    fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::GroupMemberRemove {
+                group: base.group,
+                member: neha::record::GroupMemberRef::User {
+                    id: base.member.account.id,
+                },
+            },
+        )
+        .await;
+    let removed = search_value(fixture, &base.member, search_args("group")).await;
+    assert!(search_group(&removed, "message").is_none());
+    assert!(search_group(&removed, "file").is_none());
+    assert!(
+        search_group(
+            &search_value(fixture, &base.member, search_args("readers")).await,
+            "group"
+        )
+        .is_none()
+    );
+    fixture
+        .command_ok(&base.owner, CommandCall::GroupDelete { group: base.group })
+        .await;
+    let deleted = search_value(fixture, &base.owner, search_args("group")).await;
+    assert!(search_group(&deleted, "message").is_none());
+    assert!(search_group(&deleted, "file").is_none());
+
+    fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::BotSharing(neha::surface::BotSharing {
+                bot: base.bot,
+                access: neha::record::BotAccess::Everyone,
+            }),
+        )
+        .await;
+    let opened = fixture
+        .command_ok(&base.member, CommandCall::ChatOpen { bot: base.bot })
+        .await;
+    let member_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+    let retained_file = add_file(
+        fixture,
+        &base,
+        member_chat,
+        Author::User(base.member.account.id),
+        "retained.txt",
+        b"retained",
+    )
+    .await;
+    let retained_message = Id::new();
+    fixture
+        .append(
+            vec![draft(
+                EventKind::MessageAdded,
+                Author::User(base.member.account.id),
+                json!({"message": retained_message, "chat": member_chat,
+                       "text": "retained note", "file": retained_file}),
+            )],
+            Some(newer),
+        )
+        .await;
+    fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::BotSharing(neha::surface::BotSharing {
+                bot: base.bot,
+                access: neha::record::BotAccess::OwnerOnly,
+            }),
+        )
+        .await;
+    let retained = search_value(fixture, &base.member, search_args("retained")).await;
+    assert_eq!(search_ids(&retained, "message"), [retained_message]);
+    assert_eq!(search_ids(&retained, "file"), [retained_file]);
+    let retained_bot_scope = Search {
+        bot: Some(base.bot),
+        ..search_args("retained")
+    };
+    let scoped = search_value(fixture, &base.member, retained_bot_scope).await;
+    assert_eq!(search_ids(&scoped, "message"), [retained_message]);
+    assert_eq!(search_ids(&scoped, "file"), [retained_file]);
+    assert!(
+        search_group(
+            &search_value(
+                fixture,
+                &base.member,
+                Search {
+                    bot: Some(base.bot),
+                    ..search_args("scout")
+                },
+            )
+            .await,
+            "bot"
+        )
+        .is_none()
+    );
+
+    let mut pagination = Vec::new();
+    let mut drafts = Vec::new();
+    for index in 0..125 {
+        let message = Id::new();
+        pagination.push(message);
+        drafts.push(draft(
+            EventKind::MessageAdded,
+            Author::User(base.owner.account.id),
+            json!({"message": message, "chat": base.chat,
+                   "text": format!("pagination line {index}")}),
+        ));
+    }
+    fixture.append(drafts, Some(newer)).await;
+    let recent = search_value(fixture, &base.owner, search_args("pagination")).await;
+    let recent_group = search_group(&recent, "message").unwrap();
+    assert_eq!(recent_group["results"].as_array().unwrap().len(), 20);
+    assert_eq!(recent_group["more"], json!(true));
+    assert_eq!(
+        search_ids(&recent, "message"),
+        pagination
+            .iter()
+            .rev()
+            .take(20)
+            .copied()
+            .collect::<Vec<_>>()
+    );
+    let widened = search_value(
+        fixture,
+        &base.owner,
+        Search {
+            older: true,
+            ..search_args("pagination")
+        },
+    )
+    .await;
+    let widened_group = search_group(&widened, "message").unwrap();
+    assert_eq!(widened_group["results"].as_array().unwrap().len(), 100);
+    assert_eq!(widened_group["more"], json!(true));
+    assert_eq!(
+        search_ids(&widened, "message"),
+        pagination
+            .iter()
+            .rev()
+            .take(100)
+            .copied()
+            .collect::<Vec<_>>()
+    );
+
+    let socket_arguments = search_args("中文测");
+    assert_eq!(
+        socket_search(fixture, &base.owner, socket_arguments.clone()).await,
+        search_value(fixture, &base.owner, socket_arguments).await,
+        "the socket and command dispatcher return the same projection search"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_projection_search_contract() {
+    let fixture = Fixture::sqlite().await;
+    search_contract(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_projection_search_like_without_trgm_contract() {
+    let Some(fixture) = Fixture::postgres().await else {
+        return;
+    };
+    let Fixture::Postgres { _pool, .. } = &fixture else {
+        unreachable!("the PostgreSQL fixture owns this assertion")
+    };
+    let has_trgm: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')")
+            .fetch_one(&**_pool)
+            .await
+            .unwrap();
+    assert!(
+        !has_trgm,
+        "the LIKE-only contract expects a database without pg_trgm"
+    );
+    search_contract(&fixture).await;
+    fixture.assert_wrong_space_is_invisible(Id::new()).await;
+    fixture.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

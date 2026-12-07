@@ -18,7 +18,7 @@ use neha::record::{Author, Event, EventDataError, EventDraft, EventKind, PageAcc
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
+use sqlx::{Connection, FromRow as _, Row, SqliteConnection, SqlitePool};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::commit::CommitPlan;
@@ -27,13 +27,14 @@ use crate::projection::{
     FileRow, MessageRow, PageRow, ProjectionMetadata, RunRow, StoredEntityRow, ThreadRow,
 };
 use crate::schema;
-use crate::state::{State, WakeupState};
+use crate::state::{MessageView, State, WakeupState};
 
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::read::{
-    FILE_COLUMNS, MESSAGE_COLUMNS, PAGE_COLUMNS, RUN_COLUMNS, ReadRequest, ReadResponse,
-    RunUsageRow, THREAD_COLUMNS, bot_usages, ordered_events, read_limit,
+    FILE_COLUMNS, FileSearch, FileSearchMatch, MESSAGE_COLUMNS, MessageSearch, PAGE_COLUMNS,
+    RUN_COLUMNS, ReadRequest, ReadResponse, RunUsageRow, THREAD_COLUMNS, bot_usages,
+    ordered_events, read_limit, search_like_pattern, sqlite_fts_query,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2368,9 +2369,148 @@ async fn read_projection(
                 ReadResponse::PluginEvents(ordered_events(events, limit))
             }
         }
+        ReadRequest::SearchMessages(search) => {
+            ReadResponse::SearchMessages(search_sqlite_messages(&mut transaction, search).await?)
+        }
+        ReadRequest::SearchFiles(search) => {
+            ReadResponse::SearchFiles(search_sqlite_files(&mut transaction, search).await?)
+        }
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn search_sqlite_messages(
+    connection: &mut SqliteConnection,
+    search: MessageSearch,
+) -> Result<Vec<MessageView>, StoreError> {
+    if search.chats.is_empty() || search.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
+    let use_fts = search.query.chars().count() >= 3;
+    let mut rows = Vec::new();
+    // One indexed Conversation scan at a time keeps ORDER BY seq DESC on
+    // (chat_id, seq DESC); a multi-Chat ORDER BY would need a temporary sort.
+    for chat in search.chats {
+        let mut sql = if use_fts {
+            format!(
+                "SELECT {MESSAGE_COLUMNS} FROM proj_messages \
+                 WHERE rowid IN (SELECT rowid FROM proj_messages_fts \
+                                 WHERE proj_messages_fts MATCH ?) \
+                 AND instr(text_folded, ?) > 0 AND chat_id = ?"
+            )
+        } else {
+            format!(
+                "SELECT {MESSAGE_COLUMNS} FROM proj_messages \
+                 WHERE chat_id = ? AND instr(text_folded, ?) > 0"
+            )
+        };
+        if search.files_only {
+            sql.push_str(" AND file_id IS NOT NULL");
+        }
+        if search.since.is_some() {
+            sql.push_str(" AND at >= ?");
+        }
+        if search.until.is_some() {
+            sql.push_str(" AND at <= ?");
+        }
+        sql.push_str(" ORDER BY seq DESC LIMIT ?");
+        let mut query = if use_fts {
+            sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(sqlite_fts_query(&search.query))
+                .bind(&search.query)
+                .bind(chat.to_string())
+        } else {
+            sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(chat.to_string())
+                .bind(&search.query)
+        };
+        if let Some(since) = search.since {
+            query = query.bind(since.as_microseconds());
+        }
+        if let Some(until) = search.until {
+            query = query.bind(until.as_microseconds());
+        }
+        rows.extend(query.bind(limit).fetch_all(&mut *connection).await?);
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row.seq));
+    rows.truncate(search.limit);
+    rows.into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<_, _>>()
+}
+
+async fn search_sqlite_files(
+    connection: &mut SqliteConnection,
+    search: FileSearch,
+) -> Result<Vec<FileSearchMatch>, StoreError> {
+    if search.chats.is_empty() || search.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
+    let pattern = search_like_pattern(&search.query);
+    let mut rows = Vec::new();
+    for chat in search.chats {
+        let mut sql = format!(
+            "SELECT {FILE_COLUMNS}, \
+             (SELECT message_id FROM proj_messages \
+              WHERE chat_id = proj_files.chat_id AND file_id = proj_files.file_id \
+              ORDER BY seq ASC LIMIT 1) AS carrier_message_id \
+             FROM proj_files WHERE chat_id = ? AND name_folded LIKE ? ESCAPE '\\'"
+        );
+        if search.since.is_some() {
+            sql.push_str(" AND at >= ?");
+        }
+        if search.until.is_some() {
+            sql.push_str(" AND at <= ?");
+        }
+        sql.push_str(" ORDER BY seq DESC LIMIT ?");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(chat.to_string())
+            .bind(&pattern);
+        if let Some(since) = search.since {
+            query = query.bind(since.as_microseconds());
+        }
+        if let Some(until) = search.until {
+            query = query.bind(until.as_microseconds());
+        }
+        let candidates = query.bind(limit).fetch_all(&mut *connection).await?;
+        for candidate in candidates {
+            let carrier: Option<String> = candidate.try_get("carrier_message_id")?;
+            rows.push((FileRow::from_row(&candidate)?, carrier));
+        }
+    }
+    rows.sort_by_key(|(file, _)| std::cmp::Reverse(file.seq));
+    rows.truncate(search.limit);
+    let carrier_ids = rows
+        .iter()
+        .filter_map(|(_, carrier)| carrier.as_deref())
+        .collect::<Vec<_>>();
+    let mut carriers = HashMap::new();
+    if !carrier_ids.is_empty() {
+        let placeholders = std::iter::repeat_n("?", carrier_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE message_id IN ({placeholders})"
+        )));
+        for carrier in carrier_ids {
+            query = query.bind(carrier);
+        }
+        for row in query.fetch_all(&mut *connection).await? {
+            let message = row.into_view()?;
+            carriers.insert(message.id.to_string(), message);
+        }
+    }
+    rows.into_iter()
+        .map(|(file, carrier)| {
+            Ok(FileSearchMatch {
+                file: file.into_view()?,
+                carrier: carrier.and_then(|id| carriers.remove(&id)),
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()
 }
 
 /// Reads one event page without opening a writer or migrating the database.
@@ -2659,5 +2799,180 @@ impl RecordBackend for SqliteStore {
     }
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.close())
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use neha::id::Id;
+    use serde_json::json;
+
+    use super::{MessageSearch, ReadRequest, SqliteReader, read_projection};
+    use crate::schema;
+    use sqlx::sqlite::SqlitePoolOptions;
+    use sqlx::{Acquire as _, Row as _};
+
+    async fn pool() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        schema::migrate(&mut connection).await.unwrap();
+        pool
+    }
+
+    async fn messages(reader: &SqliteReader, chat: Id, query: &str) -> Vec<String> {
+        read_projection(
+            &reader.pool,
+            ReadRequest::SearchMessages(MessageSearch {
+                query: query.to_owned(),
+                chats: vec![chat],
+                files_only: false,
+                since: None,
+                until: None,
+                limit: 21,
+            }),
+        )
+        .await
+        .unwrap()
+        .search_messages()
+        .unwrap()
+        .into_iter()
+        .map(|message| message.text)
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn fts_rowid_updates_and_deletes_are_visible_to_search() {
+        let pool = pool().await;
+        let reader = SqliteReader { pool: pool.clone() };
+        let chat = Id::new();
+        let message = Id::new();
+        let author = json!({"kind": "user", "id": Id::new()}).to_string();
+        let rowid: i64 = {
+            let mut connection = pool.acquire().await.unwrap();
+            let mut transaction = connection.begin().await.unwrap();
+            let rowid = sqlx::query(
+                "INSERT INTO proj_messages \
+                 (message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
+                  mentions_json, all_bots, compacted) \
+                 VALUES (?, ?, ?, 'before', 'before', 0, 1, '[]', '[]', 0, 0) \
+                 RETURNING rowid",
+            )
+            .bind(message.to_string())
+            .bind(chat.to_string())
+            .bind(&author)
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap()
+            .try_get(0)
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+                 VALUES (?, ?, ?, 'before')",
+            )
+            .bind(rowid)
+            .bind(message.to_string())
+            .bind(chat.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+            transaction.commit().await.unwrap();
+            rowid
+        };
+        assert_eq!(messages(&reader, chat, "before").await, ["before"]);
+
+        {
+            let mut connection = pool.acquire().await.unwrap();
+            let mut transaction = connection.begin().await.unwrap();
+            sqlx::query(
+                "UPDATE proj_messages SET text = 'after', text_folded = 'after' \
+                 WHERE message_id = ?",
+            )
+            .bind(message.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+            sqlx::query("DELETE FROM proj_messages_fts WHERE rowid = ?")
+                .bind(rowid)
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+                 VALUES (?, ?, ?, 'after')",
+            )
+            .bind(rowid)
+            .bind(message.to_string())
+            .bind(chat.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+            transaction.commit().await.unwrap();
+        }
+        assert!(messages(&reader, chat, "before").await.is_empty());
+        assert_eq!(messages(&reader, chat, "after").await, ["after"]);
+
+        {
+            let mut connection = pool.acquire().await.unwrap();
+            let mut transaction = connection.begin().await.unwrap();
+            sqlx::query("DELETE FROM proj_messages_fts WHERE rowid = ?")
+                .bind(rowid)
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM proj_messages WHERE message_id = ?")
+                .bind(message.to_string())
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+            transaction.commit().await.unwrap();
+        }
+        assert!(messages(&reader, chat, "after").await.is_empty());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn short_search_and_carrier_lookup_use_conversation_indexes() {
+        let pool = pool().await;
+        let mut connection = pool.acquire().await.unwrap();
+        let rows = sqlx::query(
+            "EXPLAIN QUERY PLAN SELECT message_id FROM proj_messages \
+             WHERE chat_id = ? AND instr(text_folded, ?) > 0 ORDER BY seq DESC LIMIT ?",
+        )
+        .bind(Id::new().to_string())
+        .bind("x")
+        .bind(21_i64)
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let plan = rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(plan.contains("proj_messages_chat_seq"), "{plan}");
+        assert!(!plan.contains("USE TEMP B-TREE"), "{plan}");
+
+        let rows = sqlx::query(
+            "EXPLAIN QUERY PLAN SELECT message_id FROM proj_messages \
+             WHERE chat_id = ? AND file_id = ? ORDER BY seq ASC LIMIT 1",
+        )
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let plan = rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(plan.contains("proj_messages_chat_file_seq"), "{plan}");
+        assert!(!plan.contains("USE TEMP B-TREE"), "{plan}");
+        drop(connection);
+        pool.close().await;
     }
 }

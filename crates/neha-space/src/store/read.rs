@@ -41,6 +41,38 @@ pub struct ThreadSnapshot {
     pub status: ChatStatus,
 }
 
+/// One File search candidate and the first Message that carried it.
+#[derive(Clone, Debug)]
+pub struct FileSearchMatch {
+    /// The matching File.
+    pub file: FileView,
+    /// The oldest carrier Message, when the File was attached to one.
+    pub carrier: Option<MessageView>,
+}
+
+/// A bounded Message search over an already authorized set of Conversations.
+#[derive(Clone, Debug)]
+pub(crate) struct MessageSearch {
+    pub(crate) query: String,
+    pub(crate) chats: Vec<Id>,
+    pub(crate) files_only: bool,
+    pub(crate) since: Option<Timestamp>,
+    pub(crate) until: Option<Timestamp>,
+    /// The candidate cap, including the extra row used to report `more`.
+    pub(crate) limit: usize,
+}
+
+/// A bounded File search over an already authorized set of Conversations.
+#[derive(Clone, Debug)]
+pub(crate) struct FileSearch {
+    pub(crate) query: String,
+    pub(crate) chats: Vec<Id>,
+    pub(crate) since: Option<Timestamp>,
+    pub(crate) until: Option<Timestamp>,
+    /// The candidate cap, including the extra row used to report `more`.
+    pub(crate) limit: usize,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum ReadRequest {
     Messages {
@@ -81,6 +113,8 @@ pub(crate) enum ReadRequest {
         after: Seq,
         limit: Option<usize>,
     },
+    SearchMessages(MessageSearch),
+    SearchFiles(FileSearch),
 }
 
 #[derive(Debug)]
@@ -95,6 +129,8 @@ pub(crate) enum ReadResponse {
     Page(Option<PageView>),
     PageLibrary(PageLibraryRows),
     PluginEvents(Vec<Event>),
+    SearchMessages(Vec<MessageView>),
+    SearchFiles(Vec<FileSearchMatch>),
 }
 
 impl ReadResponse {
@@ -173,6 +209,20 @@ impl ReadResponse {
             _ => Err(Self::wrong_response("plugin events")),
         }
     }
+
+    pub(crate) fn search_messages(self) -> Result<Vec<MessageView>, StoreError> {
+        match self {
+            Self::SearchMessages(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("Message search")),
+        }
+    }
+
+    pub(crate) fn search_files(self) -> Result<Vec<FileSearchMatch>, StoreError> {
+        match self {
+            Self::SearchFiles(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("File search")),
+        }
+    }
 }
 
 pub(crate) const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary";
@@ -200,6 +250,27 @@ pub(crate) fn read_limit(limit: Option<usize>) -> Result<Option<i64>, StoreError
                 .map_err(|_| StoreError::Corrupt("read limit is too large".to_owned()))
         })
         .transpose()
+}
+
+/// Quotes one folded query as an FTS5 phrase. Doubling a quote is FTS5's
+/// string-literal escape; the query never becomes FTS syntax.
+pub(crate) fn sqlite_fts_query(query: &str) -> String {
+    format!("\"{}\"", query.replace('"', "\"\""))
+}
+
+/// Makes one folded query a literal SQL LIKE substring. Both backends use the
+/// same escape rule so `%`, `_`, and `\\` remain searchable characters.
+pub(crate) fn search_like_pattern(query: &str) -> String {
+    let mut pattern = String::with_capacity(query.len() + 2);
+    pattern.push('%');
+    for character in query.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    pattern
 }
 
 /// Orders an indexed kind scan without forcing PostgreSQL to walk the record's
@@ -754,4 +825,17 @@ pub(crate) fn bot_usages(
         }
     }
     Ok(usages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{search_like_pattern, sqlite_fts_query};
+
+    #[test]
+    fn search_quotes_keep_literal_punctuation() {
+        assert_eq!(sqlite_fts_query("budget"), "\"budget\"");
+        assert_eq!(sqlite_fts_query("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(sqlite_fts_query("%_\\"), "\"%_\\\"");
+        assert_eq!(search_like_pattern("%_\\"), "%\\%\\_\\\\%");
+    }
 }
