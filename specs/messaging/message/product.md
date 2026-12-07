@@ -50,11 +50,11 @@ The Space names a caution when it can judge the action. The built-in tools that 
 
 An action of an MCP server is not judged by a built-in tool's name, whatever the server calls its tool, and the Space's summary names the server it belongs to.
 
-An ambiguous form gives the reason `a form no rule can judge`, not a rule the User set.
+An ambiguous form gives the reason `a form no rule can judge`, not an Approval rule the User set.
 
 The summary escapes control characters and says how many bytes it leaves out when it is longer than 4096 bytes.
 
-When a rule asks and the action can make a lasting rule, the card shows what Always allow covers. It names the shell prefix, the file directory, the Workspace root, the whole tool, one script, one server's tool, or the folder a grant writes in.
+When an Approval rule asks and the action can make a lasting Approval rule, the card shows what Always allow covers. It names the shell prefix, the file directory, the Workspace root, the whole tool, one script, one server's tool, or the folder a Grant writes in.
 
 The client words that range in the reader's language. The recorded prefix, path, server name, or folder keeps the spelling the Space gave it.
 
@@ -70,9 +70,9 @@ After first use, an approval for a folder the owner has not granted offers Alway
 
 A User the Bot is shared with sees no Always allow on a folder grant: only the owner makes a lasting grant, and that User allows the action once.
 
-A rule-triggered approval also offers no Always allow when the action cannot make a lasting rule: a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path.
+An Approval triggered by an Approval rule offers no Always allow when the action cannot make a lasting Approval rule. That covers a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path.
 
-An ambiguous form still offers Always allow when the action can make a lasting rule, and that answer removes no rule.
+An ambiguous form still offers Always allow when the action can make a lasting Approval rule, and that answer removes no Approval rule.
 
 ## Sending a Message
 

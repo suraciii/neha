@@ -25,7 +25,7 @@ NEHA_HOME=/srv/neha/home target/debug/neha serve \
   --ui ui/dist
 ```
 
-The command prints the loopback address, the public origin, and the invitation link on the domain:
+The command prints the loopback address, the public origin, and the Space invitation link on the domain:
 
 ```text
 Neha is listening on http://127.0.0.1:7337
@@ -98,7 +98,7 @@ The answer is `ok`.
 
 ## Join and install
 
-Open the invitation link on the phone. The first User joins as the Space Owner.
+Open the Space invitation link on the phone. The first User joins as the Space Owner.
 
 Then install the client from the same URL:
 
@@ -159,12 +159,12 @@ unattended_expiry = "30m"
 | --- | --- | --- | --- |
 | `run_wall_clock` | `"24h"` | Duration from 1 minute through 30 days | Wall-clock limit for every Run |
 | `run_max_actions` | `2000` | Integer from 1 through 100,000 | Action limit for every Run |
-| `standing_work_per_bot` | `50` | Integer from 1 through 1,000 | Active Standing Work per Bot |
-| `standing_work_concurrent` | `3` | Integer from 1 through 100 | Concurrent Standing Work Runs per Space |
-| `standing_work_per_hour` | `60` | Integer from 1 through 100,000 | Standing Work Firings per Space per hour |
-| `standing_work_wall_clock` | `"1h"` | Duration from 1 minute through 30 days | Wall-clock limit for a Standing Work Run |
-| `standing_work_max_actions` | `200` | Integer from 1 through 100,000 | Action limit for a Standing Work Run |
-| `standing_work_auto_pause_failures` | `5` | Integer from 1 through 1,000 | Consecutive failed Standing Work Runs that pause it |
+| `standing_work_per_bot` | `50` | Integer from 1 through 1,000 | Active Automations per Bot |
+| `standing_work_concurrent` | `3` | Integer from 1 through 100 | Concurrent Automation Runs per Space |
+| `standing_work_per_hour` | `60` | Integer from 1 through 100,000 | Automation Firings per Space per hour |
+| `standing_work_wall_clock` | `"1h"` | Duration from 1 minute through 30 days | Wall-clock limit for an Automation Run |
+| `standing_work_max_actions` | `200` | Integer from 1 through 100,000 | Action limit for an Automation Run |
+| `standing_work_auto_pause_failures` | `5` | Integer from 1 through 1,000 | Consecutive failed Automation Runs that pause it |
 | `max_thread_handoffs` | `8` | Integer from 1 through 32 | Consecutive automatic Handoffs after the latest human Message in a Thread |
 | `unattended_expiry` | `"30m"` | Duration from 1 minute through 30 days | Approval, Question, and Credential request expiry in an Unattended Run |
 
@@ -172,7 +172,7 @@ Durations are strings such as `90m`, `1h30m`, or `2 days`. Each duration must to
 
 An unknown key or invalid value refuses startup. The error names the key and, when the key is known, the allowed value or range. Restart the Space after changing the file.
 
-This file is an Operator control, not a product Settings surface. The Admin-wide Standing Work pause is in Settings.
+This file is an Operator control, not a product Settings surface. The Admin-wide Automation pause is in Settings.
 
 ## Limits
 

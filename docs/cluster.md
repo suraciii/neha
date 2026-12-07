@@ -469,6 +469,6 @@ measured takeover interval to the evidence directory. It filters session
 headers and other credentials before it saves evidence.
 
 The process gate requires ten takeover samples at or below 18 seconds. It
-allows Standing Work to fire up to 18 seconds after its scheduled time.
+allows an Automation to fire up to 18 seconds after its scheduled time.
 The Kind gate allows at most ten sampled 5xx responses and no interruption
 longer than two seconds.

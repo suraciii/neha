@@ -110,7 +110,7 @@ Each Space keeps its Record in one database behind a storage seam: SQLite by def
 
 Local and SQLite Standalone Deployments keep Control Plane state under `$NEHA_HOME/host/` and each Space under `$NEHA_HOME/spaces/<space_id>/`. Each Space has one master key, no Deployment-wide key exists, and `NEHA_MASTER_KEY` is not read. A flat single-Space home is refused at start, and the desktop shell archives its old alpha data instead.
 
-File bytes and installed Plugin packages live in the File store the Operator configures: a local directory or one prefix of an S3-compatible bucket.
+File bytes and installed Plugin archives live in the File store the Operator configures: a local directory or one prefix of an S3-compatible bucket.
 
 Durable auxiliary state (Web Push subscriptions, sealed Provider/MCP/VAPID secrets, and Worker tokens) lives in the database so Cluster Space Pods hold zero persistent local volumes. Each Hosted Computer keeps one Workspace root inside its Space home, either under `workspaces/<computer-id>` in Local and Standalone deployments or on a dedicated Per-Worker PVC in Cluster deployments. Several Bots may share one Hosted Computer, each in its own `<bot-id>` directory.
 
@@ -120,7 +120,7 @@ Stateless Cluster Control Plane replicas keep sign-in budgets, email codes, WebA
 
 ## Plugin kernel
 
-The [Kernel](../CONTEXT.md) is fixed. Everything else registers on a seam, which is one Rust trait and a registry. A Plugin is built in, an installed package that follows Agent Plugins, or an MCP server added directly; installing a package runs no code. [Plugin](../specs/plugin/design.md) states the seams, the package, and what an installed Plugin can write.
+The [Kernel](../CONTEXT.md) is fixed. Everything else registers on a seam, which is one Rust trait and a registry. A Plugin is built in, an installed archive that follows Agent Plugins, or an MCP server added directly; installing a Plugin runs no code. [Plugin](../specs/plugin/design.md) states the seams, the Plugin archive format, and what an installed Plugin can write.
 
 ## Where authority is enforced
 

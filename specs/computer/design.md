@@ -27,11 +27,11 @@ A Local Computer runs Neha as a persistent process. The process holds one outgoi
 
 A machine joins a Space by pairing; [Identity](../identity/design.md#codes) covers the local ticket, pairing code, and the machine token the paired Computer keeps. A Local Computer reports the Space origin it reaches in its greeting, and the Space gives that origin to the Bot's shell commands.
 
-A Space-provisioned Hosted Computer worker receives its machine token from the Space and opens the same channel.
+A Space-provisioned Worker receives its machine token from the Space and opens the same channel.
 
-The channel carries commands, file reads and writes, process streams, and the screen. A File's bytes cross it as their own exchange. A Hosted Computer runs its actions in an environment the Space provides; a worker-backed or provider-backed Hosted Computer uses the same channel.
+The channel carries commands, file reads and writes, process streams, and the Screen. A File's bytes cross it as their own exchange. A Hosted Computer runs its Actions in an environment the Space provides; a worker-backed or provider-backed Hosted Computer uses the same channel.
 
-A Space Computer is the Hosted Computer its owner receives by default. A Space Computer is shared, and the owner MAY create additional Hosted Computers that are shared or exclusive.
+A Default Computer is the Hosted Computer its owner receives by default. A Default Computer is shared, and the owner MAY create additional Hosted Computers that are shared or exclusive.
 
 The Space sends each action with an id, and the Computer answers that id with the action's result. Each action has a time limit, including one that moves a File's bytes, and an action that runs past its limit ends as timed out.
 
@@ -141,13 +141,13 @@ A default-deny `NetworkPolicy` in `neha-workers` MUST permit only cluster DNS, i
 
 The Computer's Workspace is the only persistent writable mount, and each Bot starts in its own directory there.
 
-A process-local sandbox has its own process list, `/dev`, `/proc`, a fresh `/tmp`, and `/dev/shm`, and it ends with the Space process. A worker container has its own `/tmp` tmpfs and ends with the worker process. Neither mounts the Space's record, Vault, File store, or another Computer's Workspace.
+A process-local sandbox has its own process list, `/dev`, `/proc`, a fresh `/tmp`, and `/dev/shm`, and it ends with the Space process. A Worker has its own `/tmp` tmpfs and ends with the Worker process. Neither mounts the Space's Record, Vault, File store, or another Computer's Workspace.
 
-The process-local sandbox shares the machine's network, so the Bot's shell reaches the Space's loopback for `neha file get` and `neha chat send --file`. A worker container reaches the Space over the deployment's private network and presents the Space's public origin authority.
+The process-local sandbox shares the machine's network, so the Bot's shell reaches the Space's loopback for `neha file get` and `neha chat send --file`. A Worker reaches the Space over the deployment's private network and presents the Space's public origin authority.
 
-The file tools stay in the Workspace, and the other writable place is the container's own `/tmp` tmpfs. The worker listens on no port.
+The file tools stay in the Workspace, and the other writable place is the Worker's own `/tmp` tmpfs. The Worker listens on no port.
 
-A machine that cannot start its sandbox does not serve as a process-local Computer. A worker container uses its container runtime as the sandbox.
+A machine that cannot start its sandbox does not serve as a process-local Computer. A Worker uses its container runtime as the sandbox.
 
 The Windows daemon probes its restricted token and write fence before serving; a failed write fence refuses service. `NEHA_ALLOW_UNSANDBOXED_COMPUTERS` remains a compatibility switch for older Windows binaries that truthfully report `sandbox: false`.
 
@@ -176,11 +176,11 @@ Windows normalization folds `/` to `\`, folds repeated separators and `.` compon
 
 A Windows drive root is a valid lexical path but not a granted folder. Grant commands and approval cards MUST exclude it.
 
-An approval MUST record its target path style and normalized scope when the card is written. A decision MUST use those recorded values rather than a later Hello declaration. An older card without a path style can allow its action once but cannot make a lasting rule or grant.
+An Approval MUST record its target path style and normalized scope when the Card is written. A decision MUST use those recorded values rather than a later Hello declaration. An older Card without a path style can allow its Action once but cannot make a lasting Approval rule or Grant.
 
-An approval MUST keep its raw normalized scope separate from its reader-safe display text. A decision MUST write the raw scope, never the escaped display text.
+An Approval MUST keep its raw normalized scope separate from its reader-safe display text. A decision MUST write the raw scope, never the escaped display text.
 
-A pending approval belongs to the Computer that created it. After its Bot moves, the card can allow that action once but cannot write a lasting rule or grant to the new Computer.
+A pending Approval belongs to the Computer that created it. After its Bot moves, the Card can allow that Action once but cannot write a lasting Approval rule or Grant to the new Computer.
 
 A Bot move MUST refuse recorded grants that the target Computer's path style cannot read. The refusal names the path-style mismatch and asks the owner to revoke the grants before the move.
 
@@ -190,7 +190,7 @@ A Local Computer's owner grants what a Bot on it can reach. [product.md](product
 
 ## Lifecycle
 
-A User's Space Computer is created when the User first needs it, and additional Hosted Computers are created by their owner. Only the owner resets a Hosted Computer. A Local Computer is paired; no command resets it.
+A User's Default Computer is created when the User first needs it, and additional Hosted Computers are created by their owner. Only the owner resets a Hosted Computer. A Local Computer is paired; no command resets it.
 
 Resetting clears every entry inside the Computer's Workspace and keeps the Workspace root. It restores no file and writes no Event. Repeating the same command returns its recorded result instead of clearing again.
 
@@ -204,7 +204,7 @@ The Space MUST read the generation before it sends the reset request. It MUST ac
 
 A reset runs only when no Bot on the Computer has a queued, running, or waiting run. No run starts while a reset is in progress.
 
-A process-local Hosted Computer is online while the Space process runs. A worker-backed Hosted Computer is online while its worker's channel is up.
+A process-local Hosted Computer is online while the Space process runs. A worker-backed Hosted Computer is online while its Worker's channel is up.
 
 A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when the Computer has queued, running, or waiting work, or when its Operator configured it always on. It stops after an idle period with no such work.
 
@@ -235,7 +235,7 @@ A new reset MUST write `running` before it creates its Job. `GET /v1/workers/{id
 
 The epoch-bearing `start` and `reset` paths MUST persist observed terminal or interrupted reset state. A Failed reset MUST remain until an explicit retry deletes it and writes a new `running` record.
 
-Before `keep_data=true` deletes any reset Job, it MUST persist that Job's verified terminal state to the PVC selected by UID and generation. An active or unknown reset MUST persist `failed` because freezing interrupts it.
+Before `keep_data=true` deletes any reset Job, it MUST persist that Job's verified terminal state to the PVC selected by UID and generation. An active or unknown reset MUST persist `failed` because disabling the Space interrupts it.
 
 Complete Jobs and their terminal child Pods MAY be removed lazily by `start` or the next reset. A terminal child Pod owned by a terminal reset Job does not occupy the PVC; an active, terminating, or unowned Pod does.
 
@@ -273,17 +273,17 @@ The Worker StorageClass MUST use `volumeBindingMode: WaitForFirstConsumer`. Mult
 
 During Cluster rolling upgrades, a Space MUST accept adjacent `N` and `N-1` Worker channel versions and pass the target worker image tag when asking the Supervisor to start a Worker.
 
-A waiting run starts when the worker's channel connects. A User MAY wake or stop a Desktop; a Wake holds it awake for ten minutes without work, and the idle period applies after the hold.
+A waiting Run starts when the Worker's channel connects. A User MAY wake or stop a worker-backed Hosted Computer; a Wake holds it awake for ten minutes without work, and the idle period applies after the hold.
 
-A run already in flight when its worker stops follows the channel-loss rule: its in-flight actions are unknown and the Space records the failure. Background processes do not keep a worker awake beyond the run that started them.
+A Run already in flight when its Worker stops follows the channel-loss rule: its in-flight Actions are unknown and the Space records the failure. Background processes do not keep a Worker awake beyond the Run that started them.
 
-Deleting a Computer is specified: its owner MAY delete a Hosted Computer that is not the Space Computer and has no Bot.
+Deleting a Computer is specified: its owner MAY delete a Hosted Computer that is not the Default Computer and has no Bot.
 
-The Space asks the Supervisor to delete the worker (a missing worker counts as deleted), appends `neha.computer.deleted` authored by the owner, then the projection removes the Computer.
+The Space asks the Supervisor to delete the Worker (a missing Worker counts as deleted), appends `neha.computer.deleted` authored by the owner, then the projection removes the Computer.
 
-If the append fails after the worker is deleted, the record still names the Computer and the Supervisor recreates the worker when work needs it.
+If the append fails after the Worker is deleted, the Record still names the Computer and the Supervisor recreates the Worker when work needs it.
 
-Removing a Bot removes its directory when that removal is implemented; the Computer's worker and Workspace root stay while another Bot uses them. Saving and restoring a Workspace are not specified.
+Removing a Bot removes its directory when that removal is implemented; the Computer's Worker and Workspace root stay while another Bot uses them. Saving and restoring a Workspace are not specified.
 
 ## Files
 
@@ -299,7 +299,7 @@ A greeting that omits `path_style` or `supports_cwd` uses POSIX paths and derive
 
 A Space accepts its own Worker channel version and, during a Cluster rolling upgrade, the adjacent N-1 version. It refuses other versions.
 
-A process-local Hosted Computer has no channel of its own and is online while the Space runs. A worker-backed Hosted Computer has a channel and is offline while its worker is stopped or disconnected.
+A process-local Hosted Computer has no channel of its own and is online while the Space runs. A worker-backed Hosted Computer has a channel and is offline while its Worker is stopped or disconnected.
 
 ## Tools
 
@@ -319,7 +319,7 @@ The Space projects the current connection's observations as `ComputerView.screen
 
 A client that advertises `computer_changes` receives `computer_changed` with the Computer ID when its channel connects, disconnects, reports different permissions, or gains or loses a Local viewer. Only a client authorized to read that Computer directly or through a Bot receives the notice. Open panels reload their views through the same authorized queries.
 
-An asleep Hosted worker offers a screen so that watching can wake it.
+An asleep Worker offers a Screen so that watching can wake it.
 
 A Local daemon probes the configured X11 display on Linux. On Windows and macOS, it checks that the primary display yields a nonblack picture.
 
@@ -351,7 +351,7 @@ X11 checks `_NET_WM_PID` and probes idle pointer and keyboard routes under a ser
 
 A pressed button can activate the receiver’s implicit or passive grab. Drag motion and release use the original receiver’s window and PID and also verify the window under the pointer. Core X11 cannot identify a different client that acquires the grab during a drag.
 
-The owner’s Computer view includes the current connection’s `screen_viewers` count. The desktop checks the current Computer ID against its desktop and CLI pairings for the requesting Space origin. A match shows its own screen status without connecting a viewer or loading noVNC.
+The owner’s Computer view includes the current connection’s `screen_viewers` count. The desktop app checks the current Computer ID against its desktop and CLI pairings for the requesting Space origin. A match shows its own Screen status without connecting a viewer or loading noVNC.
 
 The Local daemon bounds screen discovery and application driver readiness independently before opening its channel. A failed screen probe sets `supports_screen` false.
 
@@ -367,13 +367,13 @@ Watching a screen and taking control of it are separate grants.
 
 Taking control gives the keyboard and mouse to the User and pauses every Bot on that screen. Each Bot's other work continues. One User holds a screen at a time, and only that account's input is injected.
 
-While the User holds a Hosted screen, that Bot's next Computer action does not run: the run ends standing aside and records no start for the action. The resume starts the same step from the record, so the Bot observes the screen again before it acts.
+While the User holds a Hosted Computer's Screen, that Bot's next Computer Action does not run: the Run ends standing aside and records no start for the Action. The resume starts the same Step from the Record, so the Bot observes the Screen again before it acts.
 
-Control belongs to the User, not to the client that asked for it. A client that reconnects resumes control, and the screen returns to its Bots once no client has watched it for a while.
+Control belongs to the User, not to the client that asked for it. A client that reconnects resumes control, and the Screen returns to its Bots once no client has watched it for a while.
 
-A held screen keeps its desktop up. While control is held, including the reconnect grace, the Space counts the screen as worker demand.
+A held Screen keeps its Worker up. While control is held, including the reconnect grace, the Space counts the Screen as Worker demand.
 
-The Computer's idle reaper keeps the desktop the User will come back to. The release or the end of the grace ends the hold, and normal idle reaping resumes.
+The Computer's idle reaper keeps the Hosted Computer the User will come back to. The release or the end of the grace ends the hold, and normal idle reaping resumes.
 
 A grace whose end the record refuses is retried with a capped wait until the record takes it, so a store that recovers still frees the screen. The record holds one end and resumes each waiting run once.
 
@@ -395,7 +395,7 @@ A resume moves no generation: the control transition that freed the screen alrea
 
 A session's held keys and buttons belong to it: ending or replacing its control puts up only what it held, and another viewer's departure changes nothing. A key or button the channel cannot deliver ends that input session.
 
-A Bot asks for control with a Takeover request. A controllable Local Computer offers the request in the owner’s one-to-one Chat. The User takes control or declines, and the Bot continues either way.
+A Bot asks for control with a Control request. A controllable Local Computer offers the request in the owner's Chat. The User takes control or declines, and the Bot continues either way.
 
 The record keeps each change of control as `neha.computer.control` (a move of the Bot away from its screen ends the control with the action `moved`), each wait of a run as `neha.run.waiting`, and the end of a wait as `neha.run.resumed`.
 
@@ -419,9 +419,9 @@ A Hosted Computer MUST NOT offer or dispatch these tools. The Local Computer MUS
 
 Version 1.4.0 accepts `press <COMBO> --window-id <ID>` and resolves the current owner during the invocation. It cannot take a qualified snapshot ref or the expected process instance. An ID reused between Neha's ownership check and delivery could target another process, including Neha itself.
 
-The first App* action for a Bot, acting User, and Local Computer MUST ask with approval reason `first_app_control`. An Allow answer MUST cover the rest of that run.
+The first App* action for a Bot, Acting User, and Local Computer MUST ask with approval reason `first_app_control`. An Allow answer MUST cover the rest of that Run.
 
-An Always allow answer MUST create Allow rules only for the six App* tools, scoped to the same Bot, acting User, and Local Computer. Those rules MUST NOT authorize shell commands or any other tool.
+An Always allow answer MUST create Allow rules only for the six App* tools, scoped to the same Bot, Acting User, and Local Computer. Those Approval rules MUST NOT authorize shell commands or any other tool.
 
 The daemon MUST run the driver as an ordinary-integrity child process. On macOS it MUST use the Accessibility state reported by the driver.
 

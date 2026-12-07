@@ -6,11 +6,11 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 
 ## Laws
 
-1. A new Bot starts on its owner's Space Computer, unless its owner creates it on another Computer.
+1. A new Bot starts on its owner's Default Computer, unless its owner creates it on another Computer.
 2. A Local Computer runs Neha and connects out to the Space.
 3. A Bot does what its Computer can do.
 4. Where Neha cannot set up an isolated environment, a Space has no Hosted Computer.
-5. A Desktop MAY be asleep, and work or its User wakes it.
+5. A worker-backed Hosted Computer MAY be asleep, and work or its User wakes it.
 
 ## Kinds
 
@@ -19,11 +19,11 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 | Local | The User, on a machine they control | The machine's own files, logins, and software |
 | Hosted | Neha, on the deployment's infrastructure | An isolated environment Neha sets up, with files of its own, a terminal, and a browser |
 
-A User owns each Hosted Computer they create or receive. The Space Computer is the Hosted Computer every User receives by default: it needs no creation step, it is shared and cannot become exclusive, and the browser client offers no reset or sharing step for it.
+A User owns each Hosted Computer they create or receive. The Default Computer is the Hosted Computer every User receives by default: it needs no creation step, it is shared and cannot become exclusive, and the browser client offers no reset or sharing step for it.
 
-On a worker-backed deployment, a Hosted Computer is a Desktop: it has a screen, and its worker starts and stops. A Hosted Computer the Space runs in its own process has no screen and is not a Desktop.
+On a worker-backed deployment, a Hosted Computer runs in a Worker: it has a Screen, and its Worker starts and stops. A Hosted Computer the Space runs in its own process has no Screen.
 
-A Bot's loop and record live in its Space; its actions run on its Computer.
+A Bot's loop and Record live in its Space; its Actions run on its Computer.
 
 ## Keeping files
 
@@ -39,7 +39,7 @@ A Local Computer keeps its Workspace on the machine, and the Space keeps no copy
 
 ## Assigning a Computer
 
-A Bot's details panel shows its Computer. A new Bot starts on its owner's Space Computer unless its owner names another Computer they own.
+A Bot's details panel shows its Computer. A new Bot starts on its owner's Default Computer unless its owner names another Computer they own.
 
 A User owns the Hosted Computers they create or receive. They can create a Hosted Computer that is shared or exclusive:
 
@@ -52,7 +52,7 @@ The owner creates a Bot on a Computer they own, and can move a Bot between their
 
 Several Bots can be assigned to one shared Computer, and share its files and logins. On a Local Computer they also share the machine's processes. The Computer Workspace is shared either way.
 
-A process-local Hosted Computer gives each run's shell its own process namespace. A worker-backed one runs its shells in the Worker container, so they share that container's process namespace. The Bots on one Computer are not isolated from each other.
+A process-local Hosted Computer gives each Run's shell its own process namespace. A worker-backed one runs its shells in its Worker, so they share that container's process namespace. The Bots on one Computer are not isolated from each other.
 
 ## Adding a Local Computer
 
@@ -66,7 +66,7 @@ The Computer belongs to the User the pairing names; that owner sees it among the
 
 The machine serves the Space while it runs; after a stop, the User starts it again.
 
-A paired Computer connects out to the Space and shows as online or offline. A worker-backed Hosted Computer also shows as online or offline; it is offline while its worker is asleep.
+A paired Computer connects out to the Space and shows as online or offline. A worker-backed Hosted Computer also shows as online or offline; it is offline while its Worker is asleep.
 
 A Computer that has not greeted yet names no access and no fence: the pairing answer and every later listing agree on that.
 
@@ -76,77 +76,77 @@ A Message sent to a Bot waits while the Computer assigned to it is offline. Wait
 
 A run that already started keeps the Computer it started on; [design](design.md#moving-a-bot) covers the move, and the Chat shows the offline Computer.
 
-## Desktops
+## Worker-backed Hosted Computers
 
-A Desktop is a worker-backed Hosted Computer. Every User MAY create one, up to the Space's per-User and per-Space quotas. The Space Owner or an Admin sets the quotas; until then the Operator's defaults apply.
+Every User MAY create a worker-backed Hosted Computer, up to the Space's per-User and per-Space quotas. The Space Owner or an Admin sets the quotas; until then the Operator's defaults apply.
 
-Every path that creates a Desktop enforces the effective quotas. Every User reads the per-User quota their Computers list shows; only the Space Owner or an Admin changes them. A process-local Hosted Computer is not a Desktop.
+Every path that creates a worker-backed Hosted Computer enforces the effective quotas. Every User reads the per-User quota their Computers list shows; only the Space Owner or an Admin changes them.
 
-A Space without workers MAY record quotas, but it has no Desktop for them to govern.
+A Space without Workers MAY record quotas, but it has no worker-backed Hosted Computer for them to govern. A process-local Hosted Computer has no Worker.
 
-The Space Owner or an Admin MAY read every Hosted Computer, including each User's Space Computer. The list shows the owner, the name, the Space Computer mark, the worker's state, and its Bots. It is read-only: no Local Computer, Chat content, file content, delete, rename, or open.
+The Space Owner or an Admin MAY read every Hosted Computer, including each User's Default Computer. The list shows the owner, the name, the Default Computer mark, the Worker's state, and its Bots. It is read-only: no Local Computer, Chat content, file content, delete, rename, or open.
 
-The Space Owner or an Admin MAY stop any Hosted Computer's worker, even one with work or a watcher. That stop is live-only and records nothing; a Space that keeps Desktops awake refuses it.
+The Space Owner or an Admin MAY stop any Hosted Computer's Worker, even one with work or a Watcher. That stop is live-only and records nothing; a Space that keeps worker-backed Hosted Computers awake refuses it.
 
-A run in flight then fails or becomes unknown, as a lost channel does. Queued or waiting work wakes the Desktop again on the Supervisor's next tick.
+A Run in flight then fails or becomes unknown, as a lost channel does. Queued or waiting work wakes the Hosted Computer again on the Supervisor's next tick.
 
-A Desktop is asleep, starting, or awake. A run wakes it, and its owner MAY wake or stop it from the Computers list. A Wake holds a Desktop awake without work for ten minutes; the idle period applies after the hold.
+A worker-backed Hosted Computer is asleep, starting, or awake. A Run wakes it, and its owner MAY wake or stop it from the Computers list. A Wake holds it awake without work for ten minutes; the idle period applies after the hold.
 
-A Desktop with a run or a watcher cannot sleep, and a Space that keeps Desktops awake refuses Stop and offers none.
+A worker-backed Hosted Computer with a Run or a Watcher cannot sleep, and a Space that keeps worker-backed Hosted Computers awake refuses Stop and offers none.
 
-A Hosted Computer's owner MAY rename it from the Computers list; the Space Computer is not renamed. Choosing a Bot on a Desktop opens that Bot's Chat and Screen; with more than one Bot, the chosen chip decides.
+A Hosted Computer's owner MAY rename it from the Computers list; the Default Computer is not renamed. Choosing a Bot on a worker-backed Hosted Computer opens that Bot's Chat and Screen; with more than one Bot, the chosen chip decides.
 
-A Hosted Computer with no Bot MAY be deleted. On a Desktop deletion removes its worker and its Workspace; a Hosted Computer with a Bot is not deleted until its owner moves the Bots off it. The Space Computer is never deleted.
+A Hosted Computer with no Bot MAY be deleted. On a worker-backed Hosted Computer, deletion removes its Worker and its Workspace; a Hosted Computer with a Bot is not deleted until its owner moves the Bots off it. The Default Computer is never deleted.
 
 ## The panel
 
-A Computer declares whether it has a screen. On a worker-backed Hosted Computer each Bot gets a desktop with its own browser profile. A Hosted Computer the Space runs inside its own process has no display.
+A Computer declares whether it has a Screen. On a worker-backed Hosted Computer each Bot gets a Screen with its own browser profile. A Hosted Computer the Space runs inside its own process has no Screen.
 
-A Chat offers the Screen panel for a worker-backed Hosted desktop. The panel shows the screen live, what the Bot is doing, and who has control.
+A Chat offers the Screen panel for a worker-backed Hosted Computer. The panel shows the Screen live, what the Bot is doing, and who holds control.
 
 A Local Computer reports pixel screen capability, application-control readiness, and platform permissions separately in the Computer panel.
 
 Linux reports a pixel screen when its daemon can open the configured X11 display. Windows and macOS report a screen when the daemon can capture the primary display of the unlocked session. On macOS, Watch requires macOS 14 or later and Screen Recording permission.
 
-The User who owns both the Bot and its Local Computer can choose Watch from another device when the Computer offers a screen. The whole selected display is visible.
+The User who owns both the Bot and its Local Computer can choose Watch from another device when the Computer offers a Screen. The whole selected display is visible.
 
-Closing the last watch stops capture. The desktop app on the paired machine shows whether the screen is available or being watched.
+Closing the last watch stops capture. The desktop app on the paired machine shows whether the Screen is available or being watched.
 
-The machine user can stop the desktop app's Local Computer and all its remote screen sessions from the [desktop application menu](../client/product.md#the-desktop-entry). Stopping keeps its pairing and Workspace.
+The machine user can stop the desktop app's Local Computer and all its remote Screen sessions from the [desktop application menu](../client/product.md#the-desktop-entry). Stopping keeps its pairing and Workspace.
 
-Watching leaves Bots running. A remote owner can choose Take control when the Local Computer offers verified input. The physical screen has one controller across all its Bots.
+Watching leaves Bots running. A remote owner can choose Take control when the Local Computer offers verified input. At most one actor holds control of the physical Screen across all its Bots.
 
-While it is held, their screen and application actions wait. I’m done gives the screen back. Local application control can be ready independently of the pixel screen.
+While control is held, their Screen and application Actions wait. I’m done gives the Screen back. Local application control can be ready independently of the pixel screen.
 
-A Desktop's panel states Asleep, Setting up, or Awake. Its screen frame says that the Desktop is asleep or starting until the screen opens.
+A worker-backed Hosted Computer's panel states Asleep, Setting up, or Awake. Its Screen frame says that the Computer is asleep or starting until the Screen opens.
 
 | Action | What happens |
 | --- | --- |
-| Watch | The user sees the screen; the Bots on it keep working |
-| Take control | The user gets the keyboard and mouse; the Bots on that screen pause, and their other work continues |
-| I'm done | The Bots on that screen resume |
+| Watch | The User sees the Screen; the Bots on it keep working |
+| Take control | The User gets the keyboard and mouse; the Bots on that Screen pause, and their other work continues |
+| I'm done | The Bots on that Screen resume |
 
-One User holds a screen's control at a time. Another User watches the screen, and its input changes nothing.
+One User holds a Screen's control at a time. Another User watches the Screen, and its input changes nothing.
 
-While a User holds a Bot's screen, that Bot yields before its next action: the action does not run, and the run waits. When I'm done gives the screen back, the run resumes, looks at the screen again, and continues.
+While a User holds a Bot's Screen, that Bot yields before its next Action: the Action does not run, and the Run waits. When I'm done gives the Screen back, the Run resumes, looks at the Screen again, and continues.
 
-A Bot that decided from a picture older than the last change of control looks at the screen again before its next input action, even after I'm done.
+A Bot that decided from a picture older than the last change of control looks at the Screen again before its next input Action, even after I'm done.
 
-A Bot whose screen changed hands while it decided stands aside before its next input action, even when it had not looked yet.
+A Bot whose Screen changed hands while it decided stands aside before its next input Action, even when it had not looked yet.
 
-Control belongs to the User rather than to one client: a client that reconnects keeps it, and a screen returns to its Bots once no client has watched it for a while. Control is live: a restart of the Space gives every screen back at once.
+Control belongs to the User rather than to one client: a client that reconnects keeps it, and a Screen returns to its Bots once no client has watched it for a while. Control is live: a restart of the Space gives every Screen back at once.
 
-A Bot can ask the User to take control, for example to sign in. The card offers Take control and Not now. Take control waits for the User to hold the screen, and Not now continues the run without them.
+A Bot can ask the User to take control with a Control request, for example to sign in. The Control request Card offers Take control and Not now. Take control waits for the User to hold the Screen, and Not now continues the Run without them.
 
-A User who already holds the screen takes the request by accepting it, and I'm done resumes the run.
+A User who already holds the Screen takes the request by accepting it, and I'm done resumes the Run.
 
 The browser client shows this panel as the third column of a wide Chat. This section states the target above; the column is its current stand-in.
 
-The column draws the screen in a rounded frame. For a worker-backed Hosted desktop the frame points to the Chat's Screen control.
+The column draws the Screen in a rounded frame. For a worker-backed Hosted Computer the frame points to the Chat's Screen control.
 
-A Hosted Computer without one says it has no screen and runs commands and files only, and a Local Computer shows its reported screen capability. It states the Computer's name, kind, status, sharing, and Workspace, and the Chat's current work, in quiet hairline rows.
+A Hosted Computer without a Screen says it has no Screen and runs commands and files only, and a Local Computer shows its reported screen capability. It states the Computer's name, kind, status, sharing, and Workspace, and the Chat's current work, in quiet hairline rows.
 
-A remote Local Computer with an available screen offers Watch in the column. [client](../client/product.md#the-computer-panel) owns the column's anatomy and copy.
+A remote Local Computer with an available Screen offers Watch in the column. [client](../client/product.md#the-computer-panel) owns the column's anatomy and copy.
 
 ## Permissions
 
@@ -166,7 +166,7 @@ A Local Computer can offer application control while its pixel screen capability
 
 The first application-control action asks with the reason `first_app_control`. Allow covers the rest of that run.
 
-Always allow covers only the six application tools for that Bot, that acting User, and that Local Computer. Shell commands keep their own approvals and rules.
+Always allow covers only the six application tools for that Bot, that Acting User, and that Local Computer. Shell commands keep their own Approvals and Approval rules.
 
 A Hosted Computer never offers these tools. The first version has no `app_key` tool.
 
@@ -184,7 +184,7 @@ Application control is not live viewing or control handoff. Background operation
 
 ## What a Bot can do
 
-A Bot runs commands and reads and writes files. On a worker-backed Hosted Computer it also operates its own desktop and browser.
+A Bot runs commands and reads and writes files. On a worker-backed Hosted Computer it also operates its own Screen and browser.
 
 On a ready Local Computer it can operate application windows through accessibility refs. The Local Computer panel shows screen capability and permissions.
 
@@ -216,7 +216,7 @@ A Windows drive root cannot be a granted folder. A path whose Windows case canno
 
 A Bot cannot move to a Computer whose path style cannot read its recorded grants. The command asks the owner to revoke those grants first.
 
-A pending approval keeps the scope it showed when it was written. After its Bot moves, it can allow that action once but cannot add a lasting rule or grant to the new Computer.
+A pending Approval keeps the scope it showed when it was written. After its Bot moves, it can allow that Action once but cannot add a lasting Approval rule or Grant to the new Computer.
 
 A Local Computer also states whether it fences a Bot's run. A Computer that serves no fence runs a Bot's shell with the machine user's own rights, and one that has not answered yet is shown as waiting rather than named either way.
 
@@ -252,12 +252,12 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 ## Gaps
 
 - A process-local Hosted Computer has no on-demand stop; it is always awake.
-- Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
+- Removing the last Bot from a Hosted Computer does not remove its Worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
 - Local application control has no completed real-machine acceptance for Windows UIA, macOS AX/TCC, or Linux AT-SPI2.
 - Windows and macOS Local viewing and remote input still need physical-machine acceptance. An older Local daemon that advertises viewing alone offers a read-only watch.
 - A Hosted Computer has no Vault credential yet.
-- A screen shows one display. Multiple displays are not specified.
-- The Computer is the security boundary. Bots on one Computer share its machine user, files, processes, and display access; a Bot's screen is separate for attention and control, not for security.
+- A Screen shows one display. Multiple displays are not specified.
+- The Computer is the security boundary. Bots on one Computer share its machine user, files, processes, and display access; a Bot's Screen is separate for attention and control, not for security.
 - Revoking a Hosted Computer's credential is not yet specified.
-- Whether the Space refuses a reset of the Space Computer is not decided; the browser client offers none, and the CLI still resets a Hosted Computer.
+- Whether the Space refuses a reset of the Default Computer is not decided; the browser client offers none, and the CLI still resets a Hosted Computer.

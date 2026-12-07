@@ -56,7 +56,7 @@ Edit `.env`:
 | `NEHA_HOST_DATA_DIR` | The absolute path to `deploy/data` on the Docker host, such as `/srv/neha/data` |
 | `NEHA_SUPERVISOR_TOKEN` | A long random secret shared by the Space and Supervisor |
 | `NEHA_WORKER_IMAGE` | The worker image tag you built, `neha-worker:dev` for a local build |
-| `NEHA_WORKER_CPUS` | vCPUs per worker; `2.0` by default, sized for the desktop a worker runs |
+| `NEHA_WORKER_CPUS` | vCPUs per Worker; `2.0` by default, sized for the Screen a Worker runs |
 | `NEHA_WORKER_MEMORY` | Memory per worker; `2g` by default |
 | `NEHA_WORKER_PIDS` | Processes and threads per worker; `2048` by default, because Chromium alone holds about a hundred threads and the cgroup `pids` counter counts threads |
 | `NEHA_WORKER_SHM_SIZE` | `/dev/shm` per worker; `256m` by default |
@@ -68,7 +68,7 @@ Edit `.env`:
 | `NEHA_ENV` | The `deployment_environment` value on each line; `production` by default |
 | `NEHA_METRICS_TOKEN` | A 32+ character token that enables `GET /metrics`; empty keeps it closed |
 
-The Desktop quotas are not passed through `.env`: an Admin sets them in Settings → Space → Space Computers, or you add `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` to the `space` service's `environment` in `compose.yml`.
+The Hosted Computer quotas are not passed through `.env`: an Admin sets them in Settings → Space → Space Computers, or you add `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` to the `space` service's `environment` in `compose.yml`.
 
 Change `deploy/Caddyfile` if the public host is not the `NEHA_DOMAIN` value; the file uses `{$NEHA_DOMAIN:localhost}`.
 
@@ -92,7 +92,7 @@ docker compose up -d
 docker compose logs -f space
 ```
 
-The Space prints its invitation link when it has no User yet:
+The Space prints its Space invitation link when it has no User yet:
 
 ```text
 Open in a browser: https://neha.example.com/invite#<secret>
@@ -112,7 +112,7 @@ The answer is `ok`. Caddy obtains the certificate on the first request for the d
 
 ## Hosted Computers
 
-A new Bot starts on its owner's Space Computer, a Hosted Computer the Space creates on first use. The Space records the Computer and then asks the Supervisor to ensure its Workspace root and create a worker. The worker stays stopped until the Computer has work or `NEHA_WORKER_ALWAYS_ON=1` is set.
+A new Bot starts on its owner's Default Computer, a shared Hosted Computer the Space creates on first use. The Space records the Computer and then asks the Supervisor to ensure its Workspace root and create a Worker. The Worker stays stopped until the Computer has work or `NEHA_WORKER_ALWAYS_ON=1` is set.
 
 Send a Message to a Bot and the first run wakes the Computer:
 
@@ -130,9 +130,9 @@ The worker's shell starts in the Bot's own directory under `/workspace`, and the
 
 Resetting a Hosted Computer clears every entry in its Workspace and keeps the root. Stop a running Worker before you reset it; the Supervisor rejects a reset while that container is running. The Supervisor accepts the reset with `202` and returns its generation. The Space waits until that generation reports complete. Deleting a Hosted Computer asks the Supervisor to remove both its worker and its Workspace.
 
-A worker-backed Hosted Computer has a screen and a browser of its own; [screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A worker has no Vault credential yet.
+A worker-backed Hosted Computer has a Screen and a browser of its own; [Screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A Worker has no Vault credential yet.
 
-On this deployment a Hosted Computer is a Desktop. The browser client's Settings → Personal → Personal Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
+On this deployment every Hosted Computer is a worker-backed Hosted Computer. The browser client's Settings → Personal → Personal Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
 
 The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Space → Space Computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down; force stop changes no record.
 
@@ -232,7 +232,7 @@ Back up the data directory before an upgrade. The schema migration runs when the
 
 | Symptom | What to check |
 | --- | --- |
-| The invitation link does not open | DNS points at the host, ports 80 and 443 are open, and `docker compose logs caddy` shows a certificate. |
+| The Space invitation link does not open | DNS points at the host, ports 80 and 443 are open, and `docker compose logs caddy` shows a certificate. |
 | The Space exits at start | `data` must be writable by UID 10001; check its ownership. A `space.start.failed` line names the failing phase and the private report under `data/logs`; [Diagnostics](diagnostics.md) covers the report. |
 | A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, or a Workspace path that leaves `/workspaces` or `/spaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
 | A worker starts and immediately exits | `docker compose logs <worker container>`; check the Space URL and the public `Host` value the Supervisor injected. |

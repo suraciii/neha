@@ -10,17 +10,17 @@ This is what sets Neha apart. A Bot's actions run on a Hosted Computer or on a L
 
 A Computer is the machine a Bot's actions run on: a Hosted one that Neha provides, or a Local one a User controls.
 
-A new Bot starts on its owner's Space Computer. Its owner can create it on another Computer they own instead.
+A new Bot starts on its owner's Default Computer. Its owner can create it on another Computer they own instead.
 
 A Local Computer is a machine a User controls. It runs Neha's Computer process, connects out to the Space, and stays reachable from any client.
 
 A Bot has one Computer, and several Bots can share one.
 
-A Computer's screen is a panel in the Chat: the user can watch, take over, and hand back.
+A Computer's Screen is a panel in the Chat: the User can watch, take control, and hand back.
 
 ## Why this way
 
-A Bot starts on its owner's Space Computer because that works without setup. The owner can create it on another Computer when the work is there.
+A Bot starts on its owner's Default Computer because that works without setup. The owner can create it on another Computer when the work is there.
 
 A Hosted Computer lets a user start with no machine of their own, or keep a Bot away from the machine it runs on.
 
@@ -28,14 +28,14 @@ Neha's Computer process on the machine, connecting out to the Space, is what let
 
 A Computer shared by several Bots keeps their capabilities honest: each does what its machine can do, and nothing else.
 
-The panel is part of the Chat because watching a Bot work on the user's own machine is how the user comes to trust it, and taking over is how the user helps when it is stuck.
+The panel is part of the Chat because watching a Bot work on the User's own machine is how the User comes to trust it, and taking control is how the User helps when it is stuck.
 
 ## Principles
 
-- **A Space Computer by default.** A new Bot starts on its owner's Space Computer; its owner can create it on another Computer instead.
+- **A Default Computer out of the box.** A new Bot starts on its owner's Default Computer; its owner can create it on another Computer instead.
 - **A Local Computer runs Neha.** A machine a User controls becomes a Computer that connects out and is reachable from any client.
 - **One Computer at a time, shared when wanted.** A Bot's capabilities are its machine's; several Bots can share one Computer.
-- **The machine's screen is a panel.** A user can watch a Bot work, take over, and hand back, from the Chat.
+- **The machine's Screen is a panel.** A User can watch a Bot work, take control, and hand back, from the Chat.
 
 ## What this enables
 

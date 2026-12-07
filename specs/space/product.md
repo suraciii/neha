@@ -45,7 +45,7 @@ In a Cluster deployment, losing a Space node drops live connections for that nod
 
 The deployment mode changes where a Hosted Computer runs, not what a User sees: the Record, Bots, Chats, Files, and Computer channel keep the same contract.
 
-A Hosted Computer in a containerized Hosted Space MAY be offline between runs while its worker is asleep; a Message waits for it to wake, as it waits for an offline Local Computer.
+A Hosted Computer in a containerized Hosted Space MAY be offline between runs while its Worker is asleep; a Message waits for it to wake, as it waits for an offline Local Computer.
 
 A client shows one Space at a time. The desktop app saves several Spaces on this computer and shows the one the User chooses. A multi-Space Deployment also offers Your Spaces; [Client](../client/product.md#the-desktop-entry) covers that choice.
 
@@ -66,11 +66,15 @@ The deployment's resolved security policy decides which endpoint classes its Spa
 | Private endpoints | Allowed | Allowed, and an Operator MAY tighten it | Refused |
 | Process master key | Refused | Refused | Refused |
 
-Where private endpoints are allowed, an Operator MAY tighten that policy. A Space MUST enforce the resolved policy for Provider, MCP, and package-index requests, including redirects.
+Where private endpoints are allowed, an Operator MAY tighten that policy. A Space MUST enforce the resolved policy for Provider, MCP, and Plugin-index requests, including redirects.
 
-The Supervisor MUST bind each Worker container to its Space's identifier and mount only that Space's Workspace.
+The Supervisor MUST bind each Worker to its Space's identifier and mount only that Space's Workspace.
 
 An Account creates a Space from the deployment page and becomes its Space Owner. The Space's address is immutable; its name MAY change.
+
+A **Deleted Space** is a Space its Space Owner removed. It stops serving at once, leaves every Space listing, releases its Space Owner's Space quota, and keeps its data for seven cold days. Its Space address stays sealed until an Operator releases it.
+
+A **Space restore** brings a Deleted Space back to service within its seven-day retention. Its Space address stays sealed, old credentials end, and Members sign in again.
 
 One multi-Space Deployment has one root domain and one Account directory. Its Operator MAY set a maximum Space count in the deployment policy.
 
@@ -96,7 +100,7 @@ Closing the desktop app's window keeps its Local Space running in the background
 
 ## Connecting
 
-A User joins a Space with a Space invitation link. [Identity](../identity/product.md) covers invitations, Accounts, and sign-in; [Client](../client/product.md#settings) owns their Settings placement.
+A User joins a Space with a Space invitation. [Identity](../identity/product.md) covers Space invitations, Accounts, and sign-in; [Client](../client/product.md#settings) owns their Settings placement.
 
 A connected client shows the User's Bots, Chats, and Groups, the same on every client.
 
@@ -116,7 +120,7 @@ First Bot decides whether a User receives the initial Bot `Neha`; it is on by de
 
 The Operator sets the unattended request period in the Space's configuration. It defaults to 30 minutes. [Bot](../bot/product.md#asking-before-an-action) owns which requests use it and what expiry does.
 
-The Space Owner or an Admin sets the Space's Desktop quotas, per User and per Space. The Operator's defaults apply until one does.
+The Space Owner or an Admin sets the Space's Hosted Computer quotas, per User and per Space. The Operator's defaults apply until one does.
 
 ## Model providers
 
@@ -128,16 +132,16 @@ The Space's Operator chooses where it keeps the bytes of its Files, through the 
 
 ## Runaway controls
 
-Every Run has a wall-clock limit and an Action limit. The Space's `[limits]` configuration sets them, with the defaults below. Standing Work uses the same two limits with tighter defaults.
+Every Run has a wall-clock limit and an Action limit. The Space's `[limits]` configuration sets them, with the defaults below. Automations use the same two limits with tighter defaults.
 
 | Control | Applies to | Default |
 | --- | --- | --- |
-| Concurrent Standing Work Runs per Space | Standing Work | 3 |
-| Firings per Space per hour | Standing Work | 60 |
+| Concurrent Automation Runs per Space | Automation | 3 |
+| Firings per Space per hour | Automation | 60 |
 | Wall-clock time | Every Run | 24 hours |
 | Actions | Every Run | 2,000 |
-| Wall-clock time | Standing Work Run | 1 hour |
-| Actions | Standing Work Run | 200 |
+| Wall-clock time | Automation Run | 1 hour |
+| Actions | Automation Run | 200 |
 | Concurrent Subagent Runs per Bot | Subagent | 4 |
 | Wall-clock time | Subagent Run | 30 minutes |
 | Actions | Subagent Run | 100 |
@@ -151,11 +155,11 @@ The Operator sets the Thread Handoff budget through `[limits].max_thread_handoff
 
 A quiet Watcher check stays silent: it records the same explanation on the Run and writes no Message.
 
-At the Standing Work concurrency or hourly limit, the Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged.
+At the Automation concurrency or hourly limit, the Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged.
 
-An Admin can pause all Standing Work in [Settings → General](../client/product.md#general). While the pause applies, due Firings are `skipped` with the pause as the reason. Resuming schedules future Firings from the resume time and starts no missed Firings in a burst.
+An Admin can pause all Automations in [Settings → General](../client/product.md#general). While the pause applies, due Firings are `skipped` with the pause as the reason. Resuming schedules future Firings from the resume time and starts no missed Firings in a burst.
 
-[Bot](../bot/product.md#standing-work) owns the Firing outcomes and the per-Standing-Work protections.
+[Bot](../bot/product.md#automations) owns the Firing outcomes and the per-Automation protections.
 
 A Subagent Run uses the stricter of the global Run limit and its own. The Operator sets the Subagent limits through `[limits].max_concurrent_subagents`, `[limits].max_subagent_depth` (only `1`), `[limits].max_subagent_deliveries`, `[limits].subagent_wall_clock`, and `[limits].subagent_max_actions`. [Bot](../bot/product.md#subagents) owns when a Bot spawns one.
 
@@ -180,27 +184,25 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
 ## Gaps
 
-- A Member MAY leave a Space from Your Spaces or `neha space leave`. The Space Owner cannot leave.
+- **Member leave**: a Member MAY leave a Space from Your Spaces or `neha space leave`. The Space Owner cannot leave.
 
-   Leaving ends the Member's access and sessions at once, cancels their active and queued Runs before cleanup, and disposes of their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers. Shared Pages move to the Space Owner as read-only; Groups choose an in-Group successor. Rejoining requires a new invitation.
+   Leaving ends the Member's access and sessions at once, keeps authored history, cancels active and queued Runs before cleanup, and disposes of the Member's Bots, Automations, Vault entries, personal MCP credentials, and Computers. Shared Pages move to the Space Owner as read-only; Groups choose an in-Group successor. Rejoining requires a new Space invitation.
 
 - A shared Page keeps its People, Space, or Group audience after it moves to the Space Owner; only `read_only` changes. A Page another User owns through a shared Bot is archived read-only instead of being deleted with that Bot.
 - Space-side cleanup is idempotent. If it cannot finish, the Host answers `503 cleanup_pending`; clients treat that as a successful leave.
 
-  Cleanup retries when the Space opens and in the background. A new invitation returns `409 membership_cleanup_pending` until the previous cleanup finishes.
+  Cleanup retries when the Space opens and in the background. A new Space invitation returns `409 membership_cleanup_pending` until the previous cleanup finishes.
 - A disabled Space is never opened just to clean up a departing Member.
-- Before Leave or Remove, the confirmation shows counts of the departing Member's Bots, shared Bots, other Members' Standing Work on those Bots, shared and private Pages, and Groups that need a successor. It never shows a title or other private content.
-- When a Bot deletion removes another Member's Standing Work, that creator gets a Notification; the notice names no Bot, Page, or Standing Work title. A surviving Group also receives a Bot Message; a private Chat receives only the Notification.
-- A Space Owner MAY remove another Member from the Space. An Admin MAY remove a Member but not another Admin or the Owner.
+- Before Leave or Remove, the confirmation shows counts of the departing Member's Bots, shared Bots, other Members' Automations on those Bots, shared and private Pages, and Groups that need a successor. It never shows a title or other private content.
+- When a Bot deletion removes another Member's Automation, that creator gets a Notification; the notice names no Bot, Page, or Automation title. A surviving Group also receives a Bot Message; a private Chat receives only the Notification.
+- **Member removal**: a Space Owner MAY remove another Member from the Space. An Admin MAY remove a Member, never another Admin or the Space Owner.
 
-  Removal ends that Member's access and sessions at once and disposes of their personal Space resources like leaving; it leaves their Account and other Spaces untouched.
+  Removal ends that Member's access and sessions at once, keeps authored history, and disposes of their personal Space resources like leaving; it leaves their Account and other Spaces untouched. Returning requires a new Space invitation. The Space Owner cannot be removed.
 
-  The Owner cannot be removed.
+- A **Deployment backup** is a verified offline directory snapshot of a Local or Standalone Deployment's Control Plane database, every Space home and its `config.toml`, and a manifest of file sizes, modes, and SHA-256 digests. Deployment environment variables, compose files, and TLS configuration are saved separately.
 
-- A deployment backup is a verified directory snapshot of the Hosting root: host database, every Space Home and its `config.toml`, and a manifest of file sizes, modes, and SHA-256 digests. Deployment environment variables, compose files, and TLS configuration are saved separately.
-
-  External File-store bytes are covered by the store's own snapshot; Worker containers are rebuilt, not copied.
+  External File-store bytes are covered by the store's own snapshot; Workers are rebuilt, not copied. Cluster deployments back up PostgreSQL and the File store with native tooling instead.
 - A restore verifies the manifest and every digest before replacing the target. It requires an empty target or `--force`, which moves the old tree aside.
 
-  Restore ends every Host session, Space session, account and Space invitation, handoff, Operator token, email code, Worker token, and Local Computer pairing token; every Local Computer MUST pair again. It does not restore a deleted Space during its retention.
+  Restore ends every Host session, Space session, Account invitation, Space invitation, handoff, Operator token, Email code, Worker credential, and Local Computer pairing; Accounts, passwords, passkeys, and Space data remain. Every Local Computer MUST pair again. It does not restore a Deleted Space during its retention.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or Board cards.

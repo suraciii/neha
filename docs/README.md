@@ -8,26 +8,26 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 
 - [Building and verification](building.md) — requirements, commands, and gates.
 - [Quick start: chat with a Bot](quickstart.md) — run a Space, connect a Provider, and talk to a Bot.
-- [Usage and Run limits](usage.md) — read token Usage for a Run or Bot, find Provider costs and limits, and understand Run and Standing Work bounds.
+- [Usage and Run limits](usage.md) — read token Usage for a Run or Bot, find Provider costs and limits, and understand Run and Automation bounds.
 - [Diagnostics](diagnostics.md) — read the structured logs, raise the level, and find the report a failed start leaves.
-- [Share a Space with other people](users.md) — the Space Owner, Admin, and Member roles, invitations, and who administers the Space.
+- [Share a Space with other people](users.md) — the Space Owner, Admin, and Member roles, Space invitations, and who administers the Space.
 - [Chat in a Group](groups.md) — shared history, member management, mentions, replies, parallel Bots, and Group Approvals.
 - [Boards and Tasks](boards.md) — gather Group work on Boards, create and promote Tasks, filter by tags or assignee, and follow each Task's Thread.
 - [Serve a Space on a domain](deploying.md) — put a TLS proxy in front, install the client on a phone, and keep the listener on loopback.
 - [Host many Spaces on one deployment](multi-space.md) — turn on the root domain, create Your Spaces, and keep each Space's data apart.
 - [Use Neha on Android](android.md) — install the APK, connect a Space, and know what the shell does.
-- [Run a Space in containers](container.md) — build and run a Hosted Space with Docker Compose, Caddy, and one worker container per Hosted Computer.
+- [Run a Space in containers](container.md) — build and run a Hosted Space with Docker Compose, Caddy, and one Worker per Hosted Computer.
 - [Operate a Neha Cluster](cluster.md) — run the Kubernetes Gateway, Host, Space, and Supervisor roles; roll out schema changes; drain nodes; monitor leases; and back up PostgreSQL and S3.
 - [Notifications](notifications.md) — enable Web Push on a phone or desktop, mute a Bot, Group, or Space, and understand desktop activity.
-- [Computers](computer.md) — the Space Computer a new Bot starts on, extra Hosted Computers and their sharing, pairing the machine that runs the Space, and each write fence.
+- [Computers](computer.md) — the Default Computer a new Bot starts on, extra Hosted Computers and their sharing, pairing the machine that runs the Space, and each write fence.
 - [Let a Bot work on its Computer](tools.md) — the shell and file tools, the Bot's directory inside its Workspace, and their limits.
-- [Watch and control a Bot's screen](screen.md) — watch a Hosted Bot's desktop, take control, and answer its takeover requests.
+- [Watch and control a Bot's Screen](screen.md) — watch the Screen of a Bot on a Hosted Computer, take control, and answer its Control requests.
 - [Approvals](approvals.md) — when a Bot asks before an action, how to answer, and lasting Ask and Allow rules.
-- [Standing Work](standing-work.md) — give a Bot one-time or repeating work, watch a command for changes, and manage its Firings.
-- [Skills](skills.md) — give a Bot a skill, load its instructions, and run the scripts it carries.
+- [Automations](automations.md) — give a Bot one-time or repeating work, watch a command for changes, and manage its Firings.
+- [Skills](skills.md) — give a Bot a Skill, load its instructions, and run the scripts it carries.
 - [MCP servers](mcp.md) — connect an MCP server, give its tools to a Bot, and answer their first call.
-- [Plugins](plugins.md) — install an Agent Plugins package from an allowed source, and manage what it brought.
-- [Memory](memory.md) — what a Bot keeps as rules and notes, the scope each entry applies in, and how to read or clear one.
+- [Plugins](plugins.md) — install a Plugin from an allowed source, and manage what it brought.
+- [Memory](memory.md) — what a Bot keeps as Guidelines and Notes, the scope each Memory entry applies in, and how to read or clear one.
 - [Vault](vault.md) — ask a Bot for a credential, answer the Card, and see, edit, replace, or remove your Vault entries.
 - [Send and receive Files](files.md) — send a file in a Chat, download a File, and let a Bot take and deliver Files.
 - [Pages](pages.md) — ask a Bot for a report, share it, rename it, and delete it.

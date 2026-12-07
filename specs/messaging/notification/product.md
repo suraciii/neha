@@ -16,7 +16,7 @@ Owned by [messaging](../product.md). A Notification depends on [Chat](../chat/pr
 | --- | --- |
 | A Bot completes or fails work in a Chat | The User it acts for |
 | A User explicitly addresses a Bot in a Group with `@Bot` or a reply, and the Bot completes or fails that request | That User |
-| A [Standing Work](../../bot/product.md#standing-work) produces a result | The User who created the Standing Work |
+| An [Automation](../../bot/product.md#automations) produces a result | The User who created the Automation |
 | A Bot waits for a User: a Question, an Approval, or a Credential request | The User it acts for |
 | A User is addressed with `@` in a Group | That User |
 | A Bot's ordinary Group post without addressing anyone | Nobody |
@@ -45,7 +45,7 @@ Ending a mute restores later delivery for that scope.
 
 ## Desktop activity
 
-Only a desktop client reports an Active lease. It reports one while its window is visible and focused and the User has interacted recently.
+An **Active lease** is a desktop client's time-limited report that its User is actively using it for one Chat or Group. Only a desktop client reports one, while its window is visible and focused and the User has interacted recently.
 
 The lease names the open Chat or Group. The client renews it at intervals, and it expires when renewals stop.
 
@@ -63,7 +63,7 @@ A suppressed push is skipped, not deferred.
 
 An Active lease suppresses push delivery only. It MUST NOT change any Chat's or Group's unread or waiting state.
 
-It is neither a read receipt nor presence. It does not delay Standing Work or an unattended request's expiry.
+It is neither a read receipt nor presence. It does not delay Automations or an unattended request's expiry.
 
 The Run's source decides whether it is an Unattended Run, not the Active lease.
 

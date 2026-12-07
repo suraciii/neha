@@ -1,6 +1,6 @@
 # Computers
 
-A Computer is the machine a Bot's actions run on: a Hosted Computer the Space provides, or a Local Computer a User controls. Every User receives a Space Computer, a Hosted Computer they own by default, and a new Bot starts on it unless its owner names another Computer.
+A Computer is the machine a Bot's actions run on: a Hosted Computer the Space provides, or a Local Computer a User controls. Every User receives a Default Computer, a shared Hosted Computer they own by default, and a new Bot starts on it unless its owner names another Computer.
 
 This guide creates and shares Hosted Computers, and pairs the machine that runs a Space as a Local Computer. It follows [Quick start](quickstart.md), so the Space, its Admin, a Provider, and a Chat already exist.
 
@@ -108,11 +108,11 @@ target/debug/neha computer list
 Each line gives one Computer's id, name, kind, sharing, online state, and workspace. The kind is `local` for a paired machine and `hosted` for one the Space runs; the sharing is `shared` when any of the owner's Bots may use the Computer and `exclusive` when it is limited to one Bot:
 
 ```text
-<computer-id>  Space Computer  hosted  shared  online  $NEHA_HOME/workspaces/<computer-id>
-<computer-id>  Computer        local   shared  offline
+<computer-id>  Space Computer    hosted  shared  online  $NEHA_HOME/workspaces/<computer-id>
+<computer-id>  Computer          local   shared  offline
 ```
 
-Every User owns a built-in Space Computer. It appears in this list once the Space has created it, which happens the first time a Bot needs one. The browser client's Settings → Personal → Personal Computers does not list it; Settings → Space → Space Computers shows it in the Admin's Managed Computers list.
+Every User owns a Default Computer (the CLI prints its default name as `Space Computer`). It appears in this list once the Space has created it, which happens the first time a Bot needs one. The browser client's Settings → Personal → Personal Computers does not list it; Settings → Space → Space Computers shows it in the Admin's Hosted Computers list.
 
 Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a Bot on it:
 
@@ -132,7 +132,7 @@ RUNNER_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
 
 A Local Computer's workspace column is empty when the Space recorded no path for it; a Local Computer paired with `computer pair` records none, and `neha bot show` then omits its Workspace line. For a Hosted Computer, `neha bot show` prints the Computer's Workspace root, and the Bot starts in a directory of its own inside it: `$NEHA_HOME/workspaces/<computer-id>/<bot-id>`. The root that `neha computer run` prints as `Workspace root:` is the one its actions use on a Local Computer.
 
-Without `--computer`, a new Bot starts on its owner's Space Computer. `--computer hosted` creates a new exclusive Hosted Computer for this Bot. `--computer local` names your paired Local Computer, and a Computer id names any Computer you own.
+Without `--computer`, a new Bot starts on its owner's Default Computer. `--computer hosted` creates a new exclusive Hosted Computer for this Bot. `--computer local` names your paired Local Computer, and a Computer id names any Computer you own.
 
 Ask the Bot to work and check where the work ran:
 
@@ -144,7 +144,7 @@ The first action on this Local Computer asks for approval in the Chat: the Bot w
 
 ## The Hosted Computer
 
-A Hosted Computer needs no machine of yours: it runs on the Space's machine. Every User receives a Space Computer, the Hosted Computer they own by default. The Space creates it the first time a Bot needs one, and a new Bot starts on it unless its owner names another Computer. The Space Computer is shared with its owner's Hosted Bots.
+A Hosted Computer needs no machine of yours: it runs on the Space's machine. Every User receives a Default Computer, the shared Hosted Computer they own by default. The Space creates it the first time a Bot needs one, and a new Bot starts on it unless its owner names another Computer. The Default Computer is shared across its owner's Bots on a Hosted Computer.
 
 A Local Space and a desktop deployment run a Hosted Computer inside the Space process, fenced by `bubblewrap`. A containerized Hosted Space runs each Hosted Computer in a worker container instead; [Run a Space in containers](container.md) covers that deployment. The user-visible contract is the same: one Computer, one Workspace, and a channel that connects out to the Space.
 
@@ -155,7 +155,7 @@ target/debug/neha computer create --name staging
 target/debug/neha computer create --name team --shared
 ```
 
-A new Hosted Computer is exclusive unless `--shared` says otherwise, so it accepts one Bot; `--exclusive` names that default explicitly. `neha computer update <computer-id> --shared` makes an exclusive Computer shared, and `--exclusive` keeps it to one Bot; the change to exclusive is refused while more than one Bot uses it. The Space Computer stays shared, and a Local Computer is always shared.
+A new Hosted Computer is exclusive unless `--shared` says otherwise, so it accepts one Bot; `--exclusive` names that default explicitly. `neha computer update <computer-id> --shared` makes an exclusive Computer shared, and `--exclusive` keeps it to one Bot; the change to exclusive is refused while more than one Bot uses it. The Default Computer stays shared, and a Local Computer is always shared.
 
 In a process-local Hosted Computer, the shell runs in a `bubblewrap` sandbox built from an empty root, with the machine's system directories mounted read-only. In a worker container, the container is the fence: the shell starts in the container, with no nested sandbox, and the worker's root filesystem is read-only.
 
@@ -173,7 +173,7 @@ $NEHA_HOME/workspaces/<computer-id>/<bot-id>
 
 The Space creates that directory when the Bot first works there. A Space restart keeps the root and the directories, and no command is needed. A process-local Hosted Computer is not an independent image: the system directories are the machine's and read-only, so a system package cannot be installed.
 
-A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext`, `python3` with Pillow and openpyxl, and `uv`. The Workspace is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a screen and a browser of its own, which its User can watch and take control of ([screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
+A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext`, `python3` with Pillow and openpyxl, and `uv`. The Workspace is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
 
 `neha computer reset <computer-id>` clears every Bot's directory in the Computer's Workspace: every file and folder inside the root is deleted, and the Workspace root stays. Only the Computer's owner can reset it, and only a Hosted Computer is reset.
 
@@ -296,7 +296,7 @@ When the driver is ready, the owner's Bot gets six tools:
 
 Shortcuts such as Enter and Ctrl+S are unavailable through `app_key`. The pinned driver’s `press` command targets an application or a live window ID. A window ID can change owners between a snapshot check and key delivery. The command cannot bind a key to the verified snapshot ref and process instance, so Neha cannot exclude its own windows on this path. Use a snapshot control such as a Submit button when the app offers one. Only the Local Computer’s owner can use the six tools.
 
-The first application-control action asks for approval with the reason `first_app_control`. Allow covers the rest of that run. Always allow creates rules for the six application tools only, limited to the same Bot, acting User, and Local Computer. Those rules do not authorize shell commands; shell approvals and rules remain separate.
+The first application-control action asks for approval with the reason `first_app_control`. Allow covers the rest of that run. Always allow creates Approval rules for the six application tools only, limited to the same Bot, acting User, and Local Computer. Those Approval rules do not authorize shell commands; shell Approvals and Approval rules remain separate.
 
 A ref is valid only for the Bot's latest snapshot generation of the same window process. Taking another snapshot replaces the old refs. If the window closes, restarts, changes process, or no longer matches the snapshot, the action fails as stale. List the windows and take a fresh snapshot before trying again.
 
@@ -355,7 +355,7 @@ A Local Computer is online while its daemon holds the channel to the Space. A pr
 
 A worker-backed Hosted Computer wakes when it has queued work and stops after an idle period. The operator chooses the idle period and whether a Computer stays awake; [Run a Space in containers](container.md#hosted-computers) covers the settings. A run already in flight when the worker stops is recorded as failed or unknown, as for any Computer whose channel goes away.
 
-On a worker-backed deployment, a Desktop may be renamed, woken, or stopped from the browser client's Settings → Personal → Personal Computers list, and an empty Desktop may be deleted there. Choosing a Bot's chip on a Desktop opens that Bot's Chat and Screen. A Desktop with a Bot is refused until its Bots move off, and the Space Computer is never deleted. The operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
+On a worker-backed deployment, a worker-backed Hosted Computer may be renamed, woken, or stopped from the browser client's Settings → Personal → Personal Computers list, and an empty Hosted Computer may be deleted there. Choosing a Bot's chip on a Hosted Computer opens that Bot's Chat and Screen. Deleting a Hosted Computer that holds a Bot is refused until its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
 The channel speaks version 12, and a Space accepts versions 11 and 12 during an upgrade. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
 
@@ -391,7 +391,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 | A Bot's folder is refused | The daemon reports `it contains a hard link`, `it contains a symlink`, or `it contains a special file`, or `it is a symlink` or `it is not a directory` when the folder itself is the problem, or the folder exceeds its scan limits (about 10,000 entries and 8 levels deep). Delete those entries from `~/.neha/workspaces/<bot-id>`, or from your `--workspace` folder, then start `computer run` again. |
 | The daemon stops after pairing | `bubblewrap` is missing or cannot start a sandbox. Install it and check the sandbox with `bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true`. |
 | `bot create` or `computer create` fails because a Hosted Computer cannot start | The Space machine needs a working `bubblewrap`. Install it; for a Bot, pairing this machine and running `neha bot create <name> --computer local` is the alternative. |
-| A Hosted Bot says it could not start its Computer | `bubblewrap` on the Space machine is missing or broken. Install it and check the sandbox as above; the run fails instead of starting. |
+| A Bot on a Hosted Computer says it could not start its Computer | `bubblewrap` on the Space machine is missing or broken. Install it and check the sandbox as above; the run fails instead of starting. |
 | `computer reset` reports a run in progress | A queued, running, or waiting run blocks the reset. Wait for the run to end, then run `neha computer reset <computer-id>` again. |
 | A Computer shows offline | The daemon is not running, or it lost the Space. Start it with `neha computer run` and check its terminal; a reconnect prints a `computer.connect.failed` event on stderr. A daemon that speaks a different channel version is closed the same way: restart it with the matching `neha computer run`. |
 | A write is refused | The path is outside the Bot's Workspace, the folders its owner granted, and the run's `--cwd` directory. Write inside those, grant the folder, or answer the approval card that asks for it. Full access removes the fence. |
@@ -406,7 +406,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - Moving a Bot does not carry its files: the old Computer keeps its Workspace, and the new one gives the Bot a directory of its own. Saving and restoring a Workspace are not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes and stops from its work and idle settings; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.
-- A worker-backed Hosted Computer has a screen and a browser of its own, which its User can watch and take control of ([screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
+- A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
 - A Hosted Computer asks before only the first use of its screen; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent reviewer of approvals is not available.
 - The screen and process streams are not shown or carried by this channel yet.
@@ -415,7 +415,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 
 ## File access and a run's directory
 
-A Local Bot starts in its own directory inside the Computer's Workspace and may write only there. The owner can widen that with `neha bot grant` and `neha bot full-access`:
+A Bot on a Local Computer starts in its own directory inside the Computer's Workspace and may write only there. The owner can widen that with `neha bot grant` and `neha bot full-access`:
 
 ```sh
 BOT_ID=$(neha bot list | awk '$2 == "Runner" {print $1; exit}')

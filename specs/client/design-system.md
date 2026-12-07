@@ -1,6 +1,6 @@
 # Client design system
 
-[product.md](product.md) states what the client shows. [design.md](design.md) states its technical boundaries. This page states the UI/UX design that makes those surfaces one product.
+[product.md](product.md) states what the client shows. [design.md](design.md) states its technical boundaries. This document states the UI/UX design that makes those surfaces one product.
 
 ## Authority
 
@@ -29,7 +29,7 @@ Neutral monochrome: a white ground, black ink, and a neutral grotesk. The client
 - Chinese copy separates Latin product terms from surrounding text with a space.
 - A control names the action it takes.
 - A description is optional; do not restate a title, label, value, or action.
-- Plugin pages name connection states in the User's language; transport and digest stay in technical details.
+- Plugin views name connection states in the User's language; transport and digest stay in technical details.
 
 ## Design system
 
@@ -140,17 +140,17 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Roster | The Space chip (the desktop app's picker trigger, or the Hosted Space's quiet menu), the New menu behind the plus, Search entry, Chat rows followed by a quiet Groups heading and Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread; Hosted menu closed, open, joining | [Roster.tsx](../../ui/src/app/shell/Roster.tsx), [HostedSpaceChip.tsx](../../ui/src/app/shell/HostedSpaceChip.tsx) |
 | Roster row | Bot picture, name, the time or the quiet **…** control that hover or keyboard focus reveals in its place, and one line: the Chat's state or the latest Message's preview; a long press opens the row's menu; a row that is no longer available offers neither the … nor a menu | Idle, selected, waiting, working, unread, no longer available | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot row menu | Details, Mute or Unmute, Set as Primary Bot, a hairline, then Delete in the danger ink | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
-| Plugins view | One full-width 56px head whose inner column takes the wide measure and names the surface on screen (Plugins, the package, Manual add, or the install step); quiet Discover/Added tab pills and quiet Manual add on the list; Discover is a two-column directory of light bordered cards with a shared 40px icon slot and a two-line description; Added is a hairline list whose rows share that slot; a Member sees one quiet read-only note at the top | Discover, added, manual add, update available, sign-in required, connection failed, Member read-only, Admin managing | [LibraryPage.tsx](../../ui/src/pages/library/ui/LibraryPage.tsx), [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx), [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx), [AddedView.tsx](../../ui/src/pages/library/ui/AddedView.tsx) |
+| Plugins view | One full-width 56px head whose inner column takes the wide measure and names the surface on screen (Plugins, the Plugin, Manual add, or the install step); quiet Discover/Added tab pills and quiet Manual add on the list; Discover is a two-column directory of light bordered cards with a shared 40px icon slot and a two-line description; Added is a hairline list whose rows share that slot; a Member sees one quiet read-only note at the top | Discover, added, manual add, update available, sign-in required, connection failed, Member read-only, Admin managing | [LibraryPage.tsx](../../ui/src/pages/library/ui/LibraryPage.tsx), [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx), [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx), [AddedView.tsx](../../ui/src/pages/library/ui/AddedView.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
-| Bot details panel | Compact head with Back, Bot picture and name; five shared quiet tab pills and a sixth for Standing Work when supported; two-column label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing Work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
+| Bot details panel | Compact head with Back, Bot picture and name; five shared quiet tab pills and a sixth for Automations when supported; two-column label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Automations; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Fixed or max-content label column with an optional explanation, then an end-aligned value or control column | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Badge | One pill label at the 24px step: an owner, a count, or a tag | Default, warning | [styles.css](../../ui/src/app/styles.css) |
 | State pill | A 24px pill with a dot: connected spends `--success`, attention its soft fill with its own edge, failed `--danger`, and idle the quiet ink | Done, attention, failed, idle | [styles.css](../../ui/src/app/styles.css) |
 | Filter chip | A pill toggle at the 32px step (40px on a phone): resting surface, hairline edge, label | Resting, hover, chosen (`--accent-soft` fill, `--line-strong` edge, ink, medium), pressed | [styles.css](../../ui/src/app/styles.css) |
 | Tab pill | A page's own view switch: an 8px-corner transparent pill at the 34px step (40px on a phone), `--ink-3` at rest | Resting, hover, chosen (`--accent-soft` fill, ink); a count inside flips to `--raised` when chosen | [styles.css](../../ui/src/app/styles.css) |
 | Settings dialog | Small semibold title, quiet flat section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
-| Inline confirmation | Consequence text with Cancel on the left and Confirm on the right; danger ink for destructive actions, neutral ink for Move, Reset, Resume, Restore, and Desktop Stop | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger or its persistent fallback, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
+| Inline confirmation | Consequence text with Cancel on the left and Confirm on the right; danger ink for destructive actions, neutral ink for Move, Reset, Resume, Restore, and Hosted Computer Stop | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger or its persistent fallback, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
 | Action menu | A quiet ellipsis trigger and a portalled menu of row actions; Delete stays last in danger ink | Closed, open, disabled; arrow keys, Home, End, and Escape work, and close returns focus to the trigger | [ActionMenu.tsx](../../ui/src/shared/ui/ActionMenu/ActionMenu.tsx) |
 | CommandSnippet | Selectable command, Copy control, copy result | Ready, copied, copy failed; 40px minimum target | [CommandSnippet.tsx](../../ui/src/pages/settings/ui/CommandSnippet.tsx) |
 | Settings row action | Visible action label inside a hairline row | Ready, working, disabled; 40px minimum target | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx), [ComputersSection.tsx](../../ui/src/pages/settings/ui/settings/ComputersSection.tsx) |
@@ -164,7 +164,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Chat header | One quiet line: Bot picture and name, state marks, Stop, the screen toggle as an icon control | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Chat empty | Bot picture, heading, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
-| Bot picture | Neha's own d20: a front-facing d20 icon with a central triangular face and a faceted surround, an engraved cream numeral, and one of eleven die colours. The create page and the Info tab roll a result from 1 through 20 and offer Roll again; a persisted result wins, and a new create with no picture gets one from the Space. Only a historical picture without a result derives one from the name. Identity surfaces are still; the create preview moves. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
+| Bot picture | Neha's own d20: a front-facing d20 icon with a central triangular face and a faceted surround, an engraved cream numeral, and one of eleven die colours. The create dialog and the Info tab roll a result from 1 through 20 and offer Roll again; a persisted result wins, and a new create with no picture gets one from the Space. Only a historical picture without a result derives one from the name. Identity surfaces are still; the create preview moves. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
 | Group row | Group name, member pictures, latest Message, Viewer state | Idle, selected, working, waiting for you, waiting for another, unread | [Groups.tsx](../../ui/src/app/shell/Groups.tsx) |
 | Group header | Group name, view switch, member pictures, members control, one overflow holding Mute and a private Leave or owner Delete, state marks | Stream, Threads, Board; working, waiting, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Group members | Sheet with one quiet Threads action above hairline member rows, User and Bot Grants, the Everyone role, Bot subscriptions, and add and remove controls | Loading, ready, working, error | [GroupMembers.tsx](../../ui/src/pages/chat/ui/GroupMembers.tsx) |
@@ -176,15 +176,15 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Computer panel | Compact head, screen frame, centred caption, quiet section labels, hairline rows, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx) |
 | Search | Query field, Bot or Group narrowing, File and time narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/pages/search/ui/SearchDialog.tsx) |
 | Boards | One 960px list measure for empty, loading, Board, and All Tasks states; a Board list beside its detail on wide screens and a labelled selector on a phone | Loading, empty, populated, attaching, deleting, failed | [BoardsPage.tsx](../../ui/src/pages/boards/ui/BoardsPage.tsx) |
-| Spaces home | Open and Invite actions with Members, Invitations, Rename, and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a paused Space keeps its disabled state; one **Join a Space** card reads an invitation link, and **Make a Space** shows its form only while the quota has room | Active, paused, Owner, Admin, Member, busy; quota room, quota full, no quota; join ready, refused | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
+| Spaces home | Open and Invite actions with Members, Invitations, Rename, and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a disabled Space keeps its disabled state; one **Join a Space** card reads a Space or Account invitation link, and **Make a Space** shows its form only while the quota has room | Active, disabled, Owner, Admin, Member, busy; quota room, quota full, no quota; join ready, refused | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
 | Admin | Shared tab pills over metadata-only tables; Disable, Resume, and Restore use inline confirmation | Invitations, Accounts, Spaces, busy, refused | [AdminView.tsx](../../ui/src/pages/hosting/ui/AdminView.tsx) |
-| Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
+| Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting Approval rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
 | Group Approval | The standard Approval Card; Post and Manage readers receive Allow once and Deny, while Read-only readers see details without answer controls | Waiting for you, waiting for another, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
 | Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/pages/chat/ui/CredentialCard.tsx) |
 | Composer | Pill, attach control, field, circular send control, activity line, wait or queue notice, attachment chip; a Group keeps a separate mention control | Empty, attached, disabled, queued, working | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx), [Composer.tsx](../../ui/src/pages/chat/ui/chat/Composer.tsx) |
 | Group action | Compact alert dialog, consequence text, Cancel, Leave or Delete | Ready, working, refused | [GroupActionDialog.tsx](../../ui/src/pages/chat/ui/GroupActionDialog.tsx) |
-| Screen | Picture of a Bot's desktop with Fit and zoom controls and who holds it; a phone's room adds Back, and a wider card adds Full screen | Starting, live, watching, controlling, fitted, zoomed, failed, closed | [ScreenPanel.tsx](../../ui/src/pages/chat/ui/ScreenPanel.tsx) |
-| Takeover Card | Bot's reason, Take control and Not now | Waiting, answered | [TakeoverCard.tsx](../../ui/src/pages/chat/ui/TakeoverCard.tsx) |
+| Screen | Picture of a Bot's Screen with Fit and zoom controls and who holds it; a phone's room adds Back, and a wider card adds Full screen | Starting, live, watching, controlling, fitted, zoomed, failed, closed | [ScreenPanel.tsx](../../ui/src/pages/chat/ui/ScreenPanel.tsx) |
+| Control request Card | Bot's reason, Take control and Not now | Waiting, answered | [TakeoverCard.tsx](../../ui/src/pages/chat/ui/TakeoverCard.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/pages/chat/ui/AppCard.tsx) |
 | File card | Safe raster preview with a View control, name, size, and an independent download control; other Files keep the compact download row inside the Message bubble | Preview loading, ready, failed; metadata pending | [FileCard.tsx](../../ui/src/pages/chat/ui/FileCard.tsx), [FileLightbox.tsx](../../ui/src/pages/chat/ui/FileLightbox.tsx) |
@@ -192,9 +192,9 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Page viewer | Main-area surface with Back, title, version, owner actions, and a framed Page document; Share and Delete open the standard dialog, Cancel before the action | Loading, ready, unavailable, failed | [PageViewer.tsx](../../ui/src/pages/chat/ui/PageViewer.tsx) |
 | Task card | Raised card in a Group stream: state, title, label-value rows, tags, actions; the card takes the reading column and its label column sizes to its text | Ready, working, done, failed, canceled | [TaskCard.tsx](../../ui/src/shared/ui/TaskCard/TaskCard.tsx) |
 | Library | Bot details tab: quiet filters, a pinned group, time groups, and hairline Page and File rows with a pin control | Loading, empty, no match, failed | [BotLibrary.tsx](../../ui/src/pages/chat/ui/BotLibrary.tsx) |
-| Package page | The page head's single Back and the package's name, then icon, version, description, facts, preview, connection and Bot controls (the shared check row), Tools folded per server, Skills folded in place, and collapsed technical details; the Contents recap stays in the pre-install preview | Compatible, incompatible, loading, failed, sign-in required, connection failed | [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
+| Plugin details | The view head's single Back and the Plugin's name, then icon, version, description, facts, preview, connection and Bot controls (the shared check row), Tools folded per server, Skills folded in place, and collapsed technical details; the Contents recap stays in the pre-install preview | Compatible, incompatible, loading, failed, sign-in required, connection failed | [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
 | Browse list | Discover search with a 40x40 refresh control, index warnings, localized category groups, and a two-column card directory; one quiet Member note at the top | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx) |
-The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This page owns their visual presentation.
+The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This document owns their visual presentation.
 
 #### Chips, badges, and tabs
 
@@ -244,7 +244,7 @@ The Account section keeps one quiet identity line with the signed-in Account's d
 | --- | --- | --- |
 | Computer Rename | Name input | Rename trigger |
 | Passkey Rename | Name input | Rename trigger |
-| Desktop quotas | Per User input | Change quotas trigger |
+| Hosted Computer quotas | Per User input | Change quotas trigger |
 | Authenticator setup or removal | Six-digit code input | Authenticator action control |
 
 Close means a successful Save or Confirm, Cancel, or Escape. A refused write keeps the editor, its draft, and focus.
@@ -261,7 +261,7 @@ names the Space on screen. In the desktop app it opens **Spaces**; in a
 browser, an installed window, or the Android app it opens a quiet menu of its
 own.
 
-The Neha mark belongs to the sign-in page.
+The Neha mark belongs to the sign-in view.
 
 | Part | What it shows |
 | --- | --- |
@@ -351,7 +351,7 @@ The reference's phone composition values the client applies at 900px and narrowe
 | Phone header controls | The waiting pill, the working mark, Stop, and a Bot's screen toggle when its Computer declares one as 40px white pills with a hairline edge; a 560px viewport and narrower keeps their glyph alone, with the control's accessible name carrying the words |
 | Phone composer | At a 560px viewport and narrower, one 48px white pill (50px with its edge) carries the 1px `--control-line` border. A 40px `+` hit area and a 40px hit area around a 38px ink send circle sit inside it, with no second field edge. The 561–900px band keeps the 44px `+` circle beside the 44px pill field and the 40px ink send circle. Both use 16px text; the placeholder asks the Bot (`Ask {name}`) |
 | Phone bubble | 24px corner; 12px 16px padding; 84% of the reading column from 561 to 900px and 86% at a 560px viewport and narrower; 4–5px between same-author turns and about 16–19px where the author changes |
-| Phone inline card | 16px corner on the raised white shell the wide card carries; the takeover Card keeps the Approval Card's shell and its two 40px actions |
+| Phone inline card | 16px corner on the raised white shell the wide card carries; the Control request Card keeps the Approval Card's shell and its two 40px actions |
 | Phone screen | The Bot's screen as one full-viewport room above the Chat: a 56px head with a 44px Back circle, the Bot's name, its state, and the 40px control action, then the picture between the head and a foot with the gesture hint and 44px Fit, zoom out, and zoom in controls; the safe areas stay clear |
 | Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, and 12px between picture and text |
 | Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
@@ -364,22 +364,22 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 - First run: a quiet shell and one raised Provider panel; help sits behind its focusable help control, not in always-visible field copy.
 - Empty: a Chat with no Messages groups the Bot's picture and starting prompts above the composer. The roster and no-selection states use text alone.
-- Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time; each takeover request has one raised Card in the stream. The pill names what waits: an Approval, a takeover request, or the User's screen.
+- Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time; each Control request has one raised Card in the stream. The pill names what waits: an Approval, a Control request, or the User's Screen.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, floating Back and name circles over the ground, and the composer at the foot.
 - Group: a turn's quiet actions float at the empty end of its author line, so sweeping the pointer never moves a Message. The header keeps Mute and Leave or Delete in one overflow beside the view switch; with an open Thread it wraps only the controls that no longer fit, and the Group's name keeps its readable basis.
 - In Search, the query field and Close share the top row. Filters wrap beneath them and stay in place while matches scroll.
 - Management: the Bot details header and tabs stay in place while the selected section scrolls. The Settings dialog holds the keyboard until it closes.
 - Boards: choosing an attached Group only fills the selector; a separate Attach action submits it. Delete uses the standard inline confirmation.
-- Standing Work: Pause or Resume and Run now stay visible; Edit time, Edit prompt, History, and Delete share an ellipsis menu. Delete uses the standard inline confirmation.
+- Automations: Pause or Resume and Run now stay visible; Edit time, Edit prompt, History, and Delete share an ellipsis menu. Delete uses the standard inline confirmation.
 - Settings: Personal rows precede Space rows, and Preferences is first. Each group is a flat list; the narrow sheet opens on the list, and its header keeps the full Personal or Space Computers title.
-- Plugins: Discover is the default, Added shares the page head, and Manual add stays quiet. Discover draws two-column light cards with a shared 40px icon slot; Added uses hairline rows with the same slot, and a row action is a quiet 40px text control.
-- Plugin details: connection and Bot controls precede read-only Tools and Skills. Tools fold per server, a Skill's details fold in place, technical details stay collapsed, and the page head's single Back hides the list tabs.
+- Plugins: Discover is the default, Added shares the view head, and Manual add stays quiet. Discover draws two-column light cards with a shared 40px icon slot; Added uses hairline rows with the same slot, and a row action is a quiet 40px text control.
+- Plugin details: connection and Bot controls precede read-only Tools and Skills. Tools fold per server, a Skill's details fold in place, technical details stay collapsed, and the view head's single Back hides the list tabs.
 - Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, Share and Delete open the standard dialog with Cancel before the action, and a private Card is text-only.
 - Run details: the reader covers the main area while the Chat or Bot panel stays mounted. Its rows are hairlines rather than nested cards, and Geist Mono is limited to tool names, commands, and serialized input or output.
 - Run details entries: the reply entry reveals with opacity only. Activity and Recent runs entries stay quiet, and every entry keeps a 40px touch target.
 - Screen: a phone gives the screen its own room with Back, while a wider card stays in the stream and expands to Full screen. Fit is the first view, and the foot names the gesture the current control allows.
-- Mobile controls: 40px primary and row-action controls, including the screen's Take control and I'm done, the takeover Card's actions, the Group view pills, the Bot model row and trigger, and the Tool fold. The screen room's Fit and zoom controls take 44px.
+- Mobile controls: 40px primary and row-action controls, including the screen's Take control and I'm done, the Control request Card's actions, the Group view pills, the Bot model row and trigger, and the Tool fold. The screen room's Fit and zoom controls take 44px.
 - Mobile rows: 40px row Remove, Spaces Close, Space-list actions, and field rows. Bot details keeps its tabs on one scrollable row.
 - Mobile navigation: 44px circles for navigation and attachment, a 44px Page Back, a 44px attachment row, and safe-area padding. The Chat header's Back circle and the compact composer's `+` are 40px exceptions at a 560px viewport and narrower.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus, including the Search select, the Group member role, the Task assignee, the Board attach field, and the Space rename field.
@@ -395,8 +395,8 @@ These patterns state composition; behavior is in [product.md](product.md).
 - A row action's accessible name includes its visible action and the row item's name.
 - Primary touch controls meet the 40px target.
 - Navigation and attachment circles use 44px, except the Chat header's Back circle and the compact composer's `+` at 560px and narrower. The compact language switch uses its 36px target.
-- A controlled screen takes the keyboard focus, so keys reach the desktop without first clicking it.
-- A watched screen offers Fit and zoom buttons, and the arrow keys pan a focused picture. Those local gestures never send input to the desktop.
+- A controlled Screen takes the keyboard focus, so keys reach the Screen without first clicking it.
+- A watched Screen offers Fit and zoom buttons, and the arrow keys pan a focused picture. Those local gestures never send input to the Screen.
 - Reduced motion is honored.
 
 ### Do's and Don'ts
@@ -426,10 +426,10 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/app/styles.css) |
 | Measure | One 720px reading column for prose, forms, and details; one 960px measure for a list or a master-detail view; a 24px page gutter, 14px on a phone. | `--measure-read`, `--measure-wide`, `--gutter-page` in [styles.css](../../ui/src/app/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
-| Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colours. The create page rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
+| Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colours. The create dialog rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
 | Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone, including the screen room's Back circle and its Fit and zoom controls, except the Chat header's 40px Back circle and the compact composer's 40px `+` at 560px and narrower; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
 | Link | A link inherits the ink and carries its underline in `--line-strong`; the browser's blue and a visited hue never appear. | the `a` rule in [styles.css](../../ui/src/app/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
 
-These rules are the contract. The exact values live in [styles.css](../../ui/src/app/styles.css). A change to a value that keeps these rules does not change this page.
+These rules are the contract. The exact values live in [styles.css](../../ui/src/app/styles.css). A change to a value that keeps these rules does not change this document.

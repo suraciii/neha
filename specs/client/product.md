@@ -18,27 +18,27 @@ The **browser client** is the Space-served client a User reaches over HTTP and o
 
 A single-Space Deployment opens one-step setup on first use. Setup creates the first Account and the default Space together, then opens Provider setup and Chat.
 
-A Space invitation carries its secret in its fragment, so the page request never sends it to the server. The client sends the secret only in the join request, and a used invitation is not usable again.
+A Space invitation carries its secret in its fragment, so the initial request never sends it to the server. The client sends the secret only in the join request, and a used Space invitation is not usable again.
 
-The invitation page asks a new Local User for a username and password. It asks a new Hosted User for email, a display name, and a password, with email verification when delivery is configured.
+The Space invitation view asks a new Local User for a username and password. It asks a new Hosted User for email, a display name, and a password, with email verification when delivery is configured.
 
 An existing Account signs in with its identifier and password or another offered method. A successful sign-in sets the Host Session cookie and opens the client.
 
-A client without a valid Host Session shows sign-in. A client with one opens the Chats view. An invitation page opens whether or not the client is signed in, so an existing Account can accept it.
+A client without a valid Host Session shows the sign-in view. A client with one opens the Chats view. A Space invitation view opens whether or not the client is signed in, so an existing Account can accept it.
 
-On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the white ground, then the form's one ink action.
+On a viewport 900 CSS pixels or narrower, the sign-in view is the reference's centred composition: the mark and one tagline over the white ground, then the form's one ink action.
 
-Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation pages keep their words and states.
+Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation views keep their words and states.
 
 ## The deployment entry
 
-The Space entry point serves the browser client. In a SingleOrigin Deployment, the same origin and entry point also serve the Control Plane's setup, sign-in, invitation, device approval, and Account pages.
+The Space entry point serves the browser client. In a SingleOrigin Deployment, the same origin and entry point also serve the Control Plane's setup, sign-in, invitation, device approval, and Account views.
 
-A multi-Space Deployment serves its root page at the root domain for sign-in, Your Spaces, Account security, and Operator controls. It uses the same authentication and Account security components as the Space entry point.
+A multi-Space Deployment serves its root domain for sign-in, the **Your Spaces** view, Account security, and Operator controls, sharing authentication and Account security components with the Space entry point. In **Your Spaces**, an Account lists the Spaces it belongs to and creates, renames, opens, joins, or manages them.
 
 Every signed-in Account sees **Join a Space** on Your Spaces, whatever its Space quota and however many Spaces it belongs to. The field takes a Space invitation link (`/space-invite#<token>`) or Account invitation link (`/invite#<token>`) from that Deployment and accepts the relative path alone.
 
-An accepted link opens its invitation page in place. Any other address shows one line that says where an invitation comes from and does not leave the page.
+An accepted link opens its invitation view in place, without reloading. Any other address shows one line saying where an invitation comes from and stays on the view.
 
 **Make a Space** appears only while the Account's Space quota has room. An Account with no quota reads one quiet line instead of a form that would be refused, and so does an Account that has used its whole quota; both point to **Join a Space** or deleting a Space.
 
@@ -46,42 +46,42 @@ Your Spaces lists only opening, renaming, deleting, and leaving Spaces. Members 
 
 Each multi-Space Deployment Space opens at `<address>.<domain>`, so the browser treats it as its own origin. Opening it hands the browser a one-time code at that address; `/__auth` exchanges the code for a Space credential and opens the Space.
 
-A SingleOrigin Deployment shares one Host Session cookie between `/api/host/*` and the default Space. Its browser makes no `/__auth` handoff and shows no Your Spaces page.
+A SingleOrigin Deployment shares one Host Session cookie between `/api/host/*` and the default Space. Its browser makes no `/__auth` handoff and shows no Your Spaces view.
 
 Inside a Space on a browser, installed window, or Android app, the roster's Space chip names the Space from the deployment directory. Until that name arrives, or when the directory cannot answer, it names the Space by its host.
 
-In a multi-Space Deployment, the chip opens **Your Spaces**, **Join a Space**, and **Space settings**. A pasted link follows the same rule as Your Spaces, and the page reads no other Space's name or list.
+In a multi-Space Deployment, the chip opens **Your Spaces**, **Join a Space**, and **Space settings**. A pasted link follows the same rule as Your Spaces, and the client reads no other Space's name or list.
 
 The window title names the Space: `{name} — Neha`, and `({n}) {name} — Neha` while n Bots wait on the User. A Local Space keeps its host as the name.
 
-A Subdomain Space with no Session sends its page to the root `/login`, naming that Space. After sign-in, the root returns the browser to that Space without another choice. A failed return shows an error and stops.
+A Subdomain Space with no Session sends the browser to the root `/login`, naming that Space. After sign-in, the root returns the browser to that Space without another choice. A failed return shows an error and stops.
 
-An Operator sees an Operator panel on the multi-Space Deployment page. It makes Account invitations with a Space quota, shows their state, and revokes a pending one. An Account opens `/invite#<token>` to create an Account with that quota or accept it as the signed-in Account.
+An Operator sees an Operator panel on the multi-Space Deployment view. It makes Account invitations with a Space quota, shows each Account invitation's state, and revokes a pending one. An Account opens `/invite#<token>` to create an Account with that quota or accept it as the signed-in Account.
 
-When the Deployment sends email, the invitation page asks for a six-digit code before creating the Account. A signed-in Account whose email is unverified sees a prompt to verify it before password reset.
+When the Deployment sends email, the invitation view asks for a six-digit code before creating the Account. A signed-in Account whose email is unverified sees a prompt to verify it before password reset.
 
-A password-reset page sends a code to the email and sets a new password with it. A Deployment without email delivery says so instead of pretending to send a message.
+A password-reset view sends a code to the email and sets a new password with it. A Deployment without email delivery says so instead of pretending to send a message.
 
-The invitation page shows the quota change before accepting and says when no change is needed.
+The Account invitation view shows the quota change before accepting and says when no change is needed.
 
-A Member sees **Leave Space** on a joined Space. A confirmation says access ends at once, personal Space resources are cleaned up, shared Pages move to the Space Owner without changing their audience, and a new invitation is needed to return.
+A Member sees **Leave Space** on a joined Space. A confirmation says access ends at once, personal Space resources are cleaned up, shared Pages move to the Space Owner without changing their audience, and a new Space invitation is needed to return.
 
 A `503 cleanup_pending` answer still means the leave succeeded: the client shows “你已离开，清理将在后台完成” and does not restore the row.
 
 A Space Owner MAY remove a non-Owner Member from Settings → Members after a confirmation that says access ends at once, personal Space resources are cleaned up, and their Account and other Spaces are unchanged. An Admin MAY remove a Member. Unfinished cleanup still succeeds with a background-cleanup notice.
 
-In a multi-Space Deployment, a Space Owner can delete a Space from Your Spaces after typing its name. The page says service stops at once, the quota is released, data stays seven days, and an Operator MAY restore it or release its sealed address.
+In a multi-Space Deployment, a Space Owner can delete a Space from Your Spaces after typing its name. The confirmation says service stops at once, the quota is released, data stays seven days, and an Operator MAY restore it or release its sealed address.
 
-The `/admin` Spaces view lists active, paused, and deleted Spaces with their deletion time. A deleted Space offers Restore after a confirmation that says old Sessions, invitations, handoffs, Local Computer pairings, and Worker tokens end.
+The `/admin` Spaces view lists active, disabled, and deleted Spaces with their deletion time. A deleted Space offers Restore after a confirmation that says old Sessions, Space invitations, handoffs, Local Computer pairings, and Worker tokens end.
 
-An Operator opens `/admin` for Invitations, Accounts, and Spaces. The Accounts and Spaces views show metadata only and MAY freeze or resume an Account or Space after confirmation. An Operator's own row and another Operator's row offer no freeze action.
+An Operator opens `/admin` for Invitations, Accounts, and Spaces. The Accounts and Spaces views show metadata only and MAY disable or resume an Account or Space after confirmation. An Operator's own row and another Operator's row offer no disable action.
 
 ## The desktop entry
 
 The desktop shell uses the same browser client and the same Space sign-in. It
 adds the choice of Space.
 
-On first launch the desktop app opens the Local Deployment's setup or sign-in page. The Space chip opens **Spaces**, which shows the Spaces saved on this computer, each row's label and host, and how many of its Bots wait on the User or that the Space is offline.
+On first launch the desktop app opens the Local Deployment's setup or sign-in view. The Space chip opens **Spaces**, which shows the Spaces saved on this computer, each row's label and host, and how many of its Bots wait on the User or that the Space is offline.
 
 When both kinds are present, the list separates **On this computer** from **Hosted Spaces**; a list with only one kind shows no heading.
 
@@ -110,7 +110,7 @@ lists. The root visit does not replace the last Space.
 | **Sync deployments** | **Spaces** | Asks every saved deployment root again and reports whether the Space list changed |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
 | **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it clears this computer's saved credential and Space cookies, and that it does not leave or delete the Space |
-| **Add a Space** | **Your Spaces** and **Spaces** in a multi-Space Deployment | Takes an `https://` address or invitation page and opens its sign-in or invitation page. A root invitation opens in **Your Spaces** and follows its handoff in the root view |
+| **Add a Space** | **Your Spaces** and **Spaces** in a multi-Space Deployment | Takes an `https://` address or a Space invitation link and opens its sign-in or invitation view. A root invitation opens in **Your Spaces** and follows its handoff in the root view |
 | **This computer** | **Spaces**, while this computer has no Local Space | Starts a Local Deployment and opens setup or sign-in |
 
 A loopback `http://` address is accepted for development.
@@ -136,7 +136,7 @@ Removing forgets the saved Space entry and clears the Space cookies it can see. 
 
 Remove is not Leave Space and not Delete Space.
 
-The desktop shell permits only the Space's own pages, the canonical loopback hostname of a Local Space, and a Subdomain Deployment's `/login?space=…` page. A root view permits only its own origin and a same-deployment `/__auth?code=…` handoff.
+The desktop shell permits only the Space's own views, the canonical loopback hostname of a Local Space, and a Subdomain Deployment's `/login?space=…` route. A root view permits only its own origin and a same-deployment `/__auth?code=…` handoff.
 
 The window title names the Space's label: `{label} — Neha`. While n Bots in the
 Space wait on the User, the title is `({n}) {label} — Neha`. A Hosted Space in a
@@ -165,16 +165,16 @@ account in.
 The Android app is a shell around the browser client. It loads the Space's own
 origin in the system WebView.
 
-The pages, the session, and the record are therefore the Space's; the shell
+The views, the Session, and the Record are therefore the Space's; the shell
 keeps no copy of them.
 
-The Space's page has no native interface. Only the app's own chooser and retry
-pages get the shell's native plugin; a provider sign-in window shares the cookie
+The Space's view has no native interface. Only the app's own chooser and retry
+views get the shell's native plugin; a provider sign-in window shares the cookie
 jar but gets no native interface.
 
 On first launch the app asks for a Space address. It takes an `https://`
-address or an invitation link, and it opens that page so the Space's own join
-or sign-in screen receives the invitation secret.
+address or a Space invitation link, and it opens that route so the Space's own join
+or sign-in view receives the Space invitation secret.
 
 A loopback `http://` address is accepted for development. The app remembers up
 to 20 Spaces in the order they were added, one entry per hostname because the
@@ -266,7 +266,7 @@ The Group header offers Mute for every Group. A private Group also offers Leave 
 
 The Bot owner can delete a Bot from its row's menu or from the bottom of Info, and each asks for confirmation first.
 
-The confirmation names the Bot and states what deletion removes: its private Chats, Pages, memory, and Standing Work. It adds what applies: the other Users who lose the Bot, the requests that stop, the files that stay on its Computer, and whether another Bot becomes the Primary Bot.
+The confirmation names the Bot and states what deletion removes: its private Chats, Pages, memory, and Automations. It adds what applies: the other Users who lose the Bot, the requests that stop, the files that stay on its Computer, and whether another Bot becomes the Primary Bot.
 
 Cancel takes the focus. [Bot](../bot/product.md#deleting-a-bot) owns what deletion does.
 
@@ -292,7 +292,7 @@ The Boards surface creates and manages Boards, their claimants, tags, and attach
 
 ## The installed client
 
-The browser client installs from its Space's public origin as a web app. An installed client opens in its own window and keeps the same pages, record, and session as the browser.
+The browser client installs from its Space's public origin as a web app. An installed client opens in its own window and keeps the same views, Record, and Session as the browser.
 
 An installed client respects the device's safe areas and keeps the composer above the on-screen keyboard. On a phone, the system Back action closes an open viewer or sheet before it closes an open Chat and leaves the client.
 
@@ -312,7 +312,7 @@ A User can mute Notifications within one scope.
 
 Each mute belongs to the signed-in User, applies to all that User's devices, and changes no unread or waiting state. Unmuting restores later delivery for that scope. The User can also turn notifications on or off for this device in [Settings → Personal → Notifications](#notifications).
 
-While the User actively uses a desktop client, the client renews an [Active lease](../../CONTEXT.md) for the open Chat or Group. It reports only that conversation, never Message or work content.
+While the User actively uses a desktop client, the client renews an [Active lease](../messaging/notification/product.md#desktop-activity) for the open Chat or Group. It reports only that Chat or Group, never Message or work content.
 
 The client stops reporting when its window is no longer visible and focused, the User has not interacted recently, or the client disconnects. The lease then expires.
 
@@ -531,29 +531,31 @@ The panel places the screen status beneath its header and the Computer's details
 
 ### The screen
 
-A Chat offers its Bot's worker-backed Hosted desktop beside the Messages. The header opens and hides it.
+A Chat offers the Screen of its Bot's worker-backed Hosted Computer beside the Messages. The header opens and hides it.
 
-On a viewport 900 CSS pixels or narrower, the screen is one full-viewport surface above the Chat. Back returns to the Chat at the scroll and draft it kept. On a wider viewport, the screen is a card in the Chat's reading column, and Full screen covers the client until the User collapses it.
+On a viewport 900 CSS pixels or narrower, the Screen is one full-viewport surface above the Chat. Back returns to the Chat at the scroll and draft it kept. On a wider viewport, the Screen is a card in the Chat's reading column, and Full screen covers the client until the User collapses it.
 
-The picture shows the whole display by default, fitted to the frame. The User zooms with a pinch, a wheel, or the zoom controls, reads the scale as a percentage of the display's own pixels, and returns to the fitted view with Fit.
+The picture shows the whole Screen by default, fitted to the frame. The User zooms with a pinch, a wheel, or the zoom controls, reads the scale as a percentage of the Screen's own pixels, and returns to the fitted view with Fit.
 
-A watched picture moves with one finger, a mouse drag, or the arrow keys while it has focus; a controlled one moves with two fingers. A gesture that moves the picture never reaches the desktop.
+A watched picture moves with one finger, a mouse drag, or the arrow keys while it has focus; a controlled one moves with two fingers. A gesture that moves the picture never reaches the Screen.
 
-The header names the Bot and the screen's state. The foot names who holds the screen and the gesture the current control allows, and it holds Fit, zoom out, and zoom in, with Full screen on a wider card.
+The header names the Bot and the Screen's state. The foot names who holds the Screen and the gesture the current control allows, and it holds Fit, zoom out, and zoom in, with Full screen on a wider card.
 
 A remote Local Computer that advertises viewing offers its owner Watch and I'm done. Take control requires the daemon's input capability.
 
-On the paired desktop the Local Computer panel shows the machine's screen and viewer status. It opens no viewer connection and loads no noVNC client for that screen.
+On the paired machine the Local Computer panel shows the machine's Screen and viewer status. It opens no viewer connection and loads no noVNC client for that Screen.
 
-What has a screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a display runs commands and files only, and which screen capability a Local Computer reports.
+What has a Screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a Screen runs commands and files only, and which Screen capability a Local Computer reports.
 
-The panel names whether the Bot or the User has the screen. It offers Take control while a Bot has it, and I'm done while the User does. A claim on a screen another User holds is refused, and the panel says the screen is in use.
+The panel names whether the Bot or the User has the Screen. It offers Take control while a Bot has it, and I'm done while the User does. A claim on a Screen another User holds is refused, and the panel says the Screen is in use.
 
-A screen that is starting, running, or failed says so in the panel, and a failed one offers Retry. A screen the Space refuses says why: the Computer has no screen, cannot be reached, was left by a moved Bot, or is not taking new work. The panel words the reason in the reader's language.
+A Screen that is starting, running, or failed says so in the panel, and a failed one offers Retry. A Screen the Space refuses says why: the Computer has no Screen, cannot be reached, was left by a moved Bot, or is not taking new work. The panel words the reason in the reader's language.
 
-A controlled screen receives the keys and clicks a desktop expects: letters, digits, punctuation, named keys, arrows, and modifier keys. The panel ignores a key while an input method composes it; composed text does not reach the screen yet.
+A controlled Screen receives the keys and clicks a Computer expects: letters, digits, punctuation, named keys, arrows, and modifier keys. The panel ignores a key while an input method composes it; composed text does not reach the Screen yet.
 
-A Run that waits for the User to take over the screen shows a Takeover Card in the Chat: the Bot's reason, and two actions. Take control opens the panel and claims the screen; Not now lets the Run continue another way. The Card stays until the User holds the screen, and Not now withdraws an accepted request.
+A Run waiting for the User to take control of the Screen shows a Control request Card in the Chat with the Bot's reason and two actions. Take control opens the panel and claims the Screen; Not now lets the Run continue another way.
+
+The Card stays until the User holds the Screen, and Not now withdraws an accepted request.
 ## Pages
 
 A Page Card shows the Page's title and current version when the reader can read it. Choosing the Card opens the Page at its current version. When the current version is newer than the Card's, the Card says **New updates available**.
@@ -600,7 +602,7 @@ A Bot reply with no tool call or reasoning offers no View process entry.
 
 Recent runs lists the Bot's top-level Runs newest first, 20 at a time. Each row shows a status dot, source, start time, duration, and tool-call count; Load more reads the next older page. An empty list says no Runs exist, and a failed read offers Retry.
 
-The source is Group for a User-started Run in one of the reader's Groups, Chat for another User-started Run, and Automatic task for Standing Work or a Board Task. Subagent Runs stay out of the list and appear under their parent Run.
+The source is Group for a User-started Run in one of the reader's Groups, Chat for another User-started Run, and Automatic task for an Automation or a Board Task. Subagent Runs stay out of the list and appear under their parent Run.
 
 The reader's head names the Run's status and shows its Model, thinking level, duration, and total tokens when the Space recorded them. A failed Run opens at its latest steps so the failure is visible without an extra search.
 
@@ -618,7 +620,7 @@ The roster lists the Bots the User owns or can use, and a row opens the User's C
 
 The roster offers **New Bot**: the User names the Bot, picks its colour, rolls the d20 from 1 through 20, and picks its Computer.
 
-The Space keeps the rolled picture with the Bot, so a later name change does not change it. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
+The Space keeps the rolled picture with the Bot, so a later name change does not change it. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Default Computer.
 
 On a wide viewport the form opens as a centred dialog over the client, while the roster stays in place below it, with focus on the name beside the large front d20 preview. It holds Roll again, eleven die colours, and the Computer choice; closing it returns focus to the plus.
 
@@ -647,7 +649,7 @@ A row states its label and its value, or the control that changes it; some rows 
 | Info | Who the Bot is: its name and picture, its owner, its instructions, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
 | Rules & memory | What the Bot holds: its Ask and Allow rules and its memory entries |
 | Library | What the Bot made for the reader: its Pages and the Files it delivered, with filters, pins, and time groups |
-| Standing work | The Bot's Standing Work the reader can read: name, `When to run`, next run time, state, recent 20 Firings with `started`, `skipped`, or `checked` outcomes, and the controls the reader MAY use |
+| Automations | The Bot's Automations the reader can read: name, `When to run`, next run time, state, recent 20 Firings with `started`, `skipped`, or `checked` outcomes, and the controls the reader MAY use |
 
 The Activity tab shows the Bot's Usage in three groups. Each group shows the five [Usage](../../CONTEXT.md) counters as token counts.
 
@@ -659,13 +661,13 @@ The Activity tab shows the Bot's Usage in three groups. Each group shows the fiv
 
 Only Runs still in the Space's Record contribute, and the tab states `Coverage since <time>` from the earliest retained Run. A group with no contributing Run shows zero, and a Bot with no retained Run shows an empty Usage state.
 
-For the creator and the Bot's owner, the Standing work tab directly offers Pause or Resume, Run now, and Delete. For a Watcher, Run now performs one check: no change records `checked`, and a change records `started`. Edit opens the User's Chat with that Bot, where the User asks for the change; the tab provides no create or edit form.
+For the creator and the Bot's owner, the Automations tab directly offers Pause or Resume, Run now, and Delete. For a Watcher, Run now performs one check: no change records `checked`, and a change records `started`. Edit opens the User's Chat with that Bot, where the User asks for the change; the tab provides no create or edit form.
 
 The owner changes the Bot's name in Info.
 
 Info shows the Bot's instructions. The owner edits them there; another User who MAY use the Bot reads them and changes nothing.
 
-The owner also changes its picture there, which offers the eleven die colors and **Roll again** as the create page does.
+The owner also changes its picture there, which offers the eleven die colors and **Roll again** as the create dialog does.
 
 The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 
@@ -693,13 +695,13 @@ A Model the Space no longer offers stays on the row with its name and an unavail
 
 A reader who does not own the Bot reads the Model's name without the unavailable mark: the Space does not show them its Model list, so they cannot know whether it is gone.
 
-A Local Bot's Computer tab shows the folders it can write and whether it has full access. The owner grants a folder, revokes one, and turns full access on or off there. The panel offers only the access the Bot's Computer supports.
+For a Bot on a Local Computer, the Computer tab shows the folders it can write and whether it has full access. The owner grants a folder, revokes one, and turns full access on or off there. The panel offers only the access the Bot's Computer supports.
 
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
 
-The Rules & memory tab lists the Bot's Ask and Allow rules under **Approval rules**, and the owner removes them there. The panel adds rules for actions the Bot's Computer runs, and those rules belong to a Local Computer: a Hosted Computer takes none of them.
+The Rules & memory tab lists the Bot's Ask and Allow rules under **Approval rules**, and the owner removes them there. The panel adds Approval rules for Actions the Bot's Computer runs, and those Approval rules belong to a Local Computer: a Hosted Computer takes none of them.
 
-A Hosted Bot's Rules & memory tab still lists and removes the rules it holds for calls the Space answers — a skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what a rule covers.
+For a Bot on a Hosted Computer, Rules & memory still lists and removes Approval rules for calls the Space answers — a Skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what an Approval rule covers.
 
 Info shows who MAY use the Bot: the owner alone, every User of the Space, or named Users. The owner changes it there, and a User who is not the owner reads it and changes nothing. The panel offers that User no owner-only control.
 
@@ -707,7 +709,7 @@ When the Bot's Computer is a Local Computer, Info states the machine risk beside
 
 ### Memory
 
-The Rules & memory tab lists the memory entries the User reads under **Memory rules** and **Notes**, grouped by scope. Each entry names its author, source, and size and shows its content. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
+The Rules & memory tab lists the Memory entries the User reads under **Guidelines** and **Notes**, grouped by scope. Each entry names its author, source, and size and shows its content. [Bot](../bot/product.md#memory) owns what a Memory entry is, its kinds and scopes, and who reads and clears one.
 
 The owner also sees every entry the owner does not read, with only its scope, author, source, and size.
 
@@ -727,7 +729,7 @@ A Page row opens the Page viewer at its current version. A File row downloads th
 
 ## Plugins
 
-The Plugins view is the one place to discover, add, connect, and enable MCP tools and Skills. Discover is the default; Added and Manual add share the same page.
+The Plugins view is the one place to discover, add, connect, and enable MCP tools and Skills. Discover is the default; Added and Manual add share the same view.
 
 Every signed-in User reads the view. [Plugin](../plugin/product.md) owns the role rules for its write controls.
 
@@ -737,47 +739,47 @@ Old Integrations and Skills routes open this view.
 
 Discover lists the built-in official index before any configured external indexes. It searches names, descriptions, and keywords and groups entries by category.
 
-Each row shows the Package's icon, name, description, and available action. An Admin sees Add or Update; another User sees that an Admin adds it.
+Each row shows the Plugin's icon, name, description, and available action. An Admin sees Add or Update; another User sees that an Admin adds it.
 
-Selecting a row opens a preview with the servers and Skills the Package would bring. A built-in Package installs without a second confirmation; another source asks before installation.
+Selecting a row opens a preview with the servers and Skills the Plugin would bring. A built-in Plugin installs without a second confirmation; another source asks before installation.
 
 ### Added
 
-Added lists installed Packages, custom MCP servers, and custom Skills when present. A Package row shows connection state and the number of Bots using it.
+Added lists installed Plugins, custom MCP servers, and custom Skills when present. A Plugin row shows connection state and the number of Bots using it.
 
-Selecting a Package opens its details.
+Selecting a Plugin opens its details.
 
 ### Manual add
 
-Manual add is a quiet action with choices for a custom MCP server, a custom Skill, and a repository or URL. Only an Admin installs a Package from a repository or URL.
+Manual add is a quiet action with choices for a custom MCP server, a custom Skill, and a repository or URL. Only an Admin installs a Plugin from a repository or URL.
 
 ### Add, connect, and enable
 
-An Admin starts by adding the Package. The view then asks for connection only when an MCP server needs sign-in.
+An Admin starts by adding the Plugin. The view then asks for connection only when an MCP server needs sign-in.
 
 The connection step offers browser sign-in or an access token. A public server connects after its handshake and skips this step.
 
-After connection, the Bot's owner enables the Package's components. With one Bot, the flow enables all the Package's components and offers Undo.
+After connection, the Bot's owner enables the Plugin's components. With one Bot, the flow enables all the Plugin's components and offers Undo.
 
 With several Bots, the flow shows a switch for each Bot the User owns.
 
-### Package details
+### Plugin details
 
-Every signed-in User reads the details page. It shows the Package's icon, preview, name, version, description, author, homepage, and whether the Space offers it.
+Every signed-in User reads the details view. It shows the Plugin's icon, preview, name, version, description, author, homepage, and whether the Space offers it.
 
 A homepage link appears only for an HTTP or HTTPS address.
 
-For a Package with MCP servers, the connection section shows their state and offers sign-in, credential replacement, and retry as needed. A User manages only their own credential; an Admin MAY also manage the Space credential.
+For a Plugin with MCP servers, the connection section shows their state and offers sign-in, credential replacement, and retry as needed. A User manages only their own credential; an Admin MAY also manage the Space credential.
 
 The client never shows a credential after it is saved.
 
-The Bot section shows a switch for each Bot the reader owns. A switch enables or disables all the Package's MCP servers and Skills for that Bot.
+The Bot section shows a switch for each Bot the reader owns. A switch enables or disables all the Plugin's MCP servers and Skills for that Bot.
 
 The Tools section lists a connected server's tools by name and description. Before connection, it explains how to connect the server.
 
 The Skills section shows each Skill's instructions, reference and asset file names, and scripts as read-only content. A custom Skill offers Edit to the User who is allowed to change it.
 
-An Admin sees Update only when the same source provides a parseable version newer than the installed version. Downgrades, cross-source changes, and unknown versions show no Update. An Admin can also Enable, Disable, or Remove the Package.
+An Admin sees Update only when the same source provides a parseable version newer than the installed version. Downgrades, cross-source changes, and unknown versions show no Update. An Admin can also Enable, Disable, or Remove the Plugin.
 
 Removing uses an inline confirmation that names the affected Bots and credentials.
 
@@ -795,12 +797,12 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
-| Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account page in Subdomain | The signed-in User |
-| Space | [General](#general) | First Bot and the Standing Work pause | The Space Owner or an Admin |
+| Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account view in Subdomain | The signed-in User |
+| Space | [General](#general) | First Bot and the Automation pause | The Space Owner or an Admin |
 | Space | [Models](#models) | Providers, the default Model, thinking levels, and the Catalog | An Admin |
-| Space | [Space Computers](#space-computers) | Desktop quotas and managed Computers | The Space Owner or an Admin |
+| Space | [Space Computers](#space-computers) | Hosted Computer quotas and Space Hosted Computers | The Space Owner or an Admin |
 | Space | [Members](#members) | Users, roles, removal, and Operator Authenticator reset | The Space Owner; an Admin removes only a Member |
-| Space | [Invitations](#invitations) | Pending invitations in every Space | The Space Owner or an Admin |
+| Space | [Invitations](#invitations) | Pending Space invitations in every Space | The Space Owner or an Admin |
 
 Every User reads Preferences, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Space Computers and Invitations.
 
@@ -827,7 +829,7 @@ When no earlier value exists, the failure replaces the empty state. Retry repeat
 | Block | Loading | Ready with no data | Failed |
 | --- | --- | --- | --- |
 | Computers | A loading message replaces the rows | No Computer added yet, with pairing or create guidance | Read error and Retry |
-| Managed Computers inventory | A loading message replaces the rows | No managed Computers yet | Read error and Retry |
+| Space Hosted Computers inventory | A loading message replaces the rows | No Hosted Computers yet | Read error and Retry |
 | Providers | A loading message replaces the list | No Provider yet, with the connect action | Read error and Retry |
 | Members | A loading message replaces the rows | No members yet | Read error and Retry |
 | Catalog | A loading message replaces the status | The status says no Catalog has been fetched | Read error and Retry |
@@ -903,7 +905,7 @@ An entry's name never changes, and the section offers no way to rename one. With
 
 The Account section shows the signed-in Account's display name and current role. Every Deployment uses the same Account security component for passkeys, Authenticator, Sessions, password changes, and device-code approval.
 
-In a SingleOrigin Deployment, that component appears inline in Settings → Account. In a Subdomain Deployment, it appears on the root `/account` page, and Settings → Account shows the Account and a link to that page.
+In a SingleOrigin Deployment, that component appears inline in Settings → Account. In a Subdomain Deployment, it appears on the root `/account` view, and Settings → Account shows the Account and a link to that view.
 
 A Space subdomain renders no passkey, Authenticator, Session, password, or device-approval form. The link opens the authentication origin reported by `/api/host/config`, and an unavailable root offers no navigation.
 
@@ -972,7 +974,7 @@ The General section holds Space-wide policies and emergency controls. Every User
 
 The Space Owner or an Admin sets First Bot there, which decides whether a User receives the initial Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
 
-The Space Owner or an Admin also pauses or resumes all Standing Work there. Every User reads whether Standing Work is running or paused, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
+The Space Owner or an Admin also pauses or resumes all Automations there. Every User reads whether Automations are running or paused, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
 
 These controls remain writable by the Space Owner or an Admin in every Deployment.
 
@@ -1042,31 +1044,31 @@ The section shows Authenticator state in every Deployment. Only an Operator sees
 
 ### Invitations
 
-The Invitations section belongs to every Space. It lists each pending invitation and its expiry, and the Space Owner and Admins create an invitation there and revoke a pending one.
+The Invitations section belongs to every Space. It lists each pending Space invitation and its expiry, and the Space Owner and Admins create a Space invitation there and revoke a pending one.
 
-The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as that invitation leaves the pending list. Another Admin's create or revoke reaches an open Invitations section as a secret-free event, so no client keeps copying a link the Space no longer offers.
+The Space invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as that Space invitation leaves the pending list. Another Admin's create or revoke reaches an open Invitations section as a secret-free event, so no client keeps copying a link the Space no longer offers.
 
 A User who is neither the Space Owner nor an Admin sees no Invitations section. Your Spaces holds no Space invitation controls.
 
 ## Personal Computers
 
-Settings → Personal → Computers lists the Computers the User added or created: Local Computers and Hosted Computers. It does not list the built-in Space Computer and offers no control for it: every User has one, Bots run on it by default, and it needs no setup. [Computer](../computer/product.md) owns what a Computer is.
+Settings → Personal → Computers lists the Computers the User added or created: Local Computers and Hosted Computers. It does not list the Default Computer and offers no control for it: every User has one, Bots run on it by default, and it needs no setup. [Computer](../computer/product.md) owns what a Computer is.
 
 Each listed Computer shows its name, kind, sharing, and status. A Computer also says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits.
 
-The client shows a Desktop as Asleep, Setting up, or Awake; a Computer without a screen shows Online or Offline. A live screen also offers Take control and I'm done. [Computer](../computer/product.md#desktops) owns what a Desktop is.
+The client shows a worker-backed Hosted Computer as Asleep, Setting up, or Awake; a Computer without a Screen shows Online or Offline. A live Screen also offers Take control and I'm done. [Computer](../computer/product.md#worker-backed-hosted-computers) owns what a worker-backed Hosted Computer is.
 
-On a Space that runs Desktops, a User creates one there, naming it and choosing its sharing. The form shows the User's usage against the per-User Desktop quota. It stops when either quota is full and names whether the User's or the Space's limit was reached.
+On a Space that runs worker-backed Hosted Computers, a User creates one there, naming it and choosing its sharing. The form shows the User's usage against the per-User Hosted Computer quota. It stops when either quota is full and names whether the User's or the Space's limit was reached.
 
-A Member reads that quota hint and receives no quota control. A Space that runs none shows no create form; its empty list says to pair a Computer, and the section says Bots run on the Space Computer or a paired Computer.
+A Member reads that quota hint and receives no quota control. A Space that runs none shows no create form; its empty list says to pair a Computer, and the section says Bots run on the Default Computer or a paired Computer.
 
 Pairing shows a CommandSnippet for `neha computer pair --space <origin>`, with `<origin>` replaced by the current Space origin. The User runs it on the Computer to add and enters the printed code.
 
-A Hosted Computer's owner renames it in its row: Rename turns the name into an input, and Save sends the new name. Each Desktop row offers Wake while the Desktop is asleep and Stop while it is starting or awake, unless the Space keeps Desktops awake.
+A Hosted Computer's owner renames it in its row: Rename turns the name into an input, and Save sends the new name. Each worker-backed Hosted Computer row offers Wake while it is asleep and Stop while it is starting or awake, unless the Space keeps them awake.
 
-Each Bot on a Desktop is a chip; choosing it opens that Bot's Chat and Screen. A Hosted Computer the User created with no Bot offers Delete, which asks for confirmation; on a Desktop this removes its worker and its Workspace. The owner makes an exclusive Computer shared there.
+Each Bot on a worker-backed Hosted Computer is a chip; choosing it opens that Bot's Chat and Screen. A Hosted Computer the User created with no Bot offers Delete, which asks for confirmation; on a worker-backed one this removes its Worker and its Workspace. The owner makes an exclusive Computer shared there.
 
-On a phone, opening a Desktop's Bot replaces the Settings entry, so the system Back returns to the screen before Settings.
+On a phone, opening a worker-backed Hosted Computer's Bot replaces the Settings entry, so the system Back returns to the view before Settings.
 
 The owner resets a Hosted Computer from the Personal Computers list. The reset asks for confirmation and names what it deletes. [Computer](../computer/product.md#keeping-files) covers the reset.
 
@@ -1082,13 +1084,13 @@ A Bot moves on its own details panel, between the Computers its owner owns.
 
 ## Space Computers
 
-Only the Space Owner and Admins read Settings → Space → Computers. It shows the Space's per-User and per-Space Desktop quotas and lets those roles change them.
+Only the Space Owner and Admins read Settings → Space → Computers. It shows the Space's per-User and per-Space Hosted Computer quotas and lets those roles change them.
 
-It also shows a read-only Managed Computers list: each Hosted Computer, its owner, whether it is a Space Computer, its state, and its Bots. Only this section reads that inventory; Personal Computers never does.
+It also shows a read-only Hosted Computers list: each Hosted Computer, its owner, whether it is a Default Computer, its state, and its Bots. Only this section reads that inventory; Personal Computers never does.
 
 A Member sees no such list. A row offers no rename, delete, or open.
 
-An online or starting managed Computer offers Stop, which asks a second time; an always-on Space shows why Stop is off instead.
+An online or starting Hosted Computer offers Stop, which asks a second time; an always-on Space shows why Stop is off instead.
 
 ## Language
 
@@ -1096,7 +1098,7 @@ The client supports English (en-US) and Simplified Chinese (zh-CN).
 
 A first visit follows the browser language. The User can switch language from the sign-in card and from Settings → Personal → Preferences. The choice belongs to the browser and never changes the record.
 
-The signed-in client shows its language switch in Preferences. The sign-in page keeps its own switch.
+The signed-in client shows its language switch in Preferences. The sign-in view keeps its own switch.
 
 Code, commands, and serialized values stay in English in both locales. The Chinese interface uses these product terms:
 
@@ -1115,11 +1117,10 @@ Code, commands, and serialized values stay in English in both locales. The Chine
 | Passkey | 通行密钥 |
 | Vault | 凭证库 |
 | Computer | 计算机 |
-| Standing Work | 自动任务 |
+| Automation | 自动化 |
 | Group | 群组 |
 | Chat | 聊天 |
 | Run | 运行 |
-| Desktop | 桌面 |
 | Session | 会话 |
 
 Counts use the same translated term, such as 聊天 for Chat. Dates follow the active locale; times use a 24-hour clock in both locales.
@@ -1139,12 +1140,12 @@ A failed command keeps the record the client already shows. The client retries n
 
 ## Gaps
 
-- Remote keyboard and mouse control requires a worker-backed Hosted desktop. Windows and macOS Local viewing still need physical-machine verification across lock and permission changes.
+- Remote keyboard and mouse control requires a worker-backed Hosted Computer. Windows and macOS Local viewing still need physical-machine verification across lock and permission changes.
 - Per-permission Check again and Open system settings controls remain unimplemented.
-- Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
+- Typing Chinese or another composed script into a controlled Screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
 - **Spaces** belongs to one computer: another device adds its Spaces again.
-- The deployment page opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.
+- Your Spaces opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.
 - A User cannot hide a Bot from the roster yet.
 - A Group's member sheet opens no Bot details panel yet.

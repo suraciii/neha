@@ -30,7 +30,7 @@ export NEHA_HOME="$HOME/.local/share/neha/demo"
 target/debug/neha serve
 ```
 
-The CLI prints the address and, for a Space with no User, one invitation link:
+The CLI prints the address and, for a Space with no User, one Space invitation link:
 
 ```text
 Neha is listening on http://127.0.0.1:7337
@@ -41,11 +41,11 @@ Or join from the CLI: neha join 'http://127.0.0.1:7337/invite#<secret>' --name <
 
 The browser hostname is stable for this Space and keeps its cookie off shared loopback addresses. Use the `Open in a browser` line the CLI prints.
 
-The invitation is valid once and only while this Space runs. Keep the terminal open.
+The Space invitation is valid once and only while this Space runs. Keep the terminal open.
 
 ## Join as the Space Owner in the browser
 
-Open the `Open in a browser` invitation link. The client asks for a display name and a password of at least eight characters; the Space checks at least eight bytes.
+Open the `Open in a browser` Space invitation link. The client asks for a display name and a password of at least eight characters; the Space checks at least eight bytes.
 
 The first User is the Space Owner. The browser keeps the session in an HttpOnly cookie; no token appears in the page or its URL.
 
@@ -55,7 +55,7 @@ The sign-in page has a language switch for English and Simplified Chinese. After
 
 ## Join as the Space Owner from the CLI
 
-In a second terminal, join with the same invitation link:
+In a second terminal, join with the same Space invitation link:
 
 ```bash
 target/debug/neha join 'http://127.0.0.1:7337/invite#<secret>' --name Ada
@@ -112,7 +112,7 @@ target/debug/neha model list
 
 ## Create a Bot and chat
 
-A new Bot gets its own Chat and starts on your Space Computer. That is the Hosted Computer every User receives, and the Space creates it the first time a Bot needs one.
+A new Bot gets its own Chat and starts on your Default Computer. That is the shared Hosted Computer every User receives, and the Space creates it the first time a Bot needs one.
 
 ```bash
 target/debug/neha bot create Scout
@@ -150,9 +150,9 @@ The CLI prints the Bot's reply and the run that produced it. Read the whole Chat
 target/debug/neha chat read "$CHAT_ID"
 ```
 
-Give the Bot its instructions in its details, then ask it in the Chat for the lasting rules it should follow. [Memory](memory.md) covers the instructions, rules, and notes it keeps, and how to read or clear them.
+Give the Bot its instructions in its details, then ask it in the Chat for the lasting Guidelines it should follow. [Memory](memory.md) covers the instructions, Guidelines, and Notes it keeps, and how to read or clear them.
 
-A long Chat is summarized as it grows: the Chat keeps every Message and shows the marker **Earlier Messages were compacted** where a compacted part ends. [Memory](memory.md#long-conversations) covers it.
+A long Chat is summarized as it grows: the Chat keeps every Message and shows the marker **Earlier Messages were compacted** where a compacted part ends. [Memory](memory.md#long-chats-and-groups) covers it.
 
 A Bot can also write files, read them back, and run shell commands in its own directory inside its Computer's Workspace. [Let a Bot work on its Computer](tools.md) shows how.
 
@@ -198,7 +198,7 @@ The command prints `Plan for run <id>: 1 of 3 done`, then one line per entry wit
 
 A Local Computer is the machine where Neha runs: a Neha process that connects out to the Space and runs each Bot's actions in the Bot's own directory inside that Computer's Workspace on the machine. This milestone pairs the machine that runs the Space, because the Space listens on loopback only.
 
-The Space runs in one terminal. Open another terminal and pair this machine. There is no pairing code: the command gets a pairing ticket from the Space and asks you to confirm.
+The Space runs in one terminal. Open another terminal and pair this machine. There is no pairing code: the command gets a Local ticket from the Space and asks you to confirm.
 
 ```bash
 target/debug/neha computer pair
@@ -218,7 +218,7 @@ target/debug/neha bot create Runner --computer local
 RUNNER_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
 ```
 
-Without `--computer`, a new Bot goes on your Space Computer; `--computer local` puts it on your paired Local Computer. `--computer hosted` gives the Bot a new exclusive Hosted Computer of its own, and a Computer id names any Computer you own.
+Without `--computer`, a new Bot goes on your Default Computer; `--computer local` puts it on your paired Local Computer. `--computer hosted` gives the Bot a new exclusive Hosted Computer of its own, and a Computer id names any Computer you own.
 
 Ask the new Bot to work:
 
@@ -236,7 +236,7 @@ The signed-in client lists your Bots below **Search**. Choose the **+** at the t
 
 Settings → Personal → Preferences → Appearance offers System, Light, and Dark for this browser. System follows the device's light or dark setting and follows it when it changes; Light and Dark pin the client. The choice applies at once, applies before the client paints when it opens again, and stays in the browser without changing the record.
 
-The roster offers New Bot. Name the Bot there, choose its shape and colour if you want more than the name's picture, and pick its Computer: the choice defaults to your built-in Space Computer and lists the Local Computers you paired; one that is offline cannot be picked.
+The roster offers New Bot. Name the Bot there, choose its shape and colour if you want more than the name's picture, and pick its Computer: the choice defaults to your Default Computer and lists the Local Computers you paired; one that is offline cannot be picked.
 
 The client opens the new Bot's Chat when it is made, and a roster with no Bot offers the same action. The CLI makes one the same way:
 
@@ -249,13 +249,13 @@ The panel shows the Bot's name, its picture (chosen at creation or drawn from it
 
 For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Rules & memory tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
-Settings → Space → Models shows the Space's Providers and Models and the model catalog's state. Settings → Personal → Personal Computers shows the Computers you added or created with each one's name, kind, sharing, and whether it is online. The built-in Space Computer is not listed there: it needs no setup or management. Removing a Provider from Settings → Space → Models removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model for them.
+Settings → Space → Models shows the Space's Providers and Models and the model catalog's state. Settings → Personal → Personal Computers shows the Computers you added or created with each one's name, kind, sharing, and whether it is online. The Default Computer is not listed there: it needs no setup or management. Removing a Provider from Settings → Space → Models removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model for them.
 
 Notifications are opt-in for each installed browser. You can mute one Bot from its details panel or roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
 
 Desktop activity can skip push notifications while you use a desktop client. [Notifications](notifications.md) explains which notices are skipped and which still arrive.
 
-On a Space that runs managed Desktops ([container](container.md)), create one in Settings → Personal → Personal Computers, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. An Admin also sets the per-User and per-Space Desktop quotas in Settings → Space → Space Computers. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Space → Models.
+On a Space that runs worker-backed Hosted Computers ([container](container.md)), create one in Settings → Personal → Personal Computers, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. An Admin also sets the per-User and per-Space Hosted Computer quotas in Settings → Space → Space Computers. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Space → Models.
 
 A Hosted Computer you created offers a reset in Settings → Personal → Personal Computers; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
 
@@ -268,28 +268,28 @@ MODEL_ID=$(target/debug/neha model list | awk '/  tools/ {print $1; exit}')
 target/debug/neha model default "$MODEL_ID"
 ```
 
-[Approvals](approvals.md) covers the rules and the answers, and [Computers](computer.md#file-access-and-a-runs-directory) covers the folders and full access.
+[Approvals](approvals.md) covers Approval rules and the answers, and [Computers](computer.md#file-access-and-a-runs-directory) covers the folders and full access.
 
 ## Invite someone else
 
-An Admin creates an invitation in Settings → Space → Invitations in the browser, or from the CLI. The browser shows the link and its QR code once, when the invitation is made; share either with the person you invite.
+An Admin creates a Space invitation in Settings → Space → Invitations in the browser, or from the CLI. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
 
 ```bash
 target/debug/neha invitation create
 ```
 
-The command prints the link once. The invitation admits one new User as a Member and expires after seven days. Each link stands on its own, so you can invite several people at once.
+The command prints the link once. The Space invitation admits one new User as a Member and expires after seven days. Each link stands on its own, so you can invite several people at once.
 
-List the pending invitations and when each expires, or revoke one before it is used. Pass `--for "Alice"` to label an invitation, and the list shows the label:
+List the pending Space invitations and when each expires, or revoke one before it is used. Pass `--for "Alice"` to label a Space invitation, and the list shows the label:
 
 ```bash
 target/debug/neha invitation list
 target/debug/neha invitation revoke <invitation-id>
 ```
 
-The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
+The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked Space invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
 
-On a Space that already has a default Model, the join also creates Neha on the Member's own Space Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its details panel, or with `neha bot rename`. The Space Owner or an Admin can turn First Bot off in Settings → Space → General, so joining creates no Bot.
+On a Space that already has a default Model, the join also creates Neha on the Member's own Default Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its details panel, or with `neha bot rename`. The Space Owner or an Admin can turn First Bot off in Settings → Space → General, so joining creates no Bot.
 
 The Space Owner can make the new Member an Admin in Settings → Space → Members, or from the CLI:
 
@@ -414,11 +414,11 @@ Signing in saves a Space beside the others on this machine, so a second terminal
 
 - The Hosted Computer runs in a `bubblewrap` sandbox on the Space's machine. The sandbox mounts the machine's system directories read-only and the Computer's Workspace root as the only place where files persist; the run starts in the Bot's own directory inside it, and Bots on the same Computer can reach each other's directories. It has its own `/tmp` and process list, and it shares the machine's network. It cannot see the Space's record, its secrets, its File store, or another Computer's Workspace.
 - In a Local Space, Hosted Computers run only in the Space process. Starting, stopping, or deleting one on demand, and worker containers or a Supervisor, are not available there.
-- A Hosted Computer has no Vault credential. In a Local Space it runs in the Space process and has no screen, while a worker-backed Hosted Computer has a screen its User can watch and take control of and asks before only its first use. [Approvals](approvals.md) covers the gate.
+- A Hosted Computer has no Vault credential. In a Local Space it runs in the Space process and has no Screen, while a worker-backed Hosted Computer has a Screen its User can watch and take control of and asks before only its first use. [Approvals](approvals.md) covers the gate.
 - Boards are outside this guide. Groups support shared history, member management, mentions, replies, parallel Bots, and Approvals; [Chat in a Group](groups.md) covers their limits.
 - Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions are outside this guide.
 - The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals, Questions, and Credential requests that wait, plus search, the Bot details panel, the Settings dialog, and the Personal and Space Computers sections. It does not show Tasks. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client previews PNG, JPEG, WebP, and GIF Files in the Message and in the image viewer; every other file type, and every download control, downloads the File.
 - The Bot's details panel shows a Bot's picture and who can use it. The owner can choose another picture color and roll a new result in the Info tab. Other Users read the picture.
-- A Bot on a worker-backed Hosted Computer asks before only the first use of its screen, and that answer writes the screen rules; its details panel adds no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.
+- A Bot on a worker-backed Hosted Computer asks before only the first use of its Screen, and that answer writes the screen Approval rules; its details panel adds no Approval rule for those. It still lists and removes its Approval rules for a Skill's script or an MCP server's tool, which ask on either Computer.
 - The browser client does not stream a reply. It shows a working state while the Run works, and one activity card starts collapsed. A Run with a plan shows a progress bar and the count of done lines in its title row, and the plan appears when the card expands. A Run without a plan keeps the state, the step, and the tools in use in its title row. An action appears when it starts and updates with its result, and a failed Run expands the card to its reason.

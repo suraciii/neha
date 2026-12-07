@@ -8,15 +8,15 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
-| Bot | Core | Handing work to a teammate that remembers how you work and keeps working while you are away | Bot: Bot (Rule, Memory entry, the Bot's own Skills, Standing Work), Run (Step, Plan, Action), Approval |
+| Bot | Core | Handing work to a teammate that remembers how you work and keeps working while you are away | Bot: Bot (Approval rule, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
 | Computer | Core | Letting a Bot act on a machine its owner controls, under the owner's permission | Computer: Computer (Workspace, credential, folder grants), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Several Bots taking work in parallel, claiming it, and handing it off in the open | Board: Task (state, active run, dependencies), Handoff; Board owns scheduling and tag filters |
 | Space | Supporting | The product is the User's, runs where they choose, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
-| Identity | Supporting | Who may enter a Deployment and what they may do in each Space | Identity: Account (Authenticator), Invitation, Session, Membership, Local ticket, Pairing code |
+| Identity | Supporting | Who may enter a Deployment and what they may do in each Space | Identity: Account (Authenticator), Account invitation, Space invitation, Session, Membership, Local ticket, Pairing code |
 | Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
-| Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing the Packages that provide them | Plugin: Package, Package index, the Space's Skills, MCP server |
+| Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing them | Plugin: Plugin, the Space's Skills, MCP server |
 | Model access | Generic | Choosing what a Bot thinks with | Model access: Provider, Model |
 | Client, CLI | Generic | Reaching a Space from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
 
@@ -34,17 +34,17 @@ Each row reads from the downstream context to the one it depends on. Partners de
 | Bot | Messaging | Partners: a Bot works in the Chats and Groups it is given; a Chat or Group opens on its Bots |
 | Bot | Model access | Depends: a Bot chooses a Model |
 | Bot | Vault | Depends: asks for and uses Vault entries |
-| Bot | Plugin | Depends: enabled Packages provide MCP servers and Skills |
+| Bot | Plugin | Depends: enabled Plugins provide MCP servers and Skills |
 | Library | Bot, Space / Record, Messaging | Depends: the author, the bytes, the Page Card in a Message |
 | Computer | Identity | Depends: a Local Computer pairs with a local ticket or a pairing code |
 | Messaging | Space / Record | Depends: Record and File bytes |
 | Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and the Bots that run it |
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
 | Model access | Space / Record | Depends: the Space holds Providers and Models |
-| Plugin | Space / Record, Vault | Depends: Package installation writes Events; MCP credentials live in the Vault |
+| Plugin | Space / Record, Vault | Depends: Plugin installation writes Events; MCP credentials live in the Vault |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
 | Client | Messaging | Depends: the Chat view |
-| Client | Plugin | Depends: the Plugins view reads Packages, MCP servers, and Skills |
+| Client | Plugin | Depends: the Plugins view reads Plugins, MCP servers, and Skills |
 
 ### Shared kernel
 
@@ -52,7 +52,7 @@ Each domain type in the `neha` crate has one owning context and is used by the o
 
 ## Language
 
-Real operations own the unqualified vocabulary: Watch and Take control name what the interface offers. A modeled convention carries a distinguishing qualifier and does not occupy an unqualified term of a real operation: Memory rule and Space Computer name what the model introduces.
+Real operations own the unqualified vocabulary: Watch and Take control name what the interface offers. A modeled convention carries a distinguishing qualifier and does not occupy an unqualified term of a real operation: Approval rule and Default Computer name what the model introduces.
 
 A term enters this file when a specification needs it. Each entry is one paragraph: the term in bold, a colon, the definition, then an `_Avoid_:` line naming the words it replaces.
 
@@ -88,15 +88,11 @@ _Avoid_: login (as the term), connection (as the term)
 
 **Space**:
 What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. Every Space keeps its own Record, Files, keys, Bots, and address inside a Deployment.
-_Avoid_: instance, workspace, server, community, tenant, organization
+_Avoid_: instance, workspace, server, community, tenant, organization, delegated Space
 
 **Space address**:
 The immutable routing name of a Space. A single-Space Deployment uses `default`; a multi-Space Deployment uses a subdomain prefix, as in `<address>.<domain>`. A Space may change its name; its address stays.
 _Avoid_: slug, handle, subdomain
-
-**Your Spaces**:
-The deployment root page that lists the Spaces one Account belongs to and opens the chosen one. A multi-Space Deployment shows it; a single-Space Deployment hides it.
-_Avoid_: Hub, Portal, Dashboard, Space list
 
 **Local Space**:
 The sole Space of a Local Deployment, started from the desktop app or with `neha serve`. Its Accounts use usernames, and another client reaches it only through an origin that computer exposes.
@@ -131,7 +127,7 @@ The User who owns a Space: makes Admins, changes any other User's role, and tran
 _Avoid_: owner (of a Space), creator, founder
 
 **Admin**:
-A User who administers a Space: invites Users, connects its Providers, manages Packages, and changes its Settings. The Space Owner is an Admin, and a Space has any number of Admins.
+A User who administers a Space: invites Users, connects its Providers, manages Plugins, and changes its Settings. The Space Owner is an Admin, and a Space has any number of Admins.
 _Avoid_: manager
 
 **Member**:
@@ -139,7 +135,7 @@ A User who belongs to a Space without administering it: uses the Space, reads it
 _Avoid_: regular user, participant, non-admin
 
 **Operator**:
-The party that runs a Deployment: supplies its infrastructure and origin, and manages its Accounts and Space lifecycle. A single-Space Deployment's Space Owner is its Operator, and ownership transfer transfers Operator; a multi-Space Deployment's Operator is separate from Space ownership. Only an Operator may reset another User's Authenticator, never their own.
+The party that runs a Deployment: supplies its infrastructure and origin, disables or resumes Accounts and Spaces, and manages Accounts and Space lifecycle. A single-Space Deployment's Space Owner is its Operator, and ownership transfer transfers Operator; a multi-Space Deployment's Operator is separate from Space ownership. Only an Operator may reset another User's Authenticator, never their own.
 _Avoid_: sysadmin, system administrator, deployment owner
 
 **Space quota**:
@@ -147,42 +143,16 @@ How many Spaces one Account may own at once on a multi-Space deployment. Zero me
 _Avoid_: max Spaces, plan limit
 
 **Grant**:
-A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. A Rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
+A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. An Approval rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
 _Avoid_: access (as the term), share (as the term)
 
-**Email code**:
-A six-digit code that proves control of an email address for an Account invitation, a Space invitation that creates an Account, or a password reset. It lasts five minutes, may be tried five times, and is used once. A deployment without an email sender uses no invitation code and refuses password reset.
-_Avoid_: verification code, reset code, OTP
-
 **Account invitation**:
-A one-time link an Operator makes to admit one Account to a multi-Space deployment and give it a Space quota. It lasts seven days, may be revoked until used, and the deployment stores only a hash of its secret. Redeeming it creates the Account and its first Session together, and an existing Account may accept it to raise its quota; it never makes its holder an Operator.
-_Avoid_: quota link, deployment invitation
+A one-time link an Operator makes on a multi-Space Deployment to admit one Account with a Space quota, or to raise an existing Account's Space quota. It never makes its holder an Operator.
+_Avoid_: quota invitation, quota link, deployment invitation, invite, invite link, referral
 
 **Space invitation**:
-A one-time link a Space Owner or Admin makes to admit one Account—existing or new—as a Member of that Space. Every Deployment offers it in the Space's Settings, it lasts seven days and is used once, and it grants no Space quota. A person who already belongs joins without using it.
-_Avoid_: member invite, join link
-
-**Member leave**:
-A Member ending their own Space Membership. It takes effect at once, keeps authored history, disposes of personal Space resources, and requires a new invitation to return. The Space Owner cannot leave.
-_Avoid_: exit Space, quit Space
-
-**Member removal**:
-A Space Owner or Admin ending another Account's Membership in that Space; an Admin removes only a Member. It has the same immediate access loss and resource disposal as leaving, leaves the Account and its other Spaces untouched, and requires a new invitation to return.
-_Avoid_: kick, ban, delete User
-
-**Deployment backup**:
-A verified offline snapshot of a Local or Standalone Deployment's Control Plane and every Space home. Restoring one ends all old Sessions, invitations, handoffs, one-time codes, Worker credentials, and Local Computer pairings; Accounts, credentials, and Space data remain. Workers are rebuilt. Cluster deployments back up PostgreSQL and the File store with native tooling instead.
-_Avoid_: Space backup, root backup
-
-**Space restore**:
-Bringing a Space deleted within its seven-day retention back to service. The address stays sealed, old credentials end, and Members sign in again.
-
-**Deleted Space**:
-A Space its Owner removed. It stops serving at once, leaves every Space listing, releases its Owner's Space quota, and keeps its data for seven cold days. Its address stays sealed until an Operator releases it.
-
-**Invitation**:
-A one-time Account invitation or Space invitation. The Control Plane stores only a hash of its secret, and the client shows the link only when it is created. A Space invitation never changes Space quota or Operator authority.
-_Avoid_: invite, invite link, referral
+A one-time link a Space Owner or Admin makes to admit one Account—existing or new—as a Member of that Space. Every Deployment offers it in the Space's Settings, and it grants no Space quota.
+_Avoid_: invitation (unqualified), member invite, join link, invite, invite link, referral
 
 **Local ticket**:
 The short-lived, one-use ticket that binds one User, one Space, and one Space start, so a Local Computer on the Space's own machine pairs without a code. The Space offers it only on that machine, to a signed-in User's direct loopback request or as a file for the Space Owner, keeps only its digest, and the Computer belongs to the User the ticket names.
@@ -208,61 +178,37 @@ _Avoid_: admin Bot, chief Bot, autonomous Bot
 The Bot a User opens first: the Bot the User chose among the Bots they own, or their first Bot when they chose none, which no one else reads. A User who owns a Bot always has one. It pins that Bot first in the roster, opens its Chat, and stands in for `--bot` when a CLI command names none.
 _Avoid_: first bot (the Space setting is First Bot), main bot, default bot
 
-**Hosted Bot**:
-A Bot whose Computer is a Hosted Computer; a Bot on a Local Computer is a Local Bot. The kind follows the Computer the Bot is on now.
-_Avoid_: managed Bot, built-in Bot, real Bot
-
 **Computer**:
-Where a Bot's computer operations run, Hosted or Local. A Bot's Record remains in its Space; only its computer operations run on its Computer. A Bot has one Computer at a time, chosen by its owner, and several Bots may share one.
+Where a Bot's computer operations run, Hosted or Local. A Bot's Record remains in its Space; only its computer operations run on its Computer. A Bot has one Computer at a time, chosen by its owner. A Computer is either shared by several Bots or exclusive to one.
 _Avoid_: host, sandbox (as the umbrella), VM, device
 
 **Local Computer**:
-A Computer provided by a machine a User controls. It runs Neha's Computer process and connects out to a Space; the machine may be the one running the Space or another machine the User controls.
+A shared Computer provided by a machine a User controls. It runs Neha's Computer process and connects out to a Space; the machine may be the one running the Space or another machine the User controls.
 _Avoid_: real Computer, user Computer, local machine
 
 **Hosted Computer**:
-A Computer provided by the Space's deployment, kept apart from the Record and from other Computers by a fence. A User owns the Hosted Computers they create or receive. It runs in the Space process in a Local Space or a Hosted Space without containers, and in a Worker in a containerized or Cluster Hosted Space.
-_Avoid_: managed Computer, sandbox Computer, cloud Computer
+A Computer provided by the Space's deployment, kept apart from the Record and from other Computers by a fence. A User owns the Hosted Computers they create or receive; a newly created one is exclusive by default and may be made shared. On a containerized or Cluster deployment it runs in a Worker with a Screen, start/stop lifecycle, and per-User and per-Space quotas; otherwise it runs in the Space process without a Screen.
+_Avoid_: desktop (as a Computer), managed Computer, sandbox Computer, cloud Computer, virtual machine, remote desktop
 
-**Desktop**:
-A Hosted Computer backed by a Worker. It has a Screen, a Worker the Space starts and stops, and a per-User and per-Space quota; a Hosted Computer the Space runs in its own process is not a Desktop. The desktop app, the application a User installs, is not a Desktop either.
-_Avoid_: virtual machine, remote desktop, sandbox Computer
-
-**Space Computer**:
-The Hosted Computer a User receives by default. Every Hosted Bot the User owns starts on it, and several of those Bots may share it.
-_Avoid_: default Computer, personal Computer, team Computer
-
-**Shared Computer**:
-A Computer that more than one Bot may use. Every Local Computer and the Space Computer is shared; a Hosted Computer is created shared or exclusive, exclusive by default, and its owner may make an exclusive one shared.
-_Avoid_: team Computer, common Computer, private Computer, dedicated Computer, personal Computer
+**Default Computer**:
+The shared Hosted Computer every User receives by default. Every new Bot on a Hosted Computer starts on its owner's Default Computer.
+_Avoid_: Space Computer, personal Computer, team Computer, built-in Computer
 
 **Screen**:
-What a Computer shows: a Hosted Computer gives each Bot one, while a Local Computer has one Screen, the machine's. A Screen holds what a Bot operates with a keyboard and a mouse, and its browser profile on a Hosted Computer belongs to that Bot.
+What a Computer shows: a Hosted Computer gives each Bot one, while a Local Computer has one Screen, the machine's. A Screen holds what a Bot operates with a keyboard and a mouse, and its browser profile on a Hosted Computer belongs to that Bot. At most one actor holds a Screen's keyboard and mouse at a time: a User who took control, or otherwise the Bot.
 _Avoid_: desktop, display, monitor, view
 
-**Controller**:
-The actor holding a Screen's keyboard and mouse. It is a User who took control, and otherwise the Bot.
-_Avoid_: owner, driver, holder
-
 **Watch**:
-To see a Screen without its keyboard and mouse. The standing instruction that starts work when a condition is met is a Watcher, a different thing.
+To see a Screen without its keyboard and mouse. The Automation trigger that starts work when a command changes is a Watcher, a different thing.
 _Avoid_: view, monitor, peek
 
 **Take control**:
-A User's action that gives them a Screen's keyboard and mouse and pauses the Bots on it, until I'm done.
+A User's action that claims a Screen's keyboard and mouse and pauses the Bots on it until the User gives control back.
 _Avoid_: takeover, seize, grab, hijack
 
-**I'm done**:
-A User's action that gives a Screen back to the Bots on it.
-_Avoid_: release, handoff, hand back
-
-**Takeover request**:
-A Bot's ask for a User to take control. The User may take control or decline, and the Bot continues either way.
-_Avoid_: escalation, interrupt, help request
-
-**Not now**:
-A User's answer to a Takeover request that declines it; the Bot continues without the User.
-_Avoid_: decline, skip, cancel
+**Control request**:
+A Bot's ask for a User to take control of a Screen. The User may take control or decline, and the Bot continues either way.
+_Avoid_: takeover request, escalation, interrupt, help request
 
 **Workspace**:
 The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the deployment's storage, and a Local Computer keeps it on the machine. Each Bot works in its own directory inside its Computer's Workspace. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
@@ -289,19 +235,15 @@ A checkpoint in a Run: one Model call and the Actions it requested. A Run resume
 _Avoid_: iteration, cycle, phase
 
 **Plan**:
-The flat list of lines a Bot keeps for one Run, each naming a piece of the request's work. A Plan is not a Task and does not outlive its Run.
+The flat list of lines a Bot keeps for one Run, each with a title and a state (`pending`, `doing`, or `done`). A Plan is not a Task and does not outlive its Run.
 _Avoid_: todo, task list, checklist, roadmap
-
-**Plan entry**:
-One line of a Plan: a title and a state, `pending`, `doing`, or `done`.
-_Avoid_: item, subtask
 
 **Action**:
 One thing a Bot does outside its own loop: a command, file, or screen operation on its Computer, or a call to an MCP server, which the Space runs. The Record holds an Action before it runs and after it returns.
 _Avoid_: call, command, tool call
 
 **Record operation**:
-A call on the built-in loop's memory, `plan`, Vault, `thread_reply`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Rule covers it.
+A call on the built-in loop's memory, `plan`, Vault, `thread_reply`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
 _Avoid_: internal action, loop action
 
 **Approval**:
@@ -312,21 +254,17 @@ _Avoid_: permission, consent, confirmation (as the term)
 A Bot's single question within a Run, shown as one Question Card. An answer becomes a User Message; Skip produces none. A Notification for it opens that Card.
 _Avoid_: prompt, survey
 
-**Request expiry**:
-The Space-recorded end of an unattended Run's Approval, Question, or Credential request when its configured time limit elapses.
-_Avoid_: timeout, offer expiry
-
-**Rule**:
-A lasting choice by a User that a kind of Action always asks (Ask) or allows (Allow). Also called an Ask rule or an Allow rule, to tell it from a Memory rule.
-_Avoid_: policy, permission, setting, mode
+**Approval rule**:
+A lasting choice by a User that a kind of Action always asks (Ask rule) or allows (Allow rule).
+_Avoid_: rule (unqualified), policy, permission, setting, mode
 
 **Memory entry**:
-What a Bot keeps from a conversation: a Memory rule or a Note.
+What a Bot keeps from a Chat or Group: a Guideline or a Note.
 _Avoid_: memory item, fact, memory
 
-**Memory rule**:
-A lasting instruction a User gave a Bot, kept in its memory; the Bot's job is one.
-_Avoid_: instruction, preference, rule
+**Guideline**:
+A lasting instruction a User gave a Bot in a Chat or Group, kept in its memory and read as behavior to follow.
+_Avoid_: memory rule, rule, preference, instruction (unqualified)
 
 **Note**:
 Data a Bot wrote for itself in its memory.
@@ -384,10 +322,6 @@ _Avoid_: membership (as authority), Group access
 One of Read, Post, or Manage. Manage includes Post, and Post includes Read.
 _Avoid_: bitmask, permission level
 
-**Group Subscription**:
-A Bot's choice for one Group: mentions, the default, or new_threads. It replaces a Bot-wide Group response mode.
-_Avoid_: response mode
-
 **Message**:
 A unit of a Chat's or a Group's stream, written by a User or a Bot. Its content is text, and it can carry a File or a Card. A Group top-level Message starts a Thread; a Reply belongs to that Thread.
 _Avoid_: post, event, reply (as the unit)
@@ -403,10 +337,6 @@ _Avoid_: global mute, Space mute, notification level
 **Notification**:
 A notice the Space sends a User about a Chat or Group; opening it opens that Chat or Group at the source Message or request Card. A Notification carries nothing the User cannot read.
 _Avoid_: push (as the term), alert, toast, banner
-
-**Active lease**:
-A desktop client's time-limited report that its User is actively using it for one Chat or Group. It affects Notification delivery only and does not decide whether a Run is an Unattended Run.
-_Avoid_: presence, read receipt, heartbeat
 
 **File**:
 An image, document, or other artifact the Space holds for a Chat or Group. A File lives in the Space, whatever Computer produced it. A Message can carry a File, and a File belongs to the Chat or Group it was sent in.
@@ -429,7 +359,7 @@ The Library groups the Pages a reader can open and the Files they can download f
 _Avoid_: library item, file manager, knowledge base, Space library
 
 **Card**:
-Structured content in a Message that is more than text, such as an Approval, a Question, a Takeover request, a Task, a Page Card, a Dashboard, a Credential request, or an App.
+Structured content in a Message that is more than text, such as an Approval, a Question, a Control request, a Task, a Page Card, a Dashboard, a Credential request, or an App.
 _Avoid_: block, widget, embed, canvas
 
 **Task**:
@@ -444,42 +374,30 @@ _Avoid_: pass, relay, delegation (as the term)
 A named scope for Tasks in Groups, with at most one Board attached to each Group. It holds the claimant Bots and persistent tag filters. A Board owns Task scheduling and holds no Task of its own.
 _Avoid_: kanban, project, workspace (as a board)
 
-**Standing Work**:
-Work a User gives a Bot once, to run when a Schedule comes due or a Watcher's command output or exit code changes. Each started Firing is the creator's Unattended Run in the source Conversation.
-_Avoid_: scheduled job, automation, routine, background task
+**Automation**:
+Work a User gives a Bot once, to run when a Schedule comes due or a Watcher's command output or exit code changes. Each started Firing is the creator's Unattended Run in the source Chat or Group.
+_Avoid_: standing work, scheduled job, scheduled task, routine, background task
 
 **Schedule**:
-A Standing Work trigger for one time or a repeating time, evaluated in the time zone saved when the Standing Work was created.
+An Automation trigger for one time or a repeating time, evaluated in the time zone saved when the Automation was created.
 _Avoid_: cron, routine, trigger, job
 
 **Watcher**:
-A Standing Work trigger that checks one command on the Bot's Computer at an interval and starts work when its output or exit code changes. It is not the Watch of a Screen.
-_Avoid_: monitor, event trigger, routine, job
+An Automation trigger that checks one command on the Bot's Computer at an interval and starts work when its output or exit code changes. It is not the Watch of a Screen.
+_Avoid_: monitor, sensor, event trigger, routine, job
 
 **Firing**:
-One due occurrence of a Standing Work, identified by the Standing Work and its original due time. It is recorded as `started`, `skipped`, or `checked`.
+One due occurrence of an Automation, identified by the Automation and its original due time. It is recorded as `started`, `skipped`, or `checked`.
 _Avoid_: run, execution, tick
-
-**Watcher fingerprint**:
-The standard output and exit code of a Watcher's command at one check, compared with the previous check.
-_Avoid_: output hash, checksum
 
 **Skill**:
 A reusable instruction kept in the Record for a Space or Bot. It tells a Bot how, adds no authority, and may carry scripts and read-only `references/` or `assets/`.
 _Avoid_: recipe, playbook, macro, workflow
-
-**Package**:
-The installable directory that carries a Plugin's MCP servers and Skills. An update keeps matching component identities, Vault credentials, Bot bindings, and Approval rules.
-_Avoid_: bundle (as the term), extension (as the term)
-
-**Package index**:
-A read-only directory of Packages that a Space can browse. The built-in index is embedded in Neha and enabled by default.
-_Avoid_: catalog, registry, store, marketplace
 
 **Kernel**:
 The fixed part of Neha: Accounts and authority, the Record, Neha's built-in Bot loop, the clock, and the Approval gate.
 _Avoid_: core, platform, foundation, system
 
 **Plugin**:
-A Package that adds MCP tools and Skills to Bots. An Admin installs it; Users connect their own credentials and enable its components for Bots they own.
-_Avoid_: addon, integration, connector
+An installable unit that adds MCP servers and Skills to Bots. An Admin installs, updates, or removes it while keeping matching component identities, Vault credentials, Bot bindings, and Approval rules; Users connect their own credentials and enable its components for Bots they own.
+_Avoid_: package, bundle, extension, addon, integration, connector

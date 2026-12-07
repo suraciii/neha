@@ -1,6 +1,6 @@
 # CLI
 
-[product.md](product.md) states what the CLI does for a User or an agent. This page states how the CLI reaches a Deployment and what it alone holds.
+[product.md](product.md) states what the CLI does for a User or an agent. This document states how the CLI reaches a Deployment and what it alone holds.
 
 ## Authority
 
@@ -22,13 +22,13 @@ The CLI never prints or accepts a Host Session token as a command argument. It s
 
 Account, passkey, Authenticator, Session, password, device-code, and Operator operations use the Control Plane's HTTP surface. Space work uses the selected Space's Command surface.
 
-Space Members and invitation operations use `/api/space/*`, which the Space delegates to the Control Plane. Role changes and ownership transfers remain `user_set_role` and `user_transfer` on the Command surface and write Record Events.
+Space Members and Space invitation operations use `/api/space/*`, which the Space delegates to the Control Plane. Role changes and ownership transfers remain `user_set_role` and `user_transfer` on the Command surface and write Record Events.
 
 The CLI never forwards an identity command to the Command surface. [Space design](../space/design.md#versions) owns the protocol version gate and lists the identity commands the surface omits.
 
 ## Management
 
-Management is what a signed-in User changes on a Space: its Providers and Models, the Vault, a Bot and its memory, the access and Workspace of that Bot's Computer, the rules, and its Users' roles and invitations. An authenticated browser session and the CLI reach the same Space management operations.
+Management is what a signed-in User changes on a Space: its Providers and Models, the Vault, a Bot and its memory, the access and Workspace of that Bot's Computer, Approval rules, and its Users' roles and Space invitations. An authenticated browser session and the CLI reach the same Space management operations.
 
 The browser's Bot details panel, Settings dialog, and Computers section issue the same commands the CLI issues for a Bot, its memory, a Model, and a Computer. The Settings dialog's Members and Invitations sections use the same Space routes as the CLI. Turning full access on means the same consent in both.
 

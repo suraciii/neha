@@ -31,7 +31,7 @@ An answer ends the waiting Card: an Allow or a saved value lets the Run continue
 
 A new Message queues a Run behind the Bot's active Runs unless it answers an open Question. [Bot Questions](../bot/product.md#questions) states the exception.
 
-A Run that waited for the screen resumes when the User gives it back, when the User cannot take over, or when no client watches the screen for a while. A request also ends when the User leaves the conversation, the Computer is revoked, or the Run is cancelled.
+A Run that waited for the screen resumes when the User gives it back, when the User cannot take control, or when no client watches the screen for a while. A request also ends when the User leaves the conversation, the Computer is revoked, or the Run is cancelled.
 
 The roster row and the header name the reason the Bot waits. A client shows only what the User can read, and a Notification for a waiting item points at that item.
 
@@ -43,7 +43,7 @@ A Card has a kind. [Message](message/product.md) states how a Message carries a 
 | --- | --- | --- | --- |
 | Approval | An action and its details | Allows or denies; a Chat can always allow | [Bot](../bot/product.md#asking-before-an-action) |
 | `question` | A question, optional options, and optional supporting text | Answers or skips | [Bot](../bot/product.md#questions) |
-| Takeover request | A Bot's ask for the User to take control | Takes control or declines | [Computer](../computer/product.md) |
+| Control request | A Bot's ask for the User to take control of a Screen | Takes control or declines | [Computer](../computer/product.md) |
 | Task | A state, an owner, an assignee, tags, and dependencies | Creates, assigns, cancels, or reopens; the Board schedules it | [Board](../board/product.md) |
 | Page Card | A Page and the version its Message showed | Opens it | [Library](../library/product.md#page-card) |
 | Dashboard | A Page that shows live figures | Reads it | — |

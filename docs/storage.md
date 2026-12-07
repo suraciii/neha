@@ -1,6 +1,6 @@
 # Storage
 
-This guide shows where a Space keeps the bytes of its Files and installed Plugin Packages, and how to keep them in an S3-compatible bucket instead of the Space home. The record stays in the Space's database in both cases. `neha serve` prints where the Space stores its Files when it starts. The [Space design](../specs/space/design.md#storage) owns the contract, and [Send and receive Files](files.md) covers the File flow itself.
+This guide shows where a Space keeps the bytes of its Files and installed Plugins, and how to keep them in an S3-compatible bucket instead of the Space home. The record stays in the Space's database in both cases. `neha serve` prints where the Space stores its Files when it starts. The [Space design](../specs/space/design.md#storage) owns the contract, and [Send and receive Files](files.md) covers the File flow itself.
 
 ## Local storage
 
@@ -8,7 +8,7 @@ A Space keeps File bytes in `blobs` in its home (`NEHA_HOME`) by default. No con
 
 A Space keeps one copy of each content, however many Files carry it. The bytes are named by their content, so the name does not depend on the store.
 
-An installed Plugin Package is a separate named object under `plugins/<digest>.tar.gz`. Its digest names the Package's file map. The Space never overwrites or deletes that object, including when the Package is removed.
+An installed Plugin is a separate named object under `plugins/<digest>.tar.gz`. Its digest names the Plugin's file map. The Space never overwrites or deletes that object, including when the Plugin is removed.
 
 To state the default in the file, set `backend = "local"`:
 
@@ -123,7 +123,7 @@ To move an existing Space to another store:
 
 For local storage the objects are the files under `<NEHA_HOME>/blobs`; for S3 they are the keys under the Space's prefix.
 
-This includes installed Plugin Package archives under `plugins/`. Copy those keys with the File objects.
+This includes installed Plugin archives under `plugins/`. Copy those keys with the File objects.
 
 ## Credentials
 
@@ -186,7 +186,7 @@ An empty `prefix` gives the Space the whole bucket. Use it only when the bucket 
 
 ## Delete a Space
 
-An active Space never deletes its objects, including when a Plugin Package is removed. A Deleted Space keeps its File bytes through the seven-day retention, when the deployment's purge removes them:
+An active Space never deletes its objects, including when a Plugin is removed. A Deleted Space keeps its File bytes through the seven-day retention, when the deployment's purge removes them:
 
 1. The deployment stops the Space's Workers and removes the record that lets it open or be restored.
 2. It deletes every object under the Space's derived prefix: `<prefix>/spaces/<space-id>/`, or `spaces/<space-id>/` with no deployment prefix.
@@ -305,7 +305,7 @@ A single Space uses its Home directly. A multi-Space deployment uses the Hosting
 
 For a single Space, the command also writes the source `meta.space_scope` to `state/postgres-space-id`. The first PostgreSQL start then reuses the migrated identity instead of generating a different one.
 
-After the full replay, the command rebuilds `space_next_wakeups` from Standing Work, queued Standing Work Runs, and pending expiries. A Space with no due work has no row.
+After the full replay, the command rebuilds `space_next_wakeups` from Automations, queued Automation Runs, and pending expiries. A Space with no due work has no row.
 
 The target must be empty on the first run. `--resume` deletes and recopies the source Space identifiers and all Host tables inside their transactions. It refuses unknown target Spaces and refuses a target that has lease or snapshot rows, because that target has already served. Do not start the target until every Space has migrated.
 
@@ -333,7 +333,7 @@ To roll back, stop the PostgreSQL Space, unset `NEHA_DATABASE_URL` or set it to 
 
 ## Backup
 
-A complete backup of a SQLite Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's KEK-sealed master key when configured, encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`, including installed Plugin Package archives.
+A complete backup of a SQLite Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's KEK-sealed master key when configured, encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`, including installed Plugin archives.
 
 A PostgreSQL Space keeps its record and sealed database state in PostgreSQL. Back up the database with a native consistent snapshot, and copy the File store objects. The Space home holds `config.toml` and any local Workspace or scratch data that the deployment uses. A KEK Space reads its master key from `space_master_keys`; a Space migrated from a file key can still have `secrets/master.key` for revert.
 
@@ -359,7 +359,7 @@ Copy the Space home while the Space is stopped, so the record and the objects ag
 
 The Space never overwrites or deletes an object, so an object you copied once stays current. A later backup adds only new objects.
 
-Never delete an object from the prefix. The Space reads each recorded File and each installed Plugin Package from it.
+Never delete an object from the prefix. The Space reads each recorded File and each installed Plugin from it.
 
 To restore, put the Space home and the objects back, then start the Space with the same `config.toml`.
 
@@ -369,15 +369,15 @@ The database contains Vault and auxiliary-secret ciphertext, not plaintext. A da
 
 An S3 restore also needs read access to the bucket, and permission to decrypt with the KMS key when `sse_kms_key_id` is set.
 
-## Plugin packages
+## Plugin archives
 
-An install writes the verified Package archive to `plugins/<digest>.tar.gz` before it records the installation. A detail page reads that object and checks the Package digest. The Space creates no `<home>/plugins/<name>@<digest>/` directory for a new install.
+An install writes the verified Plugin archive to `plugins/<digest>.tar.gz` before it records the installation. A detail page reads that object and checks the Plugin digest. The Space creates no `<home>/plugins/<name>@<digest>/` directory for a new install.
 
-Neha refuses a compressed Package archive larger than 64 MiB before it reads the object whole.
+Neha refuses a compressed Plugin archive larger than 64 MiB before it reads the object whole.
 
-A Local or non-containerized Standalone Space extracts a `stdio` server's Package into a temporary directory for that launch and removes it when the client exits. Multi-Space, containerized Standalone, and Cluster Spaces refuse `stdio` installation and launch.
+A Local or non-containerized Standalone Space extracts a `stdio` server's Plugin into a temporary directory for that launch and removes it when the client exits. Multi-Space, containerized Standalone, and Cluster Spaces refuse `stdio` installation and launch.
 
-When an older Space starts, Neha imports a legacy installed Package directory when its archive object is absent. The legacy directory stays in place so a revert can still read it. Later reads use the File store object and never recreate a missing object.
+When an older Space starts, Neha imports a legacy installed Plugin directory when its archive object is absent. The legacy directory stays in place so a revert can still read it. Later reads use the File store object and never recreate a missing object.
 
 If startup reports `plugin.import_failed` or `plugin.store_unavailable` for `name@digest`, repair or restore the File store, then restart the Space to retry the import.
 

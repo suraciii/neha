@@ -13,7 +13,7 @@ A Bot has four tools for files and processes, all starting in its own directory:
 | `write_file` | Writes a file the Computer's rules allow, under the same range. |
 | `list_files` | Lists a directory the Computer's rules allow, under the same range. |
 
-A Bot on a worker-backed Hosted Computer whose Model reads images also has screen tools; [Watch a Bot's screen](screen.md) covers them.
+A Bot on a worker-backed Hosted Computer whose Model reads images also has screen tools; [Watch and control a Bot's Screen](screen.md) covers them.
 
 Files move through the Bot's shell with `neha file get` and `neha chat send --file`; [Send and receive Files](files.md) covers them. On a Local Computer, every tool action goes through the approval gate; [Approvals](approvals.md) covers when it asks.
 
@@ -79,7 +79,7 @@ Research the three options in the background and tell me which one fits. Keep ch
 
 The Bot chooses `subagent_spawn` with a short title and the delegated request. The Subagent works in its own context, writes files to the Bot's shared directory, and returns its answer to the parent Bot. It never posts to the Chat itself: the parent decides what to tell you. A finished Subagent wakes the parent once, and several finishes before the parent's next turn are reported together.
 
-The parent also has `subagent_list` to list the Conversation's Subagents or read one in detail, `subagent_send` to give one a follow-up, and `subagent_stop` to stop one. A follow-up joins the Subagent's next turn; a working Subagent finishes its current Run first, and it reads its earlier answers. Stop on the Chat stops the main Run only; a Subagent keeps running until the parent stops it or it finishes.
+The parent also has `subagent_list` to list the Chat's or Group's Subagents or read one in detail, `subagent_send` to give one a follow-up, and `subagent_stop` to stop one. A follow-up joins the Subagent's next turn; a working Subagent finishes its current Run first, and it reads its earlier answers. Stop on the Chat stops the main Run only; a Subagent keeps running until the parent stops it or it finishes.
 
 In the app, the Chat header keeps a quiet background line while Subagents work. Opening it lists each active Subagent; choosing one opens its read-only detail, and its own Stop ends that Subagent without stopping the main Chat. In a Group, the Thread that owns the work shows the same background list, detail, and Stop.
 
@@ -115,9 +115,9 @@ The runtime enforces these limits, and an action that breaks one returns an erro
 
 ## What the milestone does not do
 
-- A process-local Hosted Computer's sandbox is not an independent machine image: it has no screen or browser and shares the Space machine's network.
+- A process-local Hosted Computer's sandbox is not an independent machine image: it has no Screen or browser and shares the Space machine's network.
 - A worker container has a minimal operating system. It has the shell and the tools the worker image installs, not the Space host's system directories; a package the Bot needs must be in the worker image or installed in its Workspace.
-- A Hosted Computer asks only before the first use of its screen. [Approvals](approvals.md) covers the gate.
+- A Hosted Computer asks only before the first use of its Screen. [Approvals](approvals.md) covers the gate.
 - A Local Computer runs the same tools in the Bot's own directory inside its Workspace on that machine. The file tools check write paths. In granted mode the shell runs in a sandbox that allows persistent writes only in the Bot's own directory, the folders its owner granted, and the run's `--cwd` directory; with full access the shell runs directly as the machine's user, with no sandbox. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the range and [offline behavior](computer.md#while-the-machine-is-offline).
 
 ## Screen tools
@@ -126,4 +126,4 @@ A Bot whose Model reads images can use `screenshot`, pointer and keyboard tools,
 
 `key` accepts one key or a chord. Common names include `Enter`, `Tab`, `Esc`, `Backspace`, `Delete`, `ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `F1` through `F12`, `plus`, `minus`, `equal`, `insert`, `capslock`, `print`, and `pause`. Use `+` for the plus key, `ctrl++` for Ctrl+plus, or `ctrl+shift++` for Ctrl+Shift+plus. An empty chord segment such as `+a` or `ctrl+` is refused, and the error lists the available key names.
 
-Screenshot errors distinguish a screen that cannot be reached from one that is reachable but not ready: `this Computer has no screen: ...` means the display is unavailable, while `no browser window appeared within 20s` or `the screen stayed blank for 20s` means the desktop needs more time or recovery.
+Screenshot errors distinguish a Screen that cannot be reached from one that is reachable but not ready: `this Computer has no screen: ...` means the display is unavailable, while `no browser window appeared within 20s` or `the screen stayed blank for 20s` means the Screen needs more time or recovery.

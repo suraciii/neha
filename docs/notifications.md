@@ -8,7 +8,7 @@ An installed browser client can tell you when a Bot finishes or fails work or wa
 | --- | --- |
 | A Bot completes or fails work in a Chat | The User the Bot acts for |
 | You address a Bot in a Group, and it completes or fails that request | You |
-| [Standing Work](standing-work.md) produces a result | The User who created the Standing Work |
+| An [Automation](automations.md) produces a result | The User who created the Automation |
 | A Bot posts a Question, Approval, or Credential request Card | The User the Bot acts for |
 | Someone addresses you with `@` | You |
 | Someone uses `@all` | Every User member, including the sender when the sender is a User |

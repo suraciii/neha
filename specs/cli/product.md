@@ -67,9 +67,9 @@ A command that names a `<user>` reads a display name first. If the argument is a
 
 `neha user role <user> admin|member` changes a User's role, and `neha user transfer <user>` makes that User the Space Owner and the caller an Admin. Only the Space Owner MAY run either, and a role change never names `owner`.
 
-`neha user remove <user>` ends another Account's Membership after confirmation and an impact preview. An Owner MAY remove an Admin or Member; an Admin MAY remove only a Member, and no one MAY remove the Owner.
+`neha user remove <user>` ends another Account's Membership after confirmation and an impact preview. A Space Owner MAY remove an Admin or Member; an Admin MAY remove only a Member, and no one MAY remove the Space Owner.
 
-`neha invitation create [--for <label>]` prints a Space invitation link once. `neha invitation list` prints each pending invitation and its expiry, and `neha invitation revoke <invitation>` revokes one. Only the Space Owner and Admins MAY run these commands.
+`neha invitation create [--for <label>]` prints a Space invitation link once. `neha invitation list` prints each pending Space invitation and its expiry, and `neha invitation revoke <invitation>` revokes one. Only the Space Owner and Admins MAY run these commands.
 
 `neha login [--server URL]` reads `/api/host/config` and prompts for the Deployment's identifier and password. In a Local Deployment, `--name` reads the username. Hosted Deployments require `--email <email>` or an email prompt; Local Deployments use `--name <name>` or a username prompt and never require email.
 
@@ -101,7 +101,7 @@ The terminal saves its session credential only after the approved token works fo
 | `neha space create <name> [--address <prefix>]` | Creates a Space and makes the caller its Space Owner |
 | `neha space use <address or URL>` | Selects a saved Space without signing in again; opens and saves a deployment Space that is not saved yet |
 | `neha space rename <address> <name>` | Changes the name; the address stays |
-| `neha space leave <address>` | Leaves a joined Space after confirmation and an impact preview; the Owner cannot leave |
+| `neha space leave <address>` | Leaves a joined Space after confirmation and an impact preview; the Space Owner cannot leave |
 | `neha space delete <address> --name <name>` | Deletes an owned Space after an exact-name check |
 
 Every password or device-code sign-in saves one `HostCredential` and its reachable Spaces. A sign-in never removes another saved Deployment or Space; sign-out ends the Host Session and removes that Deployment's entries.
@@ -246,21 +246,21 @@ Only an Admin refreshes the catalog. The other catalog commands are reads.
 
 A public HTTP server needs no credential.
 
-`neha mcp add <name>` without an address attaches the Space's credential to an existing package `stdio` server of that name, which only an Admin MAY do.
+`neha mcp add <name>` without an address attaches the Space's credential to an existing Plugin `stdio` server of that name, which only an Admin MAY do.
 
 The credential, when one is needed, comes from `NEHA_MCP_TOKEN` or a sign-in the command opens in the browser, never from the command line. `neha mcp list` prints each server, its scope, who connected it, and whether it is connected.
 
-`neha plugin show <identifier>` prints an installed Package's page and changes nothing. Any signed-in User MAY run it.
+`neha plugin show <identifier>` prints an installed Plugin's details and changes nothing. Any signed-in User MAY run it.
 
 `neha plugin show <source>` reads a source as an install would read it. Only an Admin MAY run it.
 
-`neha plugin install <source>[@<commit>]` prints that report before it installs. Only an Admin MAY run it. The Space refuses a Package outside the Neha versions it supports and reports the range.
+`neha plugin install <source>[@<commit>]` prints that report before it installs. Only an Admin MAY run it. The Space refuses a Plugin outside the Neha versions it supports and reports the range.
 
-A package that changed between the report and the install is refused, and an install that brings a different set than the report showed states the difference.
+A Plugin that changed between the report and the install is refused, and an install that brings a different set than the report showed states the difference.
 
-`neha plugin list` prints each Package, its commit, and what it brought. Any signed-in User MAY run it.
+`neha plugin list` prints each Plugin, its commit, and what it brought. Any signed-in User MAY run it.
 
-These commands operate a Space; the CLI provides no Package authoring or publishing commands.
+These commands operate a Space; the CLI provides no Plugin authoring or publishing commands.
 
 `neha skill add <path> [--bot <bot>]` adds a skill for the Space or for a Bot. `neha bot mcp enable <bot> <server>` and `neha bot skill enable <bot> <skill>` give a Bot a server or a skill; `disable` takes it away.
 
@@ -278,7 +278,7 @@ On the Space's own machine it finds the startup ticket under Neha's configuratio
 
 Only the Computer's owner resets it, and only a Hosted Computer is reset. A Computer with a Bot whose run is queued, running, or waiting refuses a reset until that run ends, and a second reset of an empty Workspace succeeds.
 
-`neha computer revoke <computer>` withdraws a Local Computer's credential and disconnects its Computer process. Only the Computer's owner revokes it, and a Hosted Computer is withdrawn by its worker instead. The record stays listed offline, and pairing the machine again creates a new Computer.
+`neha computer revoke <computer>` withdraws a Local Computer's credential and disconnects its Computer process. Only the Computer's owner revokes it, and a Hosted Computer is withdrawn by its Worker instead. The record stays listed offline, and pairing the machine again creates a new Computer.
 
 `neha computer create` makes a Hosted Computer. `--name` names it, and `--shared` or `--exclusive` chooses who MAY use it; exclusive is the default. `neha computer update <computer> --shared` makes an exclusive Computer shared; `--exclusive` is refused while more than one Bot uses it.
 
@@ -290,13 +290,13 @@ Only the Computer's owner resets it, and only a Hosted Computer is reset. A Comp
 | `hosted` | A new exclusive Hosted Computer, one for the Bot |
 | A Computer id | The Computer with that id, when the owner owns it |
 
-Without the option, a new Bot starts on its owner's Space Computer. A machine where a Hosted Computer cannot start fails the command and names `--computer local` as the alternative. `neha bot move` moves a Bot to another Computer its owner owns.
+Without the option, a new Bot starts on its owner's Default Computer. A machine where a Hosted Computer cannot start fails the command and names `--computer local` as the alternative. `neha bot move` moves a Bot to another Computer its owner owns.
 
 `neha bot access <bot>` shows a Bot's file access: `full access: on` or `full access: off`, then one `grant <path>` line per granted folder, or `grants: none`. A User the Bot is shared with reads `file access: the owner's` instead: the owner's file access belongs to the owner, and the Space never sends it to another User.
 
 `neha bot show` prints the same lines for the owner and `file access: the owner's` for another User. It also prints the Bot's [sharing](#sharing-a-bot), its own Model and thinking level when set, its instructions when set, and `manage Bots and Groups: on` or `off`.
 
-A Hosted Bot has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
+A Bot on a Hosted Computer has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
 
 `neha bot create --model <model>` chooses the Bot's Model, `--thinking off|minimal|low|medium|high|max` its level, and `--instructions <text>` its lasting instructions. Without them the Bot follows the Space's default and starts without instructions. `neha model list` shows the Models and their levels.
 
@@ -312,7 +312,7 @@ A reset names no value: giving `--model` with `--reset-model`, or `--thinking` w
 
 `neha bot rename <bot> <name>` changes the Bot's name; the browser's [Bot details panel](../client/product.md#bots) does the same.
 
-The access commands below change a Local Bot's file access. Only the Bot's owner can change it, and the next run uses the new access. A Hosted Bot refuses a file-access change because its Workspace is its only write range.
+The access commands below change file access for a Bot on a Local Computer. Only the Bot's owner can change it, and the next Run uses the new access. A Bot on a Hosted Computer refuses a file-access change because its Workspace is its only write range.
 
 `neha bot grant <bot> <path>` adds write access to one folder, and `neha bot revoke <bot> <path>` takes that access away. The folder MUST exist on the Local Computer, which resolves the absolute path when it opens the write root; the client that grants it does not need to hold that folder.
 
@@ -346,7 +346,7 @@ A `--user` value reads a listed identifier first, so a User is never read as a n
 
 A Bot with management on ends its list line with `manage`, after any `primary` marker.
 
-These commands are not `neha bot access`, which shows and changes the folders a Local Bot MAY write.
+These commands are not `neha bot access`, which shows and changes the folders a Bot on a Local Computer MAY write.
 
 ## Primary Bot
 
@@ -432,7 +432,7 @@ A Subagent belongs to a Chat or Group Thread and to the parent Bot. The CLI read
 
 | Command | What it does |
 | --- | --- |
-| `neha subagent list` | Lists one Conversation's Subagents with their status, Run count, and title |
+| `neha subagent list` | Lists one Chat's or Group's Subagents with their status, Run count, and title |
 | `neha subagent show <id>` | Prints one Subagent's title, status, latest Run, start time, Plan and step counts, and, for its Acting User, its output or failure |
 | `neha subagent stop <id>` | Ends the Subagent's active Run; the Chat stays responsive |
 
@@ -444,9 +444,9 @@ Each list line is the Subagent's identifier, its status, its Run count, and its 
 <subagent>  succeeded  2 runs  Research the three options
 ```
 
-A Conversation with no Subagents prints `No Subagents.`
+A Chat or Group with no Subagents prints `No Subagents.`
 
-`neha subagent show <id>` prints the Subagent's title, status, Acting User, Conversation, latest Run, when that Run started, its Plan and step counts, and, for its Acting User, its latest output or its failure:
+`neha subagent show <id>` prints the Subagent's title, status, Acting User, Chat or Group, latest Run, when that Run started, its Plan and step counts, and, for its Acting User, its latest output or its failure:
 
 ```text
 Subagent <subagent>: failed
@@ -563,7 +563,7 @@ A User's credential reads and manages Pages:
 | `neha page share <id>` | Makes the Page private; owner only |
 | `neha page delete <id>` | Deletes the Page; owner only |
 
-A shared Page is readable through `page show` and in its viewer, not only through its source Conversation. [Library](../library/product.md#reading-and-sharing) owns access and versions.
+A shared Page is readable through `page show` and in its viewer, not only through its source Chat or Group. [Library](../library/product.md#reading-and-sharing) owns access and versions.
 
 ## Search
 
@@ -608,29 +608,29 @@ A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and 
 
 ## Approvals
 
-`neha approval list` shows the approvals that wait for the User: their ids, runs, Bots, tools, reasons, and summaries. A reason is the first use of a Local Computer or of a screen, the first call of a server's tool, the first run of a skill's script, a lasting rule, or a folder the owner has not granted.
+`neha approval list` shows the Approvals that wait for the User: their ids, Runs, Bots, tools, reasons, and summaries. A reason is the first use of a Local Computer or of a Screen, the first call of a server's tool, the first run of a Skill's script, an Approval rule, or a folder the owner has not granted.
 
-`neha approval show <id>` prints the action's step, call index, action, Chat, whether the form was ambiguous, the asking rule when the approval names one, and full arguments.
+`neha approval show <id>` prints the Action's step, call index, Action, Chat, whether the form was ambiguous, the Ask rule when the Approval names one, and full arguments.
 
-`neha approval allow <id>` or `neha approval deny <id>` answers one; `neha approval allow <id> --always` also makes a lasting Allow rule when the action can make one. When the action cannot make a lasting rule, `--always` is refused.
+`neha approval allow <id>` or `neha approval deny <id>` answers one; `neha approval allow <id> --always` also makes a lasting Allow rule when the Action can make one. When the Action cannot make a lasting Allow rule, `--always` is refused.
 
-`neha rule list`, `neha rule add`, and `neha rule remove` manage lasting Ask and Allow rules. A rule names a built-in Computer tool the loop offers — `shell`, `read_file`, `write_file`, or `list_files` — a skill's script, or an MCP server's tool. A rule that names a record tool, such as a memory tool or `plan`, or an unknown tool is refused.
+`neha rule list`, `neha rule add`, and `neha rule remove` manage lasting Approval rules. An Approval rule names a built-in Computer tool (`shell`, `read_file`, `write_file`, or `list_files`), a Skill's script, or an MCP server's tool. One that names a Record operation, such as a memory tool or `plan`, or an unknown tool is refused.
 
-A rule that names a tool the loop does not offer MUST be offered by an MCP server enabled for the Bot and reachable by the Acting User (the named server, when the rule names one). A name no such server lists is refused as unknown, so a misspelling is never recorded.
+An Approval rule naming a tool outside the loop MUST be offered by an MCP server enabled for the Bot and reachable by the Acting User (the named server, when the Approval rule names one). A name no such server lists is refused as unknown, so a misspelling is never recorded.
 
-A rule that names no server matches that tool on every server that offers it. One that names a server matches only that server's tool.
+An Approval rule that names no server matches that tool on every server that offers it. One that names a server matches only that server's tool.
 
-A rule for an action the Bot's Computer runs belongs to a Local Bot, and a Hosted Bot is refused. A rule for a Space-served call, `run_skill_script` or an MCP server's tool, belongs to a Bot on either Computer.
+An Approval rule for a Computer Action belongs to a Bot on a Local Computer; a Bot on a Hosted Computer is refused. An Approval rule for `run_skill_script` or an MCP server's tool belongs to a Bot on either Computer.
 
-A shell rule can name how the command starts. A file tool with a path, such as `read_file`, `write_file`, or `list_files`, can name a path prefix.
+A shell Approval rule can name how the command starts. A file tool with a path, such as `read_file`, `write_file`, or `list_files`, can name a path prefix.
 
-A `run_skill_script` rule names the skill and the script it matches. An MCP server's tool rule names the server with `--server` and the tool with `--tool`, or names the tool alone to match every server that offers it.
+A `run_skill_script` Approval rule names the Skill and the script it matches. An MCP server tool Approval rule names the server with `--server` and the tool with `--tool`, or names the tool alone to match every server that offers it.
 
-`neha rule list` and the line `neha rule add` prints distinguish those identities. A server's tool rule shows the server's name. A skill's script rule shows the skill's name and the script's file name.
+`neha rule list` and the line `neha rule add` prints distinguish those identities. A server's Approval rule shows the server's name. A Skill's script Approval rule shows the Skill's name and the script's file name.
 
-At a terminal, `neha chat send` shows a waiting approval with the cautions the Space records and, when the card offers it, for a rule, what Always allow covers.
+At a terminal, `neha chat send` shows a waiting Approval with the cautions the Space records and, when the Card offers it, what Always allow covers for an Approval rule.
 
-An ambiguous form gives the reason `a form no rule can judge`, not a rule the User set. When the action cannot make a lasting rule, the card shows no Always allow and no scope.
+An ambiguous form gives the reason `a form no rule can judge`, not an Approval rule the User set. When the Action cannot make a lasting Approval rule, the Card shows no Always allow and no scope.
 
 It offers Allow, Always allow, Deny, or leaving it waiting; without a terminal it prints the run and approval ids and exits, for `neha approval allow` to answer. A Group Approval offers no Always allow.
 
@@ -645,11 +645,11 @@ It offers Allow, Always allow, Deny, or leaving it waiting; without a terminal i
 | `neha question answer <id> [--option <n>] [text]` | Answers one Question |
 | `neha question skip <id>` | Skips one Question without writing an answer Message |
 
-`neha question list` reads every Conversation the User can read. `--chat` and `--group` narrow it to one Conversation and MUST NOT appear together. Each row identifies the Question and its Run.
+`neha question list` reads every Chat and Group the User can read. `--chat` and `--group` narrow it to one Chat or Group and MUST NOT appear together. Each row identifies the Question and its Run.
 
 It names the Bot and shows the Question text with numbered options. A row with an expiry also shows the remaining minutes.
 
-`neha question show <id>` prints the Question and its supporting text. It lists the options and identifies the Conversation and Run. It also names the Bot.
+`neha question show <id>` prints the Question and its supporting text. It lists the options and identifies the Chat or Group and Run. It also names the Bot.
 
 The step and call index follow. An answered Question also prints its answer Message and text.
 
@@ -663,28 +663,28 @@ The step and call index follow. An answered Question also prints its answer Mess
 
 `neha question answer <id>` MUST name `--option` or `text`. Option numbers start at one and follow the order `question list` and `question show` print. An option without text sends the option's text; text with an option follows it on a new line, as the browser Card does.
 
-At a terminal, `neha chat send` prints a waiting Question and says that a new `neha chat send` in the same Conversation answers it. It also prints the `neha question skip` command. Without a terminal, it prints the Run and Question ids and exits while the Run waits.
+At a terminal, `neha chat send` prints a waiting Question and says that a new `neha chat send` in the same Chat or Group answers it. It also prints the `neha question skip` command. Without a terminal, it prints the Run and Question ids and exits while the Run waits.
 
-## Standing work
+## Automations
 
-[Bot](../bot/product.md#standing-work) owns what Standing Work does and who MAY manage it. The CLI lists and manages the same Standing Work as the Bot's details panel.
+[Bot](../bot/product.md#automations) owns what an Automation does and who MAY manage it. The CLI lists and manages the same Automations as the Bot's details panel.
 
 | Command | What it does |
 | --- | --- |
-| `neha standing-work list [--bot <id>]` | Lists the Standing Work the caller can read; `--bot` narrows it to one Bot |
-| `neha standing-work show <id>` | Prints one Standing Work and its recent 20 Firings, with `started`, `skipped`, or `checked` outcomes |
-| `neha standing-work pause <id>` | Pauses one Standing Work |
-| `neha standing-work resume <id>` | Resumes one Standing Work |
-| `neha standing-work run <id>` | Records one Firing now in the source Conversation, with the request time as its original due time |
-| `neha standing-work delete <id>` | Deletes one Standing Work |
+| `neha standing-work list [--bot <id>]` | Lists the Automations the caller can read; `--bot` narrows it to one Bot |
+| `neha standing-work show <id>` | Prints one Automation and its recent 20 Firings, with `started`, `skipped`, or `checked` outcomes |
+| `neha standing-work pause <id>` | Pauses one Automation |
+| `neha standing-work resume <id>` | Resumes one Automation |
+| `neha standing-work run <id>` | Records one Firing now in the source Chat or Group, with the request time as its original due time |
+| `neha standing-work delete <id>` | Deletes one Automation |
 
 `neha standing-work run` on a Watcher performs one check. No change records `checked`; a change records `started` and begins the Bot's work.
 
-Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standing Work. No command creates or directly edits one; the User asks the Bot in a Chat or Group.
+Only the creator and the Bot's owner MAY pause, resume, run, or delete an Automation. No command creates or directly edits one; the User asks the Bot in a Chat or Group.
 
 `neha email verify` sends a code to the signed-in deployment Account's email and verifies it. `neha password reset --email <email> [--server <root>]` requests a password-reset code and sets a new password. It removes the saved deployment and Space credentials because every Session ends.
 
-Before `user remove` or `space leave` confirmation, the CLI prints aggregate counts of the affected Bots, shared Bots, other Members' Standing Work, shared and private Pages, and Groups needing a successor. A failed preview says the impact is unknown and does not block the action. `--yes` prints the same counts without prompting.
+Before `user remove` or `space leave` confirmation, the CLI prints aggregate counts of the affected Bots, shared Bots, other Members' Automations, shared and private Pages, and Groups needing a successor. A failed preview says the impact is unknown and does not block the action. `--yes` prints the same counts without prompting.
 
 A `503 cleanup_pending` answer is a successful leave: the CLI removes the saved Space and prints “你已离开，清理将在后台完成”.
 
@@ -696,7 +696,7 @@ A deployment with no Spaces cannot be detected, so stopping the service remains 
 
 `neha deployment restore --from <snapshot> --data <root> [--force]` verifies every digest and requires an empty target, or moves it aside with `--force`.
 
-It then clears Host and Space sessions, invitations, handoffs, Operator tokens, email codes, sealed Worker tokens, and Local Computer pairing tokens.
+It then clears Host and Space sessions, Account and Space invitations, handoffs, Operator tokens, email codes, sealed Worker tokens, and Local Computer pairing tokens.
 
 Every Local Computer MUST pair again. External File-store bytes and Worker containers are handled separately.
 
@@ -738,7 +738,7 @@ Each Space MUST migrate in one PostgreSQL transaction. The command MUST preserve
 
 For a single Space, the command MUST write the source identity to `state/postgres-space-id`.
 
-After replay, the command MUST rebuild `space_next_wakeups` from the projected Standing Work, queued Standing Work Runs, and pending expiries. A Space with no due work MUST have no row.
+After replay, the command MUST rebuild `space_next_wakeups` from the projected Automations, queued Automation Runs, and pending expiries. A Space with no due work MUST have no row.
 
 The target MUST be either Space 38/min38 with Host 10/min10, or expanded Space 37/min37 with the schema 37 and schema 38 objects and Host 10/min10. Any other matrix MUST be refused before row migration.
 
@@ -766,7 +766,7 @@ On a multi-Space Deployment, `neha operator invite [--quota N]` makes an Account
 
 `neha operator revoke <id>` revokes a pending one. `neha operator accept <link-or-token>` accepts one as the signed-in Account. Only an Operator MAY run the first three.
 
-`neha operator accounts` and `neha operator spaces` list deployment metadata. `neha operator account disable|resume <id-or-email>` and `neha operator space disable|resume <id-or-address>` freeze or resume one. Only an Operator MAY run these.
+`neha operator accounts` and `neha operator spaces` list deployment metadata. `neha operator account disable|resume <id-or-email>` and `neha operator space disable|resume <id-or-address>` disable or resume one. Only an Operator MAY run these.
 
 `neha operator account reset-authenticator <account>` removes another Account's Authenticator without a code. Only an Operator MAY run it, and an Operator cannot reset their own Authenticator.
 

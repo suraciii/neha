@@ -2,27 +2,29 @@
 
 ## Authority
 
-Owned by plugin. [Bot](../bot/product.md) uses the MCP servers and Skills that Packages provide; [Client](../client/product.md#plugins) presents them in one view.
+Owned by plugin. [Bot](../bot/product.md) uses the MCP servers and Skills that Plugins provide; [Client](../client/product.md#plugins) presents them in one view.
 
 ## Laws
 
-1. A Plugin is a Package that adds MCP tools and Skills to Bots.
-2. Neha's built-in components stay fixed while Packages extend a Bot's capabilities.
-3. The built-in official index is embedded, read-only, and enabled by default.
-4. Installing or updating a Package MUST NOT execute code from it.
+1. A Plugin adds MCP tools and Skills to Bots.
+2. Neha's built-in components stay fixed while Plugins extend a Bot's capabilities.
+3. The built-in official Plugin index is embedded, read-only, and enabled by default.
+4. Installing or updating a Plugin MUST NOT execute code from it.
 5. An MCP credential MUST stay in the Vault and MUST NOT enter a Bot's context.
-6. A Package adds no authority: its tools and Skills follow the same Approval rules as built-in capabilities.
+6. A Plugin adds no authority: its tools and Skills follow the same Approval rules as built-in capabilities.
 7. An update MUST preserve unchanged component identities and keep their Vault credentials, Bot bindings, and Approval rules.
 
-## Built-in official index
+## Plugin indexes
 
-Neha embeds a read-only official index with the identifier `builtin://official`. It needs no configuration and is enabled by default.
+A **Plugin index** is a read-only directory of Plugins that Users can browse and Admins can install from: either Neha's built-in official index or an external index an Operator configures over HTTPS.
 
-An Operator MAY disable it with `[plugins] builtin_index = false`. Disabling it hides the built-in entries from discovery and leaves installed Packages unchanged.
+Neha embeds a read-only official Plugin index with the identifier `builtin://official`. It needs no configuration and is enabled by default.
 
-The index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Linear, Notion, and Sentry.
+An Operator MAY disable the built-in index with `[plugins] builtin_index = false`. Disabling it hides the built-in entries from discovery and leaves installed Plugins unchanged.
 
-A built-in Package receives the same preview and validation as any other Package.
+The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Linear, Notion, and Sentry.
+
+A built-in Plugin receives the same preview and validation as any other Plugin.
 
 ## What a Bot gets from Plugins
 
@@ -34,12 +36,12 @@ Neha's built-in loop and other built-in parts stay fixed.
 
 | Action | Who |
 | --- | --- |
-| Browse the official index and configured indexes | Any signed-in User |
-| Read the installed Package list and Package details | Any signed-in User |
-| Install, update, remove, enable, or disable a Package | Admin |
+| Browse the official Plugin index and configured Plugin indexes | Any signed-in User |
+| Read the installed Plugin list and Plugin details | Any signed-in User |
+| Install, update, remove, enable, or disable a Plugin | Admin |
 | Connect a Space-wide MCP credential | Admin |
 | Connect a personal MCP credential | Any signed-in User, for their own Account |
-| Enable or disable Package components for a Bot | The Bot's owner |
+| Enable or disable Plugin components for a Bot | The Bot's owner |
 | Add a Space Skill or edit a custom Space Skill | Admin |
 | Add a Bot Skill or edit a custom Bot Skill | The Bot's owner |
 
@@ -55,35 +57,35 @@ An MCP server MAY need no credential. A successful handshake connects it without
 
 The client offers browser sign-in or an access token. The Space stores either in the Vault and never shows the value again.
 
-A Package carries no credential.
+A Plugin carries no credential.
 
 A server that cannot connect stays listed, and a Bot that calls its tool receives that result.
 
 ## Installing and previewing
 
-An Admin installs a Package from the built-in index, a configured index, an allowed repository, or an allowed Linux directory.
+An Admin installs a Plugin from the built-in Plugin index, a configured Plugin index, an allowed repository, or an allowed Linux directory.
 
-Before installation, Neha reads the Package and reports its servers, Skills, skipped parts, digest, and source. A repository source also names its pinned commit.
+Before installation, Neha reads the Plugin and reports its servers, Skills, skipped parts, digest, and source. A repository source also names its pinned commit.
 
-A Package outside the Space's supported Neha version range is refused. The report names the accepted range.
+A Plugin outside the Space's supported Neha version range is refused. The report names the accepted range.
 
-An install names the digest and source that the preview showed. A Package that changed either is refused.
+An install names the digest and source that the preview showed. A Plugin that changed either is refused.
 
-Neha stores the verified Package archive in the Space's File store. The installed Package needs no local package directory, and its details remain readable after a restart or a Cluster node change.
+Neha stores the verified Plugin archive in the Space's File store. The installed Plugin needs no local directory, and its details remain readable after a restart or a Cluster node change.
 
 ## Updating and removing
 
-Installing a Package with an existing name updates it in place. A server keeps its identity only when its connection identity is unchanged; a Skill keeps its identity when its name is unchanged.
+Installing a Plugin with an existing name updates it in place. A server keeps its identity only when its connection identity is unchanged; a Skill keeps its identity when its name is unchanged.
 
 [Design](design.md#updates) defines connection identity. An update preserves Vault credentials, Bot enablement, and Approval rules for components that keep their identities.
 
-Component alignment also requires the same Package source; a source change removes all old components and adds new ones without migrating Vault credentials, Bot bindings, or Approval rules.
+Component alignment also requires the same Plugin source; a source change removes all old components and adds new ones without migrating Vault credentials, Bot bindings, or Approval rules.
 
 A changed server connection identity removes the old server and adds a new one, so the User MUST reconnect, enable it again, and approve its tools again. Components removed by the new version lose their Bot bindings, Approval rules, and any stored credentials.
 
-Removing a Package removes the servers and Skills it brought, their Bot bindings, their Approval rules, and their stored credentials. The Record's history stays unchanged.
+Removing a Plugin removes the servers and Skills it brought, their Bot bindings, their Approval rules, and their stored credentials. The Record's history stays unchanged.
 
-## Plugins page
+## Plugins view
 
 The sidebar's Plugins entry opens one view with Discover, Added, and a quiet Manual add action. Discover is the default.
 
@@ -93,17 +95,17 @@ Old Integrations and Skills routes open the unified Plugins view.
 
 ### Discover
 
-Discover lists built-in Packages before configured-index Packages. It searches names, descriptions, and keywords and groups entries by category.
+Discover lists built-in Plugins before configured-index Plugins. It searches names, descriptions, and keywords and groups entries by category.
 
-If a page leaves entries out, Discover says so. An index that fails lists its reason while other indexes still show their Packages.
+If a result page leaves entries out, Discover says so. A Plugin index that fails lists its reason while other indexes still show their Plugins.
 
-An Admin sees Add or Update where available. Another User sees a quiet notice that an Admin adds the Package.
+An Admin sees Add or Update where available. Another User sees a quiet notice that an Admin adds the Plugin.
 
-Selecting an entry opens its preview. Adding a built-in Package installs it directly; another source shows its preview before confirmation.
+Selecting an entry opens its preview. Adding a built-in Plugin installs it directly; another source shows its preview before confirmation.
 
 ### Added
 
-Added lists installed Packages and any custom MCP servers or Skills. A Package row shows its connection state and how many Bots use it.
+Added lists installed Plugins and any custom MCP servers or Skills. A Plugin row shows its connection state and how many Bots use it.
 
 ### Manual add
 
@@ -111,41 +113,41 @@ Manual add offers a custom MCP server, a custom Skill, and installation from a r
 
 ### Add, connect, and enable
 
-After an Admin adds a Package, the view continues to connection when sign-in is required. A server that needs no credential skips that step.
+After an Admin adds a Plugin, the view continues to connection when sign-in is required. A server that needs no credential skips that step.
 
-The Bot's owner then enables the Package's components. With one Bot, the flow enables all components for that Bot and offers Undo.
+The Bot's owner then enables the Plugin's components. With one Bot, the flow enables all components for that Bot and offers Undo.
 
 With several Bots, the view shows a switch for each Bot the User owns.
 
-### Package details
+### Plugin details
 
-Every signed-in User MAY read an installed Package's details. The page shows its name, version, description, author, homepage, and whether the Space offers it.
+Every signed-in User MAY read an installed Plugin's details. The view shows its name, version, description, author, homepage, and whether the Space offers it.
 
-For a Package with MCP servers, the page shows their connection state. The page shows its icon and preview when they are usable.
+For a Plugin with MCP servers, the view shows their connection state. The view shows its icon and preview when they are usable.
 
 Source address, commit, digest, supported Neha versions, whether the Space's version is supported, and skipped parts appear in collapsed technical details.
 
 A homepage link appears only for an HTTP or HTTPS address.
 
-The page shows a switch for each Bot the reader owns. A User MAY connect or replace their own MCP credential there.
+The view shows a switch for each Bot the reader owns. A User MAY connect or replace their own MCP credential there.
 
-The page lists connected MCP tools by name and description. It shows each Skill's instructions, reference and asset file names, and scripts as read-only content.
+The view lists connected MCP tools by name and description. It shows each Skill's instructions, reference and asset file names, and scripts as read-only content.
 
-An Admin MAY update, disable, enable, or remove the Package there. A custom Skill remains editable by the User who is allowed to change it.
+An Admin MAY update, disable, enable, or remove the Plugin there. A custom Skill remains editable by the User who is allowed to change it.
 
 ## Code on a Computer
 
-A reference that starts a program on a Computer counts as code. A Skill's script is such a reference, and it runs as one of the Bot's actions under the Bot's Approvals; a Package brings no other.
+A reference that starts a program on a Computer counts as code. A Skill's script is such a reference, and it runs as one of the Bot's Actions under the Bot's Approvals; a Plugin brings no other.
 
-A Package's `stdio` MCP server runs only in a Local Space or a non-containerized Standalone Space. Multi-Space, containerized Standalone, and Cluster Spaces refuse the install and any later launch.
+A Plugin's `stdio` MCP server runs only in a Local Space or a non-containerized Standalone Space. Multi-Space, containerized Standalone, and Cluster Spaces refuse the install and any later launch.
 
 ## Cards
 
-A tool MAY answer with an interactive Card in the Chat. The Card cannot read the User's session, and it shows the client's current theme and language. The client frames it in the same raised, hairline card shell as the Chat's other in-chat cards, with the 14px corner those cards carry.
+A tool MAY answer with an interactive Card in the Chat. The Card cannot read the User's Session, and it shows the client's current theme and language. The client frames it in the same raised, hairline card shell as the Chat's other in-chat cards, with the 14px corner those cards carry.
 
 ## Skills
 
-A Skill adds instructions and no authority. A Package's Skills join the Space's Skills when installed.
+A Skill adds instructions and no authority. A Plugin's Skills join the Space's Skills when installed.
 
 An Admin adds a Skill for the Space or edits a custom Skill there. A Bot's owner adds a Skill for that Bot or edits a custom Skill there.
 
@@ -165,6 +167,6 @@ An Admin MAY set a Space to treat Skills as instructions only. Then no Skill scr
 
 ## The record
 
-Package calls enter the Record as Actions. Removing a Package leaves the Record's history unchanged.
+Plugin calls enter the Record as Actions. Removing a Plugin leaves the Record's history unchanged.
 
-[design](design.md#record) states what an installed Package can write.
+[design](design.md#record) states what an installed Plugin can write.

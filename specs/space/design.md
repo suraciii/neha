@@ -176,7 +176,7 @@ Durable per-Space and Cluster auxiliary state lives in the database or File stor
 | Sealed Provider, MCP, VAPID, and Worker secrets | Database table `space_secrets` |
 | Multi-Space pairwise subject key (`host.key`) | Encrypted `host_config` table or cluster Secret |
 | Transient Cluster auth challenges, handoffs, and sign-in rate limits | Database tables ([Identity](../identity/design.md#cluster-deployments)) |
-| Installed Plugin package archives | File store ([Plugin](../plugin/design.md#package)) |
+| Installed Plugin archives | File store ([Plugin](../plugin/design.md#plugin-archive)) |
 
 Ephemeral scratch data and model catalog caches live in memory or ephemeral container storage. A Standalone backup copies the Control Plane state, every Space home, and File store objects; a Cluster backup uses native PostgreSQL and S3 snapshots plus the deployment key-encryption key. An offline logical migration command (`neha migrate-db`) moves a stopped Standalone SQLite Deployment into PostgreSQL.
 
@@ -211,7 +211,7 @@ Any deployment using PostgreSQL (Standalone or Cluster) MUST enforce single-writ
 | `cluster_nodes` | One row per Space Pod (`pod_id`, `pod_addr`, `draining`, `last_heartbeat`) |
 | `space_leases` | One row per Space (`space_id`, nullable `owner_pod_id`, monotonic `fencing_token`) |
 | `space_snapshots` | Periodic serialized projection (`space_id`, `schema_version`, `state_format_version`, `seq`, `state_blob`) |
-| `space_next_wakeups` | Earliest due Standing Work or expiry timestamp per Space (`space_id`, `next_due_at`) |
+| `space_next_wakeups` | Earliest due Automation or expiry timestamp per Space (`space_id`, `next_due_at`) |
 
 Liveness tracks Pods rather than individual Spaces so renewals stay proportional to Pod count and never contend with per-Space write transactions. PostgreSQL `now()` is the sole clock for `cluster_nodes.last_heartbeat` and expiry checks.
 
@@ -219,7 +219,7 @@ Liveness tracks Pods rather than individual Spaces so renewals stay proportional
 2. Claiming a cold or orphaned Space runs one atomic transaction verifying `owner_pod_id IS NULL` or an expired owner in `cluster_nodes`, setting `owner_pod_id`, and incrementing `fencing_token`. A draining Pod keeps ownership until it releases the Space or expires.
 3. **Watchdog self-fencing**: each Pod timestamps heartbeat send start with a monotonic clock and unloads every owned Space after 8 seconds without a successful renewal, before the 15-second expiry.
 4. **Database transaction fencing**: every mutating Space transaction MUST assert `SELECT 1 FROM space_leases WHERE space_id = $1 AND fencing_token = $2 FOR SHARE` in the same transaction. This covers `events`, `Identity`, `Vault`, `Secrets`, `Push`, `space_snapshots`, `space_next_wakeups`, and `space_leases` release.
-5. **Supervisor epoch fencing**: every Worker lifecycle mutation carries `X-Neha-Epoch: <fencing_token>`. Space freeze, delete, or purge MUST atomically increment `space_leases.fencing_token` in PostgreSQL before calling the Supervisor ([Computer](../computer/design.md#lifecycle)).
+5. **Supervisor epoch fencing**: every Worker lifecycle mutation carries `X-Neha-Epoch: <fencing_token>`. Space disable, delete, or purge MUST atomically increment `space_leases.fencing_token` in PostgreSQL before calling the Supervisor ([Computer](../computer/design.md#lifecycle)).
 
 ### Snapshots, passivation, and cold wakeups
 
@@ -227,7 +227,7 @@ When activating a Space, the owner loads `space_snapshots` if the snapshot's `sc
 
 A snapshot written during an expanded PostgreSQL rollout MUST use the physical `neha_schema.version`, not the build's target schema version. An N-1 reader MUST refuse a snapshot written at schema N.
 
-A Space updates `space_next_wakeups` durably inside every transaction that creates, updates, or fires Standing Work, and whenever a waiting Run has a pending Request expiry.
+A Space updates `space_next_wakeups` durably inside every transaction that creates, updates, or fires an Automation, and whenever a waiting Run has a pending unattended request expiry.
 
 Idle passivation triggers when a Space has no connected clients, no active or queued Runs, and no online Computers for its idle window:
 
@@ -235,7 +235,7 @@ Idle passivation triggers when a Space has no connected clients, no active or qu
 2. Verify `space_next_wakeups` reflects the earliest due wakeup.
 3. Unload the local runtime and set `space_leases.owner_pod_id = NULL` under `fencing_token` without deleting the row.
 
-A single elected scanner polls `space_next_wakeups WHERE next_due_at <= now()` every 5 seconds and sends an internal wake request through the Gateway so cold Spaces execute due Standing Work and Request expiries on time.
+A single elected scanner polls `space_next_wakeups WHERE next_due_at <= now()` every 5 seconds and sends an internal wake request through the Gateway so cold Spaces execute due Automations and unattended request expiries on time.
 
 ## Cluster routing
 
@@ -253,15 +253,15 @@ One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in
 
 Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, then send a signed internal control request. Hosts send this request directly to the Owner Pod; the Gateway `/internal/*` entry requires a valid signature from a configured trusted-proxy CIDR (`NEHA_GATEWAY_TRUSTED_PROXIES` or `NEHA_TRUSTED_PROXIES`).
 
-- Space freeze, Space delete, and departing Member cleanup MUST NOT activate a cold or disabled Space; the Gateway answers `204` when `owner_pod_id IS NULL`, and the Host direct path completes without activation.
-- Account freeze and root Session revocation fan out to every owned Space the Account belongs to so open sockets close immediately. Each open Space cancels the Account's queued and running Runs; a Space that fails to finish the fan-out answers the Operator with `503` so disabling can be retried.
-- If a control request fails, bumped `fencing_token` values fence frozen or deleted Spaces immediately, while per-command session checks and background retries converge membership and session revocations.
+- Space disable, Space delete, and departing Member cleanup MUST NOT activate a cold or disabled Space; the Gateway answers `204` when `owner_pod_id IS NULL`, and the Host direct path completes without activation.
+- Account disable and root Session revocation fan out to every owned Space the Account belongs to so open sockets close immediately. Each open Space cancels the Account's queued and running Runs; a Space that fails to finish the fan-out answers the Operator with `503` so disabling can be retried.
+- If a control request fails, bumped `fencing_token` values fence disabled or deleted Spaces immediately, while per-command session checks and background retries converge membership and session revocations.
 
 The stateless `host` role never opens a Space runtime, accesses the File store, or calls a Worker Supervisor. It reads cold Space projections through the offline backend and delegates cold Worker cleanup to a live Space Pod with signed `POST /internal/spaces/{id}/stop-workers`.
 
-The Host requests synchronous activation and pending Member cleanup with signed `POST /internal/spaces/{id}/unfreeze`. A failed unfreeze restores `status = 'disabled'`.
+The Host requests synchronous activation and pending Member cleanup with signed `POST /internal/spaces/{id}/unfreeze`. A failed resume restores `status = 'disabled'`.
 
-Freeze, Delete, and Restore persist their Worker cleanup intent with the fencing epoch in PostgreSQL. Space maintenance retries that intent until the Supervisor confirms it, so a Host restart or an expired in-memory retry cannot lose Worker cleanup. A failed unfreeze is compensated by the same durable Freeze path.
+Disable, Delete, and Restore persist their Worker cleanup intent with the fencing epoch in PostgreSQL. Space maintenance retries that intent until the Supervisor confirms it, so a Host restart or an expired in-memory retry cannot lose Worker cleanup. A failed resume is compensated by the same durable Disable path.
 
 In a Cluster deployment every Space-owning process MUST configure the Worker subsystem explicitly: `NEHA_WORKER_SUPERVISOR_URL` enables it, while `NEHA_WORKERS_DISABLED=true` declares that no Worker lifecycle is available.
 
@@ -326,30 +326,30 @@ The record also holds `neha.user.in_flight_mode`, the User and how that User's M
 
 ## Invitation Events
 
-The record holds one kind for a change to the invitation the Space offers:
+The record holds one kind for a change to the Space invitations the Space offers:
 
 | Kind | What it records |
 | --- | --- |
-| `neha.invitation.changed` | That the pending invitations changed: one was made or revoked |
+| `neha.invitation.changed` | That the pending Space invitations changed: one was made or revoked |
 
-The Event is a Presentation Event and carries no invitation, digest, or secret. Invitations live in the Control Plane, and the Event only tells an authorized client to read the pending invitations again.
+The Event is a Presentation Event and carries no Space invitation, digest, or secret. Space invitations live in the Control Plane, and the Event only tells an authorized client to read the pending Space invitations again.
 
 A reader that does not know the kind skips it, as it skips any Presentation Event, so an older client still reads the record.
 
 ## Approval Events
 
-The record holds these kinds for approvals and rules:
+The record holds these kinds for Approvals and Approval rules:
 
 | Kind | What it records |
 | --- | --- |
 | `neha.run.reply` | A step's reply: its content, calls, usage, and the steered Messages it consumed |
 | `neha.run.steered` | A User Message that joined the Bot's one working Run for the Conversation and Acting User |
-| `neha.approval.requested` | The Computer when the action runs on one and otherwise the MCP server, the call's index, the action, its arguments, the summary, the reason, the rule that asked when one did, whether an ambiguous form raised it, the lasting scope, and the cautions the Space names |
-| `neha.approval.decided` | The answer, and the rule a lasting answer added |
-| `neha.rule.added` | A lasting Ask or Allow rule |
-| `neha.rule.removed` | A lasting rule removed |
+| `neha.approval.requested` | The Computer when the action runs on one and otherwise the MCP server, the call's index, the action, its arguments, the summary, the reason, the Approval rule that asked when one did, whether an ambiguous form raised it, the lasting scope, and the cautions the Space names |
+| `neha.approval.decided` | The answer, and the Approval rule a lasting answer added |
+| `neha.rule.added` | A lasting Ask rule or Allow rule |
+| `neha.rule.removed` | A lasting Approval rule removed |
 
-An approval from a genuine Ask rule or a first use has `ambiguous` false, and a genuine Ask rule names the rule that asked; an ambiguous form has `ambiguous` true and an empty `rule`.
+An Approval from a genuine Ask rule or a first use has `ambiguous` false, and a genuine Ask rule names the Approval rule that asked; an ambiguous form has `ambiguous` true and an empty `rule`.
 
 Each is an Authority Event, so a reader that does not know one stops and asks for an upgrade.
 
@@ -368,7 +368,7 @@ The record holds these kinds for a Bot:
 
 An owner renames a Bot with a `bot_update` that names the new name. The Space records the rename as its own `neha.bot.renamed` Event, which is a Presentation Event: a reader that does not know the kind skips it and shows the Bot under its earlier name.
 
-A rename changes no authority, so the Bot's owner, its access, and its rules stay as they were.
+A rename changes no authority, so the Bot's owner, its access, and its Approval rules stay as they were.
 
 A `bot_update` that clears the Bot's Model, thinking level, or instructions records the clear on the same `neha.bot.updated` Event; a replay leaves the field empty. A record written before that flag replays as no clear. The Space refuses a clear and a choice for the same field together, so no Event holds both.
 
@@ -482,7 +482,7 @@ Every Group reader receives the same complete Approval projection. The record an
 
 A public `neha.group.deleted` reaches every signed-in User when `was_public` is true. A private deletion reaches only the former members named by the Event.
 
-A `neha.invitation.changed` Event goes only to the Space Owner and the Admins, the accounts that can read the pending invitation. An Event the account cannot see still advances its cursor.
+A `neha.invitation.changed` Event goes only to the Space Owner and the Admins, the accounts that can read the pending Space invitations. An Event the account cannot see still advances its cursor.
 
 A `neha.chat.compacted` frame goes to every User who reads its Chat or Group Thread, because the compacted span belongs to that Conversation.
 

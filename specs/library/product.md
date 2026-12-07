@@ -18,7 +18,7 @@ Owned by library. A Library depends on [Space](../space/product.md) for its byte
 
 ## Library view
 
-A reader reaches a Bot's Library only through the fifth tab of the Bot's page, beside Activity, Computer, Info, and Rules & memory, which [Client](../client/product.md#bots) shows. It lists the Pages the reader can read and the Files the Bot delivered in Conversations the reader can read.
+A reader reaches a Bot's Library only through the fifth tab of the Bot's details panel, beside Activity, Computer, Info, Rules & memory, and Automations, which [Client](../client/product.md#bots) shows. It lists the Pages the reader can read and the Files the Bot delivered in Chats and Groups the reader can read.
 
 A Library is a view: pinning an item changes no Page, File, Message, or Space state.
 
@@ -26,9 +26,9 @@ A Library is a view: pinning an item changes no Page, File, Message, or Space st
 
 The Pages belong to the Bot: the reader sees the Pages of this Bot that the reader can read. The Files belong to the Bot: the reader sees the Files this Bot delivered in Chats and Groups the reader can read.
 
-A File another User uploaded, a Workspace document, a Memory, a Vault entry, a Skill, and a Plugin are not Library items.
+A File another User uploaded, a Workspace file, a Memory entry, a Vault entry, a Skill, and a Plugin do not appear in a Library.
 
-The Space filters both kinds before it answers. The Library never lists a Page, a File name, or a Page title the reader cannot read. A Page the reader can read through its owner, People, Space, or Group access appears even when its source Conversation is gone.
+The Space filters both kinds before it answers. The Library never lists a Page, a File name, or a Page title the reader cannot read. A Page the reader can read through its owner, People, Space, or Group access appears even when its source Chat or Group is gone.
 
 ### Rows
 
@@ -66,11 +66,11 @@ A Library is not a folder tree, a Workspace, or a knowledge base. A Bot's Librar
 
 A Bot creates a Page in its Chat or Group. It writes an HTML document and a title in its Workspace, then saves the document through its shell CLI. [CLI](../cli/product.md#pages) owns the commands.
 
-The first save creates the Page with version 1, stores the HTML as a blob, and posts one Page Card in the source Conversation. A later save of the same Page appends a version and posts no new Card.
+The first save creates the Page with version 1, stores the HTML as a blob, and posts one Page Card in the source Chat or Group. A later save of the same Page appends a version and posts no new Card.
 
 Every save is authored by the Bot and acts for the User the run acts for; that User is the Page's owner. A later save keeps the Page's title.
 
-A Page's source Conversation is the Chat or Group whose Run saved it. It records where the Page came from; it grants no access by itself.
+A Page's source is the Chat or Group whose Run saved it. It records where the Page came from; it grants no access by itself.
 
 A Page's content is UTF-8 HTML. A version is 1 byte to 2 MiB; the Space refuses a larger or empty document before it records the version.
 
@@ -84,7 +84,7 @@ The Card opens the Page's current version, never the version its data names. Whe
 
 A reader without Page access sees a generic Private page Card. It shows no title, version, or content, and it names no Page that the reader cannot already see.
 
-A Page Card is a Message's Card, not a File. Deleting the source Conversation removes its Messages and Cards; it does not delete the Page.
+A Page Card is a Message's Card, not a File. Deleting the source Chat or Group removes its Messages and Cards; it does not delete the Page.
 
 ### Versions
 
@@ -105,7 +105,7 @@ A new Chat Page is private to its owner. A new Group Page defaults to Group acce
 | Space | Every member of the Space |
 | Group (`PageAccess::Group`) | Users with `Read` or higher in the named Group |
 
-A Page has no public link. A source Conversation's readers do not inherit access except through Group access, and a Bot's Users do not inherit access. Only the Page's owner changes its access; a Space Admin has no special Page right.
+A Page has no public link. Readers of the source Chat or Group do not inherit access except through Group access, and a Bot's Users do not inherit access. Only the Page's owner changes its access; a Space Admin has no special Page right.
 
 Sharing a Page with a User who is not a member of the Space is refused. A People list never names the owner.
 
@@ -129,7 +129,7 @@ Only the owner deletes a Page. A Space Admin cannot delete another User's Page.
 
 ### Lifecycle
 
-A Page survives the deletion of its source Conversation. Its Cards go with the Conversation; the Page and its Library entry stay, and its source link is unavailable.
+A Page survives the deletion of its source Chat or Group. Its Cards go with that Chat or Group; the Page and its Library row stay, and its source link is unavailable.
 
 A Page follows its Bot and its Space membership:
 
