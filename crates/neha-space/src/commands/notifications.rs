@@ -16,7 +16,7 @@ pub(super) fn notification_list(
 ) -> Result<Outcome, ApiError> {
     let state = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut mutes = state
         .notification_mutes
@@ -52,7 +52,7 @@ pub(super) async fn notification_mute(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_scope(&state, account.id, scope)?;
     }
@@ -109,7 +109,7 @@ pub(super) fn presence_report(
         && conversation.is_some_and(|conversation| {
             !context
                 .state
-                .lock()
+                .read()
                 .map(|state| state.reads_conversation(conversation, account.id))
                 .unwrap_or(false)
         })

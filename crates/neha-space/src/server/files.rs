@@ -76,7 +76,7 @@ pub(super) async fn file_upload(
     let (is_group, bot) = {
         let state = server
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
             state.groups.contains_key(&chat),
@@ -122,7 +122,7 @@ pub(super) async fn file_download(
     let file = {
         let state = server
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         id.parse()
             .ok()
@@ -179,7 +179,7 @@ pub(super) async fn run_action_image(
     let digest = {
         let state = server
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         run.parse()
             .ok()
@@ -213,7 +213,7 @@ async fn bot_bearer(
     let token = {
         let state = server
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runtime = server
             .runtime
@@ -311,7 +311,7 @@ pub(super) async fn bot_message(
     } else {
         let is_group = server
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .groups
             .contains_key(&chat);
@@ -380,7 +380,7 @@ pub(super) async fn bot_file_upload(
     .await?;
     let is_group = server
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .groups
         .contains_key(&token.chat);
@@ -419,7 +419,7 @@ pub(super) async fn bot_file_download(
     let file = {
         let state = server
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         id.parse()
             .ok()
@@ -550,7 +550,7 @@ pub(super) async fn page_content(
     let current = {
         let state = server
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .reads_page(page, account.id)

@@ -67,7 +67,7 @@ async fn delegated_member_provisioning_is_idempotent_and_repairs_a_missing_join(
     assert_eq!(
         server
             .state
-            .lock()
+            .read()
             .expect("the Space state")
             .user_order
             .iter()
@@ -89,7 +89,7 @@ async fn delegated_member_provisioning_is_idempotent_and_repairs_a_missing_join(
     assert!(
         !server
             .state
-            .lock()
+            .read()
             .expect("the Space state")
             .users
             .contains_key(&interrupted.id)
@@ -104,7 +104,7 @@ async fn delegated_member_provisioning_is_idempotent_and_repairs_a_missing_join(
     assert!(
         server
             .state
-            .lock()
+            .read()
             .expect("the Space state")
             .users
             .contains_key(&interrupted.id)
@@ -1396,7 +1396,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
         .get(&first_key)
         .cloned()
         .expect("the Space after the second leave");
-    let state = runtime.server.state.lock().unwrap();
+    let state = runtime.server.state.read().unwrap();
     assert!(!state.users.contains_key(&member_local.id));
     assert_eq!(state.groups[&group].owner, outsider_local.id);
     assert!(!state.groups[&group].members.iter().any(|member| {
@@ -1744,7 +1744,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
         !runtime
             .server
             .state
-            .lock()
+            .read()
             .unwrap()
             .users
             .contains_key(&member_local.id)
@@ -1753,7 +1753,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
         runtime
             .server
             .state
-            .lock()
+            .read()
             .unwrap()
             .computers
             .values()
@@ -1884,7 +1884,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         .await
         .expect("the leave task")
         .expect("the leave finishes");
-    let state = server.state.lock().unwrap();
+    let state = server.state.read().unwrap();
     assert!(!state.pages.contains_key(&page));
     assert!(state.reads_page(page, owner_local.id).is_none());
 }
@@ -2077,7 +2077,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
     assert!(
         server
             .state
-            .lock()
+            .read()
             .unwrap()
             .standing_work
             .contains_key(&work)
@@ -2137,7 +2137,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .await
         .expect("the Member cleanup");
     {
-        let state = server.state.lock().unwrap();
+        let state = server.state.read().unwrap();
         assert!(!state.standing_work.contains_key(&work));
         assert!(!state.standing_work.contains_key(&chat_work));
         let notice = state
@@ -2467,7 +2467,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             .leave_space(space_key, member.id)
             .await
             .expect("the Membership leaves");
-        let run_view = server.state.lock().unwrap().runs[&run].clone();
+        let run_view = server.state.read().unwrap().runs[&run].clone();
         let deps = server.run_deps();
         let resumed = crate::commands::resume_run(&deps, &run_view, false).await;
         assert!(
@@ -2485,7 +2485,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         })
         .await
         .expect("the Computer channel closes with its member");
-        let messages_before = server.state.lock().unwrap().messages.len();
+        let messages_before = server.state.read().unwrap().messages.len();
         server.runs.enqueue_deps(&server.run_deps(), bot);
         (run, bot, messages_before)
     };
@@ -2504,7 +2504,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
                 .expect("the open Space")
                 .server
                 .state
-                .lock()
+                .read()
                 .unwrap()
                 .runs
                 .get(&run)
@@ -2534,7 +2534,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         .cloned()
         .expect("the open Space");
     let (status, started, kept_bot, messages) = {
-        let state = runtime.server.state.lock().unwrap();
+        let state = runtime.server.state.read().unwrap();
         (
             state.runs[&run].status,
             state.runs[&run].started,
@@ -2768,7 +2768,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             matches!(refused, Err(ref error) if error.code() == neha::error::ErrorCode::Forbidden)
         );
         {
-            let state = runtime.server.state.lock().unwrap();
+            let state = runtime.server.state.read().unwrap();
             assert_eq!(state.runs[&run].status, crate::state::RunStatus::Cancelled);
             assert!(
                 state.bots.contains_key(&bot),

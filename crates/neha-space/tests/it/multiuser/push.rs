@@ -810,7 +810,7 @@ async fn delivery_notification_mutes_survive_restart_but_presence_does_not() {
         restarted
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .muted(user, neha::record::NotificationScope::Space)
     );

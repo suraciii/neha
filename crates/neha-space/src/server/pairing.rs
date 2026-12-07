@@ -516,7 +516,7 @@ fn ticket_error(error: TicketError) -> ApiError {
 pub(super) fn computer_is_recorded(server: &SpaceServer, computer: Id) -> Result<bool, ApiError> {
     let state = server
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("the Space state is locked"))?;
 
     Ok(state.computers.contains_key(&computer))

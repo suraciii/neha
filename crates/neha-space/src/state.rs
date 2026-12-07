@@ -1773,6 +1773,15 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
     }
 }
 
+/// The control state shared by commands, runs, screens, and fanout.
+pub type HotControlState = State;
+
+/// The shared Hot control state handle.
+pub type SharedState = std::sync::Arc<std::sync::RwLock<HotControlState>>;
+
+/// A borrowed Hot control state lock.
+pub type StateRef<'a> = &'a std::sync::RwLock<HotControlState>;
+
 /// The Space's record, projected into memory.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {

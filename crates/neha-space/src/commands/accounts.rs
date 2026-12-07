@@ -6,8 +6,6 @@
 //! store. Each handler validates the caller and returns what the client
 //! should see; a command that is already recorded answers from its store.
 
-use std::sync::Mutex;
-
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind};
@@ -49,8 +47,8 @@ fn members_after_role(state: &State, user: Id, role: neha::role::Role) -> Value 
 }
 
 /// Whether the record currently gives this account the Space Owner role.
-fn owns_space(state: &Mutex<State>, account: Id) -> Result<bool, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+fn owns_space(state: crate::state::StateRef<'_>, account: Id) -> Result<bool, ApiError> {
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     Ok(state
         .users
         .get(&account)
@@ -753,7 +751,7 @@ pub(super) async fn user_set_role(
     let target = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let target = state
             .users
@@ -782,7 +780,7 @@ pub(super) async fn user_set_role(
     let result = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         json!({
             "user": account.id,
@@ -841,7 +839,7 @@ pub(super) async fn user_transfer(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.users.contains_key(&user) {
             return Err(ApiError::not_found("no such User"));
@@ -861,7 +859,7 @@ pub(super) async fn user_transfer(
     let result = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         json!({
             "user": account.id,

@@ -684,7 +684,7 @@ async fn passivation_requires_no_clients_runs_workers_or_computers() {
 
     server_test::set_active_run_for_test(first);
     assert!(!server_test::passivation_due_for_test(first, idle));
-    server_test::state(first).lock().unwrap().runs.clear();
+    server_test::state(first).write().unwrap().runs.clear();
     assert!(!server_test::passivation_due_for_test(first, long_idle));
     assert!(server_test::passivation_due_for_test(first, idle));
 

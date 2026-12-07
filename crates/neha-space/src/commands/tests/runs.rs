@@ -775,7 +775,7 @@ fn a_resume_starts_at_the_approved_index() {
         &[(Id::new(), "shell", json!({"command": "a"}))],
     );
     let (messages, resume, _usage) = prepare_resume(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -813,7 +813,7 @@ fn a_resume_after_a_memory_call_replays_its_recorded_answer() {
     let recorded = "{\"memory\":\"recorded\"}";
     answer(&mut state, &run, 1, "call-1", recorded, 100);
     let (messages, resume, _usage) = prepare_resume(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -860,7 +860,7 @@ fn a_resume_after_a_plan_call_replays_its_recorded_list() {
         100,
     );
     let (messages, resume, _usage) = prepare_resume(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -1022,7 +1022,7 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
     );
     let view = state.runs.get(&run).expect("the run").clone();
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &view,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -1191,7 +1191,7 @@ fn a_restart_after_a_screenshot_keeps_the_handoff_guard_on() {
         !state.is_pre_handoff_reply(view.id, 1),
         "the reply was made after the handoff"
     );
-    let state = std::sync::Mutex::new(state);
+    let state = std::sync::RwLock::new(state);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
         &state,
         &view,
@@ -1369,7 +1369,7 @@ fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
         "the picture finished before the handoff resume"
     );
     let view = state.runs.get(&run).expect("the run").clone();
-    let state = std::sync::Mutex::new(state);
+    let state = std::sync::RwLock::new(state);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
         &state,
         &view,
@@ -1546,7 +1546,7 @@ fn a_restart_after_the_skipped_step_does_not_resume_the_approval() {
         !state.is_resumable(&view),
         "the step's record keeps the answer consumed past the restart"
     );
-    let state = std::sync::Mutex::new(state);
+    let state = std::sync::RwLock::new(state);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
         &state,
         &view,
@@ -1622,7 +1622,7 @@ fn a_restart_after_a_later_action_reads_the_skip_the_action_started_with() {
         ))
         .unwrap();
     let view = state.runs.get(&view.id).expect("the run").clone();
-    let state = std::sync::Mutex::new(state);
+    let state = std::sync::RwLock::new(state);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
         &state,
         &view,
@@ -1788,7 +1788,7 @@ fn a_restart_reads_a_consumed_approval_through_the_handoff() {
         "the wait consumed the answer the run stood aside under"
     );
     assert!(state.is_recovering(&view));
-    let state = std::sync::Mutex::new(state);
+    let state = std::sync::RwLock::new(state);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
         &state,
         &view,
@@ -1829,7 +1829,7 @@ fn a_resume_after_a_refused_plan_call_replays_the_refusal() {
         &[],
     );
     // A refused plan call wrote no plan; the reply keeps the refusal.
-    let state = std::sync::Mutex::new(state);
+    let state = std::sync::RwLock::new(state);
     let (messages, resume, _usage) = prepare_resume(
         &state,
         &run,
@@ -1875,7 +1875,7 @@ fn a_resume_after_a_memory_call_without_an_answer_uses_the_stand_in() {
         &[],
     );
     let (messages, resume, _usage) = prepare_resume(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -1908,7 +1908,7 @@ fn a_resume_uses_the_ordinal_not_a_repeated_call_id() {
     );
     let expected = approved_action;
     let (_, resume, _usage) = prepare_resume(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2003,7 +2003,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     };
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), vec![call.clone()]);
     let describe = |kind: &str, computer_owner| {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         let view = state.computers.get_mut(&runtime.computer).unwrap();
         view.kind = kind.into();
         view.owner = computer_owner;
@@ -2043,10 +2043,10 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
             .unwrap(),
         neha_loop::Authorization::Wait(_)
     ));
-    let approval = space.state.lock().unwrap().runs[&run].approval.unwrap();
+    let approval = space.state.read().unwrap().runs[&run].approval.unwrap();
     let card = space
         .state
-        .lock()
+        .read()
         .unwrap()
         .approval(approval)
         .unwrap()
@@ -2072,7 +2072,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     .await
     .unwrap();
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let rules = state.rules_of(bot);
         assert_eq!(rules.len(), neha_loop::tools::APP_NAMES.len());
         assert!(
@@ -2134,7 +2134,7 @@ async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
 
     let pictures = super::super::recorded_pictures(&space.blobs, &run).await;
     let (messages, resume, _usage) = prepare_resume(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &pictures,
@@ -2178,7 +2178,7 @@ async fn a_replayed_picture_that_does_not_decode_is_not_forwarded() {
         "bytes that do not decode are no picture"
     );
     let (messages, _resume, _usage) = prepare_resume(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &pictures,
@@ -2213,7 +2213,7 @@ async fn a_replayed_picture_that_does_not_match_its_digest_is_not_forwarded() {
         "bytes that do not hash to the recorded digest are no picture"
     );
     let (messages, _resume, _usage) = prepare_resume(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &pictures,
@@ -2238,7 +2238,7 @@ fn a_recovery_continues_at_the_step_after_the_completed_one() {
         None,
     );
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2280,7 +2280,7 @@ fn a_recovery_replays_a_completed_step_with_a_memory_call() {
     let recorded = "{\"memory\":\"recorded\"}";
     answer(&mut state, &run, 1, "call-1", recorded, 100);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2335,7 +2335,7 @@ fn a_recovery_resumes_after_a_memory_call_before_a_recorded_action() {
     let recorded = "{\"memory\":\"recorded\"}";
     answer(&mut state, &run, 2, "call-2", recorded, 200);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2381,7 +2381,7 @@ fn a_recovery_restarts_at_a_memory_call_that_never_ran() {
         )),
     );
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2433,7 +2433,7 @@ fn a_recovery_resumes_after_a_recorded_memory_answer() {
     let recorded = "{\"memory\":\"recorded\"}";
     answer(&mut state, &run, 2, "call-2", recorded, 200);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2471,7 +2471,7 @@ fn a_recovery_replays_a_step_whose_actions_all_finished() {
         )),
     );
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2934,7 +2934,7 @@ fn a_recovery_replays_a_plan_call_from_before_the_tool_existed() {
     }
     let view = state.runs.get(&run).expect("the run").clone();
     let plan = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &view,
         &super::super::McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2969,7 +2969,7 @@ fn a_recovery_finishes_from_a_recorded_final_step() {
         record_step,
         ..
     } = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2998,7 +2998,7 @@ fn a_recovery_records_a_final_reply_whose_step_was_not_recorded() {
         succeeded,
         ..
     } = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3029,7 +3029,7 @@ fn a_recovery_does_not_rerun_a_write_that_may_have_happened() {
         )),
     );
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3068,7 +3068,7 @@ fn a_recovery_does_not_turn_a_recorded_unknown_result_into_success() {
     action.finished = true;
     action.status = neha::record::ActionStatus::Unknown;
     let error = match prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3091,7 +3091,7 @@ fn a_recovery_refuses_an_unverifiable_action() {
         )),
     );
     let error = match prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3117,7 +3117,7 @@ fn a_misaligned_resume_is_refused() {
     );
     assert!(
         prepare_resume(
-            &std::sync::Mutex::new(state),
+            &std::sync::RwLock::new(state),
             &run,
             &McpCatalog::default(),
             &std::collections::HashMap::new(),
@@ -3138,7 +3138,7 @@ fn a_misaligned_resume_is_refused() {
     );
     assert!(
         prepare_resume(
-            &std::sync::Mutex::new(state),
+            &std::sync::RwLock::new(state),
             &run,
             &McpCatalog::default(),
             &std::collections::HashMap::new(),
@@ -3512,7 +3512,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
     let chat = Id::new();
     let run = Id::new();
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         let recorded = [
             (
                 EventKind::ComputerCreated,
@@ -3668,7 +3668,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
     // The bytes are in the Blob store under the digest the record names.
     let digest = crate::blobs::digest(&picture.bytes);
     assert_eq!(space.blobs.get(&digest).await.unwrap(), picture.bytes);
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     let view = state.runs.get(&run).unwrap();
     assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
 }
@@ -3697,7 +3697,7 @@ async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
     let output = recorder.subagent(1, &call, &request).await.unwrap();
     assert!(output.text.contains("\"status\":\"queued\""));
 
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     let children: Vec<_> = state
         .runs
         .values()
@@ -3715,7 +3715,7 @@ async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
 async fn a_subagent_history_is_its_delegated_input_only() {
     let (space, owner, bot, chat, _run) = vault_recorder_space().await;
     let mut request = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     request.subagent = Some(Id::new());
@@ -3731,7 +3731,7 @@ async fn a_subagent_prompt_reports_to_its_parent_not_the_user() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let subagent = Id::new();
     let mut request = {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         state.runs.get_mut(&run).unwrap().subagent = Some(subagent);
         pending(&state, bot, chat, owner)
     };
@@ -3750,7 +3750,7 @@ async fn a_subagent_prompt_reports_to_its_parent_not_the_user() {
 async fn a_failed_subagent_does_not_write_to_the_chat() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let parent_message = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         state.runs[&run].message
     };
     let child = Id::new();
@@ -3783,7 +3783,7 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
         )
         .await;
     let child_view = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         state.runs[&child].clone()
     };
 
@@ -3799,7 +3799,7 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
     .await
     .unwrap();
 
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     assert_eq!(state.runs[&child].status, RunStatus::Failed);
     assert!(
         state
@@ -3835,7 +3835,7 @@ async fn a_spawn_over_the_concurrency_limit_still_records_a_queued_subagent() {
             output.text
         );
     }
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     assert_eq!(
         state
             .runs
@@ -3872,7 +3872,7 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
         .await
         .unwrap();
     let (subagent, first) = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let first = state
             .runs
             .values()
@@ -3913,7 +3913,7 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
         .unwrap();
 
     let second = {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         let runs: Vec<_> = state
             .runs
             .values()
@@ -3931,7 +3931,7 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
     };
 
     let mut request = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     request.run = second;
@@ -3950,11 +3950,11 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
         }
     }
     let view = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         state.runs[&second].clone()
     };
     let recovered = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         crate::commands::runs::recovery::recovery_input(&state, &view, &NoMcp)
     };
     let recovered: Vec<_> = recovered
@@ -3994,7 +3994,7 @@ async fn a_stop_with_an_unknown_subagent_is_a_tool_refusal() {
         .unwrap();
     assert!(output.text.contains("No such Subagent"), "{}", output.text);
     assert_eq!(
-        space.state.lock().unwrap().runs[&parent].status,
+        space.state.read().unwrap().runs[&parent].status,
         RunStatus::Running,
         "an unknown Subagent does not end the parent Run"
     );
@@ -4025,7 +4025,7 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
         .await
         .unwrap();
     let (subagent, first) = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let first = state
             .runs
             .values()
@@ -4052,7 +4052,7 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
         .await
         .unwrap();
     let (stopped, second) = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let second = state
             .runs
             .values()
@@ -4100,7 +4100,7 @@ async fn a_failed_subagent_delivery_names_the_id_and_reason() {
         .await
         .unwrap();
     let child = {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         let id = state
             .runs
             .values()
@@ -4142,7 +4142,7 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
         .await
         .unwrap();
     let (subagent, child) = {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         let child = state
             .runs
             .values()

@@ -339,7 +339,7 @@ pub struct CommandContext<'a> {
     /// The record.
     pub store: &'a ProjectedStore,
     /// The in-process projection.
-    pub state: &'a Mutex<State>,
+    pub state: crate::state::StateRef<'a>,
     /// Process-local state shared by this Space's commands and Run pumps.
     pub(crate) runtime: &'a SharedRuntime,
     /// The configuration values this running Space uses.
@@ -1219,7 +1219,7 @@ pub async fn execute(
             let listing = {
                 let state = context
                     .state
-                    .lock()
+                    .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 vault_listing(&state, account.id, chat)
             };
@@ -1362,7 +1362,7 @@ pub async fn execute(
 fn still_administers(context: &CommandContext<'_>, account: &Account) -> Result<bool, ApiError> {
     let state = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
 
     Ok(state
@@ -1517,7 +1517,7 @@ fn can_use_bot_or_not_found(
 ) -> Result<(), ApiError> {
     let state = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     state
         .can_use_bot(bot, account)
@@ -1526,11 +1526,11 @@ fn can_use_bot_or_not_found(
 }
 
 pub(crate) fn ensure_bot_token_live(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     runtime: &SharedRuntime,
     token: &crate::state::BotToken,
 ) -> Result<(), ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let runtime = runtime
         .lock()
         .map_err(|_| ApiError::internal("runtime state lock"))?;
@@ -1627,7 +1627,7 @@ async fn pause_hosted_create_before_append(command: Id) {
 /// unreferenced, content-addressed blob.
 pub(crate) async fn bot_page_save(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     runtime: &SharedRuntime,
     blobs: &Blobs,
     token: &crate::state::BotToken,
@@ -1671,7 +1671,7 @@ pub(crate) async fn bot_page_save(
         return Ok(outcome);
     }
     let (page, version, title, message) = {
-        let current = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let current = state.read().map_err(|_| ApiError::internal("state lock"))?;
         if current.groups.contains_key(&token.chat) {
             if !current.can_act_in_conversation(token.chat, token.bot, token.acting) {
                 return Err(ApiError::forbidden(
@@ -1830,7 +1830,7 @@ fn check_page_replay(result: &Value, token: &crate::state::BotToken) -> Result<(
 /// File with that Run's work.
 pub(crate) async fn bot_message(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     runtime: &SharedRuntime,
     token: &crate::state::BotToken,
     chat: Id,
@@ -1849,7 +1849,7 @@ pub(crate) async fn bot_message(
         ));
     };
     {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         state
             .file_of(chat, file)
             .ok_or_else(|| ApiError::not_found("no such File"))?;
@@ -1982,12 +1982,12 @@ pub(super) fn selected_default_thinking(
 }
 
 pub(crate) fn message_bot(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     chat: Id,
     owner: Id,
     file: Option<Id>,
 ) -> Result<BotView, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     state
         .reads_chat(chat, owner)
         .ok_or_else(|| ApiError::not_found("no such Chat"))?;
@@ -2062,10 +2062,10 @@ fn provider_protocol(provider: &ProviderView) -> Result<ProviderProtocol, ApiErr
 }
 
 fn read(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     read: impl FnOnce(&State) -> Result<Value, ApiError>,
 ) -> Result<Outcome, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let result = read(&state)?;
 
     Ok(Outcome {
@@ -2661,8 +2661,6 @@ mod prompt_tests {
 
     #[test]
     fn a_group_prompt_keeps_group_memory_without_private_memory() {
-        use std::sync::Mutex;
-
         use crate::state::{ChatStatus, MemoryView, State};
         use crate::store::Projection;
         use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
@@ -2832,7 +2830,8 @@ mod prompt_tests {
         assert!(!texts.contains(&"private"));
         assert!(!texts.contains(&"extra owner rule"));
         assert!(!texts.contains(&"owner note"));
-        let prompt = crate::runs::memory_prompt_for(&Mutex::new(state), bot, group, member);
+        let prompt =
+            crate::runs::memory_prompt_for(&std::sync::RwLock::new(state), bot, group, member);
         assert!(prompt.notes.iter().any(|note| note.text == "shared note"));
         assert!(!prompt.rules.iter().any(|rule| rule.text == "be careful"));
         assert!(!prompt.rules.iter().any(|rule| rule.text == "private"));
@@ -2874,7 +2873,7 @@ pub mod test_support {
     /// Applies test fixture events through the same projection as a command.
     pub async fn append(
         store: &Store,
-        state: &std::sync::Mutex<crate::state::State>,
+        state: crate::state::StateRef<'_>,
         drafts: Vec<neha::record::EventDraft>,
     ) -> Result<(), ApiError> {
         let request = crate::store::AppendRequest::new(

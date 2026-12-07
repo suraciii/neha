@@ -67,7 +67,7 @@ pub(super) async fn skill_add(
     let (allowed, taken) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let allowed = state.skill_library_allowed(arguments.library, arguments.bot, account.id)
             && (arguments.library == SkillLibrary::Bot || account.is_admin);
@@ -203,7 +203,7 @@ pub(super) async fn skill_detail(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .skill(skill)
@@ -319,7 +319,7 @@ pub(super) async fn skill_update(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .skill(arguments.skill)
@@ -451,7 +451,7 @@ pub(super) async fn skill_remove(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .skill(skill)
@@ -522,7 +522,7 @@ pub(super) async fn bot_skill(
     let (skill_view, unchanged) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .owned_bot(bot, account.id)

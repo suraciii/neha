@@ -107,7 +107,7 @@ async fn a_release_from_a_terminal_client_tells_the_viewer_and_drops_its_pending
     }
 
     let account = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         *state.users.keys().next().expect("the Space has an Admin")
     };
     assert!(
@@ -1905,7 +1905,7 @@ async fn a_resume_after_a_late_wait_keeps_the_worker_generation() {
         running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .screen_generation(computer, bot),
         2,

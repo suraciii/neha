@@ -156,7 +156,7 @@ pub(crate) async fn remove_account(
     let context = server.command_context();
     let exists = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .users
         .contains_key(&account.id);
@@ -169,7 +169,7 @@ pub(crate) async fn remove_account(
     let _roles = context.roles.lock().await;
     let owner = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .users
         .values()
@@ -222,7 +222,7 @@ pub(crate) async fn remove_account(
         for page in shared_pages(&context, account.id) {
             let access = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .page(page)
                 .map(|page| page.access.clone())
@@ -289,7 +289,7 @@ pub(crate) async fn remove_account(
     for computer in owned_computers(&context, account.id) {
         let kind = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .computers
             .get(&computer)
@@ -355,7 +355,7 @@ pub(crate) async fn remove_account(
     // credential slot does not. Missing slots are already clean.
     let servers = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .mcps
         .iter()
@@ -384,7 +384,7 @@ pub(crate) async fn remove_account(
     // notice precedes the deletion or it is skipped after it.
     let groups = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .groups
         .keys()
@@ -439,7 +439,7 @@ fn broadcast(context: &CommandContext<'_>, outcome: &Outcome) {
 fn owned_work(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
     let mut work = context
         .state
-        .lock()
+        .read()
         .expect("leave state lock")
         .standing_work
         .values()
@@ -453,7 +453,7 @@ fn owned_work(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
 fn owned_bots(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
     let mut bots = context
         .state
-        .lock()
+        .read()
         .expect("leave state lock")
         .bots
         .values()
@@ -467,7 +467,7 @@ fn owned_bots(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
 fn owned_computers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
     let mut computers = context
         .state
-        .lock()
+        .read()
         .expect("leave state lock")
         .computers
         .values()
@@ -481,7 +481,7 @@ fn owned_computers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
 fn owned_vault_entries(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
     context
         .state
-        .lock()
+        .read()
         .expect("leave state lock")
         .vault
         .iter()
@@ -493,7 +493,7 @@ fn owned_vault_entries(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
 fn personal_mcp_servers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
     context
         .state
-        .lock()
+        .read()
         .expect("leave state lock")
         .mcps
         .iter()
@@ -507,7 +507,7 @@ fn personal_mcp_servers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
 fn private_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
     context
         .state
-        .lock()
+        .read()
         .expect("leave state lock")
         .pages
         .iter()
@@ -520,7 +520,7 @@ fn private_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
 fn shared_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
     context
         .state
-        .lock()
+        .read()
         .expect("leave state lock")
         .pages
         .iter()
@@ -592,7 +592,7 @@ pub(crate) fn affected_work_by_others_for_bot(
     account: Id,
     bot: Id,
 ) -> Vec<AffectedWork> {
-    let state = context.state.lock().expect("leave state lock");
+    let state = context.state.read().expect("leave state lock");
     let mut work = state
         .standing_work
         .values()
@@ -613,7 +613,7 @@ pub(crate) fn affected_work_by_others(
     account: Id,
 ) -> Vec<AffectedWork> {
     let owned = {
-        let state = context.state.lock().expect("leave state lock");
+        let state = context.state.read().expect("leave state lock");
         state
             .bots
             .values()
@@ -642,7 +642,7 @@ pub(crate) fn affected_work_drafts(
     let groups = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         notices
             .iter()
@@ -735,7 +735,7 @@ async fn stop_runs(
     let bots = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut bots = state
             .runs
@@ -771,7 +771,7 @@ async fn stop_runs(
     let runs = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runs = state
             .runs

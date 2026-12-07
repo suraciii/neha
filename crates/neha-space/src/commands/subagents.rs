@@ -21,7 +21,7 @@ pub(super) fn list(
 ) -> Result<Outcome, ApiError> {
     let state = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if !state.reads_conversation(chat, account.id) {
         return Err(ApiError::not_found("no such Conversation"));
@@ -64,7 +64,7 @@ pub(super) fn show(
 ) -> Result<Outcome, ApiError> {
     let state = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let Some(latest) = latest_run(&state, subagent) else {
         return Err(ApiError::not_found("no such Subagent"));
@@ -110,7 +110,7 @@ pub(super) async fn stop(
     let latest = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(latest) = latest_run(&state, subagent) else {
             return Err(ApiError::not_found("no such Subagent"));
@@ -124,7 +124,7 @@ pub(super) async fn stop(
     let (target, stopped) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let target =
             latest_run(&state, subagent).ok_or_else(|| ApiError::not_found("no such Subagent"))?;

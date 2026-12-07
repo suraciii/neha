@@ -1467,7 +1467,7 @@ async fn a_restart_does_not_dispatch_the_action_a_completed_step_skipped() {
     let (base, provider_task, recorded) = scripted_provider_recording(vec![text("done")]).await;
     let (bot, chat, computer) = tool_bot(&mut socket, base).await;
     let owner = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         *state.users.keys().next().expect("the Space has an Admin")
     };
     let root = running.server_home();

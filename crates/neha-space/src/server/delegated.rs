@@ -366,7 +366,7 @@ impl SpaceServer {
         {
             let joined = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("the Space state is locked"))?
                 .users
                 .contains_key(&account.id);
@@ -401,7 +401,7 @@ impl SpaceServer {
     ) -> Result<(), ApiError> {
         let joined = self
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("the Space state is locked"))?
             .users
             .contains_key(&account.id);

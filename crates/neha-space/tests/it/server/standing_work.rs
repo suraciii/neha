@@ -8,7 +8,7 @@ use neha::record::{EventKind, NotificationScope, RunOrigin, RunStatus, StandingO
 use neha::surface::{
     CommandCall, MessageSend, NOTIFICATION_MUTE_CAPABILITY, STANDING_WORK_CAPABILITY,
 };
-use neha_space::State;
+use neha_space::HotControlState;
 use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::server::start_with_clock;
 use serde_json::{Value, json};
@@ -107,8 +107,8 @@ impl Fixture {
         }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.running.test_fields().state.lock().unwrap()
+    fn state(&self) -> std::sync::RwLockReadGuard<'_, HotControlState> {
+        self.running.test_fields().state.read().unwrap()
     }
 
     async fn work(&self) -> Value {

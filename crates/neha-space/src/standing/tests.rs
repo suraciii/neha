@@ -37,7 +37,7 @@ fn work(trigger: StandingTrigger, next_due: Option<Timestamp>) -> StandingWorkVi
     }
 }
 
-fn base_state() -> (Mutex<State>, Id, Id, Id) {
+fn base_state() -> (std::sync::RwLock<crate::state::HotControlState>, Id, Id, Id) {
     let user = Id::new();
     let bot = Id::new();
     let chat = Id::new();
@@ -89,7 +89,7 @@ fn base_state() -> (Mutex<State>, Id, Id, Id) {
             background: None,
         },
     );
-    (Mutex::new(state), user, bot, chat)
+    (std::sync::RwLock::new(state), user, bot, chat)
 }
 
 fn run_view(work: Id, bot: Id, chat: Id, user: Id, status: RunStatus) -> crate::state::RunView {
@@ -331,7 +331,7 @@ async fn a_completed_one_time_update_is_refused_before_it_writes() {
         .await
         .unwrap();
     assert!(!ops.view(work.work).unwrap().done);
-    let run = match state.lock().unwrap().standing_history(work.work, 20)[0].outcome {
+    let run = match state.read().unwrap().standing_history(work.work, 20)[0].outcome {
         StandingOutcome::Started { run, .. } => run,
         _ => panic!("the one-time schedule started a run"),
     };
@@ -373,7 +373,7 @@ async fn a_completed_one_time_update_is_refused_before_it_writes() {
 async fn a_historical_pause_of_completed_work_still_replays() {
     let (_directory, store) = store().await;
     let (state, user, bot, chat) = base_state();
-    let computer = state.lock().unwrap().bots[&bot].computer;
+    let computer = state.read().unwrap().bots[&bot].computer;
     let (events, _) = tokio::sync::broadcast::channel(64);
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
@@ -451,7 +451,7 @@ async fn a_historical_pause_of_completed_work_still_replays() {
     ops.fire(work.work, at, false, Id::new(), None, None)
         .await
         .unwrap();
-    let run = match state.lock().unwrap().standing_history(work.work, 20)[0].outcome {
+    let run = match state.read().unwrap().standing_history(work.work, 20)[0].outcome {
         StandingOutcome::Started { run, .. } => run,
         _ => panic!("the one-time schedule started a run"),
     };
@@ -571,7 +571,7 @@ async fn changing_a_paused_trigger_keeps_next_due_empty() {
 async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
     let (_directory, store) = store().await;
     let (state, user, bot, chat) = base_state();
-    let chat_view = state.lock().unwrap().chats[&chat].clone();
+    let chat_view = state.read().unwrap().chats[&chat].clone();
     let (events, _) = tokio::sync::broadcast::channel(64);
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
@@ -612,7 +612,7 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
         Admission::Ready
     ));
     state
-        .lock()
+        .write()
         .unwrap()
         .standing_work
         .get_mut(&work.work)
@@ -623,34 +623,34 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
         Admission::Skip(StandingSkipReason::Paused)
     ));
     state
-        .lock()
+        .write()
         .unwrap()
         .standing_work
         .get_mut(&work.work)
         .unwrap()
         .paused = false;
-    state.lock().unwrap().standing_work_paused = true;
+    state.write().unwrap().standing_work_paused = true;
     assert!(matches!(
         ops.admission(&work, true, None).await.unwrap(),
         Admission::Skip(StandingSkipReason::Paused)
     ));
-    state.lock().unwrap().standing_work_paused = false;
-    state.lock().unwrap().chats.remove(&chat);
+    state.write().unwrap().standing_work_paused = false;
+    state.write().unwrap().chats.remove(&chat);
     assert!(matches!(
         ops.admission(&work, true, None).await.unwrap(),
         Admission::PauseAndSkip
     ));
-    state.lock().unwrap().chats.insert(chat, chat_view);
+    state.write().unwrap().chats.insert(chat, chat_view);
     let active = run_view(work.work, bot, chat, user, RunStatus::Running);
-    state.lock().unwrap().runs.insert(active.id, active);
+    state.write().unwrap().runs.insert(active.id, active);
     assert!(matches!(
         ops.admission(&work, true, None).await.unwrap(),
         Admission::Skip(StandingSkipReason::Active)
     ));
-    state.lock().unwrap().runs.clear();
+    state.write().unwrap().runs.clear();
     let now = expiry.clock().now();
     let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
-    state.lock().unwrap().standing_admissions = vec![(Id::new(), admitted); 60];
+    state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 60];
     assert!(matches!(
         ops.admission(&work, true, None).await.unwrap(),
         Admission::Skip(StandingSkipReason::Throttled)
@@ -662,8 +662,8 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
     for concurrent in [1, 3] {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
-        let computer = state.lock().unwrap().bots[&bot].computer;
-        state.lock().unwrap().computers.insert(
+        let computer = state.read().unwrap().bots[&bot].computer;
+        state.write().unwrap().computers.insert(
             computer,
             crate::state::ComputerView {
                 id: computer,
@@ -735,7 +735,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
                 .await
                 .unwrap();
         }
-        let state = state.lock().unwrap();
+        let state = state.read().unwrap();
         let active: Vec<_> = state
             .runs
             .values()
@@ -801,7 +801,7 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
         .unwrap();
     }
     let completed = state
-        .lock()
+        .read()
         .unwrap()
         .standing_work
         .values()
@@ -840,7 +840,7 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
         .await;
     assert!(paused_refusal.is_err());
     {
-        let mut state = state.lock().unwrap();
+        let mut state = state.write().unwrap();
         let work = state.standing_work.get_mut(&completed).unwrap();
         work.paused = false;
         work.done = true;
@@ -940,7 +940,7 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
             .await
             .unwrap();
         let run = run_view(other.work, bot, chat, user, RunStatus::Running);
-        state.lock().unwrap().runs.insert(run.id, run);
+        state.write().unwrap().runs.insert(run.id, run);
         others.push(other.work);
     }
     let due = target.next_due.unwrap();
@@ -956,11 +956,11 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
     ));
     assert_eq!(ops.view(target.work).unwrap().next_due, Some(due));
 
-    state.lock().unwrap().runs.clear();
-    state.lock().unwrap().standing_firings.clear();
+    state.write().unwrap().runs.clear();
+    state.write().unwrap().standing_firings.clear();
     let now = expiry.clock().now();
     let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
-    state.lock().unwrap().standing_admissions = vec![(Id::new(), admitted); 60];
+    state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 60];
     let result = ops
         .fire(target.work, due, false, Id::new(), None, None)
         .await
@@ -1019,7 +1019,7 @@ async fn a_watcher_reserves_the_last_hourly_slot_before_it_runs() {
     }
     let admitted =
         Timestamp::from_microseconds(expiry.clock().now().as_microseconds() - 1_000_000).unwrap();
-    state.lock().unwrap().standing_admissions = vec![(Id::new(), admitted); 59];
+    state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 59];
     let first = ops
         .fire(
             work[0].work,
@@ -1051,7 +1051,7 @@ async fn a_watcher_reserves_the_last_hourly_slot_before_it_runs() {
     ));
     assert_eq!(
         state
-            .lock()
+            .read()
             .unwrap()
             .runs
             .values()
@@ -1105,7 +1105,7 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
     let previous = quiet_shell_run(work.work, bot, chat, user, previous_at, 1, "old");
     let current = quiet_shell_run(work.work, bot, chat, user, due, 2, "new");
     {
-        let mut state = state.lock().unwrap();
+        let mut state = state.write().unwrap();
         state.runs.insert(previous.id, previous.clone());
         state.runs.insert(current.id, current.clone());
         state.standing_firings.insert(
@@ -1125,7 +1125,7 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
         state.standing_admissions = admissions;
     }
     ops.complete_check(current.id).await.unwrap();
-    assert!(state.lock().unwrap().standing_history(work.work, 20).iter().any(|firing| {
+    assert!(state.read().unwrap().standing_history(work.work, 20).iter().any(|firing| {
         matches!(firing.outcome, StandingOutcome::Started { check: Some(check), .. } if check == current.id)
     }));
     let baseline = ops.view(work.work).unwrap().fingerprint;
@@ -1133,7 +1133,7 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
     let throttled_at = Timestamp::from_microseconds(due.as_microseconds() + 300_000_000).unwrap();
     let throttled = quiet_shell_run(work.work, bot, chat, user, throttled_at, 3, "newer");
     {
-        let mut state = state.lock().unwrap();
+        let mut state = state.write().unwrap();
         state.runs.retain(|_, run| run.quiet);
         state.runs.insert(throttled.id, throttled.clone());
         let admitted =
@@ -1145,7 +1145,7 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
     ops.complete_check(throttled.id).await.unwrap();
     assert!(
         state
-            .lock()
+            .read()
             .unwrap()
             .standing_history(work.work, 20)
             .iter()
@@ -1163,7 +1163,7 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
     let retry_at = Timestamp::from_microseconds(due.as_microseconds() + 600_000_000).unwrap();
     let retry = quiet_shell_run(work.work, bot, chat, user, retry_at, 4, "newer");
     {
-        let mut state = state.lock().unwrap();
+        let mut state = state.write().unwrap();
         state.runs.insert(retry.id, retry.clone());
         state.standing_admissions.pop();
         state.standing_admissions.pop();
@@ -1174,7 +1174,7 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
         state.standing_admissions.push((retry.id, admitted));
     }
     ops.complete_check(retry.id).await.unwrap();
-    assert!(state.lock().unwrap().standing_history(work.work, 20).iter().any(|firing| {
+    assert!(state.read().unwrap().standing_history(work.work, 20).iter().any(|firing| {
         matches!(firing.outcome, StandingOutcome::Started { check: Some(check), .. } if check == retry.id)
     }));
 }
@@ -1222,7 +1222,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
     let mut runs = Vec::new();
     for index in 0..5 {
         let run = run_view(work.work, bot, chat, user, RunStatus::Running);
-        state.lock().unwrap().runs.insert(run.id, run.clone());
+        state.write().unwrap().runs.insert(run.id, run.clone());
         history.push(firing(
             work.work,
             Timestamp::from_microseconds(index).unwrap(),
@@ -1235,7 +1235,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
         runs.push(run);
     }
     state
-        .lock()
+        .write()
         .unwrap()
         .standing_firings
         .insert(work.work, history);
@@ -1250,14 +1250,14 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
             command: None,
             data: json!({"run": run.id, "status": RunStatus::Failed, "error": "failed"}),
         };
-        crate::store::Projection::apply(&mut *state.lock().unwrap(), &event).unwrap();
+        crate::store::Projection::apply(&mut *state.write().unwrap(), &event).unwrap();
     }
     ops.maybe_auto_pause(work.work).await.unwrap();
     assert!(ops.view(work.work).unwrap().paused);
     assert_eq!(ops.view(work.work).unwrap().failures, 5);
-    assert_eq!(state.lock().unwrap().messages.len(), 1);
+    assert_eq!(state.read().unwrap().messages.len(), 1);
     ops.maybe_auto_pause(work.work).await.unwrap();
-    assert_eq!(state.lock().unwrap().messages.len(), 1);
+    assert_eq!(state.read().unwrap().messages.len(), 1);
 
     ops.update(
         user,
@@ -1273,12 +1273,12 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
     )
     .await
     .unwrap();
-    let mut second_history = state.lock().unwrap().standing_history(work.work, 20);
+    let mut second_history = state.read().unwrap().standing_history(work.work, 20);
     second_history.reverse();
     let mut second_runs = Vec::new();
     for index in 0..5 {
         let run = run_view(work.work, bot, chat, user, RunStatus::Running);
-        state.lock().unwrap().runs.insert(run.id, run.clone());
+        state.write().unwrap().runs.insert(run.id, run.clone());
         second_history.push(firing(
             work.work,
             Timestamp::from_microseconds(100 + index).unwrap(),
@@ -1291,7 +1291,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
         second_runs.push(run);
     }
     state
-        .lock()
+        .write()
         .unwrap()
         .standing_firings
         .insert(work.work, second_history);
@@ -1306,10 +1306,10 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
             command: None,
             data: json!({"run": run.id, "status": RunStatus::Failed, "error": "failed again"}),
         };
-        crate::store::Projection::apply(&mut *state.lock().unwrap(), &event).unwrap();
+        crate::store::Projection::apply(&mut *state.write().unwrap(), &event).unwrap();
     }
     ops.maybe_auto_pause(work.work).await.unwrap();
-    assert_eq!(state.lock().unwrap().messages.len(), 2);
+    assert_eq!(state.read().unwrap().messages.len(), 2);
     let events = store.events_from(Seq::ZERO, 1_000).await.unwrap().events;
     assert_eq!(
         events

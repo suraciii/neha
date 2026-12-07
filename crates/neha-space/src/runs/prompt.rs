@@ -4,8 +4,6 @@
 //! and the skills and built-in tools a Run offers. The execution loop keeps the
 //! request lifecycle and calls these builders without depending on commands.
 
-use std::sync::Mutex;
-
 use neha::id::Id;
 use neha::memory::MemoryKind;
 use neha::record::{Author, PlanState};
@@ -121,18 +119,21 @@ impl MemoryPrompt {
 /// notes under a label that marks them as data. The same record and request
 /// give the same sections; an empty result means no entry applies.
 #[cfg(test)]
-pub(crate) fn memory_prompt(state: &Mutex<State>, pending: &PendingRun) -> MemoryPrompt {
+pub(crate) fn memory_prompt(
+    state: crate::state::StateRef<'_>,
+    pending: &PendingRun,
+) -> MemoryPrompt {
     memory_prompt_for(state, pending.bot.id, pending.chat.id(), pending.acting)
 }
 
 /// The memory sections that apply to one Bot, Chat, and acting User.
 pub(crate) fn memory_prompt_for(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     bot: Id,
     chat: Id,
     acting: Id,
 ) -> MemoryPrompt {
-    let Ok(state) = state.lock() else {
+    let Ok(state) = state.read() else {
         return MemoryPrompt::default();
     };
     let Some(bot) = state.bots.get(&bot) else {
@@ -214,8 +215,8 @@ const SUBAGENT_FILE_PROMPT: &str = " To read a File the User sent to the Convers
 /// The section is the current plan of the run, oldest line first. It is
 /// rebuilt from the record for every request, so the Plan stays in the prompt
 /// after a compaction; a run with no plan (or one it cleared) adds no section.
-pub(crate) fn plan_prompt(state: &Mutex<State>, run: Id) -> Option<String> {
-    let state = state.lock().ok()?;
+pub(crate) fn plan_prompt(state: crate::state::StateRef<'_>, run: Id) -> Option<String> {
+    let state = state.read().ok()?;
     let plan = &state.runs.get(&run)?.plan;
     if plan.is_empty() {
         return None;
@@ -243,7 +244,7 @@ pub(crate) fn plan_prompt(state: &Mutex<State>, run: Id) -> Option<String> {
 /// memory entries that change when the Bot writes one, and last the current
 /// plan that changes from step to step.
 pub(crate) fn system_prompt_with_skills(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     pending: &PendingRun,
     skills: &str,
 ) -> String {
@@ -265,7 +266,7 @@ pub(crate) fn system_prompt_with_skills(
 /// have written notes the next request must read.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prompt_for(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     bot_name: &str,
     bot: Id,
     chat: Id,
@@ -274,7 +275,7 @@ pub(crate) fn prompt_for(
     skills: &str,
 ) -> String {
     let (group, owner, instructions, subagent) = state
-        .lock()
+        .read()
         .map(|state| {
             (
                 state.groups.contains_key(&chat),
@@ -355,7 +356,7 @@ pub(crate) fn prompt_for(
         prompt.push_str(&plan);
     }
     if let Some(instruction) = state
-        .lock()
+        .read()
         .ok()
         .and_then(|state| state.standing_instruction(run).map(str::to_owned))
     {
@@ -368,13 +369,13 @@ pub(crate) fn prompt_for(
 
 /// The instruction one request's Model reads when the run offers no skill.
 #[cfg(test)]
-pub(crate) fn system_prompt(state: &Mutex<State>, pending: &PendingRun) -> String {
+pub(crate) fn system_prompt(state: crate::state::StateRef<'_>, pending: &PendingRun) -> String {
     system_prompt_with_skills(state, pending, "")
 }
 
 impl PromptPartsSystem for PromptParts {
     /// Rebuilds the prompt from the record as it stands now.
-    fn system(&self, state: &Mutex<State>) -> String {
+    fn system(&self, state: crate::state::StateRef<'_>) -> String {
         let mut prompt = prompt_for(
             state,
             &self.bot_name,
@@ -388,7 +389,7 @@ impl PromptPartsSystem for PromptParts {
         // and only the first request after the resume reads it. A run that
         // waits for an approval in between keeps it for the request that
         // follows the approval.
-        let note = state.lock().ok().and_then(|state| {
+        let note = state.read().ok().and_then(|state| {
             self.runtime
                 .lock()
                 .ok()
@@ -403,8 +404,8 @@ impl PromptPartsSystem for PromptParts {
     }
 }
 
-fn handoff_prompt(state: &Mutex<State>, chat: Id, source: Id) -> String {
-    let Ok(state) = state.lock() else {
+fn handoff_prompt(state: crate::state::StateRef<'_>, chat: Id, source: Id) -> String {
+    let Ok(state) = state.read() else {
         return String::new();
     };
     let Some(group) = state.groups.get(&chat) else {
@@ -666,10 +667,10 @@ pub(crate) fn subagent_history(state: &State, current: &crate::state::RunView) -
 }
 
 pub(crate) fn build_history(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     pending: &PendingRun,
 ) -> Result<Vec<LoopMessage>, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     // A Subagent has no Chat history of its own: its earlier Runs carry the
     // continuation, and the new input is the last User turn.
     if pending.subagent.is_some() {
@@ -705,18 +706,18 @@ pub(crate) fn build_history(
 /// only when the Bot loads the skill. A Bot without skills is offered neither
 /// skill tool.
 pub(crate) fn run_tools_and_skills(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     bot: Id,
     acting: Id,
     instructions_only: bool,
     screens: super::ScreenOffer,
 ) -> (Vec<neha_loop::ToolSpec>, String) {
     let manages_space = state
-        .lock()
+        .read()
         .map(|state| state.manages_space(bot, acting))
         .unwrap_or(false);
     let skills = state
-        .lock()
+        .read()
         .map(|state| {
             state
                 .skills_of(bot)

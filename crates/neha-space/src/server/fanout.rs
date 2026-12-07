@@ -222,9 +222,9 @@ impl FanoutRouter {
     }
 
     /// Queues one event for every active candidate connection without waiting.
-    fn enqueue(&self, state: &Mutex<State>, event: &Event) {
+    fn enqueue(&self, state: crate::state::StateRef<'_>, event: &Event) {
         let candidates = state
-            .lock()
+            .read()
             .map(|state| candidate_accounts(event, &state))
             .unwrap_or(None);
         let event = Arc::new(event.clone());
@@ -279,7 +279,7 @@ impl FanoutRouter {
 /// subscribe to it directly.
 pub(crate) fn publish(
     internal: &broadcast::Sender<Event>,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     router: &FanoutRouter,
     events: &[Event],
 ) {
@@ -883,7 +883,7 @@ mod tests {
     #[test]
     fn a_slow_connection_does_not_block_another_connection_on_the_same_session() {
         let router = FanoutRouter::default();
-        let state = Mutex::new(State::default());
+        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let session = Id::new();
@@ -920,7 +920,7 @@ mod tests {
     #[test]
     fn overflow_recovery_discards_the_old_buffered_batch() {
         let router = FanoutRouter::default();
-        let state = Mutex::new(State::default());
+        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let id = ConnectionId::new();
@@ -944,7 +944,7 @@ mod tests {
     #[test]
     fn resubscribing_replaces_the_queue_and_keeps_capabilities_per_connection() {
         let router = FanoutRouter::default();
-        let state = Mutex::new(State::default());
+        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let session = Id::new();
@@ -992,7 +992,7 @@ mod tests {
     #[test]
     fn a_closed_receiver_stops_the_subscription_without_overflow() {
         let router = FanoutRouter::default();
-        let state = Mutex::new(State::default());
+        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let id = ConnectionId::new();

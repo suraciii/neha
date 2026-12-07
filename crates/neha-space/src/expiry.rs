@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(any(test, feature = "test-support"))]
@@ -372,13 +373,13 @@ pub(crate) fn expiry_draft(request: DueRequest) -> EventDraft {
 /// Writes a due request's expiry event. The caller holds the Bot gate.
 pub(crate) async fn expire_request(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     expiry: &Expiry,
     kind: ExpiryKind,
     id: Id,
 ) -> Result<Option<Vec<neha::record::Event>>, String> {
     let request = {
-        let state = state.lock().map_err(|_| "state lock".to_owned())?;
+        let state = state.read().map_err(|_| "state lock".to_owned())?;
         let Some(request) = due_request(&state, expiry, kind, id) else {
             return Ok(None);
         };
@@ -389,7 +390,7 @@ pub(crate) async fn expire_request(
 
 async fn append_expiry(
     store: &ProjectedStore,
-    _state: &Mutex<State>,
+    _state: crate::state::StateRef<'_>,
     request: DueRequest,
 ) -> Result<Vec<neha::record::Event>, String> {
     let kind = request.kind.event_kind();
@@ -485,7 +486,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
     let mut events = server.events.subscribe();
     let mut stopping = server.subscribe_stopping();
     let pending = {
-        let state = server.state.lock().map_err(|_| "state lock".to_owned())?;
+        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
         pending_expiries(&state)
     };
     let mut deadlines: BTreeSet<Deadline> = pending
@@ -543,7 +544,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                         return;
                     }
                     let request = {
-                        let Ok(state) = server.state.lock() else {
+                        let Ok(state) = server.state.read() else {
                             return;
                         };
                         match kind {
@@ -626,14 +627,14 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                             return;
                         }
                         if let Some((kind, id)) = request_from_event(&event) {
-                            let Ok(state) = server.state.lock() else {
+                            let Ok(state) = server.state.read() else {
                                 return;
                             };
                             schedule_request(&state, &mut deadlines, kind, id);
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
-                        let Ok(state) = server.state.lock() else {
+                        let Ok(state) = server.state.read() else {
                             return;
                         };
                         deadlines = initial_deadlines(&state);
@@ -660,7 +661,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
 async fn fail_stale_runs(server: &SpaceServer) {
     let now = server.expiry.clock().now();
     let candidates: Vec<RunView> = {
-        let Ok(state) = server.state.lock() else {
+        let Ok(state) = server.state.read() else {
             return;
         };
         state
@@ -684,7 +685,7 @@ async fn fail_stale_runs(server: &SpaceServer) {
             return;
         }
         let current = {
-            let Ok(state) = server.state.lock() else {
+            let Ok(state) = server.state.read() else {
                 return;
             };
             state.runs.get(&run.id).cloned()
@@ -697,7 +698,7 @@ async fn fail_stale_runs(server: &SpaceServer) {
                 &current,
                 server
                     .state
-                    .lock()
+                    .read()
                     .ok()
                     .and_then(|state| state.run_activity.get(&current.id).copied())
                     .or(current.started_at),
@@ -752,7 +753,7 @@ fn approval_first_use(
     if kind != ExpiryKind::Approval {
         return None;
     }
-    let state = server.state.lock().ok()?;
+    let state = server.state.read().ok()?;
     let approval = state.approvals.iter().find(|view| view.approval == id)?;
     if approval.reason != neha::record::ApprovalReason::FirstUseLocal {
         return None;

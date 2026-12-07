@@ -199,7 +199,7 @@ pub(super) async fn bot_create(
     let created_model_name = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(selected) = arguments.model {
             check_model_capability(&state, selected, "the selected Model does not exist")?;
@@ -254,7 +254,7 @@ pub(super) async fn bot_create(
             let view = {
                 let state = context
                     .state
-                    .lock()
+                    .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 let mut view = state
                     .computers
@@ -400,7 +400,7 @@ pub async fn ensure_primary_bot(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // A sign-in can arrive before the join's `UserJoined` event is applied.
         // The record refuses an event authored by a User it does not hold, so
@@ -549,7 +549,7 @@ pub(super) async fn user_primary_bot_set(
     if let Some(bot) = bot {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.owned_bot(bot, account.id).is_none() {
             return Err(ApiError::not_found("no such Bot"));
@@ -606,7 +606,7 @@ pub(super) async fn bot_move(
     let (bot_view, from_view, to_view) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot_view = state
             .owned_bot(bot, account.id)
@@ -638,7 +638,7 @@ pub(super) async fn bot_move(
     if to_view.sharing == ComputerSharing::Exclusive {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if bots_on(&state, computer) > 0 {
             return Err(ApiError::invalid_argument(
@@ -684,7 +684,7 @@ pub(super) async fn bot_move(
     let mut moved = bot_view;
     moved.usage = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .bot_usage(moved.id, context.expiry.clock().now());
     moved.computer = computer;
@@ -826,7 +826,7 @@ pub(super) async fn bot_delete_inner(
     let groups = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .owned_bot(bot, account.id)
@@ -849,7 +849,7 @@ pub(super) async fn bot_delete_inner(
     let (member_groups, tombstone_groups, archived_pages) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .owned_bot(bot, account.id)
@@ -895,7 +895,7 @@ pub(super) async fn bot_delete_inner(
     let runs = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runs = state
             .runs
@@ -1041,7 +1041,7 @@ pub(super) async fn bot_sharing(
     let (result, access, changed) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot = state
             .owned_bot(arguments.bot, account.id)
@@ -1123,7 +1123,7 @@ pub(super) async fn bot_update(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .owned_bot(update.bot, account.id)
@@ -1140,7 +1140,7 @@ pub(super) async fn bot_update(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         refuse_hosted_access_change(&state, &update, account.id)?;
     }
@@ -1163,7 +1163,7 @@ pub(super) async fn bot_update(
     let plan = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         plan_update(context, &state, account.id, &update, &checked)?
     };
@@ -1888,13 +1888,13 @@ mod tests {
             Some(&derived)
         );
         assert_eq!(
-            space.state.lock().unwrap().computers[&computer].workspace,
+            space.state.read().unwrap().computers[&computer].workspace,
             legacy.to_string_lossy(),
             "Hot keeps the N-1 record value"
         );
         assert_eq!(
             viewed_computer(
-                &space.state.lock().unwrap().computers[&computer],
+                &space.state.read().unwrap().computers[&computer],
                 &space.runtime,
                 &space.links,
                 None,
@@ -1932,7 +1932,7 @@ mod tests {
             derived.to_string_lossy().as_ref()
         );
         assert_eq!(
-            space.state.lock().unwrap().computers[&computer].workspace,
+            space.state.read().unwrap().computers[&computer].workspace,
             derived.to_string_lossy()
         );
     }
@@ -1973,7 +1973,7 @@ mod tests {
             Some(&derived)
         );
         assert_eq!(
-            space.state.lock().unwrap().computers[&computer].workspace,
+            space.state.read().unwrap().computers[&computer].workspace,
             legacy.to_string_lossy()
         );
         let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
@@ -2006,7 +2006,7 @@ mod tests {
 
         assert!(result.is_err());
         assert!(space.runtime.lock().unwrap().hosted_workspaces.is_empty());
-        assert!(space.state.lock().unwrap().computers.is_empty());
+        assert!(space.state.read().unwrap().computers.is_empty());
     }
 
     #[tokio::test]
@@ -2020,6 +2020,6 @@ mod tests {
 
         assert!(result.is_err());
         assert!(space.runtime.lock().unwrap().hosted_workspaces.is_empty());
-        assert!(space.state.lock().unwrap().computers.is_empty());
+        assert!(space.state.read().unwrap().computers.is_empty());
     }
 }

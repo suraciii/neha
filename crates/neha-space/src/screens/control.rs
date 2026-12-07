@@ -10,8 +10,10 @@
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
+use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
@@ -22,7 +24,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::screens::{Closed, Inner, ScreenEvent, Screens};
 use crate::server::SpaceServer;
-use crate::state::{AFTER_CONTROL_NOTE, State};
+use crate::state::AFTER_CONTROL_NOTE;
 use crate::store::{AppendRequest, ProjectedStore, StoreError};
 
 /// How long control survives its viewer's disconnect: two minutes.
@@ -517,7 +519,7 @@ impl Screens {
     pub async fn lock_control(&self, computer: Id, bot: Id) -> tokio::sync::OwnedMutexGuard<()> {
         let key = self.state.as_ref().map_or((computer, Some(bot)), |state| {
             state
-                .lock()
+                .read()
                 .expect("screen projection")
                 .screen_key(computer, bot)
         });
@@ -948,11 +950,11 @@ fn control_resume_draft(run: &crate::state::RunView) -> Option<EventDraft> {
 /// Only the runs whose wait is for control resume; a run waiting for an answer
 /// keeps its request.
 pub(crate) fn control_resume_drafts(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     computer: Id,
     bot: Id,
 ) -> Vec<EventDraft> {
-    let Ok(state) = state.lock() else {
+    let Ok(state) = state.read() else {
         return Vec::new();
     };
     state
@@ -982,7 +984,7 @@ pub(crate) fn resumed_bots(drafts: &[EventDraft]) -> Vec<Id> {
 /// the record and event stream its resume goes through. A release reaches
 /// the same wait through its own command context.
 pub(crate) struct ControlResume<'a> {
-    pub(crate) state: &'a Mutex<State>,
+    pub(crate) state: crate::state::StateRef<'a>,
     pub(crate) screens: &'a Screens,
     pub(crate) store: &'a ProjectedStore,
 }
@@ -1002,7 +1004,7 @@ pub(crate) struct ControlResume<'a> {
 /// fails wakes nothing.
 pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option<Vec<Id>> {
     let (bot, computer) = {
-        let state = resume.state.lock().ok()?;
+        let state = resume.state.read().ok()?;
         let view = state.runs.get(&run)?;
         let computer = view
             .computer
@@ -1194,7 +1196,7 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
 /// learn the change too.
 pub(crate) fn notify_control_change(
     links: &crate::computer_link::ComputerLinks,
-    state: &Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     change: &crate::screens::ControlChange,
 ) {
     let Some(link) = links.link(change.computer()) else {
@@ -1217,7 +1219,7 @@ pub(crate) fn notify_control_change(
 /// Tells one Computer that a connected session holds its screen.
 pub(crate) fn notify_control_held(
     links: &crate::computer_link::ComputerLinks,
-    state: &Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     computer: Id,
     session: &str,
     bot: Id,
@@ -1230,9 +1232,9 @@ pub(crate) fn notify_control_held(
 }
 
 /// Returns one screen's handoff generation as the record holds it.
-pub(crate) fn screen_generation(state: &Mutex<crate::state::State>, computer: Id, bot: Id) -> u64 {
+pub(crate) fn screen_generation(state: crate::state::StateRef<'_>, computer: Id, bot: Id) -> u64 {
     state
-        .lock()
+        .read()
         .map(|state| state.screen_generation(computer, bot))
         .unwrap_or(0)
 }
@@ -1241,7 +1243,7 @@ pub(crate) fn screen_generation(state: &Mutex<crate::state::State>, computer: Id
 /// left.
 pub(crate) fn notify_control_moved(
     links: &crate::computer_link::ComputerLinks,
-    state: &Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     control: &crate::screens::EndedControl,
     bot: Id,
 ) {
@@ -1260,7 +1262,7 @@ pub(crate) fn notify_control_moved(
 /// stay paused until the release or the end of the grace.
 pub(crate) fn notify_control_grace(
     links: &crate::computer_link::ComputerLinks,
-    state: &Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     computer: Id,
     session: &str,
     bot: Id,

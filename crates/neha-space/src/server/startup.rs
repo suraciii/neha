@@ -220,7 +220,7 @@ async fn replay_record(
 ) -> Result<Option<Invite>, ServerError> {
     let recorded = {
         let shared = store.shared_state();
-        let mut state = shared.lock().map_err(|_| {
+        let mut state = shared.write().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
         state.reconcile_board_tasks();
@@ -233,7 +233,7 @@ async fn replay_record(
     reconcile_identity(identity, &recorded).await?;
     {
         let shared = store.shared_state();
-        let state = shared.lock().map_err(|_| {
+        let state = shared.read().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
         let workspaces = migrate_legacy_hosted_workspaces(home, &state, worker_backed, space_id)?;
@@ -919,7 +919,7 @@ impl SpaceServer {
     /// Returns whether all four passivity conditions held for the idle window.
     #[cfg(feature = "postgres")]
     pub(crate) fn passivation_due(&self, idle_window: Duration) -> bool {
-        let busy_runs = self.state.lock().is_ok_and(|state| {
+        let busy_runs = self.state.read().is_ok_and(|state| {
             state.runs.values().any(|run| {
                 matches!(
                     run.status,
@@ -1507,7 +1507,7 @@ pub(super) async fn start_prepared_with_clock(
     // write and its append, and must not authenticate anything.
     let recorded: Vec<Id> = server
         .state
-        .lock()
+        .read()
         .map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?
@@ -1712,7 +1712,7 @@ async fn metrics(
 
     let instruments = crate::metrics::install();
     instruments.scrape();
-    let (queued, running, waiting) = server.state.lock().ok().map_or((0, 0, 0), |state| {
+    let (queued, running, waiting) = server.state.read().ok().map_or((0, 0, 0), |state| {
         let mut queued = 0_u64;
         let mut running = 0_u64;
         let mut waiting = 0_u64;
@@ -1807,7 +1807,7 @@ async fn diagnostics(
     let (counts, recent_runs) = {
         let state = server
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runs: Vec<_> = state.runs.values().collect();
         runs.sort_by_key(|run| std::cmp::Reverse(run.seq));
@@ -1985,7 +1985,7 @@ async fn flush_invitation_notices(
 async fn reconcile_pairings(server: &Arc<SpaceServer>) -> Result<(), ServerError> {
     for claim in server.identity.pairing_claims().await? {
         let recorded = {
-            let state = server.state.lock().map_err(|_| {
+            let state = server.state.read().map_err(|_| {
                 ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
             })?;
             state
@@ -2027,7 +2027,7 @@ async fn reconcile_pairings(server: &Arc<SpaceServer>) -> Result<(), ServerError
 /// the answer; recording it lets the normal plan replay the step.
 async fn record_recovered_management(
     store: &ProjectedStore,
-    state: &Mutex<SpaceState>,
+    state: crate::state::StateRef<'_>,
     run: crate::state::RunView,
 ) -> Result<crate::state::RunView, StoreError> {
     let actions: Vec<crate::state::ActionView> = run
@@ -2089,7 +2089,7 @@ async fn record_recovered_management(
         .await?;
     }
     let refreshed = state
-        .lock()
+        .read()
         .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?
         .runs
         .get(&run.id)
@@ -2105,7 +2105,7 @@ async fn record_recovered_management(
 /// port and before it serves, so a start that cannot listen writes nothing.
 async fn recover_interrupted(
     store: &ProjectedStore,
-    state: &Mutex<SpaceState>,
+    state: crate::state::StateRef<'_>,
 ) -> Result<(), StoreError> {
     // A run whose action waited keeps waiting when its approval is undecided;
     // an allowed one is left for the pump to resume. Anything else that was
@@ -2115,7 +2115,7 @@ async fn recover_interrupted(
     // run here, with its own message, instead of being dropped or rerun.
     let interrupted: Vec<crate::state::RunView> = {
         let state = state
-            .lock()
+            .read()
             .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
         state
             .runs
@@ -2132,7 +2132,7 @@ async fn recover_interrupted(
             // Quiet checks recover through their recorded Action in the run
             // pump. The generic Model-reply recovery would invent a Message.
             state
-                .lock()
+                .write()
                 .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?
                 .mark_recovered(run.id);
             continue;
@@ -2164,7 +2164,7 @@ async fn recover_interrupted(
                     .await?;
                 }
                 let mut state = state
-                    .lock()
+                    .write()
                     .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
                 if matches!(plan, RecoveryPlan::Final { .. }) {
                     state.mark_final_recovered(run.id);
@@ -2185,7 +2185,7 @@ async fn recover_interrupted(
 /// whether the record took them.
 async fn record_startup_events(
     store: &ProjectedStore,
-    _state: &Mutex<SpaceState>,
+    _state: crate::state::StateRef<'_>,
     key: String,
     drafts: Vec<EventDraft>,
 ) -> Result<bool, StoreError> {
@@ -2229,7 +2229,7 @@ fn resume_reason(
 /// Records an interrupted run the record cannot replay as failed.
 async fn fail_interrupted(
     store: &ProjectedStore,
-    state: &Mutex<SpaceState>,
+    state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
     reason: &str,
 ) -> Result<(), StoreError> {

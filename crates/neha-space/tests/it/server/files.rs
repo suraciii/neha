@@ -823,7 +823,7 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let (_, other_chat, _) = create_bot(&mut socket).await;
     let acting = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         state.bots[&bot].owner
     };
     let issued = |_run, chat, expires| {
@@ -870,7 +870,7 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
         .unwrap();
     let message: Id = serde_json::from_value(posted["message"].clone()).unwrap();
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         let message = state
             .messages
             .iter()
@@ -889,7 +889,7 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
     // The token sends File Messages only; a text-only Message is refused
     // and records nothing.
     let before = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         state.messages.len()
     };
     let text_only = client
@@ -901,7 +901,7 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
         .unwrap();
     assert_eq!(text_only.status(), reqwest::StatusCode::BAD_REQUEST);
     assert_eq!(
-        running.test_fields().state.lock().unwrap().messages.len(),
+        running.test_fields().state.read().unwrap().messages.len(),
         before,
         "a refused Bot Message records nothing"
     );
@@ -959,7 +959,7 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
     let (mut socket, session) = admin(&running, &invite).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let acting = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         state.bots[&bot].owner
     };
     let run = running.queue_run_for_test(bot, chat, acting);
@@ -1057,7 +1057,7 @@ async fn a_stopped_run_cannot_save_a_page_after_the_bearer_check() {
     let (mut socket, _token) = admin(&running, &invite).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let acting = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         state.bots[&bot].owner
     };
     let run = running.record_active_run_for_test(bot, chat, acting).await;
@@ -1109,7 +1109,7 @@ async fn a_stopped_run_cannot_save_a_page_after_the_bearer_check() {
         }),
         "a RunFinished during the library/admit wait records no Page"
     );
-    assert!(running.test_fields().state.lock().unwrap().pages.is_empty());
+    assert!(running.test_fields().state.read().unwrap().pages.is_empty());
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -1121,7 +1121,7 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
     let (mut socket, _token) = admin(&running, &invite).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let acting = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         state.bots[&bot].owner
     };
     let run = running.queue_run_for_test(bot, chat, acting);
@@ -1162,7 +1162,7 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
         .unwrap();
     let message: Id = serde_json::from_value(posted["message"].clone()).unwrap();
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         let view = state
             .messages
             .iter()
@@ -1207,7 +1207,7 @@ async fn a_message_from_before_runs_were_named_still_reads() {
     let (mut socket, _token) = admin(&first, &invite).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let owner = {
-        let state = first.test_fields().state.lock().unwrap();
+        let state = first.test_fields().state.read().unwrap();
         state.bots[&bot].owner
     };
     socket.close(None).await.unwrap();
@@ -1460,7 +1460,7 @@ async fn a_subagent_run_token_can_read_files_but_never_writes_to_the_chat() {
     let (mut socket, _token) = admin(&running, &invite).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let acting = {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         state.bots[&bot].owner
     };
     let token = {

@@ -4,8 +4,6 @@
 //! User writes or removes. The Run execution's approval-card helpers stay in
 //! the parent module because a run builds the same cards without a command.
 
-use std::sync::Mutex;
-
 use neha::id::Id;
 use neha::record::{ApprovalReason, Author, EventDraft, EventKind, GroupRole, RuleEffect};
 use serde_json::{Value, json};

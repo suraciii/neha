@@ -387,7 +387,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         .unwrap();
     let view = space
         .state
-        .lock()
+        .read()
         .unwrap()
         .mcp(server)
         .cloned()
@@ -559,7 +559,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
             json!({}),
         )
         .await;
-    let view = space.state.lock().unwrap().mcp(orphan).cloned().unwrap();
+    let view = space.state.read().unwrap().mcp(orphan).cloned().unwrap();
     let error = super::super::stdio_spec(
         &space.state,
         Some(&space.local),
@@ -588,7 +588,7 @@ async fn a_containerized_space_refuses_a_recorded_stdio_launch() {
         json!({"command": "./bin/server"}),
     )
     .await;
-    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+    let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
     let error = super::super::stdio_spec(
         &space.state,
         Some(&space.local),
@@ -629,10 +629,10 @@ async fn a_stdio_launch_refuses_a_record_name_that_differs_from_the_manifest() {
         json!({"command": "./bin/server"}),
     )
     .await;
-    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+    let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
 
     for name in ["../escape", "nested/name"] {
-        space.state.lock().unwrap().plugins[0].name = name.to_owned();
+        space.state.write().unwrap().plugins[0].name = name.to_owned();
         let error = super::super::stdio_spec(
             &space.state,
             Some(&space.local),
@@ -964,7 +964,7 @@ async fn a_probe_only_mcp_add_does_not_write_the_record_or_vault() {
     assert!(probe.committed.is_none());
     assert!(probe.events.is_empty());
     assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-    assert!(space.state.lock().unwrap().mcps.is_empty());
+    assert!(space.state.read().unwrap().mcps.is_empty());
     assert_eq!(
         vault_entries(),
         vault_before,
@@ -1009,7 +1009,7 @@ async fn an_http_row_reports_auth_required_for_401_and_403() {
         assert_eq!(added.result["connected"], json!(false));
         assert_eq!(added.result["reason"], json!("auth_required"));
         let server: Id = serde_json::from_value(added.result["server"].clone()).unwrap();
-        let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+        let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
         let row = super::super::mcp_view(&context, view.clone(), admin.id)
             .await
             .unwrap();
@@ -1047,7 +1047,7 @@ async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
         .await;
     let view = space
         .state
-        .lock()
+        .read()
         .unwrap()
         .mcp(unreachable)
         .cloned()
@@ -1060,7 +1060,7 @@ async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
 
     let (url, server_task) = mcp_status_server(axum::http::StatusCode::INTERNAL_SERVER_ERROR).await;
     let failed = space.connect_server(admin.id, "failed", &url).await;
-    let view = space.state.lock().unwrap().mcp(failed).cloned().unwrap();
+    let view = space.state.read().unwrap().mcp(failed).cloned().unwrap();
     let row = super::super::mcp_view(&context, view, admin.id)
         .await
         .unwrap();
@@ -1102,7 +1102,7 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     .await;
     let started = space.home.plugin_data_dir("stdio.tools").join("started");
     std::fs::create_dir_all(space.home.plugin_data_dir("stdio.tools")).unwrap();
-    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+    let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
 
     let row = super::super::mcp_view(&context, view, admin.id)
         .await
@@ -1133,7 +1133,7 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     )
     .await;
     std::fs::create_dir_all(space.home.plugin_data_dir("stdio.missing")).unwrap();
-    let view = space.state.lock().unwrap().mcp(missing).cloned().unwrap();
+    let view = space.state.read().unwrap().mcp(missing).cloned().unwrap();
     let row = super::super::mcp_view(&context, view, admin.id)
         .await
         .unwrap();
@@ -1165,7 +1165,7 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     .await;
     let plugin_data = space.home.plugin_data_dir("stdio.data");
     std::fs::create_dir_all(&plugin_data).unwrap();
-    let view = space.state.lock().unwrap().mcp(data).cloned().unwrap();
+    let view = space.state.read().unwrap().mcp(data).cloned().unwrap();
     let row = super::super::mcp_view(&context, view.clone(), admin.id)
         .await
         .unwrap();
@@ -1224,7 +1224,7 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     .await;
     let view = space
         .state
-        .lock()
+        .read()
         .unwrap()
         .mcp(missing_command)
         .cloned()
@@ -1456,7 +1456,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
 
     // One server stays, and each attach is one update event on it.
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.mcps.len(), 1, "an attach is not a second server");
         assert_eq!(state.mcps[0].server, server);
     }
@@ -1654,7 +1654,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         "the credential belongs to the Space, not the Admin"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.mcps.len(), 1, "an attach is not a second server");
         assert_eq!(state.mcps[0].server, server);
     }
@@ -1680,7 +1680,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
 
     // A later call resolves the same server, and the credential it was
     // given reaches the launch as NEHA_MCP_TOKEN.
-    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+    let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
     let spec = super::super::stdio_spec(
         &space.state,
         Some(&space.local),
@@ -1810,7 +1810,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
     // The old token is the one a call now sends, and it is still accepted.
     log.lock().unwrap().clear();
     let view = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         state.mcp(server).cloned().unwrap()
     };
     let seen = super::super::mcp_view(&context, view, admin.id)
@@ -1875,7 +1875,7 @@ async fn a_direct_add_refuses_a_query_string() {
             .any(|event| event.data.to_string().contains("access_token")),
         "the address never enters the record"
     );
-    assert!(space.state.lock().unwrap().mcps.is_empty());
+    assert!(space.state.read().unwrap().mcps.is_empty());
 }
 
 #[tokio::test]
@@ -1971,7 +1971,7 @@ async fn a_failed_mcp_cleanup_is_reported_and_a_new_command_finishes_it() {
         1,
         "the committed removal is not suppressed by the cleanup"
     );
-    assert!(space.state.lock().unwrap().mcp(server).is_none());
+    assert!(space.state.read().unwrap().mcp(server).is_none());
 
     // While the obstacle stays, the fresh-id retry answers the warning form
     // and still writes no event.
@@ -2104,7 +2104,7 @@ async fn a_removed_server_does_not_make_an_unknown_server_recoverable() {
     assert_eq!(
         space
             .state
-            .lock()
+            .read()
             .unwrap()
             .removed_mcp(server)
             .map(|view| view.name.as_str()),
@@ -2740,7 +2740,7 @@ async fn two_clients_cannot_register_one_server_name() {
         "one name is registered once"
     );
     assert_eq!(
-        space.state.lock().unwrap().mcps.len(),
+        space.state.read().unwrap().mcps.len(),
         1,
         "the Space holds one server, not a duplicate the projection would refuse"
     );
@@ -2779,7 +2779,7 @@ async fn a_replayed_space_registration_answers_and_appends_nothing() {
     assert!(replayed.events.is_empty(), "a replay appends nothing");
     assert_eq!(space.store.last_seq().await.unwrap(), cursor);
     assert_eq!(
-        space.state.lock().unwrap().mcps.len(),
+        space.state.read().unwrap().mcps.len(),
         1,
         "a replay registers no second server"
     );

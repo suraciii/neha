@@ -8,7 +8,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use neha::id::Id;
@@ -21,7 +20,7 @@ use crate::local::LocalSandboxRoot;
 use crate::plugins::{PackageExtraction, materialize_package, package_executable_paths};
 use crate::secrets::Secrets;
 use crate::server::ApiError;
-use crate::state::{McpServerView, RemovedMcpView, State};
+use crate::state::{McpServerView, RemovedMcpView};
 
 use super::{
     CLEANUP_FINISHED, CommandContext, Outcome, append, cleanup_warning, recorded_outcome,
@@ -95,7 +94,10 @@ struct StdioLocations {
 }
 
 /// Finds the installed Package that owns one projected stdio server.
-fn stdio_locations(state: &Mutex<State>, server: &McpServerView) -> Result<StdioLocations, String> {
+fn stdio_locations(
+    state: crate::state::StateRef<'_>,
+    server: &McpServerView,
+) -> Result<StdioLocations, String> {
     let recorded = server
         .stdio()
         .ok_or_else(|| "the MCP server is not a stdio server".to_owned())?;
@@ -104,7 +106,7 @@ fn stdio_locations(state: &Mutex<State>, server: &McpServerView) -> Result<Stdio
         .ok_or_else(|| "the MCP server does not belong to an installed package".to_owned())?;
     let (name, digest) = {
         let state = state
-            .lock()
+            .read()
             .map_err(|_| "the Space state is locked".to_owned())?;
         let view = state
             .plugins
@@ -127,7 +129,7 @@ fn stdio_locations(state: &Mutex<State>, server: &McpServerView) -> Result<Stdio
 /// guard travel with the specification into the stdio client, which drops the
 /// process before the copy.
 async fn installed_stdio_package(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     blobs: &Blobs,
     containerized: bool,
     server: &McpServerView,
@@ -228,7 +230,7 @@ pub(super) async fn selected_mcp_credential(
 /// here too, before it reaches a client.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn stdio_spec(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     local: Option<&LocalSandboxRoot>,
     blobs: &Blobs,
     containerized: bool,
@@ -384,7 +386,7 @@ pub(super) async fn mcp_remove(
     let (view, removed) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
             state.mcp(server).cloned(),
@@ -471,7 +473,7 @@ pub(super) async fn bot_mcp(
     let (server_view, unchanged) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot_view = state
             .bots
@@ -731,7 +733,7 @@ pub(super) async fn mcp_add(
     let existing = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp_named(&name).cloned()
     };
@@ -876,7 +878,7 @@ pub(super) async fn mcp_add(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.mcps.len() >= crate::state::MAX_MCP_SERVERS {
             return Err(ApiError::invalid_argument(format!(
@@ -1011,7 +1013,7 @@ async fn mcp_attach_space_credential(
     let existing = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp_named(name).cloned()
     };
@@ -1204,7 +1206,7 @@ pub(super) async fn mcp_reader_reachable(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
     };
@@ -1224,7 +1226,7 @@ pub(super) async fn mcp_view(
     let (_found, kind, connected, reason) = mcp_reader_connection(context, &server, reader).await?;
     let by_name = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .users
         .get(&server.by)
@@ -1303,7 +1305,7 @@ pub(super) async fn mcp_connect(
     let existing = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
     };
@@ -1411,7 +1413,7 @@ pub(super) async fn mcp_list(
     let servers: Vec<crate::state::McpServerView> = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .mcps

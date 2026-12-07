@@ -28,7 +28,7 @@ pub(crate) async fn takeover_decide(
     let first = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .runs
@@ -52,7 +52,7 @@ pub(crate) async fn takeover_decide(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if take_control
             && let Some(machine) = state.computers.get(&computer)
@@ -273,12 +273,12 @@ async fn current_takeover(
 /// The drafts that turn the takeover requests one User accepted on a screen
 /// into waits for that screen, when their claim took it.
 pub(crate) fn claim_takeover_drafts(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     computer: Id,
     bot: Id,
     user: Id,
 ) -> Vec<EventDraft> {
-    let Ok(state) = state.lock() else {
+    let Ok(state) = state.read() else {
         return Vec::new();
     };
     state
@@ -325,7 +325,7 @@ pub(crate) async fn control_release(
     let computer = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .owned_bot(bot, account.id)
@@ -441,7 +441,7 @@ async fn release_unclaimed_takeover(
     let (accepted, unanswered) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
             state.accepted_takeover_of(computer, bot, account.id),

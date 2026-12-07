@@ -1209,7 +1209,7 @@ async fn a_recorded_directory_that_ends_in_a_space_keeps_its_identity() {
     // The Ask rule is hit before the daemon is sent the action: no step
     // and no action is recorded while the run waits.
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         let run = state.runs.get(&ruled).expect("the run exists");
         assert_eq!(run.status, neha_space::state::RunStatus::Waiting);
         assert!(
@@ -1257,7 +1257,7 @@ async fn a_recorded_directory_that_ends_in_a_space_keeps_its_identity() {
     assert_eq!(working_dir.as_deref(), Some(spaced));
     assert_eq!(access.write_roots, vec![spaced.to_owned()]);
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         assert!(
             state.runs[&folder].approval.is_none(),
             "a write in the run's directory asks no card"

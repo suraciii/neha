@@ -74,7 +74,7 @@ pub(crate) struct PromptParts {
 /// Rebuilds one run's prompt from the current record.
 pub(crate) trait PromptPartsSystem {
     /// Returns the instruction the next Model request reads.
-    fn system(&self, state: &Mutex<State>) -> String;
+    fn system(&self, state: crate::state::StateRef<'_>) -> String;
 }
 
 /// Where one run records what it does.
@@ -86,7 +86,7 @@ pub(crate) struct RunLog<'a> {
     /// The queue and its handles, so a record operation can wake a lane.
     pub(crate) deps: Option<crate::runs::RunDeps>,
     pub(crate) store: &'a Store,
-    pub(crate) state: &'a Mutex<State>,
+    pub(crate) state: crate::state::StateRef<'a>,
     pub(crate) events: &'a tokio::sync::broadcast::Sender<Event>,
     pub(crate) fanout: &'a crate::server::FanoutRouter,
     /// The queue whose per-Bot gate serializes this run's appends with a stop,
@@ -133,7 +133,7 @@ impl RunLog<'_> {
 
     /// The Task event that follows a Run into or out of a person's wait.
     fn task_wait_draft(&self, target: neha::record::TaskState) -> Option<EventDraft> {
-        let state = self.state.lock().ok()?;
+        let state = self.state.read().ok()?;
         let task = state
             .tasks
             .values()
@@ -161,7 +161,7 @@ impl RunLog<'_> {
     /// Returns the budget that stops this Run before its next Provider attempt
     /// or Action dispatch.
     pub(crate) fn budget_exceeded(&self) -> Option<BudgetExceeded> {
-        let state = self.state.lock().ok()?;
+        let state = self.state.read().ok()?;
         let run = state.runs.get(&self.run)?;
         exceeded_budget(
             run.origin,
@@ -177,7 +177,7 @@ impl RunLog<'_> {
     fn is_active(&self) -> Result<bool, LoopError> {
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
 
         Ok(state.runs.get(&self.run).is_some_and(|run| {
@@ -195,7 +195,7 @@ impl RunLog<'_> {
     /// run had no picture for.
     fn decision(&self) -> Option<u64> {
         self.state
-            .lock()
+            .read()
             .ok()
             .and_then(|state| state.run_decision(self.run))
     }
@@ -204,7 +204,7 @@ impl RunLog<'_> {
     fn expires_at(&self) -> Result<Option<neha::time::Timestamp>, LoopError> {
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let run = state
             .runs
@@ -221,7 +221,7 @@ impl RunLog<'_> {
     /// the record carries it so a restart refuses every later input the same.
     fn observation_required(&self) -> bool {
         self.state
-            .lock()
+            .read()
             .is_ok_and(|state| state.observation_required(self.run))
     }
 
@@ -294,7 +294,7 @@ impl RunLog<'_> {
         let (drafts, value) = {
             let state = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             build(&state)?
         };
@@ -332,7 +332,7 @@ impl RunLog<'_> {
         let token = {
             let state = self
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let mut runtime = runtime
                 .lock()
@@ -453,7 +453,7 @@ impl RunLog<'_> {
         for note in notes {
             let _write = self.approvals.lock().await;
             let write = {
-                let Ok(state) = self.state.lock() else {
+                let Ok(state) = self.state.read() else {
                     return;
                 };
                 let Some(owner) = state.bots.get(&self.bot).map(|bot| bot.owner) else {
@@ -668,7 +668,7 @@ async fn approve_mcp(
         let state = recorder
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let run = state
             .runs
@@ -852,7 +852,7 @@ pub(crate) fn exceeded_budget(
 
 impl Recorder for RunRecorder<'_> {
     async fn cancelled(&mut self) -> bool {
-        self.log.state.lock().is_ok_and(|state| {
+        self.log.state.read().is_ok_and(|state| {
             !state.runs.get(&self.log.run).is_some_and(|run| {
                 matches!(
                     run.status,
@@ -876,7 +876,7 @@ impl Recorder for RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let mut steers = Vec::new();
         for message in state.unconsumed_steers(self.log.run) {
@@ -895,7 +895,7 @@ impl Recorder for RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let mut deliveries = Vec::new();
         for run in state.unconsumed_deliveries(self.log.run) {
@@ -1048,7 +1048,7 @@ impl Recorder for RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let run = state.runs.get(&self.log.run);
             run.and_then(|run| {
@@ -1069,7 +1069,7 @@ impl Recorder for RunRecorder<'_> {
             ),
             None => None,
         };
-        let plan = match self.log.state.lock() {
+        let plan = match self.log.state.read() {
             Ok(state) => match approval::plan_approval(&state, &self.log, call) {
                 Ok(plan) => plan,
                 Err(error) => return Err(error),
@@ -1158,7 +1158,7 @@ impl Recorder for RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let Some(approval) = state
             .approvals
@@ -1403,7 +1403,7 @@ impl Recorder for RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let chat = state
                 .runs
@@ -1521,7 +1521,7 @@ impl Recorder for RunRecorder<'_> {
         let recorded = self
             .log
             .state
-            .lock()
+            .read()
             .ok()
             .and_then(|state| {
                 state
@@ -1589,7 +1589,7 @@ impl Recorder for RunRecorder<'_> {
             let answer = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?
                 .question_answer(self.log.run, step, &call.call);
             return Ok(match answer {
@@ -1671,7 +1671,7 @@ impl Recorder for RunRecorder<'_> {
         if self
             .log
             .state
-            .lock()
+            .read()
             .ok()
             .and_then(|state| state.runs.get(&self.log.run).and_then(|run| run.subagent))
             .is_some()
@@ -1687,7 +1687,7 @@ impl Recorder for RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let run = state
                 .runs
@@ -1790,7 +1790,7 @@ impl RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let run = state
                 .runs
@@ -1919,7 +1919,7 @@ impl RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
 
         Ok(state
@@ -1937,7 +1937,7 @@ impl RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
 
         Ok(state
@@ -1955,7 +1955,7 @@ impl RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
 
         Ok(state
@@ -1972,7 +1972,7 @@ impl RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
 
         Ok(state
@@ -1993,7 +1993,7 @@ impl RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
 
         Ok(state
@@ -2059,7 +2059,7 @@ impl RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             match plan_credential_request(
                 &state,
@@ -2108,7 +2108,7 @@ impl RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let entries: Vec<(String, VaultKind, String)> = state
             .usable_vault_entries(self.log.acting, self.log.bot)
@@ -2129,7 +2129,7 @@ impl RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             state
                 .usable_vault_entries(self.log.acting, self.log.bot)
@@ -2235,7 +2235,7 @@ impl RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let run = state
                 .runs
@@ -2354,7 +2354,7 @@ impl RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let run = state
                 .runs
@@ -2432,7 +2432,7 @@ impl RunRecorder<'_> {
         let state = self
             .log
             .state
-            .lock()
+            .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         Ok(ToolOutput::full(subagent_list_answer(
             &state,
@@ -2456,7 +2456,7 @@ impl RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let run = state
                 .runs
@@ -2507,7 +2507,7 @@ impl RunRecorder<'_> {
             let state = self
                 .log
                 .state
-                .lock()
+                .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let latest = state
                 .runs

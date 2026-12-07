@@ -21,7 +21,7 @@ pub(crate) async fn approval_decide(
     let view = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.approval(approval).cloned()
     }
@@ -31,7 +31,7 @@ pub(crate) async fn approval_decide(
     let group = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         answerable_group(&state, &view, account.id, management)?
     };
@@ -74,7 +74,7 @@ pub(crate) async fn approval_decide(
     let due = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         revalidate_under_locks(&state, &view, approval, account.id, management)?;
         crate::expiry::due_request(
@@ -123,7 +123,7 @@ pub(crate) async fn approval_decide(
         ) {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         Some(screen_answer_rules(
             &state,
@@ -156,7 +156,7 @@ pub(crate) async fn approval_decide(
         let run = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state.runs.get(&view.run).cloned()
         };
@@ -284,7 +284,7 @@ fn refuse_non_owner_grant(
     }
     let state = context
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let owner = state
         .bots
@@ -425,7 +425,7 @@ fn check_lasting_grant(
     if view.server.is_none() {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot = state
             .bots
@@ -462,7 +462,7 @@ fn check_lasting_grant(
         // folders.
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot = state
             .bots
@@ -563,7 +563,7 @@ fn lasting_consequences(
         let overridden = if view.reason == ApprovalReason::Rule && !view.ambiguous {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             view.rule
                 .and_then(|rule| state.rules.iter().find(|view| view.rule == rule))
@@ -608,7 +608,7 @@ fn lasting_consequences(
         let grants = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let bot = state
                 .bots
@@ -643,7 +643,7 @@ fn denial_plan(context: &CommandContext<'_>, view: &ApprovalView) -> Result<Deni
     let run = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.runs.get(&view.run).cloned()
     }
@@ -744,14 +744,14 @@ fn decision_draft(
 
 /// Refuses a lasting rule whose package component left while the card waited.
 fn ensure_lasting_target_exists(
-    state: &std::sync::Mutex<State>,
+    state: crate::state::StateRef<'_>,
     bot: Id,
     acting: Id,
     server: Option<Id>,
     skill: Option<Id>,
     script: Option<&str>,
 ) -> Result<(), ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     if let Some(server) = server
         && !state
             .mcps_of(bot, acting)

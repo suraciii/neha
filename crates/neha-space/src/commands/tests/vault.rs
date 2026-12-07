@@ -134,7 +134,7 @@ fn secret_named(name: &str, value: &str) -> VaultSet {
 /// record-backed part under the state lock, then the readable probes with
 /// the lock released.
 async fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
-    let listing = super::super::vault_listing(&space.state.lock().unwrap(), viewer, chat);
+    let listing = super::super::vault_listing(&space.state.read().unwrap(), viewer, chat);
 
     super::super::vault_list_json(listing, &space.store, &space.secrets, &space.state).await
 }
@@ -143,7 +143,7 @@ async fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
 /// names, the way delivery does.
 async fn vault_value(space: &TestSpace, entry: Id) -> Option<String> {
     let (owner, sealed) = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let view = state.vault_entry(entry)?;
         (view.owner, view.sealed?)
     };
@@ -178,7 +178,7 @@ async fn corrupt_vault_value(space: &TestSpace, entry: Id) {
 fn vault_sealed(space: &TestSpace, entry: Id) -> Option<Id> {
     space
         .state
-        .lock()
+        .read()
         .unwrap()
         .vault_entry(entry)
         .and_then(|entry| entry.sealed)
@@ -190,7 +190,7 @@ fn vault_sealed(space: &TestSpace, entry: Id) -> Option<Id> {
 async fn record_vault_use(space: &TestSpace, owner: Id, bot: Id, entry: Id) {
     let computer = space
         .state
-        .lock()
+        .read()
         .unwrap()
         .bots
         .get(&bot)
@@ -253,7 +253,7 @@ async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
         "the value is never in the record"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let view = state.vault_entry(entry).expect("the saved entry");
         assert_eq!(view.owner, owner.id);
         assert_eq!(view.kind, VaultKind::Secret);
@@ -268,7 +268,7 @@ async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
             .unwrap();
     assert_eq!(replay.result, saved.result);
     assert!(replay.events.is_empty());
-    assert_eq!(space.state.lock().unwrap().vault_count(owner.id), 1);
+    assert_eq!(space.state.read().unwrap().vault_count(owner.id), 1);
 
     // The same name twice is refused, and so is a bad value; neither
     // writes anything and neither answer carries the value.
@@ -312,7 +312,7 @@ async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
         .await,
     );
     assert_eq!(unusable_kind.code(), ErrorCode::InvalidArgument);
-    assert_eq!(space.state.lock().unwrap().vault_count(owner.id), 1);
+    assert_eq!(space.state.read().unwrap().vault_count(owner.id), 1);
 
     // The stranger's Vault is empty, and the owner's entry is not theirs.
     let stranger_list = list(&space, stranger.id, None).await;
@@ -343,7 +343,7 @@ async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
     assert!(removed.committed.is_some());
     assert_eq!(vault_value(&space, entry).await, None);
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.vault.is_empty());
         assert_eq!(state.vault_count(owner.id), 0);
     }
@@ -523,7 +523,7 @@ async fn a_vault_submit_saves_the_entry_for_the_request_and_resumes_the_run() {
         "the save event carries metadata only"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let view = state
             .vault_entry(request)
             .expect("the request is the entry");
@@ -662,7 +662,7 @@ async fn a_selection_revoked_before_the_read_is_unavailable() {
         .unwrap(),
     );
     let selected = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         state
             .usable_vault_entries(owner.id, bot)
             .into_iter()
@@ -678,7 +678,7 @@ async fn a_selection_revoked_before_the_read_is_unavailable() {
     let mut values = space.store.vault_values_for(&[entry]).await.unwrap();
     space
         .state
-        .lock()
+        .write()
         .unwrap()
         .vault
         .iter_mut()
@@ -752,7 +752,7 @@ async fn historical_erasure_skips_deleted_and_foreign_entries() {
         )
         .await;
     let foreign = Id::new();
-    space.state.lock().unwrap().vault.push(VaultView {
+    space.state.write().unwrap().vault.push(VaultView {
         entry: foreign,
         owner: Id::new(),
         kind: VaultKind::Secret,
@@ -1055,7 +1055,7 @@ async fn a_vault_submit_refuses_a_bad_value_before_it_seals_anything() {
     assert!(
         space
             .state
-            .lock()
+            .read()
             .unwrap()
             .vault_requests
             .get(&request)
@@ -1111,7 +1111,7 @@ async fn a_declined_request_fails_the_run_and_the_queue_continues() {
         "the run that waited fails"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.vault_requests[&request].declined);
         assert_eq!(state.runs[&run].status, crate::state::RunStatus::Failed);
         assert_eq!(state.runs[&run].vault_request, None);
@@ -1233,7 +1233,7 @@ async fn a_vault_listing_flags_entries_whose_value_does_not_open() {
     // A record written before generations existed names no generation and
     // has no imported SQLite row.
     let legacy = Id::new();
-    space.state.lock().unwrap().vault.push(VaultView {
+    space.state.write().unwrap().vault.push(VaultView {
         entry: legacy,
         owner: owner.id,
         kind: VaultKind::Secret,
@@ -1290,7 +1290,7 @@ async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
     // The listing captures the entry, then a replacement commits before
     // the batch query and the probe. The probe must re-read the projection
     // instead of accepting or rejecting the first row it happens to see.
-    let listing = super::super::vault_listing(&space.state.lock().unwrap(), owner.id, None);
+    let listing = super::super::vault_listing(&space.state.read().unwrap(), owner.id, None);
     let listed_entry = &listing.entries[0];
     super::super::vault_replace(
         &context,
@@ -1339,7 +1339,7 @@ async fn a_vault_listing_reports_the_last_use() {
         .await
         .unwrap(),
     );
-    let bot_name = space.state.lock().unwrap().bots[&bot].name.clone();
+    let bot_name = space.state.read().unwrap().bots[&bot].name.clone();
 
     // A fresh entry was never used.
     let listed = list(&space, owner.id, None).await;
@@ -1392,7 +1392,7 @@ async fn a_vault_listing_names_a_bot_only_while_it_exists() {
         .await
         .unwrap(),
     );
-    let bot_name = space.state.lock().unwrap().bots[&bot].name.clone();
+    let bot_name = space.state.read().unwrap().bots[&bot].name.clone();
     record_vault_use(&space, owner.id, bot, entry).await;
     assert_eq!(
         list(&space, owner.id, None).await["entries"][0]["last_used"]["bot_name"],
@@ -1401,7 +1401,7 @@ async fn a_vault_listing_names_a_bot_only_while_it_exists() {
 
     // A Bot the projection no longer holds leaves the name null; the use
     // still names the Bot it was.
-    space.state.lock().unwrap().bots.remove(&bot);
+    space.state.write().unwrap().bots.remove(&bot);
     let last_used = list(&space, owner.id, None).await["entries"][0]["last_used"].clone();
     assert_eq!(last_used["bot"], json!(bot));
     assert_eq!(last_used["bot_name"], Value::Null);
@@ -1445,7 +1445,7 @@ async fn a_vault_last_use_survives_a_replay() {
 async fn a_vault_at_its_entry_limit_refuses_another_one() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         for index in 0..MAX_VAULT_ENTRIES {
             state.vault.push(VaultView {
                 entry: Id::new(),
@@ -1473,7 +1473,7 @@ async fn a_vault_at_its_entry_limit_refuses_another_one() {
     );
     assert_eq!(error.code(), ErrorCode::Conflict);
     assert_eq!(
-        space.state.lock().unwrap().vault_count(owner.id),
+        space.state.read().unwrap().vault_count(owner.id),
         MAX_VAULT_ENTRIES
     );
 }
@@ -1487,7 +1487,7 @@ async fn a_vault_submit_at_the_entry_limit_creates_nothing() {
     // sealed, and the card stays for the User to answer again.
     let last = space.store.last_seq().await.unwrap();
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         for index in 0..MAX_VAULT_ENTRIES {
             state.vault.push(VaultView {
                 entry: Id::new(),
@@ -1521,7 +1521,7 @@ async fn a_vault_submit_at_the_entry_limit_creates_nothing() {
         last,
         "a refused save writes nothing"
     );
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     assert!(state.vault_requests[&request].pending(), "the card stays");
     assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
     assert_eq!(state.vault_count(owner.id), MAX_VAULT_ENTRIES);
@@ -1554,7 +1554,7 @@ async fn a_second_request_for_a_held_name_replaces_it() {
     )
     .await;
     assert_eq!(
-        space.state.lock().unwrap().vault_requests[&request].replace,
+        space.state.read().unwrap().vault_requests[&request].replace,
         Some(first_entry)
     );
     let submitted = super::super::vault_submit(
@@ -1569,7 +1569,7 @@ async fn a_second_request_for_a_held_name_replaces_it() {
     .unwrap();
     assert_eq!(submitted.result["entry"], json!(request));
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(
             state.vault_entry(first_entry).is_none(),
             "the entry it replaced is gone"
@@ -1637,7 +1637,7 @@ async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_s
         "a refused save writes nothing"
     );
     assert_eq!(vault_value(&space, request).await, None);
-    assert!(space.state.lock().unwrap().vault_requests[&request].pending());
+    assert!(space.state.read().unwrap().vault_requests[&request].pending());
 
     // A run that stopped waiting takes no entry from the card either.
     let (space, owner, bot, chat, run, _command) = vault_space().await;
@@ -1671,7 +1671,7 @@ async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_s
     );
     assert_eq!(error.code(), ErrorCode::Conflict);
     assert_eq!(vault_value(&space, request).await, None);
-    assert!(space.state.lock().unwrap().vault.is_empty());
+    assert!(space.state.read().unwrap().vault.is_empty());
 }
 
 #[tokio::test]
@@ -1719,7 +1719,7 @@ async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
         "an absent hint keeps the recorded one"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let view = state.vault_entry(entry).expect("the edited entry");
         assert_eq!(view.label, "Production key");
         assert_eq!(view.hint, "Use it to call the site.");
@@ -1780,7 +1780,7 @@ async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
         json!({"chosen": [bot]})
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let view = state.vault_entry(entry).expect("the edited entry");
         assert_eq!(view.label, "Production key");
         assert_eq!(view.hint, "Use it for deploys.");
@@ -1907,7 +1907,7 @@ async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
 
     // Nothing was written and the entry kept what it read.
     assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-    let state = space.state.lock().unwrap();
+    let state = space.state.read().unwrap();
     let view = state.vault_entry(entry).expect("the unchanged entry");
     assert_eq!(view.label, "Site API key");
     assert_eq!(view.hint, "Use it to call the site.");
@@ -1983,7 +1983,7 @@ async fn a_vault_replace_seals_a_new_value_and_records_only_that_it_changed() {
         "no command result carries the value"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(
             state.vault_entry(entry).expect("the entry").seq,
             replaced.events[0].seq,
@@ -2517,7 +2517,7 @@ fn vault_resume_state(
 fn a_resume_after_a_saved_credential_request_starts_at_the_vault_call() {
     let (state, run, _request) = vault_resume_state("call-2", 1, true);
     let (messages, resume, usage) = prepare_resume(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2547,7 +2547,7 @@ fn a_credential_request_that_names_another_call_cannot_resume() {
     for (call, index) in [("call-2", 0), ("call-1", 1)] {
         let (state, run, _request) = vault_resume_state(call, index, true);
         let error = prepare_resume(
-            &std::sync::Mutex::new(state),
+            &std::sync::RwLock::new(state),
             &run,
             &McpCatalog::default(),
             &std::collections::HashMap::new(),
@@ -2574,7 +2574,7 @@ fn a_recovery_after_a_vault_answer_continues_past_it() {
         Some((calls.clone(), Vec::new())),
     );
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2602,7 +2602,7 @@ fn a_recovery_after_a_vault_answer_continues_past_it() {
         ))
         .expect("the fabricated answer applies");
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2645,7 +2645,7 @@ fn an_old_refused_vault_call_replays_its_failed_action() {
     );
 
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::Mutex::new(state),
+        &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3042,7 +3042,7 @@ async fn an_unreadable_value_is_left_out_of_only_its_action() {
         result.output.text
     );
     assert_eq!(
-        space.state.lock().unwrap().runs[&run].status,
+        space.state.read().unwrap().runs[&run].status,
         crate::state::RunStatus::Running,
         "an unreadable entry does not end the run"
     );
@@ -3106,9 +3106,9 @@ async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() 
         })
         .await;
     assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
-    let computer = space.state.lock().unwrap().bots[&bot].computer;
+    let computer = space.state.read().unwrap().bots[&bot].computer;
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.vault_use_seen(bad, computer));
         assert!(state.vault_use_seen(healthy, computer));
     }
@@ -3179,7 +3179,7 @@ async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() 
         "no Vault diagnosis reaches the record: {recorded}"
     );
     assert!(
-        !format!("{:?}", *space.state.lock().unwrap()).contains(value),
+        !format!("{:?}", *space.state.read().unwrap()).contains(value),
         "the projection never holds a value"
     );
 }
@@ -3206,7 +3206,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     // Bot A alone may use the first entry; Bot B alone may use its own. The
     // two Bots share the Computer but not their entitlements.
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         let mut allow = |entry: Id, bots: VaultBots| {
             state
                 .vault
@@ -3221,7 +3221,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
         allow(fresh_entry, VaultBots::Chosen(Vec::new()));
     }
     let computer = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(
             state.bots[&bot_a].computer, state.bots[&bot_b].computer,
             "the two Bots share one Computer"
@@ -3239,7 +3239,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
         .await;
     assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.vault_use_seen(a_entry, computer));
         assert_eq!(state.vault_uses_on(computer), vec![a_entry]);
     }
@@ -3278,7 +3278,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
         "the historical value appears nowhere in the record"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(
             !state.vault_use_seen(b_entry, computer)
                 && !state.vault_use_seen(fresh_entry, computer),
@@ -3289,7 +3289,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     // One result carries both kinds of scrubber input: the value Bot B
     // delivers now and the value Bot A delivered earlier.
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         state
             .vault
             .iter_mut()
@@ -3346,7 +3346,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     // the unknown historical value cannot be scrubbed even though the
     // action's own selection is healthy.
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         state
             .vault
             .iter_mut()
@@ -3357,7 +3357,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     assert!(
         !space
             .state
-            .lock()
+            .read()
             .unwrap()
             .vault_use_seen(fresh_entry, computer),
         "the fresh entry was never delivered to this Computer"
@@ -3374,7 +3374,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     );
     assert_no_vault_diagnosis(&result.output.text, "fresh-key", fresh_value);
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(
             state.vault_use_seen(fresh_entry, computer),
             "the fresh delivery is still audited"
@@ -3472,7 +3472,7 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
         )
         .await;
     let mut request = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     request.run = run;
@@ -3610,7 +3610,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         )
         .await;
     let mut request = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     request.run = run;
@@ -3683,7 +3683,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         "the fixed message is recorded"
     );
     assert!(
-        !format!("{:?}", *space.state.lock().unwrap()).contains(value),
+        !format!("{:?}", *space.state.read().unwrap()).contains(value),
         "the value appears nowhere in the projection"
     );
 }
@@ -3698,7 +3698,7 @@ async fn only_a_usable_vault_secret_reaches_the_actions_environment() {
     save_runtime_entry(&space, owner, hidden, "private-key", "sk-hidden-value").await;
     save_legacy_runtime_entry(&space, owner, missing, "gone").await;
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         state
             .vault
             .iter_mut()
@@ -3813,7 +3813,7 @@ async fn a_legacy_entry_with_a_missing_file_is_unreadable_for_strict_callers() {
 /// started run, the way `vault_recorder_space` records the first.
 async fn add_bot_to_fixture_computer(space: &TestSpace, owner: Id) -> (Id, Id, Id) {
     let computer = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         state
             .bots
             .values()
@@ -3909,7 +3909,7 @@ async fn a_credential_request_waits_and_answers_after_the_user_saves() {
     // The first call records the request and leaves the run waiting.
     assert_eq!(recorder.vault(1, &call).await.unwrap(), VaultAnswer::Wait);
     let request = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
         assert_eq!(
             state.runs[&run].vault_request,
@@ -3959,7 +3959,7 @@ async fn a_credential_request_waits_and_answers_after_the_user_saves() {
         )
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(
             state.vault_requests[&request.request].saved
                 && state.vault_requests[&request.request].answered
@@ -4061,7 +4061,7 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
             "The Vault holds no entry named \"private-key\" that you may forget.".to_owned()
         )
     );
-    assert!(space.state.lock().unwrap().vault_entry(hidden).is_some());
+    assert!(space.state.read().unwrap().vault_entry(hidden).is_some());
 
     // A usable entry is removed and its sealed value discarded.
     let forget = LoopCall {
@@ -4075,7 +4075,7 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
         VaultAnswer::Answered("Forgot the Vault entry \"site-api-key\".".to_owned())
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert!(state.vault_entry(usable).is_none());
         assert_eq!(
             state.vault_answer(run, 1, "call-3"),

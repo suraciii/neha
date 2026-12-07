@@ -262,7 +262,7 @@ async fn a_local_screen_counts_its_viewers_and_refuses_control() {
     running
         .test_fields()
         .state
-        .lock()
+        .write()
         .unwrap()
         .computers
         .get_mut(&computer)

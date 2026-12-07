@@ -79,7 +79,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
         "a User's credential is not the Space's"
     );
     assert_eq!(
-        space.state.lock().unwrap().mcps.len(),
+        space.state.read().unwrap().mcps.len(),
         1,
         "a connection is not a second server"
     );
@@ -105,7 +105,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
     // The projection keeps the server the Space connected: the event's
     // scope describes the credential change, not the server.
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let view = state.mcp(server).unwrap();
         assert_eq!(view.scope, neha::record::McpScope::Space);
         assert_eq!(view.user, None);
@@ -281,7 +281,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
     // The projection keeps the Space's server: the event's scope describes
     // the credential change and cannot change the server's own scope.
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let view = state.mcp(server).unwrap();
         assert_eq!(view.scope, neha::record::McpScope::Space);
         assert_eq!(view.user, None);
@@ -319,7 +319,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         "the Space's credential change is every member's"
     );
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let view = state.mcp(server).unwrap();
         assert_eq!(view.scope, neha::record::McpScope::Space);
         assert_eq!(view.user, None);
@@ -433,7 +433,7 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
     let view = || {
         space
             .state
-            .lock()
+            .read()
             .unwrap()
             .mcp(server)
             .cloned()
@@ -487,7 +487,7 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
     // A package's server names the package.
     let (plugin, _digest, packaged) = space.install_package_with_server(admin.id, "reports").await;
     let packaged_view = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         state.mcp(packaged).cloned().unwrap()
     };
     let row = super::super::mcp_view(&context, packaged_view, admin.id)

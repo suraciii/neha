@@ -487,7 +487,7 @@ async fn a_refused_member_name_never_reaches_the_run() {
     .await;
     let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let (eve_bot, eve_bot_name) = {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         let bot = state
             .bots
             .values()

@@ -953,7 +953,7 @@ impl Hosting {
         let roles = {
             let state = server
                 .state
-                .lock()
+                .read()
                 .map_err(|_| HostingError::Message("the Space state is unavailable".to_owned()))?;
             state
                 .users

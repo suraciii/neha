@@ -90,7 +90,7 @@ async fn a_handoff_after_the_provider_is_removed_is_recorded_and_the_run_fails()
         .running
         .test_fields()
         .state
-        .lock()
+        .read()
         .unwrap()
         .providers
         .keys()
@@ -137,7 +137,7 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
     // clears only the default, not Good's choice. Bad points at its own
     // Provider, which goes before the send.
     let good_model = {
-        let state = fixture.running.test_fields().state.lock().unwrap();
+        let state = fixture.running.test_fields().state.read().unwrap();
         let provider = *state
             .providers
             .keys()
@@ -377,7 +377,7 @@ async fn a_bot_handoff_chain_replays_once_and_each_source_finishes_silently() {
             .running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .run_may_finish_silently(source_run)
     );

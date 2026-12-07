@@ -1475,7 +1475,7 @@ impl Hosting {
         let computers: Vec<Id> = runtime
             .server
             .state
-            .lock()
+            .read()
             .map(|state| {
                 state
                     .computers

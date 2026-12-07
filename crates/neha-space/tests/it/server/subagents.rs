@@ -6,7 +6,7 @@ use super::*;
 async fn wait_for_child(running: &Running, chat: Id) -> Id {
     for _ in 0..500 {
         {
-            let state = running.test_fields().state.lock().unwrap();
+            let state = running.test_fields().state.read().unwrap();
             if let Some(run) = state
                 .runs
                 .values()
@@ -46,7 +46,7 @@ async fn a_subagent_runs_beside_the_chat_and_never_writes_to_it() {
     let mut delivered = false;
     for _ in 0..500 {
         {
-            let state = running.test_fields().state.lock().unwrap();
+            let state = running.test_fields().state.read().unwrap();
             let consumed = state.runs.get(&child).is_some_and(|run| run.delivered);
             let delivery = state.runs.values().any(|run| {
                 run.chat == chat && run.origin == neha::record::RunOrigin::SubagentDelivery
@@ -61,7 +61,7 @@ async fn a_subagent_runs_beside_the_chat_and_never_writes_to_it() {
     assert!(delivered, "the parent was woken with the child's result");
 
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         let from_child: Vec<_> = state
             .messages
             .iter()

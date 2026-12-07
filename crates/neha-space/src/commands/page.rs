@@ -75,7 +75,7 @@ pub(super) async fn page_rename(
     let (result, changed) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut view = owned_page(&state, page, account.id)?;
         let changed = view.title != title;
@@ -143,7 +143,7 @@ pub(super) async fn page_sharing(
     let (result, previous, changed) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut view = owned_page(&state, page, account.id)?;
         if view.access == PageAccess::Group || access == PageAccess::Group {
@@ -221,7 +221,7 @@ pub(super) async fn page_delete(
     let (access, source_chat) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = owned_page(&state, page, account.id)?;
         (view.access, Some(view.chat))

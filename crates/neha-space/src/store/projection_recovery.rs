@@ -1123,7 +1123,7 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
         ))
         .await
         .unwrap();
-    let expected_state = serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+    let expected_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
     let pool = sqlite_pool(&directory).await;
     let expected_dump = sqlite_dump(&pool).await;
     assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("4"));
@@ -1248,7 +1248,7 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
         let record = Arc::new(Store::open(&home).await.unwrap());
         let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
         assert_eq!(
-            serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
             expected_state,
             "{case} rebuilt the wrong State"
         );
@@ -1337,7 +1337,7 @@ async fn sqlite_rebuild_failure_leaves_no_marker_and_retry_converges() {
         ))
         .await
         .unwrap();
-    let expected_state = serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+    let expected_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
     close_sqlite(record, projected).await;
     let pool = sqlite_pool(&directory).await;
     sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
@@ -1386,7 +1386,7 @@ async fn sqlite_rebuild_failure_leaves_no_marker_and_retry_converges() {
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     assert_eq!(
-        serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+        serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
         expected_state
     );
     assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("4"));
@@ -1436,7 +1436,7 @@ async fn sqlite_raw_append_invalidates_marker_and_rebuild_restores_trust() {
 
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-    assert_eq!(projected.shared_state().lock().unwrap().users.len(), 2);
+    assert_eq!(projected.shared_state().read().unwrap().users.len(), 2);
     assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("2"));
     projected
         .append(AppendRequest::new(
@@ -1508,7 +1508,7 @@ async fn sqlite_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor()
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     assert_eq!(projected.seq(), last);
-    assert!(projected.shared_state().lock().unwrap().users.is_empty());
+    assert!(projected.shared_state().read().unwrap().users.is_empty());
     assert_eq!(
         marker(&pool, "projection_seq").await.as_deref(),
         Some(last.as_i64().to_string().as_str())
@@ -1756,7 +1756,7 @@ async fn postgres_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     assert_eq!(projected.seq(), last);
-    assert!(projected.shared_state().lock().unwrap().users.is_empty());
+    assert!(projected.shared_state().read().unwrap().users.is_empty());
     let marker: String = crate::postgres::space_raw_query_scalar(
         space,
         "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
@@ -2094,7 +2094,7 @@ async fn postgres_raw_append_marker_guard_returns_closed_until_rebuild() {
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-    assert_eq!(projected.shared_state().lock().unwrap().users.len(), 2);
+    assert_eq!(projected.shared_state().read().unwrap().users.len(), 2);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -2134,7 +2134,7 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         ))
         .await
         .unwrap();
-    let expected_state = serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap();
+    let expected_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
     drop(projected);
     Arc::try_unwrap(record)
         .ok()
@@ -2218,7 +2218,7 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     assert_eq!(
-        serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),
+        serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
         expected_state
     );
     let marker: String = crate::postgres::space_raw_query_scalar(

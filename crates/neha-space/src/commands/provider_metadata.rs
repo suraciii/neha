@@ -841,7 +841,7 @@ pub(super) async fn provider_refresh(
     let (view, old_models) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .providers
@@ -1309,7 +1309,7 @@ async fn edit_model(
     let (selected, provider_view) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let selected = state
             .models
@@ -1357,7 +1357,7 @@ async fn edit_model(
     let (provider, models, default_model) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let base = selected.overrides.clone().unwrap_or_default();
         let overrides = match &edit {
@@ -1557,7 +1557,7 @@ pub(super) async fn model_thinking_set(
     let (protocol, catalog_backed, had_mapping) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let selected = state
             .models

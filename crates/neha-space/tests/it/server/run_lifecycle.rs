@@ -1550,7 +1550,7 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
         let done = running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .runs
             .get(&run)
@@ -1566,7 +1566,7 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         let view = &state.runs[&run];
         assert_eq!(view.status, neha_space::state::RunStatus::Succeeded);
         assert_eq!(
@@ -1755,7 +1755,7 @@ async fn a_restart_replays_a_consumed_steer_before_its_answer() {
         let done = running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .runs
             .get(&run)
@@ -1968,7 +1968,7 @@ async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
         let done = running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .runs
             .get(&run)
@@ -2129,7 +2129,7 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
         let done = running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .runs
             .get(&run)
@@ -2145,7 +2145,7 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         assert_eq!(
             state.runs[&run].status,
             neha_space::state::RunStatus::Succeeded

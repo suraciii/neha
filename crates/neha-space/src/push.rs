@@ -976,7 +976,7 @@ async fn process(server: &Arc<SpaceServer>, event: Event, cursor: &mut Seq) {
     }
     *cursor = event.seq;
     let notices = {
-        let Ok(state) = server.state.lock() else {
+        let Ok(state) = server.state.read() else {
             return;
         };
         server.push.notices(&event, &state)
@@ -1023,7 +1023,7 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         let live_now = std::collections::HashSet::from([session]);
         // A slow earlier endpoint can outlive a membership or access change.
         // Recheck the notice's audience immediately before this HTTP request.
-        let (allowed, suppressed) = match server.state.lock() {
+        let (allowed, suppressed) = match server.state.read() {
             Ok(state) => {
                 // A departure notice outlives the Bot and Conversation it
                 // refers to. The subscription owner is the creator the

@@ -327,7 +327,7 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
         let status = running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .runs
             .get(&run)
@@ -341,7 +341,7 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     {
-        let state = running.test_fields().state.lock().unwrap();
+        let state = running.test_fields().state.read().unwrap();
         assert_eq!(
             state.runs[&run].status,
             neha_space::state::RunStatus::Succeeded,

@@ -1264,7 +1264,7 @@ async fn a_failed_delete_during_reset_keeps_manager_coordination() {
         running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .computers
             .contains_key(&computer),
@@ -1314,7 +1314,7 @@ async fn a_delete_append_failure_does_not_leave_a_dead_reset_mark() {
         running
             .test_fields()
             .state
-            .lock()
+            .read()
             .unwrap()
             .computers
             .contains_key(&computer),
@@ -1884,7 +1884,7 @@ async fn admin_inventory_lists_every_managed_computer() {
     running
         .test_fields()
         .state
-        .lock()
+        .write()
         .unwrap()
         .computers
         .insert(local.id, local.clone());
@@ -2186,7 +2186,7 @@ async fn desktops_can_be_renamed() {
     running
         .test_fields()
         .state
-        .lock()
+        .write()
         .unwrap()
         .computers
         .insert(local.id, local.clone());

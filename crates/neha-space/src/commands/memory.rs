@@ -70,7 +70,7 @@ pub(super) async fn memory_save(
     let (bot_view, scope, scope_id) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot_view = state
             .can_use_bot(bot, account.id)
@@ -129,7 +129,7 @@ pub(super) async fn memory_save(
     let write = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         plan_memory_save(
             &state,
@@ -214,7 +214,7 @@ pub(super) async fn memory_remove(
     let entry = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let entry = state
             .memories

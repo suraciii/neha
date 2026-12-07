@@ -10,7 +10,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     let computer = Id::new();
     let chat = Id::new();
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         state
             .apply(&event(
                 EventKind::UserJoined,
@@ -87,7 +87,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .unwrap();
     let page: Id = first.result["page"].as_str().unwrap().parse().unwrap();
     let digest = {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         let view = state.reads_page(page, owner).unwrap();
         assert_eq!(view.current_version, 1);
         assert_eq!(state.messages.len(), 1);
@@ -112,7 +112,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .await
     .unwrap();
     assert_eq!(retried.result["version"], 1);
-    assert_eq!(space.state.lock().unwrap().messages.len(), 1);
+    assert_eq!(space.state.read().unwrap().messages.len(), 1);
 
     let updated = super::super::bot_page_save(
         &space.store,
@@ -131,7 +131,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .unwrap();
     assert_eq!(updated.result["version"], 2);
     {
-        let state = space.state.lock().unwrap();
+        let state = space.state.read().unwrap();
         assert_eq!(state.reads_page(page, owner).unwrap().current_version, 2);
         assert_eq!(state.messages.len(), 1, "an update posts no new Card");
     }
@@ -196,7 +196,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
     let chat = Id::new();
     let page = Id::new();
     {
-        let mut state = space.state.lock().unwrap();
+        let mut state = space.state.write().unwrap();
         for (seq, user, admin) in [(1, bot_owner, true), (2, page_owner, false)] {
             state
                 .apply(&event(
@@ -327,7 +327,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
     assert!(
         space
             .state
-            .lock()
+            .write()
             .unwrap()
             .apply(&event(
                 EventKind::PageSaved,

@@ -192,7 +192,7 @@ async fn serve(
 fn check_authority(log: &RunLog<'_>) -> Result<(), ApiError> {
     let state = log
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     check_authority_state(&state, log)
 }
@@ -255,7 +255,7 @@ fn read(
 ) -> Result<Value, ApiError> {
     let state = plane
         .state
-        .lock()
+        .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     // The check and the answer read the same snapshot.
     check_authority_state(&state, log)?;

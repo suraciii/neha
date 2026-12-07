@@ -5,14 +5,11 @@
 //! same events update the in-process projection; a replay leaves that projection
 //! untouched.
 
-use std::sync::Mutex;
-
 use neha::id::Id;
 use neha::record::{Event, EventDraft};
 use serde_json::Value;
 
 use crate::server::ApiError;
-use crate::state::State;
 use crate::store::{AppendRequest, AppendResult, ProjectedStore, Projection, VaultValueWrite};
 
 mod plan;
@@ -21,7 +18,7 @@ pub(crate) use plan::{CommitPlan, CommitPlanError};
 
 pub(crate) async fn append(
     store: &ProjectedStore,
-    _state: &Mutex<State>,
+    _state: crate::state::StateRef<'_>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -43,7 +40,7 @@ pub(crate) async fn append(
 /// Appends one command's events with Vault value changes in the same transaction.
 pub(crate) async fn append_with_vault(
     store: &ProjectedStore,
-    _state: &Mutex<State>,
+    _state: crate::state::StateRef<'_>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -61,7 +58,7 @@ pub(crate) async fn append_with_vault(
 /// Appends a command's events and settles other commands' results with them.
 pub(crate) async fn append_confirming(
     store: &ProjectedStore,
-    _state: &Mutex<State>,
+    _state: crate::state::StateRef<'_>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -80,15 +77,17 @@ pub(crate) async fn append_confirming(
 
 pub(crate) async fn append_request(
     store: &ProjectedStore,
-    _state: &Mutex<State>,
+    _state: crate::state::StateRef<'_>,
     request: AppendRequest,
 ) -> Result<AppendResult, ApiError> {
     let appended = store.append(request).await.map_err(store_error)?;
     Ok(appended)
 }
 
-pub(crate) fn apply(state: &Mutex<State>, events: &[Event]) -> Result<(), ApiError> {
-    let mut state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+pub(crate) fn apply(state: crate::state::StateRef<'_>, events: &[Event]) -> Result<(), ApiError> {
+    let mut state = state
+        .write()
+        .map_err(|_| ApiError::internal("state lock"))?;
     for event in events {
         state.apply(event).map_err(ApiError::internal)?;
     }

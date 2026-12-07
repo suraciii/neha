@@ -91,11 +91,11 @@ pub(super) fn tasks_for_group(
 
 /// The Task event that follows a Run into or out of a wait.
 pub(crate) fn task_transition_for_run(
-    state: &std::sync::Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
     target: TaskState,
 ) -> Option<EventDraft> {
-    let state = state.lock().ok()?;
+    let state = state.read().ok()?;
     let task = state
         .tasks
         .values()
@@ -122,7 +122,7 @@ pub(crate) fn task_transition_for_run(
 /// The capabilities a bot-side Board write needs from the Run it works.
 pub(crate) struct BoardWrite<'a> {
     pub(crate) store: &'a crate::store::ProjectedStore,
-    pub(crate) state: &'a std::sync::Mutex<crate::state::State>,
+    pub(crate) state: crate::state::StateRef<'a>,
     pub(crate) groups: &'a crate::commands::GroupLocks,
     pub(crate) runs: &'a crate::runs::RunQueue,
 }
@@ -159,7 +159,7 @@ pub(super) async fn task_create(
     let (message, task, state) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         group_post(&state, group, account.id)?;
         if let Some(assignee) = assignee {
@@ -278,7 +278,7 @@ pub(super) async fn task_promote(
     let group = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let message = state
             .messages
@@ -302,7 +302,7 @@ pub(super) async fn task_promote(
     let (task_id, state, data) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let root = state
             .messages
@@ -435,7 +435,7 @@ pub(super) async fn task_update(
     let (group, root_message) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = task(&state, task_id)?;
         if !can_manage(&state, &view, account.id) {
@@ -472,7 +472,7 @@ pub(super) async fn task_update(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = task(&state, task_id)?;
         if !can_manage(&state, &view, account.id) {
@@ -499,7 +499,7 @@ pub(super) async fn task_update(
     if let Some(needs) = &needs {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if crate::state::forms_cycle(&state, task_id, needs) {
             return Err(ApiError::invalid_argument(
@@ -510,7 +510,7 @@ pub(super) async fn task_update(
     let transition = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = task(&state, task_id)?;
         if !matches!(view.state, TaskState::Waiting | TaskState::Ready) {
@@ -669,7 +669,7 @@ async fn task_state(
     {
         let current = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = task(&current, task_id)?;
         if !can_manage(&current, &view, account.id) {
@@ -742,7 +742,7 @@ pub(super) async fn task_cancel(
     let group = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = task(&state, task_id)?;
         if !can_manage(&state, &view, account.id) {
@@ -760,7 +760,7 @@ pub(super) async fn task_cancel(
         let run_id = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let view = task(&state, task_id)?;
             if !can_manage(&state, &view, account.id) {
@@ -784,7 +784,7 @@ pub(super) async fn task_cancel(
         let run = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state
                 .runs
@@ -799,7 +799,7 @@ pub(super) async fn task_cancel(
         let (owner, still_bound) = {
             let state = context
                 .state
-                .lock()
+                .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let view = task(&state, task_id)?;
             if !can_manage(&state, &view, account.id) {
@@ -890,7 +890,7 @@ pub(super) async fn task_reopen(
     let group = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = task(&state, task_id)?;
         if view.owner != account.id {
@@ -979,7 +979,7 @@ pub(super) async fn board_update(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .boards
@@ -1038,7 +1038,7 @@ pub(super) async fn board_delete(
     let group_ids = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.groups.keys().copied().collect::<Vec<_>>()
     };
@@ -1049,7 +1049,7 @@ pub(super) async fn board_delete(
     let (owner, groups) = {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .boards
@@ -1174,7 +1174,7 @@ pub(super) async fn group_board_set(
     {
         let state = context
             .state
-            .lock()
+            .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state
             .group_role(group, account.id)
@@ -1233,7 +1233,7 @@ async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<I
 /// Claims ready Tasks for one Group; the Run pump calls it after a Run ends.
 pub(crate) async fn schedule_group(
     store: &crate::store::ProjectedStore,
-    state: &std::sync::Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     groups: &crate::commands::GroupLocks,
     runs: &crate::runs::RunQueue,
     group: Id,
@@ -1245,14 +1245,14 @@ pub(crate) async fn schedule_group(
 /// Claims ready Tasks while the caller already holds the Group lock.
 async fn schedule_group_locked(
     store: &crate::store::ProjectedStore,
-    state: &std::sync::Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     runs: &crate::runs::RunQueue,
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
     let mut queued = Vec::new();
     loop {
         let (task_id, bot) = {
-            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             let group_view = state
                 .groups
                 .get(&group)
@@ -1301,7 +1301,7 @@ async fn schedule_group_locked(
         };
         let _admit = runs.admit(bot).await;
         let (task_id, bot) = {
-            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             let task = task(&state, task_id)?;
             if task.state != TaskState::Ready || task.active_run.is_some() {
                 continue;
@@ -1317,15 +1317,15 @@ async fn schedule_group_locked(
         let run = Id::new();
         let command = Id::new();
         let position = {
-            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             crate::run::admission::queue_position(&state, bot)?
         };
         let owner = {
-            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             task(&state, task_id)?.owner
         };
         let root_message = {
-            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             task(&state, task_id)?.root_message
         };
         let result = json!({
@@ -1400,7 +1400,7 @@ pub(crate) async fn create_from_bot(
     let BoardRun { bot, run, acting } = run;
     let gate = runs.gate(bot).await;
     {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let live = state.runs.get(&run).is_some_and(|run| {
             matches!(
                 run.status,
@@ -1414,7 +1414,7 @@ pub(crate) async fn create_from_bot(
         }
     }
     let (message, task, initial) = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         if !state.groups.contains_key(&group) {
             return Err(ApiError::not_found("no such Group"));
         }
@@ -1491,11 +1491,11 @@ pub(crate) async fn create_from_bot(
 
 /// Returns the Tasks a Group Bot may read.
 pub(crate) fn list_from_bot(
-    state: &std::sync::Mutex<crate::state::State>,
+    state: crate::state::StateRef<'_>,
     group: Id,
     acting: Id,
 ) -> Result<serde_json::Value, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     Ok(json!(tasks_for_group(&state, group, acting)?))
 }
 
@@ -1513,7 +1513,7 @@ pub(crate) async fn settle_from_bot(
     let BoardRun { bot, run, acting } = run;
     let _gate = runs.gate(bot).await;
     let owner = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let live = state.runs.get(&run).is_some_and(|run| {
             matches!(
                 run.status,

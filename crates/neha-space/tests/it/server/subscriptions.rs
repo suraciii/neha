@@ -741,7 +741,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
         running
             .test_fields()
             .state
-            .lock()
+            .write()
             .unwrap()
             .apply(&event)
             .unwrap();
@@ -1738,7 +1738,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         running
             .test_fields()
             .state
-            .lock()
+            .write()
             .unwrap()
             .apply(event)
             .unwrap();
@@ -1815,7 +1815,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         running
             .test_fields()
             .state
-            .lock()
+            .write()
             .unwrap()
             .apply(event)
             .unwrap();
@@ -1861,7 +1861,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         running
             .test_fields()
             .state
-            .lock()
+            .write()
             .unwrap()
             .apply(event)
             .unwrap();
@@ -2013,7 +2013,7 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
         running
             .test_fields()
             .state
-            .lock()
+            .write()
             .unwrap()
             .apply(event)
             .unwrap();

@@ -6,8 +6,6 @@
 //! id when the payload is sensitive. The record then decides the role, because
 //! a role change writes the record and the account row separately.
 
-use std::sync::Mutex;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD;
 use neha::id::Id;
@@ -17,7 +15,6 @@ use sha2::{Digest, Sha256};
 use crate::identity::Account;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
-use crate::state::State;
 
 use super::CommandContext;
 
@@ -169,10 +166,10 @@ fn command_is_read_only(command: &CommandCall) -> bool {
 /// caller may do. A role change writes both, but a crash between the two
 /// leaves the row behind, and this closes that gap for every command.
 fn account_with_recorded_role(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     account: &Account,
 ) -> Result<Account, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let Some(user) = state.users.get(&account.id) else {
         return Err(ApiError::forbidden(
             "this account is not a User of the Space",

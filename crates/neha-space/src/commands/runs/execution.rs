@@ -35,7 +35,7 @@ use crate::runs::{
 };
 use crate::secrets::Secrets;
 use crate::server::ApiError;
-use crate::state::{RunStatus, State};
+use crate::state::RunStatus;
 use crate::store::ProjectedStore;
 
 use super::recovery::CommandRecovery;
@@ -72,7 +72,7 @@ pub(crate) async fn finish_quiet_run(
         ..
     } = deps;
     let store: &ProjectedStore = store;
-    let state: &Mutex<State> = state;
+    let state: crate::state::StateRef<'_> = state;
     let blobs: &Blobs = blobs;
     let local: Option<&LocalSandboxRoot> = local.as_ref();
     let instructions_only: bool = config.skills.instructions_only;
@@ -97,7 +97,7 @@ pub(crate) async fn finish_quiet_run(
         .clone()
         .ok_or_else(|| ApiError::internal("the quiet check has no recorded command"))?;
     let (approval, existing_action) = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         (
             state.latest_approval(pending.run).cloned(),
             state
@@ -131,7 +131,7 @@ pub(crate) async fn finish_quiet_run(
         .await;
     }
     let system_env = bot_environment(state, runtime, &pending, links.hosted_workers(), links)?;
-    let kind = state.lock().ok().and_then(|state| {
+    let kind = state.read().ok().and_then(|state| {
         state
             .computers
             .get(&pending.computer)
@@ -265,7 +265,7 @@ pub(crate) async fn finish_quiet_run(
     // A finished Action is already billed and recorded. Recovery settles that
     // work before considering whether another Action may start.
     let exceeded = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         state.runs.get(&pending.run).and_then(|run| {
             exceeded_budget(
                 run.origin,
@@ -392,7 +392,7 @@ fn quiet_error(error: LoopError) -> ApiError {
 
 async fn finish_quiet_terminal(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     pending: &PendingRun,
     runs: &RunQueue,
     succeeded: bool,
@@ -429,7 +429,7 @@ async fn finish_quiet_terminal(
 
 async fn finish_quiet_cancelled(
     store: &ProjectedStore,
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     pending: &PendingRun,
     runs: &RunQueue,
     error: &str,
@@ -490,7 +490,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         ..
     } = deps;
     let store: &ProjectedStore = store;
-    let state: &Mutex<State> = state;
+    let state: crate::state::StateRef<'_> = state;
     let blobs: &Blobs = blobs;
     let local: Option<&LocalSandboxRoot> = local.as_ref();
     let instructions_only: bool = config.skills.instructions_only;
@@ -628,7 +628,7 @@ pub(super) async fn finish_run_with(
         ..
     } = deps;
     let store: &ProjectedStore = store;
-    let state: &Mutex<State> = state;
+    let state: crate::state::StateRef<'_> = state;
     let blobs: &Blobs = blobs;
     let local: Option<&LocalSandboxRoot> = local.as_ref();
     let instructions_only: bool = config.skills.instructions_only;
@@ -659,7 +659,7 @@ pub(super) async fn finish_run_with(
     // whose local Computer is offline; starting one here anyway fails it the
     // way a User would see a Computer that went away.
     let kind = state
-        .lock()
+        .read()
         .ok()
         .and_then(|state| state.computers.get(&computer).map(|view| view.kind.clone()));
     let runtime = match (kind.as_deref(), links.hosted_workers()) {
@@ -829,7 +829,7 @@ pub(super) async fn finish_run_with(
 /// Builds the tools one run offers through the command surface's MCP capabilities.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn offered_tools(
-    state: &Mutex<State>,
+    state: crate::state::StateRef<'_>,
     local: Option<&LocalSandboxRoot>,
     blobs: &Blobs,
     containerized: bool,
@@ -856,7 +856,7 @@ pub(crate) async fn offered_tools(
     .await;
     let in_group = chat.is_some_and(|chat| {
         state
-            .lock()
+            .read()
             .is_ok_and(|state| state.groups.contains_key(&chat))
     });
     if !in_group {
@@ -916,7 +916,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
 
     fn stdio_spec<'a>(
         &'a self,
-        state: &'a Mutex<State>,
+        state: crate::state::StateRef<'a>,
         local: Option<&'a LocalSandboxRoot>,
         secrets: &'a Secrets,
         bot: Id,
