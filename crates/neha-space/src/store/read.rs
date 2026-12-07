@@ -1301,6 +1301,7 @@ impl_projection_row!(
     at,
     seq
 );
+#[cfg(feature = "postgres")]
 impl_projection_row!(
     TaskRow,
     sqlx::postgres::PgRow,
