@@ -2362,6 +2362,10 @@ pub struct RunListItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reply: Option<Id>,
+    /// The Subagent's title, when this Run belongs to a Subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
     /// Where it came from.
     pub origin: RunOrigin,
     /// Its status.

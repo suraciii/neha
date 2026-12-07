@@ -2027,6 +2027,10 @@ message: string,
  */
 reply?: string, 
 /**
+ * The Subagent's title, when this Run belongs to a Subagent.
+ */
+title?: string, 
+/**
  * Where it came from.
  */
 origin: RunOrigin, 

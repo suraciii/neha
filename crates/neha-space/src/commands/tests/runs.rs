@@ -5405,4 +5405,108 @@ mod read_details {
         assert!(second.get("next_action_cursor").is_none());
         assert_eq!(second["has_later"], json!(false));
     }
+
+    #[tokio::test]
+    async fn run_list_by_thread_returns_empty_for_a_readable_thread_with_no_runs() {
+        let details = Details::open().await;
+        let outsider = details.outsider();
+        let group = Id::new();
+        let root = Id::new();
+        details
+            .space
+            .record(
+                Id::new(),
+                "group-thread",
+                vec![
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(details.owner.id),
+                        json!({"group": group, "owner": details.owner.id, "name": "Ops"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(details.owner.id),
+                        json!({
+                            "chat": group,
+                            "message": root,
+                            "text": "Human-only thread",
+                            "mentions": [],
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let empty = details
+            .call(
+                &details.owner,
+                CommandCall::RunList(RunList {
+                    thread: Some(root),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty["runs"], json!([]));
+        assert!(empty.get("next_cursor").is_none());
+
+        assert_eq!(
+            refused(
+                details
+                    .call(
+                        &outsider,
+                        CommandCall::RunList(RunList {
+                            thread: Some(root),
+                            ..RunList::default()
+                        }),
+                    )
+                    .await
+            )
+            .code(),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            refused(
+                details
+                    .call(
+                        &details.owner,
+                        CommandCall::RunList(RunList {
+                            thread: Some(Id::new()),
+                            ..RunList::default()
+                        }),
+                    )
+                    .await
+            )
+            .code(),
+            ErrorCode::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn run_trace_carries_a_subagent_runs_title() {
+        let details = Details::open().await;
+        let mut child = details.run.clone();
+        child.id = Id::new();
+        child.subagent = Some(Id::new());
+        child.subagent_parent = Some(details.run.id);
+        child.subagent_title = Some("Audit logs".to_owned());
+        details
+            .space
+            .state
+            .write()
+            .unwrap()
+            .runs
+            .insert(child.id, child.clone());
+
+        let shown = details
+            .call(
+                &details.owner,
+                CommandCall::RunTrace(details.trace(details.run.id)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(shown["subagents"][0]["run"], json!(child.id));
+        assert_eq!(shown["subagents"][0]["title"], json!("Audit logs"));
+    }
 }

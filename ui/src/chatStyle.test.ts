@@ -126,6 +126,7 @@ describe("the Group header with an open Thread", () => {
 describe("the opt-in Run details entries", () => {
   it("reveals a reply entry with opacity only and keeps its phone target", () => {
     const entry = rule(view, ".chat__run-entry");
+    expect(declaration(entry, "position")).toBe("absolute");
     expect(declaration(entry, "opacity")).toBe("0");
     expect(declaration(entry, "pointer-events")).toBe("none");
     const shown = ruleWith(view, ".chat__turn:hover .chat__run-entry", "opacity");
@@ -138,6 +139,7 @@ describe("the opt-in Run details entries", () => {
       ),
     ).toBe("1");
     const phone = media(view, "(max-width: 900px)", ".chat__run-entry");
+    expect(declaration(phone, "position")).toBe("static");
     expect(declaration(phone, "opacity")).toBe("1");
     expect(declaration(phone, "min-height")).toBe("40px");
   });

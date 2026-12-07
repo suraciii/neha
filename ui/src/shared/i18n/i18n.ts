@@ -221,7 +221,6 @@ const en = {
   "runDetails.empty": "No steps to show.",
   "runDetails.step": "Step {count}",
   "runDetails.actionError": "The action details could not be loaded.",
-  "runDetails.duration": "{duration}",
 
   "plugins.title": "Plugins",
   "plugins.tabs": "Plugin sections",
@@ -2431,7 +2430,6 @@ const zh: Record<MessageKey, string> = {
   "runDetails.empty": "暂无步骤。",
   "runDetails.step": "第 {count} 步",
   "runDetails.actionError": "无法加载操作详情。",
-  "runDetails.duration": "{duration}",
 
   "plugins.title": "插件",
   "plugins.tabs": "插件页面",

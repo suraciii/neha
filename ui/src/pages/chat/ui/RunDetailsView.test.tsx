@@ -458,15 +458,22 @@ describe("RunDetailsView", () => {
     expect(element<HTMLElement>(h.view.container, ".run-details").contains(lightbox)).toBe(true);
   });
 
-  it("renders Subagents and opens the chosen child Run", async () => {
-    const child = runItem({
+  it("renders Subagents with their title when present and opens the chosen child Run", async () => {
+    const titled = runItem({
       run: "child-1",
+      title: "Audit logs",
       status: "running",
       started_at: "2026-01-01T12:00:00.000Z",
       action_count: 2,
     });
+    const untitled = runItem({
+      run: "child-2",
+      status: "succeeded",
+      started_at: "2026-01-01T12:01:00.000Z",
+      action_count: 1,
+    });
     const onOpenRun = vi.fn();
-    const h = setup(trace({ subagents: [child] }), undefined, onOpenRun);
+    const h = setup(trace({ subagents: [titled, untitled] }), undefined, onOpenRun);
 
     await waitFor(() =>
       expect(h.view.container.querySelector(".run-details__subagents")).toBeTruthy(),
@@ -478,8 +485,14 @@ describe("RunDetailsView", () => {
     );
     expect(row.textContent).toContain("Running");
     expect(row.textContent).toContain("2 calls");
-    expect(row.textContent).toContain("child-1");
+    expect(row.textContent).toContain("Audit logs");
+    expect(row.textContent).not.toContain("child-1");
     expect(row.textContent).not.toContain("—");
+    const fallbackRow = element<HTMLButtonElement>(
+      h.view.container,
+      '[data-run-details-subagent="child-2"]',
+    );
+    expect(fallbackRow.textContent).toContain("child-2");
     fireEvent.click(row);
     expect(onOpenRun).toHaveBeenCalledWith("child-1", row);
   });
@@ -539,13 +552,27 @@ describe("RunDetailsView", () => {
     ).toBe(false);
   });
 
-  it("localizes the title and closes from Back and Escape", async () => {
+  it("localizes the title, thinking level, and duration and closes from Back and Escape", async () => {
     setLocale("zh-CN");
-    const h = setup(trace());
+    const h = setup(
+      trace({
+        run: runItem({
+          model: "test-model",
+          thinking: "off",
+          duration_ms: 1_500,
+        }),
+      }),
+    );
     await waitFor(() =>
-      expect(element<HTMLElement>(h.view.container, ".run-details__title").textContent).toBe(
-        "运行详情",
+      expect(element<HTMLElement>(h.view.container, ".run-details__meta").textContent).toContain(
+        "test-model · 关闭",
       ),
+    );
+    expect(element<HTMLElement>(h.view.container, ".run-details__title").textContent).toBe(
+      "运行详情",
+    );
+    expect(element<HTMLElement>(h.view.container, ".run-details__meta").textContent).toContain(
+      "2 s",
     );
     const back = element<HTMLButtonElement>(h.view.container, ".run-details__back");
     expect(back.getAttribute("aria-label")).toBe("返回");

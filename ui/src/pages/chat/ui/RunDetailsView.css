@@ -161,6 +161,15 @@
   white-space: nowrap;
 }
 
+.run-details__subagent-title {
+  min-width: 0;
+  max-width: 14rem;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .run-details__subagent-id {
   min-width: 0;
   overflow: hidden;
@@ -494,6 +503,14 @@
 
   .run-details__tool {
     max-width: 6rem;
+  }
+
+  .run-details__subagent {
+    gap: var(--sp-2);
+  }
+
+  .run-details__subagent-title {
+    max-width: 8rem;
   }
 
   .run-details__subagent-id {
