@@ -23,12 +23,15 @@ use sqlx::Row;
 
 use crate::entities::{ActionDto, ENTITY_DTO_VERSION, EntityKindName};
 use crate::model::Usage;
-use crate::projection::{CompactionRow, FileRow, MessageRow, PageRow, RunRow, ThreadRow};
+use crate::projection::{
+    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, ThreadRow,
+};
 use crate::state::{
-    BotUsage, ChatStatus, CompactionView, FileView, MessageView, RunView, State, ThreadView,
+    ActionView, BotUsage, ChatStatus, CompactionView, FileView, MessageView, RunView, State,
+    ThreadView,
 };
 
-use super::StoreError;
+use super::{StoreError, StoredRunMetadata, thinking_level_from_text};
 
 /// A Bot's projected Library rows before the caller's Hot ACL is applied.
 #[derive(Clone, Debug)]
@@ -443,6 +446,8 @@ pub(crate) enum ReadRequest {
     Run {
         run: Id,
     },
+    Runs(RunReadRequest),
+    Subagents(SubagentQuery),
     BotUsages {
         bot: Option<Id>,
         now: Timestamp,
@@ -474,12 +479,27 @@ pub(crate) enum ReadRequest {
     Metrics,
 }
 
+/// The body of one backend-neutral Run history read.
+#[derive(Clone, Debug)]
+pub(crate) enum RunReadRequest {
+    /// One Run of any status, with its full action rows.
+    One(Id),
+    /// The terminal page and active markers for one authorized list scope.
+    List(RunListQuery),
+    /// The Subagent Runs one parent trace lists.
+    Children(RunChildrenQuery),
+    /// The named Runs needed to fill Message summaries.
+    Ids(Vec<Id>),
+}
+
 #[derive(Debug)]
 pub(crate) enum ReadResponse {
     Messages(Vec<MessageView>),
     Threads(Vec<ThreadSnapshot>),
     Files(Vec<FileView>),
     Run(Box<Option<RunView>>),
+    Runs(RunSnapshotBatch),
+    Subagents(SubagentBatch),
     BotUsages(HashMap<Id, BotUsage>),
     File(Option<FileView>),
     ActionImage(Option<String>),
@@ -527,6 +547,20 @@ impl ReadResponse {
         match self {
             Self::Run(run) => Ok(*run),
             _ => Err(Self::wrong_response("run")),
+        }
+    }
+
+    pub(crate) fn runs(self) -> Result<RunSnapshotBatch, StoreError> {
+        match self {
+            Self::Runs(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("Run history")),
+        }
+    }
+
+    pub(crate) fn subagents(self) -> Result<SubagentBatch, StoreError> {
+        match self {
+            Self::Subagents(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("Subagent history")),
         }
     }
 
@@ -629,6 +663,7 @@ pub(crate) const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, c
 pub(crate) const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
 pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered";
+pub(crate) const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256";
 pub(crate) const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
 
 // PostgreSQL stores the portable boolean/count columns as INTEGER. Decode them
@@ -639,6 +674,7 @@ pub(crate) const PG_MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run
 pub(crate) const PG_THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count::BIGINT AS reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet::BIGINT AS quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual::BIGINT AS standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable::BIGINT AS cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered::BIGINT AS delivered";
+pub(crate) const PG_ACTION_COLUMNS: &str = "action_id, run_id, step::BIGINT AS step, seq, tool, arguments_json, server_id, skill_id, script, script_sha256, finished::BIGINT AS finished, status, output, shell_json, truncated::BIGINT AS truncated, omitted_bytes, error, image_sha256";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only::BIGINT AS read_only, current_version::BIGINT AS current_version, media_type, size, sha256, created, updated, seq";
 
@@ -699,6 +735,151 @@ pub(crate) struct RunUsageRow {
     pub(crate) reasoning: i64,
 }
 
+/// The Conversations whose current Hot ACL may authorize a Run page.
+#[derive(Clone, Debug)]
+pub(crate) struct RunListQuery {
+    pub(crate) acting: Id,
+    pub(crate) chats: Vec<Id>,
+    pub(crate) bot: Option<Id>,
+    pub(crate) chat: Option<Id>,
+    pub(crate) thread: Option<Id>,
+    pub(crate) before_seq: Option<Seq>,
+    /// The maximum number of terminal rows to fetch. Active markers are not
+    /// capped, so the caller can merge them into the same page.
+    pub(crate) terminal_limit: usize,
+}
+
+/// The child Runs one trace header lists.
+#[derive(Clone, Debug)]
+pub(crate) struct RunChildrenQuery {
+    pub(crate) parent: Id,
+    pub(crate) acting: Id,
+    pub(crate) chat: Id,
+    pub(crate) limit: usize,
+}
+
+/// The scope of one Subagent history read.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SubagentQuery {
+    pub(crate) chat: Option<Id>,
+    pub(crate) bot: Option<Id>,
+    pub(crate) acting: Option<Id>,
+    pub(crate) subagent: Option<Id>,
+    /// `None` does not filter by Thread; `Some(None)` selects the Chat-level
+    /// anchor, and `Some(Some(thread))` selects one Group Thread.
+    pub(crate) thread: Option<Option<Id>>,
+    pub(crate) limit: Option<usize>,
+}
+
+/// One projected Run and the auxiliary values its history view needs.
+#[derive(Clone, Debug)]
+pub(crate) struct RunSnapshot {
+    pub(crate) run: RunView,
+    pub(crate) thread: Option<Id>,
+    pub(crate) metadata: Option<StoredRunMetadata>,
+    pub(crate) has_reasoning: bool,
+    /// Only the fields needed to count external calls in list and summary
+    /// reads. Full actions are loaded only for a one-Run detail read.
+    pub(crate) action_tools: Vec<RunActionTool>,
+}
+
+/// The small action projection used by list and Message summary reads.
+#[derive(Clone, Debug)]
+pub(crate) struct RunActionTool {
+    pub(crate) tool: String,
+    pub(crate) server: Option<Id>,
+}
+
+/// One SQL snapshot of Run rows. `watermark` fences the Hot active overlay so
+/// a list never mixes a newer Hot row with an older terminal page.
+#[derive(Clone, Debug)]
+pub(crate) struct RunSnapshotBatch {
+    pub(crate) runs: Vec<RunSnapshot>,
+    pub(crate) watermark: Seq,
+}
+
+/// The Subagent fields list/show/stop need without loading Run bodies.
+#[derive(Clone, Debug)]
+pub(crate) struct SubagentRun {
+    pub(crate) id: Id,
+    pub(crate) subagent: Id,
+    pub(crate) chat: Id,
+    pub(crate) bot: Id,
+    pub(crate) acting: Id,
+    pub(crate) origin: RunOrigin,
+    pub(crate) seq: Seq,
+    pub(crate) started_at: Option<Timestamp>,
+    pub(crate) status: RunStatus,
+    pub(crate) title: Option<String>,
+    pub(crate) result: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) steps: u32,
+    pub(crate) plan: u32,
+}
+
+/// One consistent Subagent history read.
+#[derive(Clone, Debug)]
+pub(crate) struct SubagentBatch {
+    pub(crate) runs: Vec<SubagentRun>,
+}
+
+/// The joined Run row decoded without trusting malformed legacy JSON.
+#[derive(Debug)]
+pub(crate) struct RunReadRow {
+    pub(crate) run: RunRow,
+    pub(crate) finished_at: Option<i64>,
+    pub(crate) model_name: Option<String>,
+    pub(crate) thinking_level: Option<String>,
+    pub(crate) reasoning_present: i64,
+}
+
+impl RunReadRow {
+    pub(crate) fn into_snapshot(self) -> Result<RunSnapshot, StoreError> {
+        let has_reasoning = boolean(self.reasoning_present)?;
+        let metadata = self
+            .model_name
+            .map(|model_name| {
+                Ok::<StoredRunMetadata, StoreError>(StoredRunMetadata {
+                    run: id(self.run.run_id.clone())?,
+                    model_name,
+                    thinking_level: thinking_level_from_text(self.thinking_level)?,
+                    has_reasoning,
+                })
+            })
+            .transpose()?;
+        let thread = optional_id(self.run.thread_id.clone())?;
+        let finished_at = optional_timestamp(self.finished_at)?;
+        let mut run = self.run.into_view()?;
+        run.finished_at = finished_at;
+        Ok(RunSnapshot {
+            run,
+            thread,
+            metadata,
+            has_reasoning,
+            action_tools: Vec::new(),
+        })
+    }
+}
+
+/// The slim Subagent row returned by both SQL backends.
+#[derive(Debug)]
+pub(crate) struct SubagentReadRow {
+    pub(crate) run_id: String,
+    pub(crate) subagent: String,
+    pub(crate) chat_id: String,
+    pub(crate) bot_id: String,
+    pub(crate) acting_id: String,
+    pub(crate) origin: String,
+    pub(crate) seq: i64,
+    pub(crate) started_at: Option<i64>,
+    pub(crate) status: String,
+    pub(crate) subagent_title: Option<String>,
+    pub(crate) result: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) step_count: i64,
+    pub(crate) plan_count: i64,
+}
+
 macro_rules! impl_projection_row {
     ($row:ty, $row_type:ty, $($field:ident),+ $(,)?) => {
         impl<'r> sqlx::FromRow<'r, $row_type> for $row {
@@ -710,6 +891,88 @@ macro_rules! impl_projection_row {
         }
     };
 }
+
+macro_rules! impl_run_read_row {
+    ($row:ty) => {
+        impl<'r> sqlx::FromRow<'r, $row> for RunReadRow {
+            fn from_row(row: &'r $row) -> Result<Self, sqlx::Error> {
+                Ok(Self {
+                    run: <RunRow as sqlx::FromRow<'r, $row>>::from_row(row)?,
+                    finished_at: row.try_get("finished_at")?,
+                    model_name: row.try_get("model_name")?,
+                    thinking_level: row.try_get("thinking_level")?,
+                    reasoning_present: row.try_get("reasoning_present")?,
+                })
+            }
+        }
+    };
+}
+
+impl_run_read_row!(sqlx::sqlite::SqliteRow);
+#[cfg(feature = "postgres")]
+impl_run_read_row!(sqlx::postgres::PgRow);
+
+impl_projection_row!(
+    SubagentReadRow,
+    sqlx::sqlite::SqliteRow,
+    run_id,
+    subagent,
+    chat_id,
+    bot_id,
+    acting_id,
+    origin,
+    seq,
+    started_at,
+    status,
+    subagent_title,
+    result,
+    error,
+    step_count,
+    plan_count
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    SubagentReadRow,
+    sqlx::postgres::PgRow,
+    run_id,
+    subagent,
+    chat_id,
+    bot_id,
+    acting_id,
+    origin,
+    seq,
+    started_at,
+    status,
+    subagent_title,
+    result,
+    error,
+    step_count,
+    plan_count
+);
+
+impl SubagentReadRow {
+    pub(crate) fn into_run(self) -> Result<SubagentRun, StoreError> {
+        Ok(SubagentRun {
+            id: id(self.run_id)?,
+            subagent: id(self.subagent)?,
+            chat: id(self.chat_id)?,
+            bot: id(self.bot_id)?,
+            acting: id(self.acting_id)?,
+            origin: scalar(self.origin)?,
+            seq: seq(self.seq)?,
+            started_at: optional_timestamp(self.started_at)?,
+            status: scalar(self.status)?,
+            title: self.subagent_title,
+            result: self.result,
+            error: self.error,
+            steps: count(self.step_count)?,
+            plan: count(self.plan_count)?,
+        })
+    }
+}
+
+pub(crate) const ACTIVE_RUN_STATUSES: &str = "'queued', 'running', 'waiting'";
+pub(crate) const TERMINAL_RUN_STATUSES: &str = "'succeeded', 'failed', 'cancelled'";
 
 impl_projection_row!(
     MessageRow,
@@ -945,6 +1208,51 @@ impl_projection_row!(
     input,
     result,
     delivered
+);
+impl_projection_row!(
+    ActionRow,
+    sqlx::sqlite::SqliteRow,
+    action_id,
+    run_id,
+    step,
+    seq,
+    tool,
+    arguments_json,
+    server_id,
+    skill_id,
+    script,
+    script_sha256,
+    finished,
+    status,
+    output,
+    shell_json,
+    truncated,
+    omitted_bytes,
+    error,
+    image_sha256
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    ActionRow,
+    sqlx::postgres::PgRow,
+    action_id,
+    run_id,
+    step,
+    seq,
+    tool,
+    arguments_json,
+    server_id,
+    skill_id,
+    script,
+    script_sha256,
+    finished,
+    status,
+    output,
+    shell_json,
+    truncated,
+    omitted_bytes,
+    error,
+    image_sha256
 );
 impl_projection_row!(
     PageRow,
@@ -1015,7 +1323,7 @@ fn id(text: String) -> Result<Id, StoreError> {
     text.parse().map_err(|_| corrupt("id is not a UUID"))
 }
 
-fn optional_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
+pub(crate) fn optional_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
     text.map(id).transpose()
 }
 
@@ -1410,6 +1718,30 @@ impl RunRow {
             actions: json(&self.actions_json)?,
             plan: json(&self.plan_json)?,
             waiting: optional_json(self.waiting_json)?,
+        })
+    }
+}
+
+impl ActionRow {
+    pub(crate) fn into_view(self) -> Result<ActionView, StoreError> {
+        Ok(ActionView {
+            id: id(self.action_id)?,
+            step: u32::try_from(self.step)
+                .map_err(|_| corrupt("projection action step is out of range"))?,
+            tool: self.tool,
+            arguments: json(&self.arguments_json)?,
+            server: optional_id(self.server_id)?,
+            skill: optional_id(self.skill_id)?,
+            script: self.script,
+            script_sha256: self.script_sha256,
+            finished: boolean(self.finished)?,
+            status: scalar(self.status)?,
+            output: self.output,
+            shell: optional_json(self.shell_json)?,
+            truncated: boolean(self.truncated)?,
+            omitted_bytes: bytes(self.omitted_bytes)?,
+            error: self.error,
+            image: self.image_sha256,
         })
     }
 }

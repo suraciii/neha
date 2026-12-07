@@ -9,16 +9,25 @@ use serde_json::json;
 use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::{RunStatus, RunView, State};
+use crate::store::read::{SubagentQuery, SubagentRun};
 
-use super::runs::may_stop_run;
+use super::runs::may_stop_run_identity;
 use super::{CommandContext, Outcome, append, existing, existing_outcome, json_error, store_error};
 
 /// Lists the Subagents in one Conversation.
-pub(super) fn list(
+pub(super) async fn list(
     context: &CommandContext<'_>,
     account: &Account,
     chat: Id,
 ) -> Result<Outcome, ApiError> {
+    let batch = context
+        .store
+        .subagent_runs(SubagentQuery {
+            chat: Some(chat),
+            ..SubagentQuery::default()
+        })
+        .await
+        .map_err(store_error)?;
     let state = context
         .state
         .read()
@@ -26,12 +35,10 @@ pub(super) fn list(
     if !state.reads_conversation(chat, account.id) {
         return Err(ApiError::not_found("no such Conversation"));
     }
-    let mut grouped: BTreeMap<Id, Vec<&RunView>> = BTreeMap::new();
-    for run in state.runs.values() {
-        if run.chat == chat
-            && let Some(subagent) = run.subagent
-        {
-            grouped.entry(subagent).or_default().push(run);
+    let mut grouped: BTreeMap<Id, Vec<SubagentRun>> = BTreeMap::new();
+    for run in batch.runs {
+        if run.chat == chat {
+            grouped.entry(run.subagent).or_default().push(run);
         }
     }
     for runs in grouped.values_mut() {
@@ -42,10 +49,18 @@ pub(super) fn list(
         let latest = runs.last().expect("a grouped Subagent has a Run");
         items.push(json!({
             "subagent": subagent,
-            "title": latest.subagent_title,
+            "title": latest.title,
             "status": latest.status,
             "runs": runs.len(),
-            "can_stop": may_stop_run(&state, latest, account.id).is_ok(),
+            "can_stop": may_stop_run_identity(
+                &state,
+                latest.bot,
+                latest.chat,
+                latest.acting,
+                latest.origin,
+                account.id,
+            )
+            .is_ok(),
         }));
     }
     Ok(Outcome {
@@ -57,38 +72,41 @@ pub(super) fn list(
 }
 
 /// Shows one Subagent; a caller who is not its Acting User reads the summary.
-pub(super) fn show(
+pub(super) async fn show(
     context: &CommandContext<'_>,
     account: &Account,
     subagent: Id,
 ) -> Result<Outcome, ApiError> {
+    let run = latest_subagent(context, account, subagent).await?;
     let state = context
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    let Some(latest) = latest_run(&state, subagent) else {
-        return Err(ApiError::not_found("no such Subagent"));
-    };
-    if !state.reads_conversation(latest.chat, account.id) {
-        return Err(ApiError::not_found("no such Subagent"));
-    }
-    let acting = latest.acting == account.id;
-    let output = acting.then_some(latest.result.clone()).flatten();
-    let error = acting.then_some(latest.error.clone()).flatten();
+    let acting = run.acting == account.id;
+    let output = acting.then_some(run.result.clone()).flatten();
+    let error = acting.then_some(run.error.clone()).flatten();
     Ok(Outcome {
         committed: None,
         result: json!({
             "subagent": subagent,
-            "title": latest.subagent_title,
-            "status": latest.status,
-            "acting": latest.acting,
-            "chat": latest.chat,
-            "run": latest.id,
-            "started_at": latest.started_at,
+            "title": run.title,
+            "status": run.status,
+            "acting": run.acting,
+            "chat": run.chat,
+            "run": run.id,
+            "started_at": run.started_at,
             "error": error,
-            "steps": latest.steps.len(),
-            "plan": latest.plan.len(),
-            "can_stop": may_stop_run(&state, &latest, account.id).is_ok(),
+            "steps": run.steps,
+            "plan": run.plan,
+            "can_stop": may_stop_run_identity(
+                &state,
+                run.bot,
+                run.chat,
+                run.acting,
+                run.origin,
+                account.id,
+            )
+            .is_ok(),
             "output": output,
         }),
         queued: Vec::new(),
@@ -96,7 +114,7 @@ pub(super) fn show(
     })
 }
 
-/// Stops the Subagent's active Run, or reports the end it already has.
+/// Stops the Subagent's active Runs, or reports the end it already has.
 pub(super) async fn stop(
     context: &CommandContext<'_>,
     account: &Account,
@@ -107,37 +125,74 @@ pub(super) async fn stop(
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
     }
-    let latest = {
+    let latest = latest_subagent(context, account, subagent).await?;
+    let _gate = context.runs.gate(latest.bot).await;
+    let batch = context
+        .store
+        .subagent_runs(SubagentQuery {
+            subagent: Some(subagent),
+            ..SubagentQuery::default()
+        })
+        .await
+        .map_err(store_error)?;
+    let latest = batch
+        .runs
+        .first()
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no such Subagent"))?;
+    {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let Some(latest) = latest_run(&state, subagent) else {
-            return Err(ApiError::not_found("no such Subagent"));
-        };
         if !state.reads_conversation(latest.chat, account.id) {
             return Err(ApiError::not_found("no such Subagent"));
         }
-        latest
-    };
-    let _gate = context.runs.gate(latest.bot).await;
+        may_stop_run_identity(
+            &state,
+            latest.bot,
+            latest.chat,
+            latest.acting,
+            latest.origin,
+            account.id,
+        )?;
+    }
+    let active_ids = batch
+        .runs
+        .iter()
+        .filter(|run| {
+            matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            )
+        })
+        .map(|run| run.id)
+        .collect::<Vec<_>>();
     let (target, stopped) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let target =
-            latest_run(&state, subagent).ok_or_else(|| ApiError::not_found("no such Subagent"))?;
-        may_stop_run(&state, &target, account.id)?;
+        let runs = active_ids
+            .iter()
+            .filter_map(|id| state.runs.get(id))
+            .filter(|run| {
+                matches!(
+                    run.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         let stopped = stop_drafts(
             &state,
             subagent,
-            target.bot,
-            target.chat,
-            target.acting,
-            None,
+            latest.bot,
+            latest.chat,
+            latest.acting,
+            &runs,
         );
-        (target, stopped)
+        (latest, stopped)
     };
     let Some(stopped) = stopped else {
         let result = json!({"subagent": subagent, "status": target.status});
@@ -183,12 +238,40 @@ pub(super) async fn stop(
     })
 }
 
+async fn latest_subagent(
+    context: &CommandContext<'_>,
+    account: &Account,
+    subagent: Id,
+) -> Result<SubagentRun, ApiError> {
+    let batch = context
+        .store
+        .subagent_runs(SubagentQuery {
+            subagent: Some(subagent),
+            limit: Some(1),
+            ..SubagentQuery::default()
+        })
+        .await
+        .map_err(store_error)?;
+    let run = batch
+        .runs
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::not_found("no such Subagent"))?;
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    if !state.reads_conversation(run.chat, account.id) {
+        return Err(ApiError::not_found("no such Subagent"));
+    }
+    Ok(run)
+}
+
 /// The one authoritative draft builder for stopping a Subagent.
 ///
-/// It ends every active or queued Run of the Subagent, not just the newest:
-/// a `subagent_send` queued behind a stopped Run must not start next. A
-/// `thread` scope of `None` covers the whole Conversation; `Some(None)` is the
-/// Chat-level anchor and `Some(Some(id))` is one Group Thread.
+/// The caller selects active Runs from `proj_runs` (including its Thread
+/// anchor) under the Bot gate. This builder only reads their Hot actions, which
+/// remain execution state, and ends every selected Run in one transaction.
 pub(crate) struct StopDrafts {
     pub(crate) drafts: Vec<EventDraft>,
     pub(crate) answer: String,
@@ -201,35 +284,21 @@ pub(crate) fn stop_drafts(
     bot: Id,
     chat: Id,
     acting: Id,
-    thread: Option<Option<Id>>,
+    selected: &[RunView],
 ) -> Option<StopDrafts> {
-    let mut runs: Vec<&RunView> = state
-        .runs
-        .values()
+    let mut runs = selected
+        .iter()
         .filter(|run| {
             run.subagent == Some(subagent)
                 && run.bot == bot
                 && run.chat == chat
                 && run.acting == acting
+                && matches!(
+                    run.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                )
         })
-        .filter(|run| match thread {
-            None => true,
-            Some(thread) => {
-                let anchor = state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == run.message)
-                    .and_then(|message| message.thread_id);
-                anchor == thread
-            }
-        })
-        .filter(|run| {
-            matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            )
-        })
-        .collect();
+        .collect::<Vec<_>>();
     runs.sort_by_key(|run| run.seq);
     if runs.is_empty() {
         return None;
@@ -283,13 +352,4 @@ pub(crate) fn stop_drafts(
         answer,
         runs: ids,
     })
-}
-
-fn latest_run(state: &State, subagent: Id) -> Option<RunView> {
-    state
-        .runs
-        .values()
-        .filter(|run| run.subagent == Some(subagent))
-        .max_by_key(|run| run.seq)
-        .cloned()
 }

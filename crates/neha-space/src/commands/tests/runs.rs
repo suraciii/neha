@@ -4412,8 +4412,14 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
             .map(|run| run.id)
             .next()
             .unwrap();
+        let runs = state
+            .runs
+            .values()
+            .filter(|run| run.subagent == Some(subagent))
+            .cloned()
+            .collect::<Vec<_>>();
         (
-            crate::commands::subagents::stop_drafts(&state, subagent, bot, chat, owner, None)
+            crate::commands::subagents::stop_drafts(&state, subagent, bot, chat, owner, &runs)
                 .unwrap(),
             second,
         )
@@ -4563,6 +4569,8 @@ mod read_details {
             let bot = Id::new();
             let chat = Id::new();
             let mut run = run_view(None);
+            run.seq = Seq::ZERO;
+            run.started = Some(Seq::ZERO);
             run.bot = bot;
             run.chat = chat;
             run.acting = owner.id;
@@ -4660,6 +4668,70 @@ mod read_details {
                 .unwrap()
                 .runs
                 .insert(run.id, run.clone());
+        }
+
+        async fn record_run(&self, run: &RunView, started: bool) {
+            self.record_run_at(run, started, None).await;
+        }
+
+        async fn record_run_at(&self, run: &RunView, started: bool, at: Option<Timestamp>) {
+            self.space.state.write().unwrap().runs.remove(&run.id);
+            let mut drafts = vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(self.bot),
+                    json!({
+                        "run": run.id,
+                        "chat": run.chat,
+                        "bot": run.bot,
+                        "command": run.command,
+                        "message": run.message,
+                        "settles_command": false,
+                        "origin": run.origin,
+                        "subagent": run.subagent,
+                        "subagent_title": run.subagent_title,
+                        "subagent_parent": run.subagent_parent,
+                        "input": run.input,
+                    }),
+                )
+                .acting(self.owner.id),
+            ];
+            if started {
+                drafts.push(
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(self.bot),
+                        json!({
+                            "run": run.id,
+                            "chat": run.chat,
+                            "bot": run.bot,
+                            "command": run.command,
+                            "message": run.message,
+                        }),
+                    )
+                    .acting(self.owner.id),
+                );
+                if let Some(usage) = run.usage {
+                    drafts.push(
+                        EventDraft::new(
+                            EventKind::RunStep,
+                            Author::Bot(self.bot),
+                            json!({
+                                "run": run.id,
+                                "step": 1,
+                                "usage": usage,
+                                "tool_calls": 0,
+                            }),
+                        )
+                        .acting(self.owner.id),
+                    );
+                }
+            }
+            let mut request = AppendRequest::new(Id::new(), "run-list-fixture".to_owned(), drafts);
+            if let Some(at) = at {
+                request = request.with_at(at);
+            }
+            self.space.store.append(request).await.unwrap();
         }
 
         async fn record_reasoning(
@@ -5083,28 +5155,83 @@ mod read_details {
                 .push(action(step, "shell", json!({"command": "true"}), "ok"));
         }
         details.replace_run(&run);
-        details
-            .space
-            .state
-            .write()
-            .unwrap()
-            .apply(&Event {
-                seq: Seq::from_i64(3).unwrap(),
-                kind: EventKind::RunFinished,
-                version: neha::record::KIND_VERSION,
-                at: Timestamp::from_microseconds(2_500_000).unwrap(),
-                author: Author::Bot(details.bot),
-                acting: Some(details.owner.id),
-                command: Some(Id::new()),
-                data: json!({
+        details.space.state.write().unwrap().runs.remove(&run.id);
+        let mut drafts = vec![
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "chat": run.chat,
+                    "bot": run.bot,
+                    "command": run.command,
+                    "message": run.message,
+                    "settles_command": false,
+                }),
+            )
+            .acting(details.owner.id),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "chat": run.chat,
+                    "bot": run.bot,
+                    "command": run.command,
+                    "message": run.message,
+                }),
+            )
+            .acting(details.owner.id),
+        ];
+        for action in &run.actions {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(details.bot),
+                    json!({
+                        "run": run.id,
+                        "step": action.step,
+                        "action": action.id,
+                        "tool": action.tool,
+                        "arguments": action.arguments,
+                    }),
+                )
+                .acting(details.owner.id),
+            );
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(details.bot),
+                    json!({
+                        "run": run.id,
+                        "step": action.step,
+                        "action": action.id,
+                        "tool": action.tool,
+                        "status": "succeeded",
+                        "output": action.output,
+                    }),
+                )
+                .acting(details.owner.id),
+            );
+        }
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(details.bot),
+                json!({
                     "run": run.id,
                     "status": "failed",
                     "reply": null,
                     "usage": null,
                     "error": "boom",
                 }),
-            })
-            .unwrap();
+            )
+            .acting(details.owner.id),
+        );
+        details
+            .space
+            .record(Id::new(), "failed-run", drafts, json!({}))
+            .await;
         let mut request = details.trace(run.id);
         request.direction = Some(TraceDirection::Backward);
         request.limit = Some(20);
@@ -5444,25 +5571,19 @@ mod read_details {
                 reasoning: 5,
             });
             details
-                .space
-                .state
-                .write()
-                .unwrap()
-                .runs
-                .insert(run.id, run);
+                .record_run_at(
+                    &run,
+                    true,
+                    Some(Timestamp::from_microseconds(micros).unwrap()),
+                )
+                .await;
         }
         let mut child = details.run.clone();
         child.id = Id::new();
         child.subagent = Some(Id::new());
         child.subagent_parent = Some(details.run.id);
         child.started_at = Some(Timestamp::from_microseconds(40_000_000).unwrap());
-        details
-            .space
-            .state
-            .write()
-            .unwrap()
-            .runs
-            .insert(child.id, child);
+        details.record_run(&child, true).await;
 
         let first = details
             .call(
@@ -5478,7 +5599,7 @@ mod read_details {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0]["started_at"], json!("1970-01-01T00:00:30Z"));
         assert_eq!(runs[0]["total_tokens"], json!(10));
-        let cursor = neha::seq::Seq::from_i64(2).unwrap();
+        let cursor = neha::seq::Seq::from_i64(5).unwrap();
         assert_eq!(first["next_cursor"], json!(cursor));
         let second = details
             .call(
@@ -5654,21 +5775,27 @@ mod read_details {
         newest.seq = Seq::from_i64(30).unwrap();
         newest.started = Some(newest.seq);
         newest.started_at = Some(Timestamp::from_microseconds(30_000_000).unwrap());
-        newest.status = RunStatus::Succeeded;
+        newest.status = RunStatus::Running;
         let mut older = newest.clone();
         older.id = Id::new();
         older.seq = Seq::from_i64(20).unwrap();
         older.started = Some(older.seq);
         older.started_at = Some(Timestamp::from_microseconds(20_000_000).unwrap());
-        for run in [queued.clone(), newest.clone(), older.clone()] {
-            details
-                .space
-                .state
-                .write()
-                .unwrap()
-                .runs
-                .insert(run.id, run);
-        }
+        details
+            .record_run_at(
+                &older,
+                true,
+                Some(Timestamp::from_microseconds(20_000_000).unwrap()),
+            )
+            .await;
+        details
+            .record_run_at(
+                &newest,
+                true,
+                Some(Timestamp::from_microseconds(30_000_000).unwrap()),
+            )
+            .await;
+        details.record_run(&queued, false).await;
 
         let first = details
             .call(
@@ -5840,13 +5967,7 @@ mod read_details {
         child.subagent = Some(Id::new());
         child.subagent_parent = Some(details.run.id);
         child.subagent_title = Some("Audit logs".to_owned());
-        details
-            .space
-            .state
-            .write()
-            .unwrap()
-            .runs
-            .insert(child.id, child.clone());
+        details.record_run(&child, true).await;
 
         let shown = details
             .call(

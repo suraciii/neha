@@ -103,23 +103,35 @@ pub(super) fn may_stop_run(
     run: &crate::state::RunView,
     account: Id,
 ) -> Result<(), ApiError> {
+    may_stop_run_identity(state, run.bot, run.chat, run.acting, run.origin, account)
+}
+
+/// The Bot/Chat/Group authority shared by Hot and projected stop targets.
+pub(crate) fn may_stop_run_identity(
+    state: &crate::state::State,
+    bot_id: Id,
+    chat: Id,
+    acting: Id,
+    origin: neha::record::RunOrigin,
+    account: Id,
+) -> Result<(), ApiError> {
     let refused = || ApiError::not_found("no such run");
-    if run.acting == account {
+    if acting == account {
         return Ok(());
     }
-    let bot = state.bots.get(&run.bot).ok_or_else(refused)?;
-    if run.origin == neha::record::RunOrigin::BoardTask {
+    let bot = state.bots.get(&bot_id).ok_or_else(refused)?;
+    if origin == neha::record::RunOrigin::BoardTask {
         if bot.owner == account {
             return Ok(());
         }
         if state
-            .group_role(run.chat, account)
+            .group_role(chat, account)
             .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
         {
             return Ok(());
         }
     }
-    if bot.owner == account && !bot.access.allows(bot.owner, run.acting) {
+    if bot.owner == account && !bot.access.allows(bot.owner, acting) {
         return Ok(());
     }
     Err(refused())
@@ -215,47 +227,35 @@ async fn stop_target(
     account: &Account,
     run: Id,
 ) -> Result<(RunView, RunStatus), ApiError> {
-    let hot = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .runs
-        .get(&run)
-        .cloned();
-    if let Some(target) = hot.filter(run_is_active) {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        may_stop_run(&state, &target, account.id)?;
-        let status = target.status;
-        return Ok((target, status));
-    }
-
     let projected = context
         .store
-        .reader()
-        .run_by_id(run)
+        .run_snapshot(run)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ApiError::not_found("no such run"))?;
+        .ok_or_else(|| ApiError::not_found("no such run"))?
+        .run;
     let state = context
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    // A terminal SQL row may have been read while Hot still held the preceding
-    // active state. Prefer that execution state rather than inventing a queue
-    // position or stopping work the projection has not caught up with yet.
+    if !run_is_active(&projected) {
+        may_stop_run_identity(
+            &state,
+            projected.bot,
+            projected.chat,
+            projected.acting,
+            projected.origin,
+            account.id,
+        )?;
+        let status = projected.status;
+        return Ok((projected, status));
+    }
     if let Some(target) = state.runs.get(&run).filter(|target| run_is_active(target)) {
         may_stop_run(&state, target, account.id)?;
-        return Ok((target.clone(), target.status));
+        let status = target.status;
+        return Ok((target.clone(), status));
     }
-    if !state.runs.contains_key(&run) {
-        return Err(ApiError::not_found("no such run"));
-    }
-    may_stop_run(&state, &projected, account.id)?;
-    let status = projected.status;
-    Ok((projected, status))
+    Err(ApiError::not_found("no such run"))
 }
 
 /// The events that end a Run the acting User stops, and the result confirming
@@ -446,6 +446,16 @@ pub(super) async fn run_show(
     account: &Account,
     run: Id,
 ) -> Result<Outcome, ApiError> {
+    if let Some(projected) = context.store.run_snapshot(run).await.map_err(store_error)?
+        && !run_is_active(&projected.run)
+    {
+        return read(context.state, |state| {
+            if projected.run.acting != account.id {
+                return Err(ApiError::not_found("no such run"));
+            }
+            show_run_value(state, &projected.run, account.id)
+        });
+    }
     {
         let state = context
             .state
@@ -456,22 +466,7 @@ pub(super) async fn run_show(
         }
     }
 
-    let projected = context
-        .store
-        .reader()
-        .run_by_id(run)
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| ApiError::not_found("no such run"))?;
-    read(context.state, |state| {
-        if let Some(active) = state.runs.get(&run).filter(|run| run_is_active(run)) {
-            return show_run_value(state, active, account.id);
-        }
-        if !state.runs.contains_key(&run) {
-            return Err(ApiError::not_found("no such run"));
-        }
-        show_run_value(state, &projected, account.id)
-    })
+    Err(ApiError::not_found("no such run"))
 }
 
 fn run_outcome(result: Value) -> Outcome {
@@ -512,7 +507,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::state::{ActionView, RunView, StepView};
+    use crate::state::{ActionView, BotView, ChatStatus, ChatView, RunView, StepView};
 
     #[tokio::test]
     async fn run_show_keeps_a_finished_runs_history() {
@@ -556,6 +551,27 @@ mod tests {
         }];
         {
             let mut state = space.state.write().unwrap();
+            state.bots.insert(
+                run.bot,
+                BotView {
+                    id: run.bot,
+                    owner: run.acting,
+                    ..super::super::fixtures::bot_view()
+                },
+            );
+            state.chats.insert(
+                run.chat,
+                ChatView {
+                    id: run.chat,
+                    owner: run.acting,
+                    bot: run.bot,
+                    status: ChatStatus::Idle,
+                    active_run: None,
+                    plan: None,
+                    waiting: None,
+                    background: None,
+                },
+            );
             state.runs.insert(run.id, run.clone());
             state.replies.insert(run.id, Vec::new());
             state.run_steers.insert(run.id, Vec::new());
@@ -566,11 +582,101 @@ mod tests {
                 .memory_answers
                 .insert((run.id, 1, "memory-call".to_owned()), "answer".to_owned());
         }
+        space.state.write().unwrap().runs.remove(&run.id);
         space
             .record(
                 Id::new(),
                 "finished-run",
                 vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "chat": run.chat,
+                            "bot": run.bot,
+                            "command": run.command,
+                            "message": run.message,
+                            "settles_command": false,
+                        }),
+                    )
+                    .acting(run.acting),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "chat": run.chat,
+                            "bot": run.bot,
+                            "command": run.command,
+                            "message": run.message,
+                        }),
+                    )
+                    .acting(run.acting),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "step": 1,
+                            "action": run.actions[0].id,
+                            "tool": "shell",
+                            "arguments": {"command": "true"},
+                        }),
+                    )
+                    .acting(run.acting),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "step": 1,
+                            "action": run.actions[0].id,
+                            "tool": "shell",
+                            "status": "succeeded",
+                            "output": "ok",
+                        }),
+                    )
+                    .acting(run.acting),
+                    EventDraft::new(
+                        EventKind::RunReply,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "step": 1,
+                            "content": null,
+                            "calls": [{
+                                "call": "plan-1",
+                                "tool": "plan",
+                                "arguments": {"entries": run.plan},
+                                "refused": null,
+                            }],
+                            "usage": usage,
+                        }),
+                    )
+                    .acting(run.acting),
+                    EventDraft::new(
+                        EventKind::RunPlanned,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "step": 1,
+                            "call": "plan-1",
+                            "entries": run.plan,
+                        }),
+                    )
+                    .acting(run.acting),
+                    EventDraft::new(
+                        EventKind::RunStep,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "step": 1,
+                            "usage": usage,
+                            "tool_calls": 1,
+                        }),
+                    )
+                    .acting(run.acting),
                     EventDraft::new(
                         EventKind::RunFinished,
                         Author::Bot(run.bot),

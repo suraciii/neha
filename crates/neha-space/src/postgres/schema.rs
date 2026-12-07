@@ -181,6 +181,10 @@ const V38_RUN_SEQ_INDEX: &str =
 
 const V38_SUBAGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_history ON proj_runs(space_id, subagent, chat_id, bot_id, acting_id, seq DESC)";
 
+const V38_RUN_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_history ON proj_runs(space_id, acting_id, subagent, COALESCE(started_seq, seq) DESC, chat_id, bot_id) WHERE subagent IS NULL AND status IN ('succeeded', 'failed', 'cancelled')";
+
+const V38_SUBAGENT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_thread ON proj_runs(space_id, chat_id, thread_id, bot_id, acting_id, subagent, seq DESC) WHERE subagent IS NOT NULL";
+
 const V38_STANDING_BASELINE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_baseline ON proj_runs(space_id, standing_work_id, standing_scheduled_at DESC, seq DESC) WHERE quiet = 1 AND status IN ('succeeded', 'failed')";
 
 const V37_EVENT_INDEX: &str =
@@ -472,6 +476,30 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
     .await?;
     if history_columns == 5 {
         sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    let history_page_columns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+           AND column_name IN ('acting_id', 'subagent', 'started_seq', 'seq', 'status')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if history_page_columns == 5 {
+        sqlx::query(V38_RUN_HISTORY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    let subagent_thread_columns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+           AND column_name IN ('chat_id', 'thread_id', 'bot_id', 'acting_id', 'subagent', 'seq')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if subagent_thread_columns == 6 {
+        sqlx::query(V38_SUBAGENT_THREAD_INDEX)
             .execute(&mut *connection)
             .await?;
     }

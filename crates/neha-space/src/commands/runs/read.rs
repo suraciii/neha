@@ -16,6 +16,7 @@ use crate::commands::ensure_result_size;
 use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::{ActionView, MessageView, RunStatus, RunView, State};
+use crate::store::read::{RunListQuery, RunSnapshot, RunSnapshotBatch};
 use crate::store::{ReasoningSummary, StoredReasoning, StoredRunMetadata};
 
 use super::{CommandContext, Outcome, json_error, read, store_error};
@@ -32,25 +33,98 @@ const PAGE_TARGET_BYTES: usize = 900 * 1024;
 const TRACE_ERROR_BYTES: usize = 512;
 const SUMMARY_CHARS: usize = 180;
 
+/// A Run resolved from one SQL snapshot. Terminal bodies always come from the
+/// projection; only active execution state is overlaid from Hot memory.
+#[derive(Clone)]
+enum ResolvedRun {
+    Hot(RunView),
+    Projected(RunSnapshot),
+}
+
+impl ResolvedRun {
+    fn run(&self) -> &RunView {
+        match self {
+            Self::Hot(run) => run,
+            Self::Projected(snapshot) => &snapshot.run,
+        }
+    }
+
+    fn metadata(&self) -> Option<&StoredRunMetadata> {
+        match self {
+            Self::Hot(_) => None,
+            Self::Projected(snapshot) => snapshot.metadata.as_ref(),
+        }
+    }
+
+    fn has_reasoning(&self) -> bool {
+        match self {
+            Self::Hot(run) => has_reasoning(run),
+            Self::Projected(snapshot) => snapshot.has_reasoning || has_reasoning(&snapshot.run),
+        }
+    }
+
+    fn action_count(&self) -> u32 {
+        match self {
+            Self::Hot(run) => action_count(run),
+            Self::Projected(snapshot) => u32::try_from(
+                snapshot
+                    .action_tools
+                    .iter()
+                    .filter(|action| visible_tool(&action.tool, action.server))
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
+        }
+    }
+}
+
 /// Lists the Runs the caller acts for, newest first.
 pub(in crate::commands) async fn run_list(
     context: &CommandContext<'_>,
     account: &Account,
     arguments: RunList,
 ) -> Result<Outcome, ApiError> {
-    let mut result = read_state(context.state, |state| list(state, account.id, arguments))?;
-    let ids = result.runs.iter().map(|run| run.run).collect::<Vec<_>>();
+    let limit = page_limit(arguments.limit, MAX_LIST_PAGE)?;
+    let (query, active) = read_state(context.state, |state| {
+        list_plan(state, account.id, arguments, limit)
+    })?;
+    let batch = context.store.run_page(query).await.map_err(store_error)?;
+    let mut resolved = read_state(context.state, |state| {
+        Ok(resolve_batch(state, account.id, batch, &active))
+    })?;
+    let active_ids = resolved
+        .iter()
+        .filter_map(|run| match run {
+            ResolvedRun::Hot(run) => Some(run.id),
+            ResolvedRun::Projected(_) => None,
+        })
+        .collect::<Vec<_>>();
     let metadata = context
         .store
-        .run_metadata(&ids)
+        .run_metadata(&active_ids)
         .await
         .map_err(store_error)?;
-    ensure_readable_runs(context.state, account.id, &ids)?;
-    for run in &mut result.runs {
-        if let Some(metadata) = metadata.get(&run.run) {
-            apply_run_metadata(run, metadata);
-        }
-    }
+    resolved.retain(|run| ensure_resolved_readable(context.state, account.id, run).is_ok());
+    resolved.sort_by(|left, right| {
+        std::cmp::Reverse(cursor(left.run())).cmp(&std::cmp::Reverse(cursor(right.run())))
+    });
+    let has_more = resolved.len() > limit;
+    resolved.truncate(limit);
+    let next_cursor =
+        (has_more && !resolved.is_empty()).then(|| cursor(resolved[resolved.len() - 1].run()));
+    let result = RunListResult {
+        runs: resolved
+            .into_iter()
+            .map(|run| {
+                let metadata = match &run {
+                    ResolvedRun::Hot(run) => metadata.get(&run.id),
+                    ResolvedRun::Projected(_) => run.metadata(),
+                };
+                run_list_item(run.run(), metadata, run.action_count(), run.has_reasoning())
+            })
+            .collect(),
+        next_cursor,
+    };
     let outcome = read(context.state, |_| {
         serde_json::to_value(result).map_err(json_error)
     })?;
@@ -64,54 +138,52 @@ pub(in crate::commands) async fn run_trace(
     account: &Account,
     arguments: RunTrace,
 ) -> Result<Outcome, ApiError> {
-    let plan = read_state(context.state, |state| {
-        trace_plan(state, account.id, arguments)
-    })?;
-    let metadata = context
+    let root = resolve_run(context, account, arguments.run).await?;
+    let children_batch = context
         .store
-        .run_metadata(&plan.metadata_ids)
+        .run_children(arguments.run, account.id, root.run().chat, MAX_SUBAGENTS)
         .await
         .map_err(store_error)?;
-    ensure_readable_runs(context.state, account.id, &plan.metadata_ids)?;
+    let children = read_state(context.state, |state| {
+        Ok(resolve_batch(state, account.id, children_batch, &[]))
+    })?;
+    let mut active_ids = children
+        .iter()
+        .filter_map(|child| match child {
+            ResolvedRun::Hot(run) => Some(run.id),
+            ResolvedRun::Projected(_) => None,
+        })
+        .collect::<Vec<_>>();
+    if matches!(&root, ResolvedRun::Hot(_)) {
+        active_ids.push(arguments.run);
+    }
+    let active_metadata = context
+        .store
+        .run_metadata(&active_ids)
+        .await
+        .map_err(store_error)?;
+    let plan = read_state(context.state, |state| {
+        trace_plan(state, &root, &children, &active_metadata, arguments)
+    })?;
     let summaries = context
         .store
-        .reasoning_summaries(plan.run, &plan.page_steps)
+        .reasoning_summaries(plan.run.id, &plan.page_steps)
         .await
         .map_err(store_error)?;
-    ensure_readable_runs(context.state, account.id, &plan.metadata_ids)?;
+    ensure_resolved_readable(context.state, account.id, &root)?;
     let small_steps = summaries
         .values()
         .filter(|summary| summary.provided && summary.text_bytes <= INLINE_FIELD_BYTES as u64)
         .map(|summary| summary.step)
         .collect::<Vec<_>>();
-    let rows = futures_util::future::join_all(
-        small_steps
-            .iter()
-            .map(|step| context.store.reasoning(plan.run, *step)),
-    )
-    .await;
-    let mut reasoning_text = HashMap::new();
-    for row in rows
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(store_error)?
-        .into_iter()
-        .flatten()
-    {
-        if let Some(text) = row.row.text {
-            reasoning_text.insert(row.step, text);
-        }
-    }
-    ensure_readable_runs(context.state, account.id, &plan.metadata_ids)?;
+    let reasoning_text = context
+        .store
+        .reasoning_texts(plan.run.id, &small_steps)
+        .await
+        .map_err(store_error)?;
+    ensure_resolved_readable(context.state, account.id, &root)?;
     let outcome = read(context.state, |state| {
-        let result = trace(
-            state,
-            account.id,
-            &plan,
-            &metadata,
-            &summaries,
-            &reasoning_text,
-        )?;
+        let result = trace(state, &plan, &summaries, &reasoning_text)?;
         serde_json::to_value(result).map_err(json_error)
     })?;
     ensure_result_size(&outcome.result, "a run trace exceeds one frame")?;
@@ -124,36 +196,34 @@ pub(in crate::commands) async fn run_item_detail(
     account: &Account,
     arguments: RunItemDetail,
 ) -> Result<Outcome, ApiError> {
-    let target = read_state(context.state, |state| {
-        let run = readable_run(state, account.id, arguments.run)?;
-        match &arguments.target {
-            RunItemTarget::Step { step } => {
-                if !run.steps.iter().any(|recorded| recorded.index == *step) {
-                    return Err(ApiError::not_found("no such step"));
-                }
-            }
-            RunItemTarget::Action { action } => {
-                if !run.actions.iter().any(|recorded| recorded.id == *action) {
-                    return Err(ApiError::not_found("no such action"));
-                }
+    let resolved = resolve_run(context, account, arguments.run).await?;
+    let run = resolved.run();
+    match &arguments.target {
+        RunItemTarget::Step { step } => {
+            if !run.steps.iter().any(|recorded| recorded.index == *step) {
+                return Err(ApiError::not_found("no such step"));
             }
         }
-        Ok(arguments.target.clone())
-    })?;
-    let stored = match target {
+        RunItemTarget::Action { action } => {
+            if !run.actions.iter().any(|recorded| recorded.id == *action) {
+                return Err(ApiError::not_found("no such action"));
+            }
+        }
+    }
+    let stored = match &arguments.target {
         RunItemTarget::Step { step } => {
             let stored = context
                 .store
-                .reasoning(arguments.run, step)
+                .reasoning(arguments.run, *step)
                 .await
                 .map_err(store_error)?;
-            ensure_readable_runs(context.state, account.id, &[arguments.run])?;
+            ensure_resolved_readable(context.state, account.id, &resolved)?;
             stored
         }
         RunItemTarget::Action { .. } => None,
     };
-    let outcome = read(context.state, |state| {
-        let result = item_detail(state, account.id, arguments, stored.as_ref())?;
+    let outcome = read(context.state, |_| {
+        let result = item_detail(run, arguments, stored.as_ref())?;
         serde_json::to_value(result).map_err(json_error)
     })?;
     ensure_result_size(&outcome.result, "a run item exceeds one frame")?;
@@ -167,66 +237,67 @@ pub(in crate::commands) async fn fill_run_summaries(
     account: Id,
     messages: &mut [MessageView],
 ) -> Result<(), ApiError> {
-    let ids = {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        summary_run_ids(&state, account, messages)
-    };
-    let metadata = store.run_metadata(&ids).await.map_err(store_error)?;
-    ensure_readable_runs(state, account, &ids)?;
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    fill_run_summaries_with_metadata(&state, account, messages, &metadata);
+    let ids = summary_run_ids(messages);
+    let batch = store.runs_by_ids(&ids).await.map_err(store_error)?;
+    let resolved = read_state(state, |state| {
+        let fallback = ids
+            .iter()
+            .filter_map(|id| state.runs.get(id))
+            .filter(|run| active_at_watermark(run, batch.watermark))
+            .cloned()
+            .collect::<Vec<_>>();
+        Ok(resolve_batch(state, account, batch, &fallback))
+    })?;
+    let hot_ids = resolved
+        .iter()
+        .filter_map(|run| match run {
+            ResolvedRun::Hot(run) => Some(run.id),
+            ResolvedRun::Projected(_) => None,
+        })
+        .collect::<Vec<_>>();
+    let metadata = store.run_metadata(&hot_ids).await.map_err(store_error)?;
+    let by_id = resolved
+        .into_iter()
+        .filter(|run| ensure_resolved_readable(state, account, run).is_ok())
+        .map(|run| (run.run().id, run))
+        .collect::<HashMap<_, _>>();
+    for message in messages {
+        message.run_summary = None;
+        if !matches!(message.author, neha::record::Author::Bot(_)) {
+            continue;
+        }
+        let Some(run) = message.run.and_then(|run| by_id.get(&run)) else {
+            continue;
+        };
+        let action_count = run.action_count();
+        let has_reasoning = run.has_reasoning()
+            || metadata
+                .get(&run.run().id)
+                .is_some_and(|metadata| metadata.has_reasoning);
+        message.run_summary = Some(RunSummary {
+            run: run.run().id,
+            action_count,
+            has_reasoning,
+            has_details: action_count > 0 || has_reasoning,
+        });
+    }
     Ok(())
 }
 
-fn summary_run_ids(state: &State, account: Id, messages: &[MessageView]) -> Vec<Id> {
+fn summary_run_ids(messages: &[MessageView]) -> Vec<Id> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
     for message in messages {
         if !matches!(message.author, neha::record::Author::Bot(_)) {
             continue;
         }
-        let Some(run) = message.run.and_then(|run| state.runs.get(&run)) else {
-            continue;
-        };
-        if run.acting == account
-            && conversation_readable(state, run.chat, account)
-            && seen.insert(run.id)
+        if let Some(run) = message.run
+            && seen.insert(run)
         {
-            ids.push(run.id);
+            ids.push(run);
         }
     }
     ids
-}
-
-fn fill_run_summaries_with_metadata(
-    state: &State,
-    account: Id,
-    messages: &mut [MessageView],
-    metadata: &HashMap<Id, StoredRunMetadata>,
-) {
-    for message in messages {
-        message.run_summary = None;
-        if !matches!(message.author, neha::record::Author::Bot(_)) {
-            continue;
-        }
-        let Some(run) = message.run.and_then(|run| state.runs.get(&run)) else {
-            continue;
-        };
-        if run.acting != account || !conversation_readable(state, run.chat, account) {
-            continue;
-        }
-        let action_count = action_count(run);
-        let has_reasoning = has_reasoning(run)
-            || metadata
-                .get(&run.id)
-                .is_some_and(|metadata| metadata.has_reasoning);
-        message.run_summary = Some(RunSummary {
-            run: run.id,
-            action_count,
-            has_reasoning,
-            has_details: action_count > 0 || has_reasoning,
-        });
-    }
 }
 
 fn page_limit(limit: Option<u32>, maximum: usize) -> Result<usize, ApiError> {
@@ -249,16 +320,15 @@ fn read_state<T>(
     read(&state)
 }
 
-fn ensure_readable_runs(
-    state: crate::state::StateRef<'_>,
-    account: Id,
-    runs: &[Id],
-) -> Result<(), ApiError> {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    for run in runs {
-        readable_run(&state, account, *run)?;
-    }
-    Ok(())
+fn active(run: &RunView) -> bool {
+    matches!(
+        run.status,
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+    )
+}
+
+fn active_at_watermark(run: &RunView, watermark: Seq) -> bool {
+    active(run) && run.seq <= watermark && run.started.unwrap_or(run.seq) <= watermark
 }
 
 fn conversation_readable(state: &State, conversation: Id, account: Id) -> bool {
@@ -266,77 +336,92 @@ fn conversation_readable(state: &State, conversation: Id, account: Id) -> bool {
         || state.reads_group(conversation, account).is_some()
 }
 
-fn readable_run(state: &State, account: Id, run: Id) -> Result<&RunView, ApiError> {
+fn ensure_projected_readable(state: &State, account: Id, run: &RunView) -> Result<(), ApiError> {
     let refused = || ApiError::not_found("no such run");
-    let run = state.runs.get(&run).ok_or_else(refused)?;
     if run.acting != account || !conversation_readable(state, run.chat, account) {
         return Err(refused());
     }
-    Ok(run)
+    Ok(())
 }
 
-fn visible(action: &ActionView) -> bool {
-    tools::is_computer(&action.tool)
-        || action.tool == tools::RUN_SKILL_SCRIPT
-        || action.server.is_some()
+fn ensure_resolved_readable(
+    state: crate::state::StateRef<'_>,
+    account: Id,
+    run: &ResolvedRun,
+) -> Result<(), ApiError> {
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    ensure_projected_readable(&state, account, run.run())
 }
 
-fn action_count(run: &RunView) -> u32 {
-    u32::try_from(run.actions.iter().filter(|action| visible(action)).count()).unwrap_or(u32::MAX)
-}
-
-fn has_reasoning(run: &RunView) -> bool {
-    run.usage.is_some_and(|usage| usage.reasoning > 0)
-}
-
-fn cursor(run: &RunView) -> Seq {
-    run.started.unwrap_or(run.seq)
-}
-
-fn run_list_item(run: &RunView, metadata: Option<&StoredRunMetadata>) -> RunListItem {
-    let duration_ms = run
-        .started_at
-        .zip(run.finished_at)
-        .and_then(|(started, finished)| {
-            let elapsed = finished
-                .as_microseconds()
-                .checked_sub(started.as_microseconds())?;
-            u64::try_from(elapsed / 1000).ok()
-        });
-    let usage = run.usage.unwrap_or_default();
-    let action_count = action_count(run);
-    let has_reasoning =
-        has_reasoning(run) || metadata.is_some_and(|metadata| metadata.has_reasoning);
-    RunListItem {
-        run: run.id,
-        chat: run.chat,
-        bot: run.bot,
-        message: run.message,
-        reply: run.reply,
-        title: run.subagent_title.clone(),
-        origin: run.origin,
-        status: run.status,
-        started_at: run.started_at,
-        finished_at: run.finished_at,
-        duration_ms,
-        model: metadata.map(|metadata| metadata.model_name.clone()),
-        thinking: metadata.and_then(|metadata| metadata.thinking_level),
-        action_count,
-        has_reasoning,
-        has_details: action_count > 0 || has_reasoning,
-        total_tokens: usage.budgeted(),
-        error: run.error.as_deref().map(|error| clipped(error, 200)),
+async fn resolve_run(
+    context: &CommandContext<'_>,
+    account: &Account,
+    run: Id,
+) -> Result<ResolvedRun, ApiError> {
+    if let Some(snapshot) = context.store.run_snapshot(run).await.map_err(store_error)?
+        && !active(&snapshot.run)
+    {
+        read_state(context.state, |state| {
+            ensure_projected_readable(state, account.id, &snapshot.run)
+        })?;
+        return Ok(ResolvedRun::Projected(snapshot));
     }
+    read_state(context.state, |state| {
+        let hot = state
+            .runs
+            .get(&run)
+            .filter(|hot| active(hot))
+            .ok_or_else(|| ApiError::not_found("no such run"))?;
+        ensure_projected_readable(state, account.id, hot)?;
+        Ok(ResolvedRun::Hot(hot.clone()))
+    })
 }
 
-fn apply_run_metadata(run: &mut RunListItem, metadata: &StoredRunMetadata) {
-    run.model = Some(metadata.model_name.clone());
-    run.thinking = metadata.thinking_level;
-    run.has_reasoning |= metadata.has_reasoning;
-    run.has_details |= metadata.has_reasoning;
+fn resolve_batch(
+    state: &State,
+    account: Id,
+    batch: RunSnapshotBatch,
+    fallback: &[RunView],
+) -> Vec<ResolvedRun> {
+    let mut resolved = HashMap::new();
+    for snapshot in &batch.runs {
+        if !active(&snapshot.run)
+            && ensure_projected_readable(state, account, &snapshot.run).is_ok()
+        {
+            resolved.insert(snapshot.run.id, ResolvedRun::Projected(snapshot.clone()));
+        }
+    }
+    for snapshot in &batch.runs {
+        if active(&snapshot.run)
+            && let Some(hot) = state
+                .runs
+                .get(&snapshot.run.id)
+                .filter(|hot| active_at_watermark(hot, batch.watermark))
+            && ensure_projected_readable(state, account, hot).is_ok()
+        {
+            resolved
+                .entry(hot.id)
+                .or_insert_with(|| ResolvedRun::Hot(hot.clone()));
+        }
+    }
+    for hot in fallback {
+        if active_at_watermark(hot, batch.watermark)
+            && ensure_projected_readable(state, account, hot).is_ok()
+        {
+            resolved
+                .entry(hot.id)
+                .or_insert_with(|| ResolvedRun::Hot(hot.clone()));
+        }
+    }
+    resolved.into_values().collect()
 }
 
-fn list(state: &State, account: Id, arguments: RunList) -> Result<RunListResult, ApiError> {
+fn list_plan(
+    state: &State,
+    account: Id,
+    arguments: RunList,
+    limit: usize,
+) -> Result<(RunListQuery, Vec<RunView>), ApiError> {
     if [arguments.bot, arguments.chat, arguments.thread]
         .iter()
         .flatten()
@@ -347,7 +432,6 @@ fn list(state: &State, account: Id, arguments: RunList) -> Result<RunListResult,
             "bot, chat, and thread are mutually exclusive",
         ));
     }
-    let limit = page_limit(arguments.limit, MAX_LIST_PAGE)?;
     if let Some(chat) = arguments.chat
         && !conversation_readable(state, chat, account)
     {
@@ -372,7 +456,20 @@ fn list(state: &State, account: Id, arguments: RunList) -> Result<RunListResult,
     } else {
         None
     };
-    let mut runs = state
+    let mut chats = state
+        .chats
+        .values()
+        .filter(|chat| chat.owner == account)
+        .map(|chat| chat.id)
+        .collect::<Vec<_>>();
+    chats.extend(
+        state
+            .groups
+            .keys()
+            .copied()
+            .filter(|group| state.reads_group(*group, account).is_some()),
+    );
+    let active = state
         .runs
         .values()
         .filter(|run| {
@@ -390,38 +487,111 @@ fn list(state: &State, account: Id, arguments: RunList) -> Result<RunListResult,
                             .is_some_and(|message| message.thread_id == Some(thread))
                 })
         })
-        .collect::<Vec<_>>();
-    if let Some(before) = arguments.before_seq {
-        runs.retain(|run| cursor(run) < before);
+        .filter(|run| {
+            arguments
+                .before_seq
+                .is_none_or(|before| cursor(run) < before)
+        })
+        .cloned()
+        .collect();
+    Ok((
+        RunListQuery {
+            acting: account,
+            chats,
+            bot: arguments.bot,
+            chat: arguments.chat,
+            thread: arguments.thread,
+            before_seq: arguments.before_seq,
+            terminal_limit: limit + 1,
+        },
+        active,
+    ))
+}
+
+fn visible(action: &ActionView) -> bool {
+    visible_tool(&action.tool, action.server)
+}
+
+fn visible_tool(tool: &str, server: Option<Id>) -> bool {
+    tools::is_computer(tool) || tool == tools::RUN_SKILL_SCRIPT || server.is_some()
+}
+
+fn action_count(run: &RunView) -> u32 {
+    u32::try_from(run.actions.iter().filter(|action| visible(action)).count()).unwrap_or(u32::MAX)
+}
+
+fn has_reasoning(run: &RunView) -> bool {
+    run.usage.is_some_and(|usage| usage.reasoning > 0)
+}
+
+fn cursor(run: &RunView) -> Seq {
+    run.started.unwrap_or(run.seq)
+}
+
+fn run_list_item(
+    run: &RunView,
+    metadata: Option<&StoredRunMetadata>,
+    actions: u32,
+    stored_reasoning: bool,
+) -> RunListItem {
+    let duration_ms = run
+        .started_at
+        .zip(run.finished_at)
+        .and_then(|(started, finished)| {
+            let elapsed = finished
+                .as_microseconds()
+                .checked_sub(started.as_microseconds())?;
+            u64::try_from(elapsed / 1000).ok()
+        });
+    let usage = run.usage.unwrap_or_default();
+    let has_reasoning = has_reasoning(run)
+        || stored_reasoning
+        || metadata.is_some_and(|metadata| metadata.has_reasoning);
+    RunListItem {
+        run: run.id,
+        chat: run.chat,
+        bot: run.bot,
+        message: run.message,
+        reply: run.reply,
+        title: run.subagent_title.clone(),
+        origin: run.origin,
+        status: run.status,
+        started_at: run.started_at,
+        finished_at: run.finished_at,
+        duration_ms,
+        model: metadata.map(|metadata| metadata.model_name.clone()),
+        thinking: metadata.and_then(|metadata| metadata.thinking_level),
+        action_count: actions,
+        has_reasoning,
+        has_details: actions > 0 || has_reasoning,
+        total_tokens: usage.budgeted(),
+        error: run.error.as_deref().map(|error| clipped(error, 200)),
     }
-    runs.sort_by_key(|run| std::cmp::Reverse(cursor(run)));
-    let has_more = runs.len() > limit;
-    runs.truncate(limit);
-    let next_cursor = (has_more && !runs.is_empty()).then(|| cursor(runs[runs.len() - 1]));
-    Ok(RunListResult {
-        runs: runs
-            .into_iter()
-            .map(|run| run_list_item(run, None))
-            .collect(),
-        next_cursor,
-    })
 }
 
 /// The State-owned page boundaries read before any Store I/O.
 struct TracePlan {
     arguments: RunTrace,
-    run: Id,
+    run: RunView,
+    header: RunListItem,
+    subagents: Vec<RunListItem>,
     all_steps: Vec<u32>,
     page_steps: Vec<u32>,
     start: usize,
     end: usize,
-    metadata_ids: Vec<Id>,
+    position: Option<u32>,
 }
 
-fn trace_plan(state: &State, account: Id, arguments: RunTrace) -> Result<TracePlan, ApiError> {
+fn trace_plan(
+    state: &State,
+    root: &ResolvedRun,
+    children: &[ResolvedRun],
+    active_metadata: &HashMap<Id, StoredRunMetadata>,
+    arguments: RunTrace,
+) -> Result<TracePlan, ApiError> {
     let limit = page_limit(arguments.limit, MAX_TRACE_PAGE)?;
     let direction = arguments.direction.unwrap_or(TraceDirection::Forward);
-    let run = readable_run(state, account, arguments.run)?;
+    let run = root.run();
     let all_steps = run
         .steps
         .iter()
@@ -432,124 +602,63 @@ fn trace_plan(state: &State, account: Id, arguments: RunTrace) -> Result<TracePl
         .collect::<Vec<_>>();
     let (start, end) = page_bounds(&all_steps, limit, arguments.step_cursor, Some(direction));
     let page_steps = all_steps[start..end].to_vec();
-    let mut metadata_ids = vec![run.id];
-    metadata_ids.extend(
-        subagents(state, run, account)
+    let header = match root {
+        ResolvedRun::Hot(run) => run_list_item(
+            run,
+            active_metadata.get(&run.id),
+            root.action_count(),
+            root.has_reasoning(),
+        ),
+        ResolvedRun::Projected(_) => run_list_item(
+            root.run(),
+            root.metadata(),
+            root.action_count(),
+            root.has_reasoning(),
+        ),
+    };
+    let mut children = children.to_vec();
+    children.sort_by(|left, right| {
+        right
+            .run()
+            .started_at
+            .cmp(&left.run().started_at)
+            .then_with(|| right.run().seq.cmp(&left.run().seq))
+    });
+    children.truncate(MAX_SUBAGENTS);
+    let subagents = children
+        .into_iter()
+        .map(|child| {
+            let metadata = match &child {
+                ResolvedRun::Hot(run) => active_metadata.get(&run.id),
+                ResolvedRun::Projected(_) => child.metadata(),
+            };
+            run_list_item(
+                child.run(),
+                metadata,
+                child.action_count(),
+                child.has_reasoning(),
+            )
+        })
+        .collect();
+    let position = (run.status == RunStatus::Queued).then(|| {
+        let ahead = state
+            .active_runs(run.bot)
             .into_iter()
-            .map(|child| child.id),
-    );
+            .filter(|other| other.seq < run.seq)
+            .count();
+        u32::try_from(ahead + 1).unwrap_or(u32::MAX)
+    });
     Ok(TracePlan {
         arguments,
-        run: run.id,
+        run: run.clone(),
+        header,
+        subagents,
         all_steps,
         page_steps,
         start,
         end,
-        metadata_ids,
+        position,
     })
-}
-
-fn subagents<'a>(state: &'a State, run: &RunView, account: Id) -> Vec<&'a RunView> {
-    let mut children = state
-        .runs
-        .values()
-        .filter(|child| {
-            run.subagent.is_none()
-                && child.subagent_parent == Some(run.id)
-                && child.acting == account
-                && conversation_readable(state, child.chat, account)
-        })
-        .collect::<Vec<_>>();
-    children.sort_by(|left, right| {
-        right
-            .started_at
-            .cmp(&left.started_at)
-            .then_with(|| right.seq.cmp(&left.seq))
-    });
-    children.truncate(MAX_SUBAGENTS);
-    children
-}
-
-fn trace(
-    state: &State,
-    account: Id,
-    plan: &TracePlan,
-    metadata: &HashMap<Id, StoredRunMetadata>,
-    summaries: &HashMap<u32, ReasoningSummary>,
-    reasoning_text: &HashMap<u32, String>,
-) -> Result<RunTraceResult, ApiError> {
-    let arguments = &plan.arguments;
-    let direction = arguments.direction.unwrap_or(TraceDirection::Forward);
-    let run = readable_run(state, account, plan.run)?;
-    let header = run_list_item(run, metadata.get(&run.id));
-    let subagents = subagents(state, run, account)
-        .into_iter()
-        .map(|child| run_list_item(child, metadata.get(&child.id)))
-        .collect::<Vec<_>>();
-    let step_count = plan.all_steps.len();
-    let (start, end) = (plan.start, plan.end);
-
-    // A page must stay well inside one frame even when every field needs JSON
-    // escaping. Build with a call cap, then measure the serialized page and
-    // halve the cap until it fits.
-    let mut cap = MAX_TRACE_ACTIONS;
-    loop {
-        let (built, next_action_cursor) = build_steps(
-            state,
-            run,
-            TracePage {
-                steps: &plan.page_steps,
-                direction,
-                step_cursor: arguments.step_cursor,
-                action_cursor: arguments.action_cursor,
-                include_internal: arguments.include_internal,
-                cap,
-                summaries,
-                reasoning_text,
-            },
-        )?;
-        let first_start = built.first().map_or(0, |step| step.start);
-        // A backward page continues before `next_action_cursor`; the calls
-        // after that boundary still exist.
-        let newer_actions = built
-            .last()
-            .is_some_and(|step| step.start + step.trace.actions.len() < step.total);
-        let has_earlier = match direction {
-            TraceDirection::Forward => start > 0 || first_start > 0,
-            TraceDirection::Backward => start > 0 || next_action_cursor.is_some(),
-        };
-        let has_later = match direction {
-            TraceDirection::Forward => next_action_cursor.is_some() || end < step_count,
-            TraceDirection::Backward => end < step_count || newer_actions,
-        };
-        let result = RunTraceResult {
-            run: header.clone(),
-            position: (run.status == RunStatus::Queued).then(|| {
-                let ahead = state
-                    .active_runs(run.bot)
-                    .into_iter()
-                    .filter(|other| other.seq < run.seq)
-                    .count();
-                u32::try_from(ahead + 1).unwrap_or(u32::MAX)
-            }),
-            approval: run.approval,
-            question: run.question,
-            cwd: run.cwd.clone(),
-            steps: built.iter().map(|step| step.trace.clone()).collect(),
-            has_earlier,
-            has_later,
-            next_action_cursor,
-            subagents: subagents.clone(),
-        };
-        let size = serde_json::to_vec(&result).map_err(json_error)?.len();
-        if size <= PAGE_TARGET_BYTES {
-            return Ok(result);
-        }
-        if cap == 1 {
-            return Ok(result);
-        }
-        cap = (cap / 2).max(1);
-    }
 }
 
 fn page_bounds(
@@ -792,12 +901,10 @@ fn trace_action(
 }
 
 fn item_detail(
-    state: &State,
-    account: Id,
+    run: &RunView,
     arguments: RunItemDetail,
     stored: Option<&StoredReasoning>,
 ) -> Result<RunItemDetailResult, ApiError> {
-    let run = readable_run(state, account, arguments.run)?;
     let (reasoning, action) = match arguments.target {
         RunItemTarget::Step { step } => {
             let recorded = run
@@ -845,6 +952,74 @@ fn item_detail(
         reasoning,
         action,
     })
+}
+
+fn trace(
+    state: &State,
+    plan: &TracePlan,
+    summaries: &HashMap<u32, ReasoningSummary>,
+    reasoning_text: &HashMap<u32, String>,
+) -> Result<RunTraceResult, ApiError> {
+    let arguments = &plan.arguments;
+    let direction = arguments.direction.unwrap_or(TraceDirection::Forward);
+    let run = &plan.run;
+    let step_count = plan.all_steps.len();
+    let (start, end) = (plan.start, plan.end);
+
+    // A page must stay well inside one frame even when every field needs JSON
+    // escaping. Build with a call cap, then measure the serialized page and
+    // halve the cap until it fits.
+    let mut cap = MAX_TRACE_ACTIONS;
+    loop {
+        let (built, next_action_cursor) = build_steps(
+            state,
+            run,
+            TracePage {
+                steps: &plan.page_steps,
+                direction,
+                step_cursor: arguments.step_cursor,
+                action_cursor: arguments.action_cursor,
+                include_internal: arguments.include_internal,
+                cap,
+                summaries,
+                reasoning_text,
+            },
+        )?;
+        let first_start = built.first().map_or(0, |step| step.start);
+        // A backward page continues before `next_action_cursor`; the calls
+        // after that boundary still exist.
+        let newer_actions = built
+            .last()
+            .is_some_and(|step| step.start + step.trace.actions.len() < step.total);
+        let has_earlier = match direction {
+            TraceDirection::Forward => start > 0 || first_start > 0,
+            TraceDirection::Backward => start > 0 || next_action_cursor.is_some(),
+        };
+        let has_later = match direction {
+            TraceDirection::Forward => next_action_cursor.is_some() || end < step_count,
+            TraceDirection::Backward => end < step_count || newer_actions,
+        };
+        let result = RunTraceResult {
+            run: plan.header.clone(),
+            position: plan.position,
+            approval: run.approval,
+            question: run.question,
+            cwd: run.cwd.clone(),
+            steps: built.iter().map(|step| step.trace.clone()).collect(),
+            has_earlier,
+            has_later,
+            next_action_cursor,
+            subagents: plan.subagents.clone(),
+        };
+        let size = serde_json::to_vec(&result).map_err(json_error)?.len();
+        if size <= PAGE_TARGET_BYTES {
+            return Ok(result);
+        }
+        if cap == 1 {
+            return Ok(result);
+        }
+        cap = (cap / 2).max(1);
+    }
 }
 
 struct InlinePage(usize);

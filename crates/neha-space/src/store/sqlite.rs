@@ -33,11 +33,13 @@ use crate::state::{MessageView, State, WakeupState};
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::read::{
-    FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest, HistorySnapshot, MESSAGE_COLUMNS,
-    MessageSearch, NotificationRow, PAGE_COLUMNS, RUN_COLUMNS, ReadRequest, ReadResponse,
-    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, THREAD_COLUMNS, bot_usages,
-    ordered_events, read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
-    standing_baseline_from_rows,
+    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest,
+    HistorySnapshot, MESSAGE_COLUMNS, MessageSearch, NotificationRow, PAGE_COLUMNS, RUN_COLUMNS,
+    ReadRequest, ReadResponse, RunActionTool, RunListQuery, RunReadRequest, RunReadRow,
+    RunSnapshot, RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow,
+    StandingBaselineRequest, SubagentQuery, SubagentReadRow, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
+    bot_usages, optional_id, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
+    sqlite_fts_query, standing_baseline_from_rows,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -1054,6 +1056,36 @@ impl SqliteStore {
             }
         }
         Ok(summaries)
+    }
+
+    /// Returns bounded reasoning text for the requested Steps in one batch.
+    pub async fn reasoning_texts(
+        &self,
+        run: Id,
+        steps: &[u32],
+    ) -> Result<HashMap<u32, String>, StoreError> {
+        let mut texts = HashMap::new();
+        for batch in steps.chunks(500) {
+            let placeholders = std::iter::repeat_n("?", batch.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT step, CASE WHEN length(CAST(text AS BLOB)) <= 65536 THEN text END AS text \
+                 FROM run_reasoning WHERE run = ? AND step IN ({placeholders})"
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(run.to_string());
+            for step in batch {
+                query = query.bind(i64::from(*step));
+            }
+            for row in query.fetch_all(&self.reader).await? {
+                let step = u32::try_from(row.try_get::<i64, _>("step")?)
+                    .map_err(|_| corrupt("reasoning step is out of range"))?;
+                if let Some(text) = row.try_get::<Option<String>, _>("text")? {
+                    texts.insert(step, text);
+                }
+            }
+        }
+        Ok(texts)
     }
 
     /// Returns Model metadata and reasoning presence for the requested Runs.
@@ -2488,6 +2520,332 @@ async fn read_history_snapshot(
     })
 }
 
+fn sqlite_run_columns(detail: bool) -> String {
+    let columns = if detail {
+        RUN_COLUMNS.replacen("actions_json", "'[]' AS actions_json", 1)
+    } else {
+        RUN_COLUMNS
+            .replacen("steps_json", "'[]' AS steps_json", 1)
+            .replacen("actions_json", "'[]' AS actions_json", 1)
+            .replacen("plan_json", "'[]' AS plan_json", 1)
+    };
+    format!(
+        "SELECT {columns}, \
+         CASE WHEN proj_runs.status IN ({TERMINAL_RUN_STATUSES}) THEN \
+          (SELECT at FROM events WHERE seq = proj_runs.usage_seq) END AS finished_at, \
+         m.model_name, m.thinking_level, \
+         CASE WHEN EXISTS(SELECT 1 FROM run_reasoning rr WHERE rr.run = proj_runs.run_id) \
+              THEN 1 ELSE 0 END AS reasoning_present \
+         FROM proj_runs LEFT JOIN run_metadata m ON m.run = proj_runs.run_id"
+    )
+}
+
+fn sqlite_run_list_filter(
+    query: &RunListQuery,
+) -> Result<(String, Vec<String>, Option<i64>), StoreError> {
+    let mut conditions = vec!["acting_id = ?".to_owned(), "subagent IS NULL".to_owned()];
+    let mut bindings = vec![query.acting.to_string()];
+    if !query.chats.is_empty() {
+        conditions.push("chat_id IN (SELECT value FROM json_each(?))".to_owned());
+        bindings.push(
+            serde_json::to_string(&query.chats.iter().map(Id::to_string).collect::<Vec<_>>())
+                .map_err(|_| corrupt("authorized Conversations could not be encoded"))?,
+        );
+    }
+    if let Some(bot) = query.bot {
+        conditions.push("bot_id = ?".to_owned());
+        bindings.push(bot.to_string());
+    }
+    if let Some(chat) = query.chat {
+        conditions.push("chat_id = ?".to_owned());
+        bindings.push(chat.to_string());
+    }
+    if let Some(thread) = query.thread {
+        conditions.push("thread_id = ?".to_owned());
+        bindings.push(thread.to_string());
+    }
+    if query.before_seq.is_some() {
+        conditions.push("COALESCE(started_seq, seq) < ?".to_owned());
+    }
+    Ok((
+        conditions.join(" AND "),
+        bindings,
+        query.before_seq.map(|seq| seq.as_i64()),
+    ))
+}
+
+fn bind_sqlite_run_list<'a>(
+    query: sqlx::query::QueryAs<'a, sqlx::Sqlite, RunReadRow, sqlx::sqlite::SqliteArguments>,
+    bindings: &'a [String],
+) -> sqlx::query::QueryAs<'a, sqlx::Sqlite, RunReadRow, sqlx::sqlite::SqliteArguments> {
+    let mut query = query;
+    for binding in bindings {
+        query = query.bind(binding);
+    }
+    query
+}
+
+async fn load_sqlite_run_actions(
+    transaction: &mut SqliteConnection,
+    runs: &mut [RunSnapshot],
+    detail: bool,
+) -> Result<(), StoreError> {
+    if runs.is_empty() {
+        return Ok(());
+    }
+    if detail {
+        let run = runs[0].run.id;
+        let rows = sqlx::query_as::<sqlx::Sqlite, crate::projection::ActionRow>(
+            sqlx::AssertSqlSafe(format!(
+                "SELECT {ACTION_COLUMNS} FROM proj_run_actions \
+                 WHERE run_id = ? ORDER BY step, seq, action_id"
+            )),
+        )
+        .bind(run.to_string())
+        .fetch_all(&mut *transaction)
+        .await?;
+        runs[0].run.actions = rows
+            .into_iter()
+            .map(|row| row.into_view())
+            .collect::<Result<_, _>>()?;
+        return Ok(());
+    }
+    let ids = sorted_unique_ids(runs.iter().map(|snapshot| snapshot.run.id).collect());
+    let mut actions: HashMap<Id, Vec<RunActionTool>> = HashMap::new();
+    for chunk in ids.chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT run_id, tool, server_id FROM proj_run_actions WHERE run_id IN ({placeholders})"
+        )));
+        for run in chunk {
+            query = query.bind(run.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let run: String = row.try_get("run_id")?;
+            let run = run
+                .parse::<Id>()
+                .map_err(|_| corrupt("projection action Run id"))?;
+            actions.entry(run).or_default().push(RunActionTool {
+                tool: row.try_get("tool")?,
+                server: optional_id(row.try_get("server_id")?)?,
+            });
+        }
+    }
+    for snapshot in runs {
+        snapshot.action_tools = actions.remove(&snapshot.run.id).unwrap_or_default();
+    }
+    Ok(())
+}
+
+async fn read_sqlite_runs(
+    transaction: &mut SqliteConnection,
+    request: RunReadRequest,
+) -> Result<RunSnapshotBatch, StoreError> {
+    let last: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
+        .fetch_one(&mut *transaction)
+        .await?;
+    let watermark = last
+        .parse::<i64>()
+        .ok()
+        .and_then(Seq::from_i64)
+        .ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+    let mut snapshots = Vec::new();
+    let mut detail = false;
+    match request {
+        RunReadRequest::One(run) => {
+            detail = true;
+            let row = sqlx::query_as::<sqlx::Sqlite, RunReadRow>(sqlx::AssertSqlSafe(format!(
+                "{} WHERE run_id = ?",
+                sqlite_run_columns(true)
+            )))
+            .bind(run.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            snapshots.extend(row.map(|row| row.into_snapshot()).transpose()?);
+        }
+        RunReadRequest::Ids(ids) => {
+            for chunk in sorted_unique_ids(ids).chunks(ROUTING_CHUNK) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut query =
+                    sqlx::query_as::<sqlx::Sqlite, RunReadRow>(sqlx::AssertSqlSafe(format!(
+                        "{} WHERE run_id IN ({placeholders})",
+                        sqlite_run_columns(false)
+                    )));
+                for run in chunk {
+                    query = query.bind(run.to_string());
+                }
+                snapshots.extend(
+                    query
+                        .fetch_all(&mut *transaction)
+                        .await?
+                        .into_iter()
+                        .map(|row| row.into_snapshot())
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
+        }
+        RunReadRequest::Children(children) => {
+            let rows = sqlx::query_as::<sqlx::Sqlite, RunReadRow>(sqlx::AssertSqlSafe(format!(
+                "{} WHERE subagent_parent = ? AND acting_id = ? AND chat_id = ? \
+                 AND subagent IS NOT NULL ORDER BY started_at DESC, seq DESC, run_id DESC LIMIT ?",
+                sqlite_run_columns(false)
+            )))
+            .bind(children.parent.to_string())
+            .bind(children.acting.to_string())
+            .bind(children.chat.to_string())
+            .bind(
+                i64::try_from(children.limit)
+                    .map_err(|_| corrupt("child Run limit is too large"))?,
+            )
+            .fetch_all(&mut *transaction)
+            .await?;
+            snapshots.extend(
+                rows.into_iter()
+                    .map(|row| row.into_snapshot())
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
+        RunReadRequest::List(query) => {
+            if query.chats.is_empty() {
+                return Ok(RunSnapshotBatch {
+                    runs: Vec::new(),
+                    watermark,
+                });
+            }
+            let (filter, bindings, before) = sqlite_run_list_filter(&query)?;
+            let terminal_sql = format!(
+                "{} WHERE {filter} AND status IN ({TERMINAL_RUN_STATUSES}) \
+                 ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC LIMIT ?",
+                sqlite_run_columns(false)
+            );
+            let terminal = bind_sqlite_run_list(
+                sqlx::query_as::<sqlx::Sqlite, RunReadRow>(sqlx::AssertSqlSafe(
+                    terminal_sql.as_str(),
+                )),
+                &bindings,
+            );
+            let terminal = match before {
+                Some(before) => terminal.bind(before),
+                None => terminal,
+            };
+            snapshots.extend(
+                terminal
+                    .bind(
+                        i64::try_from(query.terminal_limit)
+                            .map_err(|_| corrupt("Run page limit is too large"))?,
+                    )
+                    .fetch_all(&mut *transaction)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.into_snapshot())
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+            let active_sql = format!(
+                "{} WHERE {filter} AND status IN ({ACTIVE_RUN_STATUSES}) \
+                 ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC",
+                sqlite_run_columns(false)
+            );
+            let active = bind_sqlite_run_list(
+                sqlx::query_as::<sqlx::Sqlite, RunReadRow>(sqlx::AssertSqlSafe(
+                    active_sql.as_str(),
+                )),
+                &bindings,
+            );
+            let active = match before {
+                Some(before) => active.bind(before),
+                None => active,
+            };
+            snapshots.extend(
+                active
+                    .fetch_all(&mut *transaction)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.into_snapshot())
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
+    }
+    load_sqlite_run_actions(transaction, &mut snapshots, detail).await?;
+    Ok(RunSnapshotBatch {
+        runs: snapshots,
+        watermark,
+    })
+}
+
+async fn read_sqlite_subagents(
+    transaction: &mut SqliteConnection,
+    query: SubagentQuery,
+) -> Result<super::read::SubagentBatch, StoreError> {
+    let limit = query.limit;
+    let mut conditions = vec!["subagent IS NOT NULL".to_owned()];
+    let mut bindings = Vec::new();
+    if let Some(chat) = query.chat {
+        conditions.push("chat_id = ?".to_owned());
+        bindings.push(chat.to_string());
+    }
+    if let Some(bot) = query.bot {
+        conditions.push("bot_id = ?".to_owned());
+        bindings.push(bot.to_string());
+    }
+    if let Some(acting) = query.acting {
+        conditions.push("acting_id = ?".to_owned());
+        bindings.push(acting.to_string());
+    }
+    if let Some(subagent) = query.subagent {
+        conditions.push("subagent = ?".to_owned());
+        bindings.push(subagent.to_string());
+    }
+    if let Some(thread) = query.thread {
+        if let Some(thread) = thread {
+            conditions.push("thread_id = ?".to_owned());
+            bindings.push(thread.to_string());
+        } else {
+            conditions.push("thread_id IS NULL".to_owned());
+        }
+    }
+    let table = if query.thread.is_some() {
+        "proj_runs INDEXED BY proj_runs_subagent_thread"
+    } else {
+        "proj_runs"
+    };
+    let order = if query.thread.is_none() || limit.is_some() {
+        " ORDER BY seq DESC, run_id DESC"
+    } else {
+        ""
+    };
+    let mut sql = format!(
+        "SELECT run_id, subagent, chat_id, bot_id, acting_id, origin, seq, started_at, status, \
+         subagent_title, result, error, json_array_length(steps_json) AS step_count, \
+         json_array_length(plan_json) AS plan_count FROM {table} WHERE {}{order}",
+        conditions.join(" AND ")
+    );
+    if limit.is_some() {
+        sql.push_str(" LIMIT ?");
+    }
+    let mut query =
+        sqlx::query_as::<sqlx::Sqlite, SubagentReadRow>(sqlx::AssertSqlSafe(sql.as_str()));
+    for binding in bindings {
+        query = query.bind(binding);
+    }
+    if let Some(limit) = limit {
+        query = query.bind(
+            i64::try_from(limit).map_err(|_| corrupt("Subagent history limit is too large"))?,
+        );
+    }
+    Ok(super::read::SubagentBatch {
+        runs: query
+            .fetch_all(&mut *transaction)
+            .await?
+            .into_iter()
+            .map(|row| row.into_run())
+            .collect::<Result<_, _>>()?,
+    })
+}
+
 async fn read_projection(
     pool: &SqlitePool,
     request: ReadRequest,
@@ -2563,6 +2921,12 @@ async fn read_projection(
             .fetch_optional(&mut *transaction)
             .await?;
             ReadResponse::Run(Box::new(row.map(|row| row.into_view()).transpose()?))
+        }
+        ReadRequest::Runs(request) => {
+            ReadResponse::Runs(read_sqlite_runs(&mut transaction, request).await?)
+        }
+        ReadRequest::Subagents(query) => {
+            ReadResponse::Subagents(read_sqlite_subagents(&mut transaction, query).await?)
         }
         ReadRequest::BotUsages { bot, now } => {
             let mut sql = "SELECT bot_id, started_at, usage_uncached_input AS uncached_input, \
@@ -3268,6 +3632,14 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>> {
         Box::pin(self.reasoning_summaries(run, steps))
     }
+
+    fn reasoning_texts<'a>(
+        &'a self,
+        run: Id,
+        steps: &'a [u32],
+    ) -> BoxFuture<'a, Result<HashMap<u32, String>, StoreError>> {
+        Box::pin(self.reasoning_texts(run, steps))
+    }
     fn run_metadata<'a>(
         &'a self,
         runs: &'a [Id],
@@ -3329,6 +3701,14 @@ mod history_tests {
             .execute(&mut *connection)
             .await
             .unwrap();
+        sqlx::query("DROP INDEX proj_runs_history")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX proj_runs_subagent_thread")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
         schema::migrate(&mut connection).await.unwrap();
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&mut *connection)
@@ -3343,6 +3723,22 @@ mod history_tests {
         .await
         .unwrap();
         assert!(definition.contains("subagent, chat_id, bot_id, acting_id, seq DESC"));
+        let history: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master \
+             WHERE type = 'index' AND name = 'proj_runs_history'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert!(history.contains("COALESCE(started_seq, seq) DESC"));
+        let thread: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master \
+             WHERE type = 'index' AND name = 'proj_runs_subagent_thread'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert!(thread.contains("chat_id, thread_id, bot_id, acting_id, subagent, seq DESC"));
         drop(connection);
         pool.close().await;
     }

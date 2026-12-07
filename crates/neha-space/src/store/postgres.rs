@@ -38,11 +38,13 @@ use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{MessageView, State, WakeupState};
 
 use super::read::{
-    FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest, HistorySnapshot, MessageSearch,
-    NotificationRow, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
-    ReadRequest, ReadResponse, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
-    bot_usages, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
-    standing_baseline_from_rows,
+    ACTIVE_RUN_STATUSES, FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest,
+    HistorySnapshot, MessageSearch, NotificationRow, PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS,
+    PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, ReadRequest, ReadResponse, RunActionTool,
+    RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
+    StandingBaselineCandidateRow, StandingBaselineRequest, SubagentQuery, SubagentReadRow,
+    TERMINAL_RUN_STATUSES, bot_usages, optional_id, ordered_events, read_limit,
+    search_like_pattern, sorted_unique_ids, standing_baseline_from_rows,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -1382,6 +1384,40 @@ impl PostgresStore {
         Ok(summaries)
     }
 
+    /// Returns bounded reasoning text for the requested Steps in one batch.
+    pub async fn reasoning_texts(
+        &self,
+        run: Id,
+        steps: &[u32],
+    ) -> Result<HashMap<u32, String>, StoreError> {
+        let mut texts = HashMap::new();
+        for batch in steps.chunks(500) {
+            let placeholders = std::iter::repeat_n("?", batch.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut query = space_query(
+                self.space_id,
+                &format!(
+                    "SELECT step::BIGINT AS step, \
+                     CASE WHEN octet_length(text) <= 65536 THEN text END AS text \
+                     FROM run_reasoning WHERE run = ? AND step IN ({placeholders})"
+                ),
+            )
+            .bind(run.to_string());
+            for step in batch {
+                query = query.bind(i64::from(*step));
+            }
+            for row in query.fetch_all(&self.pool).await? {
+                let step = u32::try_from(row.try_get::<i64, _>("step")?)
+                    .map_err(|_| corrupt("reasoning step is out of range"))?;
+                if let Some(text) = row.try_get::<Option<String>, _>("text")? {
+                    texts.insert(step, text);
+                }
+            }
+        }
+        Ok(texts)
+    }
+
     /// Returns Model metadata and reasoning presence for the requested Runs.
     pub async fn run_metadata(
         &self,
@@ -2317,6 +2353,340 @@ async fn read_history_snapshot(
     })
 }
 
+fn postgres_run_columns(detail: bool) -> String {
+    let columns = if detail {
+        PG_RUN_COLUMNS.replacen("actions_json", "'[]' AS actions_json", 1)
+    } else {
+        PG_RUN_COLUMNS
+            .replacen("steps_json", "'[]' AS steps_json", 1)
+            .replacen("actions_json", "'[]' AS actions_json", 1)
+            .replacen("plan_json", "'[]' AS plan_json", 1)
+    };
+    format!(
+        "SELECT {columns}, \
+         CASE WHEN proj_runs.status IN ({TERMINAL_RUN_STATUSES}) THEN \
+          (SELECT at FROM events WHERE events.space_id = proj_runs.space_id \
+           AND seq = proj_runs.usage_seq) END AS finished_at, \
+         m.model_name, m.thinking_level, \
+         CASE WHEN EXISTS(SELECT 1 FROM run_reasoning rr WHERE rr.space_id = proj_runs.space_id \
+              AND rr.run = proj_runs.run_id) \
+              THEN 1::BIGINT ELSE 0::BIGINT END AS reasoning_present \
+         FROM proj_runs LEFT JOIN run_metadata m \
+           ON m.space_id = proj_runs.space_id AND m.run = proj_runs.run_id"
+    )
+}
+
+fn postgres_run_list_filter(query: &RunListQuery) -> (String, usize) {
+    let mut conditions = vec!["acting_id = $2".to_owned(), "subagent IS NULL".to_owned()];
+    let mut parameter = 3;
+    if !query.chats.is_empty() {
+        conditions.push(format!("chat_id = ANY(${parameter})"));
+        parameter += 1;
+    }
+    if query.bot.is_some() {
+        conditions.push(format!("bot_id = ${parameter}"));
+        parameter += 1;
+    }
+    if query.chat.is_some() {
+        conditions.push(format!("chat_id = ${parameter}"));
+        parameter += 1;
+    }
+    if query.thread.is_some() {
+        conditions.push(format!("thread_id = ${parameter}"));
+        parameter += 1;
+    }
+    if query.before_seq.is_some() {
+        conditions.push(format!("COALESCE(started_seq, seq) < ${parameter}"));
+        parameter += 1;
+    }
+    (conditions.join(" AND "), parameter)
+}
+
+async fn load_postgres_run_actions(
+    transaction: &mut sqlx::postgres::PgConnection,
+    space_id: Id,
+    runs: &mut [RunSnapshot],
+    detail: bool,
+) -> Result<(), StoreError> {
+    if runs.is_empty() {
+        return Ok(());
+    }
+    if detail {
+        let run = runs[0].run.id;
+        let rows = space_raw_query_as::<crate::projection::ActionRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_ACTION_COLUMNS} FROM proj_run_actions \
+                 WHERE space_id = $1 AND run_id = $2 ORDER BY step, seq, action_id"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(run.to_string())
+        .fetch_all(&mut *transaction)
+        .await?;
+        runs[0].run.actions = rows
+            .into_iter()
+            .map(|row| row.into_view())
+            .collect::<Result<_, _>>()?;
+        return Ok(());
+    }
+    let ids = sorted_unique_ids(runs.iter().map(|snapshot| snapshot.run.id).collect());
+    let mut actions: HashMap<Id, Vec<RunActionTool>> = HashMap::new();
+    let rows = space_raw_query(
+        space_id,
+        "SELECT run_id, tool, server_id FROM proj_run_actions \
+         WHERE space_id = $1 AND run_id = ANY($2)",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(ids.iter().map(Id::to_string).collect::<Vec<_>>())
+    .fetch_all(&mut *transaction)
+    .await?;
+    for row in rows {
+        let run: String = row.try_get("run_id")?;
+        let run = run
+            .parse::<Id>()
+            .map_err(|_| corrupt("projection action Run id"))?;
+        actions.entry(run).or_default().push(RunActionTool {
+            tool: row.try_get("tool")?,
+            server: optional_id(row.try_get("server_id")?)?,
+        });
+    }
+    for snapshot in runs {
+        snapshot.action_tools = actions.remove(&snapshot.run.id).unwrap_or_default();
+    }
+    Ok(())
+}
+
+async fn read_postgres_runs(
+    transaction: &mut sqlx::postgres::PgConnection,
+    space_id: Id,
+    request: RunReadRequest,
+) -> Result<RunSnapshotBatch, StoreError> {
+    let watermark: i64 = space_raw_query_scalar(
+        space_id,
+        "SELECT last_seq FROM space_cursors WHERE space_id = $1",
+    )
+    .bind(*space_id.as_uuid())
+    .fetch_one(&mut *transaction)
+    .await?;
+    let watermark = Seq::from_i64(watermark).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+    let mut snapshots = Vec::new();
+    let mut detail = false;
+    match request {
+        RunReadRequest::One(run) => {
+            detail = true;
+            let sql = format!(
+                "{} WHERE proj_runs.space_id = $1 AND run_id = $2",
+                postgres_run_columns(true)
+            );
+            let row = space_raw_query_as::<RunReadRow>(space_id, &sql)
+                .bind(*space_id.as_uuid())
+                .bind(run.to_string())
+                .fetch_optional(&mut *transaction)
+                .await?;
+            snapshots.extend(row.map(|row| row.into_snapshot()).transpose()?);
+        }
+        RunReadRequest::Ids(ids) => {
+            let ids = sorted_unique_ids(ids);
+            if !ids.is_empty() {
+                let rows = space_raw_query_as::<RunReadRow>(
+                    space_id,
+                    &format!(
+                        "{} WHERE proj_runs.space_id = $1 AND run_id = ANY($2)",
+                        postgres_run_columns(false)
+                    ),
+                )
+                .bind(*space_id.as_uuid())
+                .bind(ids.iter().map(Id::to_string).collect::<Vec<_>>())
+                .fetch_all(&mut *transaction)
+                .await?;
+                snapshots.extend(
+                    rows.into_iter()
+                        .map(|row| row.into_snapshot())
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
+        }
+        RunReadRequest::Children(children) => {
+            let rows = space_raw_query_as::<RunReadRow>(
+                space_id,
+                &format!(
+                    "{} WHERE proj_runs.space_id = $1 AND subagent_parent = $2 \
+                     AND acting_id = $3 AND chat_id = $4 AND subagent IS NOT NULL \
+                     ORDER BY started_at DESC, seq DESC, run_id DESC LIMIT $5",
+                    postgres_run_columns(false)
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(children.parent.to_string())
+            .bind(children.acting.to_string())
+            .bind(children.chat.to_string())
+            .bind(
+                i64::try_from(children.limit)
+                    .map_err(|_| corrupt("child Run limit is too large"))?,
+            )
+            .fetch_all(&mut *transaction)
+            .await?;
+            snapshots.extend(
+                rows.into_iter()
+                    .map(|row| row.into_snapshot())
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
+        RunReadRequest::List(query) => {
+            if query.chats.is_empty() {
+                return Ok(RunSnapshotBatch {
+                    runs: Vec::new(),
+                    watermark,
+                });
+            }
+            let (filter, limit_parameter) = postgres_run_list_filter(&query);
+            let terminal_sql = format!(
+                "{} WHERE proj_runs.space_id = $1 AND {filter} AND status IN ({TERMINAL_RUN_STATUSES}) \
+                 ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC LIMIT ${limit_parameter}",
+                postgres_run_columns(false)
+            );
+            let mut terminal = space_raw_query_as::<RunReadRow>(space_id, &terminal_sql)
+                .bind(*space_id.as_uuid())
+                .bind(query.acting.to_string())
+                .bind(query.chats.iter().map(Id::to_string).collect::<Vec<_>>());
+            if let Some(bot) = query.bot {
+                terminal = terminal.bind(bot.to_string());
+            }
+            if let Some(chat) = query.chat {
+                terminal = terminal.bind(chat.to_string());
+            }
+            if let Some(thread) = query.thread {
+                terminal = terminal.bind(thread.to_string());
+            }
+            if let Some(before) = query.before_seq {
+                terminal = terminal.bind(before.as_i64());
+            }
+            snapshots.extend(
+                terminal
+                    .bind(
+                        i64::try_from(query.terminal_limit)
+                            .map_err(|_| corrupt("Run page limit is too large"))?,
+                    )
+                    .fetch_all(&mut *transaction)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.into_snapshot())
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+            let active_sql = format!(
+                "{} WHERE proj_runs.space_id = $1 AND {filter} AND status IN ({ACTIVE_RUN_STATUSES}) \
+                 ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC",
+                postgres_run_columns(false)
+            );
+            let mut active = space_raw_query_as::<RunReadRow>(space_id, &active_sql)
+                .bind(*space_id.as_uuid())
+                .bind(query.acting.to_string())
+                .bind(query.chats.iter().map(Id::to_string).collect::<Vec<_>>());
+            if let Some(bot) = query.bot {
+                active = active.bind(bot.to_string());
+            }
+            if let Some(chat) = query.chat {
+                active = active.bind(chat.to_string());
+            }
+            if let Some(thread) = query.thread {
+                active = active.bind(thread.to_string());
+            }
+            if let Some(before) = query.before_seq {
+                active = active.bind(before.as_i64());
+            }
+            snapshots.extend(
+                active
+                    .fetch_all(&mut *transaction)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.into_snapshot())
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
+    }
+    load_postgres_run_actions(transaction, space_id, &mut snapshots, detail).await?;
+    Ok(RunSnapshotBatch {
+        runs: snapshots,
+        watermark,
+    })
+}
+
+async fn read_postgres_subagents(
+    transaction: &mut sqlx::postgres::PgConnection,
+    space_id: Id,
+    query: SubagentQuery,
+) -> Result<super::read::SubagentBatch, StoreError> {
+    let limit = query.limit;
+    let mut conditions = vec![
+        "proj_runs.space_id = $1".to_owned(),
+        "subagent IS NOT NULL".to_owned(),
+    ];
+    let mut bindings: Vec<String> = Vec::new();
+    let mut parameter = 2;
+    if let Some(chat) = query.chat {
+        conditions.push(format!("chat_id = ${parameter}"));
+        parameter += 1;
+        bindings.push(chat.to_string());
+    }
+    if let Some(bot) = query.bot {
+        conditions.push(format!("bot_id = ${parameter}"));
+        parameter += 1;
+        bindings.push(bot.to_string());
+    }
+    if let Some(acting) = query.acting {
+        conditions.push(format!("acting_id = ${parameter}"));
+        parameter += 1;
+        bindings.push(acting.to_string());
+    }
+    if let Some(subagent) = query.subagent {
+        conditions.push(format!("subagent = ${parameter}"));
+        parameter += 1;
+        bindings.push(subagent.to_string());
+    }
+    if let Some(thread) = query.thread {
+        if let Some(thread) = thread {
+            conditions.push(format!("thread_id = ${parameter}"));
+            parameter += 1;
+            bindings.push(thread.to_string());
+        } else {
+            conditions.push("thread_id IS NULL".to_owned());
+        }
+    }
+    let order = if query.thread.is_none() || limit.is_some() {
+        " ORDER BY seq DESC, run_id DESC"
+    } else {
+        ""
+    };
+    let mut sql = format!(
+        "SELECT run_id, subagent, chat_id, bot_id, acting_id, origin, seq, started_at, status, \
+         subagent_title, result, error, jsonb_array_length(steps_json::jsonb)::BIGINT AS step_count, \
+         jsonb_array_length(plan_json::jsonb)::BIGINT AS plan_count FROM proj_runs WHERE {}{order}",
+        conditions.join(" AND ")
+    );
+    if limit.is_some() {
+        sql.push_str(&format!(" LIMIT ${parameter}"));
+    }
+    let mut query = space_raw_query_as::<SubagentReadRow>(space_id, &sql);
+    query = query.bind(*space_id.as_uuid());
+    for binding in bindings {
+        query = query.bind(binding);
+    }
+    if let Some(limit) = limit {
+        query = query.bind(
+            i64::try_from(limit).map_err(|_| corrupt("Subagent history limit is too large"))?,
+        );
+    }
+    Ok(super::read::SubagentBatch {
+        runs: query
+            .fetch_all(&mut *transaction)
+            .await?
+            .into_iter()
+            .map(|row| row.into_run())
+            .collect::<Result<_, _>>()?,
+    })
+}
+
 async fn read_projection_snapshot(
     pool: &PgPool,
     space_id: Id,
@@ -2423,6 +2793,12 @@ async fn read_projection_snapshot(
             .await?;
             ReadResponse::Run(Box::new(row.map(|row| row.into_view()).transpose()?))
         }
+        ReadRequest::Runs(request) => {
+            ReadResponse::Runs(read_postgres_runs(&mut transaction, space_id, request).await?)
+        }
+        ReadRequest::Subagents(query) => ReadResponse::Subagents(
+            read_postgres_subagents(&mut transaction, space_id, query).await?,
+        ),
         ReadRequest::BotUsages { bot, now } => {
             let mut sql = "SELECT bot_id, started_at, usage_uncached_input AS uncached_input, \
                            usage_cache_read AS cache_read, usage_cache_write AS cache_write, \
@@ -3327,6 +3703,14 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>> {
         Box::pin(self.reasoning_summaries(run, steps))
     }
+
+    fn reasoning_texts<'a>(
+        &'a self,
+        run: Id,
+        steps: &'a [u32],
+    ) -> BoxFuture<'a, Result<HashMap<u32, String>, StoreError>> {
+        Box::pin(self.reasoning_texts(run, steps))
+    }
     fn run_metadata<'a>(
         &'a self,
         runs: &'a [Id],
@@ -3963,6 +4347,14 @@ mod tests {
             .execute(&admin)
             .await
             .unwrap();
+        sqlx::query("DROP INDEX proj_runs_history")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX proj_runs_subagent_thread")
+            .execute(&admin)
+            .await
+            .unwrap();
         crate::postgres::initialize(&admin).await.unwrap();
         let after: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
             .fetch_one(&admin)
@@ -3978,6 +4370,22 @@ mod tests {
         .await
         .unwrap();
         assert!(definition.contains("subagent, chat_id, bot_id, acting_id, seq DESC"));
+        let history: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'proj_runs_history'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(history.contains("COALESCE(started_seq, seq) DESC"));
+        let thread: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'proj_runs_subagent_thread'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(thread.contains("chat_id, thread_id, bot_id, acting_id, subagent, seq DESC"));
         admin.close().await;
         pool.close().await;
     }

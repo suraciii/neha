@@ -526,8 +526,8 @@ pub async fn execute(
             conversation,
         } => presence_report(context, account, active, conversation),
         CommandCall::StandingWorkList { bot } => standing_list(context, account.id, bot),
-        CommandCall::SubagentList { chat } => subagents::list(context, account, chat),
-        CommandCall::SubagentShow { subagent } => subagents::show(context, account, subagent),
+        CommandCall::SubagentList { chat } => subagents::list(context, account, chat).await,
+        CommandCall::SubagentShow { subagent } => subagents::show(context, account, subagent).await,
         CommandCall::SubagentStop { subagent } => {
             subagents::stop(context, account, command_id, fingerprint, subagent).await
         }
