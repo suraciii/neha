@@ -36,6 +36,10 @@ type SubagentRunFields = (
     Option<String>,
     Option<String>,
     i64,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    i64,
 );
 
 async fn connection() -> SqliteConnection {
@@ -403,7 +407,7 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
 }
 
 #[tokio::test]
-async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
+async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     for table in V38_TABLES {
@@ -430,6 +434,10 @@ async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
         .await
         .unwrap();
     for column in [
+        "standing_manual",
+        "standing_generation",
+        "standing_interval",
+        "standing_command",
         "delivered",
         "result",
         "input",
@@ -467,6 +475,10 @@ async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
     .unwrap();
     assert!(history_index.is_some());
     for column in [
+        "standing_command",
+        "standing_interval",
+        "standing_generation",
+        "standing_manual",
         "subagent",
         "subagent_title",
         "subagent_parent",
@@ -491,14 +503,44 @@ async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
     .await
     .unwrap();
     assert_eq!(delivered, ("INTEGER".to_owned(), 1, Some("0".to_owned())));
+    for (column, data_type, nullable, default) in [
+        ("standing_command", "TEXT", 0, None),
+        ("standing_interval", "BIGINT", 0, None),
+        ("standing_generation", "BIGINT", 0, None),
+        ("standing_manual", "INTEGER", 1, Some("0")),
+    ] {
+        let shape: (String, i64, Option<String>) = sqlx::query_as(
+            "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_runs') \
+             WHERE name = ?",
+        )
+        .bind(column)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            shape,
+            (data_type.to_owned(), nullable, default.map(str::to_owned))
+        );
+    }
     let row: SubagentRunFields = sqlx::query_as(
-        "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
+        "SELECT subagent, subagent_title, subagent_parent, input, result, delivered, \
+         standing_command, standing_interval, standing_generation, standing_manual \
              FROM proj_runs WHERE run_id = 'run'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
-    assert_eq!(row, (None, None, None, None, None, 0));
+    assert_eq!(row, (None, None, None, None, None, 0, None, None, None, 0));
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    let baseline_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_runs_standing_baseline'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(baseline_indexes, 1);
     for table in V38_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }

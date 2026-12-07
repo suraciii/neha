@@ -166,6 +166,9 @@ impl ProjectionTable {
             Self::Runs => matches!(
                 column,
                 "standing_scheduled_at"
+                    | "standing_interval"
+                    | "standing_generation"
+                    | "standing_manual"
                     | "started_at"
                     | "started_seq"
                     | "seq"
@@ -425,6 +428,10 @@ pub(crate) struct RunRow {
     pub(crate) quiet: i64,
     pub(crate) standing_work_id: Option<String>,
     pub(crate) standing_scheduled_at: Option<i64>,
+    pub(crate) standing_command: Option<String>,
+    pub(crate) standing_interval: Option<i64>,
+    pub(crate) standing_generation: Option<i64>,
+    pub(crate) standing_manual: i64,
     pub(crate) status: String,
     pub(crate) started_at: Option<i64>,
     pub(crate) started_seq: Option<i64>,
@@ -471,6 +478,10 @@ projection_row!(
         quiet,
         standing_work_id,
         standing_scheduled_at,
+        standing_command,
+        standing_interval,
+        standing_generation,
+        standing_manual,
         status,
         started_at,
         started_seq,

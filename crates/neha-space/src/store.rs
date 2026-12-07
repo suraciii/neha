@@ -851,6 +851,17 @@ impl StoreReader {
             .run_status_counts()
     }
 
+    /// Reads the latest projected quiet check that owns a Standing Work firing.
+    pub(crate) async fn standing_baseline(
+        &self,
+        request: read::StandingBaselineRequest,
+    ) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::StandingBaseline(request))
+            .await?
+            .standing_baseline()
+    }
+
     /// Reads a Conversation's Messages after a cursor, oldest first.
     ///
     /// `None` preserves the command contract's unbounded history read. The

@@ -35,8 +35,9 @@ use super::legacy_marker_fails_for_test;
 use super::read::{
     FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest, HistorySnapshot, MESSAGE_COLUMNS,
     MessageSearch, NotificationRow, PAGE_COLUMNS, RUN_COLUMNS, ReadRequest, ReadResponse,
-    RunUsageRow, THREAD_COLUMNS, bot_usages, ordered_events, read_limit, search_like_pattern,
-    sorted_unique_ids, sqlite_fts_query,
+    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, THREAD_COLUMNS, bot_usages,
+    ordered_events, read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    standing_baseline_from_rows,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2681,6 +2682,9 @@ async fn read_projection(
         ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
             read_history_snapshot(&mut transaction, request, &mut || Box::pin(async {})).await?,
         ),
+        ReadRequest::StandingBaseline(request) => {
+            ReadResponse::StandingBaseline(read_standing_baseline(&mut transaction, request).await?)
+        }
         ReadRequest::PushNotifications(request) => {
             let mut notifications = super::read::PushNotifications::default();
             for chunk in request.runs.chunks(ROUTING_CHUNK) {
@@ -2818,6 +2822,67 @@ async fn read_projection(
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn read_standing_baseline(
+    connection: &mut SqliteConnection,
+    request: StandingBaselineRequest,
+) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
+    if request.comparable_identity().is_none() {
+        return Ok(None);
+    }
+    let scheduled_at = request.scheduled_at.as_microseconds();
+    let rows = sqlx::query(
+        "SELECT run_id, actions_json, standing_command, standing_interval, \
+         standing_generation, standing_manual FROM proj_runs \
+         WHERE standing_work_id = ? AND run_id <> ? AND quiet = 1 \
+            AND status IN ('succeeded', 'failed') \
+             AND (standing_scheduled_at < ? \
+                  OR (standing_scheduled_at = ? AND seq < ?)) \
+         ORDER BY standing_scheduled_at DESC, seq DESC",
+    )
+    .bind(request.work.to_string())
+    .bind(request.current_run.to_string())
+    .bind(scheduled_at)
+    .bind(scheduled_at)
+    .bind(request.seq.as_i64())
+    .fetch_all(&mut *connection)
+    .await?;
+    let outcomes: Vec<String> =
+        sqlx::query_scalar("SELECT outcome_json FROM proj_standing_firings WHERE work_id = ?")
+            .bind(request.work.to_string())
+            .fetch_all(&mut *connection)
+            .await?;
+    let mut candidates = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (
+            Ok(run_id),
+            Ok(actions_json),
+            Ok(standing_command),
+            Ok(standing_interval),
+            Ok(standing_generation),
+            Ok(standing_manual),
+        ) = (
+            row.try_get::<String, _>("run_id"),
+            row.try_get::<String, _>("actions_json"),
+            row.try_get::<Option<String>, _>("standing_command"),
+            row.try_get::<Option<i64>, _>("standing_interval"),
+            row.try_get::<Option<i64>, _>("standing_generation"),
+            row.try_get::<Option<i64>, _>("standing_manual"),
+        )
+        else {
+            return Ok(None);
+        };
+        candidates.push(StandingBaselineCandidateRow {
+            run_id,
+            actions_json,
+            standing_command,
+            standing_interval,
+            standing_generation,
+            standing_manual,
+        });
+    }
+    Ok(standing_baseline_from_rows(candidates, outcomes, &request))
 }
 
 async fn search_sqlite_messages(
@@ -3446,6 +3511,189 @@ mod history_tests {
                 .is_err()
         );
         projected.record().close_without_checkpoint().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod standing_tests {
+    use neha::id::Id;
+
+    use super::{ReadRequest, read_projection};
+    use crate::schema;
+    use crate::store::read::standing_baseline_fixture::{self, Fixture, Seed};
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn pool() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        schema::migrate(&mut connection).await.unwrap();
+        pool
+    }
+
+    async fn insert_seed(pool: &sqlx::SqlitePool, work: Id, seed: &Seed) {
+        if seed.legacy {
+            sqlx::query(
+                "INSERT INTO proj_runs (\
+                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+                 standing_work_id, standing_scheduled_at, status, seq, usage_seq, cwd_writable, \
+                 usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+                 usage_reasoning, steps_json, actions_json, plan_json\
+                 ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, 0, 0, \
+                 0, 0, 0, 0, 0, '[]', ?, '[]')",
+            )
+            .bind(seed.run.to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(seed.quiet)
+            .bind(work.to_string())
+            .bind(seed.scheduled_at)
+            .bind(seed.status)
+            .bind(seed.seq)
+            .bind(&seed.actions_json)
+            .execute(pool)
+            .await
+            .unwrap();
+        } else {
+            sqlx::query(
+                "INSERT INTO proj_runs (\
+                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+                 standing_work_id, standing_scheduled_at, standing_command, standing_interval, \
+                 standing_generation, standing_manual, status, seq, usage_seq, cwd_writable, \
+                 usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+                 usage_reasoning, steps_json, actions_json, plan_json\
+                 ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, \
+                 0, 0, 0, 0, 0, '[]', ?, '[]')",
+            )
+            .bind(seed.run.to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(seed.quiet)
+            .bind(work.to_string())
+            .bind(seed.scheduled_at)
+            .bind(seed.command)
+            .bind(seed.interval)
+            .bind(seed.generation)
+            .bind(seed.manual)
+            .bind(seed.status)
+            .bind(seed.seq)
+            .bind(&seed.actions_json)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        if let Some(outcome) = &seed.outcome_json {
+            sqlx::query(
+                "INSERT INTO proj_standing_firings \
+                 (work_id, scheduled_at, fired_at, outcome_json) VALUES (?, ?, 0, ?)",
+            )
+            .bind(work.to_string())
+            .bind(seed.firing_scheduled_at)
+            .bind(outcome)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn insert_fixture(pool: &sqlx::SqlitePool, fixture: &Fixture) {
+        for seed in &fixture.seeds {
+            insert_seed(pool, fixture.work, seed).await;
+        }
+    }
+
+    async fn baseline(
+        pool: &sqlx::SqlitePool,
+        request: super::StandingBaselineRequest,
+    ) -> Option<String> {
+        let response = read_projection(pool, ReadRequest::StandingBaseline(request))
+            .await
+            .unwrap();
+        response
+            .standing_baseline()
+            .unwrap()
+            .map(|shell| shell.stdout)
+    }
+
+    #[tokio::test]
+    async fn standing_baseline_filters_identity_and_orders_by_schedule_then_seq() {
+        let pool = pool().await;
+        let mut fixture = standing_baseline_fixture::contract_fixture();
+        let mut current = fixture.seeds[0].clone();
+        current.run = fixture.current_run;
+        current.scheduled_at = 999;
+        current.firing_scheduled_at = 3_000;
+        current.legacy = true;
+        current.outcome_json = Some(
+            serde_json::to_string(&neha::record::StandingOutcome::Checked {
+                run: fixture.current_run,
+            })
+            .unwrap(),
+        );
+        fixture.seeds.push(current);
+        insert_fixture(&pool, &fixture).await;
+
+        assert_eq!(
+            baseline(&pool, fixture.request(100, false))
+                .await
+                .as_deref(),
+            Some("same-time")
+        );
+        assert_eq!(
+            baseline(&pool, fixture.request(50, false)).await.as_deref(),
+            Some("last")
+        );
+        assert_eq!(
+            baseline(&pool, fixture.request(100, false))
+                .await
+                .as_deref(),
+            Some("same-time"),
+            "the same Work keeps its scheduled and manual baselines separate"
+        );
+        let manual = standing_baseline_fixture::manual_fixture();
+        insert_fixture(&pool, &manual).await;
+        assert_eq!(baseline(&pool, manual.request(100, false)).await, None);
+        assert_eq!(
+            baseline(&pool, manual.request(100, true)).await.as_deref(),
+            Some("manual")
+        );
+        let mut empty = standing_baseline_fixture::contract_fixture();
+        empty.work = Id::new();
+        assert_eq!(baseline(&pool, empty.request(100, false)).await, None);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn standing_baseline_legacy_missing_and_malformed_rows_return_none() {
+        let pool = pool().await;
+        for fixture in [
+            standing_baseline_fixture::legacy_fixture(),
+            standing_baseline_fixture::mixed_legacy_fixture(),
+            standing_baseline_fixture::malformed_fixture(false),
+            standing_baseline_fixture::malformed_fixture(true),
+        ] {
+            insert_fixture(&pool, &fixture).await;
+            assert_eq!(baseline(&pool, fixture.request(100, false)).await, None);
+        }
+        let mut missing_firing = standing_baseline_fixture::contract_fixture();
+        missing_firing
+            .seeds
+            .retain(|seed| seed.outcome_json.is_none());
+        insert_fixture(&pool, &missing_firing).await;
+        assert_eq!(
+            baseline(&pool, missing_firing.request(100, false)).await,
+            None
+        );
+        pool.close().await;
     }
 }
 

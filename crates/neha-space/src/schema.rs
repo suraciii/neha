@@ -409,6 +409,8 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, \
          origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, \
          standing_scheduled_at BIGINT, status TEXT NOT NULL, started_at BIGINT, \
+         standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, \
+         standing_manual INTEGER NOT NULL DEFAULT 0, \
          started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, \
          reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, \
          question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, \
@@ -529,6 +531,9 @@ pub(crate) const V38_RUN_SEQ_INDEX: &str =
 /// Supports one Subagent's earlier turns without scanning a Chat's Runs.
 pub(crate) const V38_SUBAGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_history ON proj_runs(subagent, chat_id, bot_id, acting_id, seq DESC)";
 
+/// Supports the latest matching quiet check without sorting a Work's history.
+pub(crate) const V38_STANDING_BASELINE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_baseline ON proj_runs(standing_work_id, standing_scheduled_at DESC, seq DESC) WHERE quiet = 1 AND status IN ('succeeded', 'failed')";
+
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
     "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
@@ -537,6 +542,14 @@ const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
     "ALTER TABLE proj_runs ADD COLUMN input TEXT",
     "ALTER TABLE proj_runs ADD COLUMN result TEXT",
     "ALTER TABLE proj_runs ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0",
+];
+
+/// Additive Watcher identity columns; old rows keep NULL/0 and use Hot fallback.
+const V38_RUN_BASELINE_COLUMN_STATEMENTS: [&str; 4] = [
+    "ALTER TABLE proj_runs ADD COLUMN standing_command TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN standing_interval BIGINT",
+    "ALTER TABLE proj_runs ADD COLUMN standing_generation BIGINT",
+    "ALTER TABLE proj_runs ADD COLUMN standing_manual INTEGER NOT NULL DEFAULT 0",
 ];
 
 /// The statements for each schema version, in upgrade order.
@@ -755,6 +768,33 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
         {
             sqlx::query(statement).execute(&mut *connection).await?;
         }
+    }
+    for (column, statement) in [
+        ("standing_command", V38_RUN_BASELINE_COLUMN_STATEMENTS[0]),
+        ("standing_interval", V38_RUN_BASELINE_COLUMN_STATEMENTS[1]),
+        ("standing_generation", V38_RUN_BASELINE_COLUMN_STATEMENTS[2]),
+        ("standing_manual", V38_RUN_BASELINE_COLUMN_STATEMENTS[3]),
+    ] {
+        if columns
+            .binary_search_by(|known| known.as_str().cmp(column))
+            .is_err()
+        {
+            sqlx::query(statement).execute(&mut *connection).await?;
+        }
+    }
+    if [
+        "standing_work_id",
+        "standing_scheduled_at",
+        "seq",
+        "quiet",
+        "status",
+    ]
+    .iter()
+    .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_STANDING_BASELINE_INDEX)
+            .execute(&mut *connection)
+            .await?;
     }
     if columns.iter().any(|column| column == "seq") {
         sqlx::query(V38_RUN_SEQ_INDEX)

@@ -1225,6 +1225,121 @@ fn group_setup() -> (Vec<EventDraft>, GroupIds) {
     (drafts, ids)
 }
 
+#[tokio::test]
+async fn sqlite_standing_run_writer_roundtrips_baseline_identity() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, ids) = group_setup();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:standing-writer-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    let run = Id::new();
+    let first = Id::new();
+    let last = Id::new();
+    let command = Id::new();
+    let scheduled_at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let queued = json!({
+        "run": run, "chat": ids.group, "bot": ids.bot, "command": command,
+        "message": ids.root, "origin": "standing_work", "standing_work": ids.work,
+        "quiet": true, "standing_command": "check", "standing_interval": 300,
+        "standing_generation": 0, "standing_scheduled_at": scheduled_at,
+        "standing_manual": false,
+    });
+    let events = vec![
+        EventDraft::new(EventKind::RunQueued, Author::Bot(ids.bot), queued.clone())
+            .acting(ids.owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(ids.bot),
+            json!({"run":run,"chat":ids.group,"bot":ids.bot,"command":command,"message":ids.root}),
+        )
+        .acting(ids.owner),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(ids.bot),
+            json!({"run":run,"step":1,"tool_calls":1}),
+        )
+        .acting(ids.owner),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(ids.bot),
+            json!({"run":run,"step":1,"action":first,"tool":"shell","arguments":{"command":"check"}}),
+        )
+        .acting(ids.owner),
+        EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(ids.bot),
+            json!({"run":run,"step":1,"action":first,"tool":"shell","status":"succeeded","output":"first","shell":{"exit_code":0,"stdout_sha256":"a".repeat(64),"stdout":"first","stdout_truncated":false,"stdout_complete":true}}),
+        )
+        .acting(ids.owner),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(ids.bot),
+            json!({"run":run,"step":2,"tool_calls":1}),
+        )
+        .acting(ids.owner),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(ids.bot),
+            json!({"run":run,"step":2,"action":last,"tool":"shell","arguments":{"command":"check"}}),
+        )
+        .acting(ids.owner),
+        EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(ids.bot),
+            json!({"run":run,"step":2,"action":last,"tool":"shell","status":"succeeded","output":"last","shell":{"exit_code":0,"stdout_sha256":"b".repeat(64),"stdout":"last","stdout_truncated":false,"stdout_complete":true}}),
+        )
+        .acting(ids.owner),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(ids.bot),
+            json!({"run":run,"status":"succeeded","usage":null,"reply":null}),
+        )
+        .acting(ids.owner),
+        EventDraft::new(
+            EventKind::StandingWorkFired,
+            Author::Bot(ids.bot),
+            json!({"work":ids.work,"scheduled_at":scheduled_at,"outcome":{"kind":"checked","run":run}}),
+        )
+        .acting(ids.owner),
+    ];
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:standing-writer".to_owned(),
+            events,
+        ))
+        .await
+        .unwrap();
+
+    let row: (Option<String>, Option<i64>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT standing_command, standing_interval, standing_generation, standing_manual \
+         FROM proj_runs WHERE run_id = ?",
+    )
+    .bind(run.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, (Some("check".to_owned()), Some(300), Some(0), 0));
+    let stored = record
+        .reader()
+        .run_by_id(run)
+        .await
+        .unwrap()
+        .expect("the projected quiet Run");
+    assert_eq!(stored.standing_command.as_deref(), Some("check"));
+    assert_eq!(stored.standing_interval, Some(300));
+    assert_eq!(stored.standing_generation, Some(0));
+    assert!(!stored.standing_manual);
+    assert_eq!(stored.actions.len(), 2);
+    pool.close().await;
+}
+
 fn late_projection_batch(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft> {
     let action = Id::new();
     let approval = Id::new();
@@ -2035,6 +2150,10 @@ fn run_row_with_origin(
         quiet: 0,
         standing_work_id: None,
         standing_scheduled_at: None,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_manual: 0,
         status: status.to_owned(),
         started_at: Some(1),
         started_seq: Some(seq),
