@@ -2,6 +2,27 @@ use super::super::*;
 use super::test_support::*;
 use crate::store::Projection as _;
 
+fn empty_history_snapshot() -> crate::store::HistorySnapshot {
+    crate::store::HistorySnapshot::from_state(
+        crate::store::HistoryRequest {
+            run: Id::new(),
+            chat: Id::new(),
+            thread: None,
+            group: false,
+            bot: Id::new(),
+            acting: Id::new(),
+            after: Seq::ZERO,
+            cutoff: Seq::ZERO,
+            run_seq: Seq::ZERO,
+            subagent: None,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        },
+        &State::default(),
+    )
+}
+
 #[test]
 fn silent_recovery_uses_the_runs_recorded_permission() {
     let mut run = run_view(None);
@@ -2568,6 +2589,7 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
     let mut history = Vec::new();
     super::super::append_replay(
         &State::default(),
+        &empty_history_snapshot(),
         Id::new(),
         &mut history,
         1,
@@ -2650,6 +2672,7 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
     let mut history = Vec::new();
     super::super::append_replay(
         &State::default(),
+        &empty_history_snapshot(),
         Id::new(),
         &mut history,
         1,
@@ -2731,6 +2754,7 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
     let mut history = Vec::new();
     super::super::append_replay(
         &State::default(),
+        &empty_history_snapshot(),
         run,
         &mut history,
         1,
@@ -2806,6 +2830,7 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
     let mut history = Vec::new();
     super::super::append_replay(
         &State::default(),
+        &empty_history_snapshot(),
         Id::new(),
         &mut history,
         1,
@@ -3727,6 +3752,307 @@ async fn a_subagent_history_is_its_delegated_input_only() {
     let history = crate::runs::build_history(&space.state, &request).unwrap();
     assert_eq!(history.len(), 1, "a Subagent reads no Chat history");
     assert_eq!(history[0].content.as_deref(), Some("Find X"));
+}
+
+#[tokio::test]
+async fn prompt_and_recovery_read_the_same_history_snapshot() {
+    use crate::store::read::{
+        HistorySnapshotHook, clear_history_snapshot_hook_for_test,
+        set_history_snapshot_hook_for_test,
+    };
+
+    let space = TestSpace::open().await;
+    let (events, fixture) = crate::store::read::history_fixture_events();
+    space
+        .record(Id::new(), "history:fixture", events, json!({}))
+        .await;
+    let (owner, bot, chat, run) = (fixture.user, fixture.bot, fixture.chat, fixture.run);
+    let parent_message = {
+        let state = space.state.read().unwrap();
+        let view = state.runs[&run].clone();
+        view.message
+    };
+    let steer = Id::new();
+    let child = Id::new();
+    let subagent = Id::new();
+    let delivery_child = Id::new();
+    let delivery_subagent = Id::new();
+    space
+        .record(
+            Id::new(),
+            "history:consume-steer-and-spawn",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": steer, "chat": chat, "text": "steer input"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    json!({"run": run, "message": steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": child,
+                        "message": parent_message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Research",
+                        "subagent_parent": run,
+                        "input": "Find X",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_child,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": delivery_child,
+                        "message": parent_message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": delivery_subagent,
+                        "subagent_title": "Delivery",
+                        "subagent_parent": run,
+                        "input": "Deliver",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_child,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": delivery_child,
+                        "message": parent_message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_child,
+                        "step": 1,
+                        "content": "delivery result",
+                        "calls": [],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_child,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": neha::usage::Usage::default(),
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": "spawning",
+                        "calls": [{
+                            "call": "spawn-1",
+                            "tool": neha_loop::tools::SUBAGENT_SPAWN,
+                            "arguments": {"title": "Research", "prompt": "Find X"},
+                            "refused": null,
+                        }],
+                        "consumed_steers": [steer],
+                        "consumed_deliveries": [delivery_child],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let parent_message_seq = space
+        .state
+        .read()
+        .unwrap()
+        .messages
+        .iter()
+        .find(|message| message.id == parent_message)
+        .unwrap()
+        .seq;
+
+    struct Hook {
+        store: std::sync::Arc<crate::store::ProjectedStore>,
+        drafts: Vec<EventDraft>,
+    }
+    impl HistorySnapshotHook for Hook {
+        fn after_messages(&self) -> futures_util::future::BoxFuture<'static, ()> {
+            let store = std::sync::Arc::clone(&self.store);
+            let drafts = self.drafts.clone();
+            Box::pin(async move {
+                store
+                    .append(AppendRequest::new(
+                        Id::new(),
+                        "history:finish-child-and-compact".to_owned(),
+                        drafts,
+                    ))
+                    .await
+                    .unwrap();
+            })
+        }
+    }
+    let hook = Hook {
+        store: std::sync::Arc::clone(&space.store),
+        drafts: vec![
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": child,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": child,
+                    "message": parent_message,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                json!({
+                    "run": child,
+                    "step": 1,
+                    "content": "new result",
+                    "calls": [],
+                    "usage": null,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({
+                    "run": child,
+                    "status": "succeeded",
+                    "reply": null,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::ChatCompacted,
+                Author::Bot(bot),
+                json!({
+                    "chat": chat,
+                    "bot": bot,
+                    "up_to_seq": parent_message_seq,
+                    "summary": "future summary",
+                }),
+            )
+            .acting(owner),
+        ],
+    };
+    set_history_snapshot_hook_for_test(run, std::sync::Arc::new(hook));
+    let loaded = crate::runs::load_history_snapshot(&space.store, &space.state, run).await;
+    clear_history_snapshot_hook_for_test(run);
+    let (snapshot, state) = loaded.unwrap();
+    let mut request = pending(&state, bot, chat, owner);
+    request.run = run;
+    request.message = parent_message;
+    let history = crate::runs::build_history_from_snapshot(&snapshot, &state, &request);
+    assert!(
+        history
+            .iter()
+            .all(|message| message.content.as_deref() != Some("future summary")),
+        "prompt history keeps the snapshot's old compaction boundary"
+    );
+    assert!(
+        snapshot.message(steer).is_some(),
+        "the snapshot keeps the consumed steer: {:?}",
+        snapshot
+            .messages
+            .iter()
+            .map(|message| message.id)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        snapshot.run(child).is_some(),
+        "the snapshot keeps the spawned child: {:?}",
+        snapshot.runs.keys().collect::<Vec<_>>()
+    );
+    assert!(snapshot.run(delivery_child).is_some());
+
+    let current = state.runs[&run].clone();
+    let input = crate::runs::RecoveryInput {
+        history: history.clone(),
+        snapshot,
+        mcp: &McpCatalog::default(),
+    };
+    let (messages, resume, _usage) =
+        crate::runs::plan_resume(&state, &current, input, &std::collections::HashMap::new())
+            .unwrap();
+    assert_eq!(resume.from, 1);
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.content.as_deref() == Some("steer input")),
+        "recovery reads the consumed steer from the same snapshot"
+    );
+    assert!(
+        messages.iter().any(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("\"status\":\"queued\""))
+        }),
+        "recovery keeps the snapshot's queued Subagent result"
+    );
+    assert!(
+        messages.iter().any(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("delivery result"))
+        }),
+        "recovery reads the consumed delivery from the same snapshot"
+    );
+    assert!(messages.iter().all(|message| {
+        message
+            .content
+            .as_deref()
+            .is_none_or(|content| !content.contains("new result"))
+    }));
+
+    drop(state);
+    let (fresh, _state_guard) = crate::runs::load_history_snapshot(&space.store, &space.state, run)
+        .await
+        .unwrap();
+    assert_eq!(fresh.compactions.len(), 1);
+    assert_eq!(
+        fresh
+            .run(child)
+            .expect("the finished child")
+            .result
+            .as_deref(),
+        Some("new result")
+    );
 }
 
 #[tokio::test]

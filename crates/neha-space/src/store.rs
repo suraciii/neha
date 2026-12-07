@@ -37,6 +37,7 @@ pub use projected::ProjectedStore;
 pub use read::FileSearchMatch;
 pub use read::PageLibraryRows;
 pub use read::ThreadSnapshot;
+pub(crate) use read::{HistoryRequest, HistorySnapshot};
 
 /// A projection of the record, rebuilt by replaying events in order.
 pub trait Projection: Send {
@@ -1028,6 +1029,18 @@ impl StoreReader {
             }))
             .await?
             .search_files()
+    }
+
+    /// Reads every projected row one prompt or recovery history needs in a
+    /// single repeatable-read transaction.
+    pub(crate) async fn history_snapshot(
+        &self,
+        request: HistoryRequest,
+    ) -> Result<HistorySnapshot, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::HistorySnapshot(request))
+            .await?
+            .history_snapshot()
     }
 
     /// Wraps a backend for in-module contract tests.

@@ -45,6 +45,7 @@ use crate::runs::RunQueue;
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, State, VaultRequestView};
+use crate::store::HistorySnapshot;
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
     VaultValueWrite,
@@ -55,7 +56,8 @@ mod compaction;
 mod mcp;
 use approval::ApprovalPlan;
 pub(crate) use compaction::{
-    Compactor, FlushedNote, KEPT_TEXT_PERCENT, bot_replied_since, summary_message,
+    Compactor, FlushedNote, KEPT_TEXT_PERCENT, bot_replied_since, snapshot_bot_replied_since,
+    summary_message,
 };
 pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
 
@@ -2874,14 +2876,62 @@ pub(crate) fn subagent_list_answer(
     parent_run: Id,
     one: Option<Id>,
 ) -> String {
+    let thread = parent_thread(state, parent_run);
+    subagent_list_answer_from(
+        state.runs.values(),
+        thread,
+        |message| message_thread(state, message),
+        bot,
+        chat,
+        acting,
+        one,
+    )
+}
+
+/// Answers one Subagent list call from the same snapshot as recovery history.
+pub(crate) fn snapshot_subagent_list_answer(
+    snapshot: &HistorySnapshot,
+    bot: Id,
+    chat: Id,
+    acting: Id,
+    parent_run: Id,
+    one: Option<Id>,
+) -> String {
+    let thread = snapshot
+        .run(parent_run)
+        .and_then(|run| snapshot.message(run.message))
+        .and_then(|message| message.thread_id);
+    subagent_list_answer_from(
+        snapshot.runs.values(),
+        thread,
+        |message| {
+            snapshot
+                .message(message)
+                .and_then(|message| message.thread_id)
+        },
+        bot,
+        chat,
+        acting,
+        one,
+    )
+}
+
+fn subagent_list_answer_from<'a>(
+    runs: impl Iterator<Item = &'a crate::state::RunView>,
+    thread: Option<Id>,
+    thread_of: impl Fn(Id) -> Option<Id>,
+    bot: Id,
+    chat: Id,
+    acting: Id,
+    one: Option<Id>,
+) -> String {
     let mut grouped: std::collections::BTreeMap<Id, Vec<&crate::state::RunView>> =
         std::collections::BTreeMap::new();
-    let thread = parent_thread(state, parent_run);
-    for run in state.runs.values() {
+    for run in runs {
         if run.chat == chat
             && run.bot == bot
             && run.acting == acting
-            && message_thread(state, run.message) == thread
+            && thread_of(run.message) == thread
             && let Some(id) = run.subagent
         {
             grouped.entry(id).or_default().push(run);
@@ -2938,18 +2988,63 @@ pub(crate) fn subagent_latest_run(
     subagent: Id,
 ) -> Option<crate::state::RunView> {
     let thread = parent_thread(state, parent_run);
-    state
-        .runs
-        .values()
-        .filter(|run| {
-            run.subagent == Some(subagent)
-                && run.chat == chat
-                && run.bot == bot
-                && run.acting == acting
-                && message_thread(state, run.message) == thread
-        })
-        .max_by_key(|run| run.seq)
-        .cloned()
+    subagent_latest_run_from(
+        state.runs.values(),
+        thread,
+        |message| message_thread(state, message),
+        bot,
+        chat,
+        acting,
+        subagent,
+    )
+}
+
+/// Returns the latest Run of one Subagent from a recovery history snapshot.
+pub(crate) fn snapshot_subagent_latest_run(
+    snapshot: &HistorySnapshot,
+    bot: Id,
+    chat: Id,
+    acting: Id,
+    parent_run: Id,
+    subagent: Id,
+) -> Option<crate::state::RunView> {
+    let thread = snapshot
+        .run(parent_run)
+        .and_then(|run| snapshot.message(run.message))
+        .and_then(|message| message.thread_id);
+    subagent_latest_run_from(
+        snapshot.runs.values(),
+        thread,
+        |message| {
+            snapshot
+                .message(message)
+                .and_then(|message| message.thread_id)
+        },
+        bot,
+        chat,
+        acting,
+        subagent,
+    )
+}
+
+fn subagent_latest_run_from<'a>(
+    runs: impl Iterator<Item = &'a crate::state::RunView>,
+    thread: Option<Id>,
+    thread_of: impl Fn(Id) -> Option<Id>,
+    bot: Id,
+    chat: Id,
+    acting: Id,
+    subagent: Id,
+) -> Option<crate::state::RunView> {
+    runs.filter(|run| {
+        run.subagent == Some(subagent)
+            && run.chat == chat
+            && run.bot == bot
+            && run.acting == acting
+            && thread_of(run.message) == thread
+    })
+    .max_by_key(|run| run.seq)
+    .cloned()
 }
 
 fn parent_thread(state: &crate::state::State, parent_run: Id) -> Option<Id> {

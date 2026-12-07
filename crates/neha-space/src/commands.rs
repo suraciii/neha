@@ -217,7 +217,9 @@ use runs::finish_completion;
 #[cfg(test)]
 use runs::may_stop_run;
 use runs::offered_tools;
+#[cfg(test)]
 pub(crate) use runs::prepare_recovery;
+pub(crate) use runs::prepare_recovery_async;
 #[cfg(test)]
 use runs::prepare_resume;
 #[cfg(test)]

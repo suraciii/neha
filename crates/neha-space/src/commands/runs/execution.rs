@@ -30,8 +30,9 @@ use crate::runs::RunDeps;
 use crate::runs::{
     Compactor, Finished, McpCatalog, McpCredentialFuture, OfferedTools, PendingRun, PromptParts,
     RunExecution, RunLog, RunMcpCapabilities, RunQueue, RunRecorder, RunRuntime, StdioSpecFuture,
-    bot_environment, build_history, compact_history, discover_tools, exceeded_budget, execute_run,
-    finish_completion, run_access, run_is_active, screens_offered,
+    bot_environment, build_history_from_snapshot, compact_history, discover_tools, exceeded_budget,
+    execute_run, finish_completion, load_history_snapshot, run_access, run_is_active,
+    screens_offered,
 };
 use crate::secrets::Secrets;
 use crate::server::ApiError;
@@ -518,7 +519,11 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let standing: &crate::standing::StandingControl = standing;
     let plane: &Arc<CommandPlane> = plane;
 
-    let history = build_history(state, &pending)?;
+    let (history_snapshot, history) = {
+        let (snapshot, state_guard) = load_history_snapshot(store, state, pending.run).await?;
+        let history = build_history_from_snapshot(&snapshot, &state_guard, &pending);
+        (snapshot, history)
+    };
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
     let mut offered = offered_tools(
@@ -573,7 +578,17 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     };
     let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
         .with_budget_guard(&budget);
-    let history = compact_history(state, &log, &compactor, &pending, &offered, history).await;
+    let history = compact_history(
+        store,
+        state,
+        &log,
+        &compactor,
+        &pending,
+        &offered,
+        history,
+        &history_snapshot,
+    )
+    .await;
     finish_run_with(
         deps,
         FinishInput {

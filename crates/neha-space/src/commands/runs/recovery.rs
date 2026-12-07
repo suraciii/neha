@@ -28,16 +28,18 @@ use crate::runs::RunDeps;
 use crate::runs::record_recovered_action as record_recovered_action_with;
 use crate::runs::{
     ContinuePlan, Finished, McpCatalog, RecordedToolNames, RecoveryInput, RecoveryPlan, RunQueue,
-    RunRecoveryPlanner, fail_resume, fail_run, finish_recovered_final, history_messages_for_run,
-    load_resume_continuation, plan_recovery, plan_resume, replay_pictures, resume_pending,
-    screens_offered, subagent_history,
+    RunRecoveryPlanner, fail_resume, fail_run, finish_recovered_final,
+    history_messages_from_snapshot, load_history_snapshot, load_resume_continuation, plan_recovery,
+    plan_resume, replay_pictures, resume_pending, screens_offered, subagent_history_from_snapshot,
 };
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 #[cfg(test)]
 use crate::server::FanoutRouter;
 use crate::state::State;
-use crate::store::ProjectedStore;
+#[cfg(test)]
+use crate::store::HistoryRequest;
+use crate::store::{HistorySnapshot, ProjectedStore};
 
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
@@ -147,7 +149,7 @@ pub(crate) async fn resume_run(
         // Provider, for live and recovered results alike.
         let pictures = replay_pictures(blobs, run).await;
         let (history, resume, base_usage) =
-            match prepare_resume(state, run, &offered.mcp, &pictures) {
+            match prepare_resume(store, state, run, &offered.mcp, &pictures).await {
                 Ok(plan) => plan,
                 Err(error) => {
                     eprintln!("neha: cannot resume run {}: {error}", run.id);
@@ -212,28 +214,29 @@ pub(crate) async fn resume_run(
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);
     let pictures = replay_pictures(blobs, run).await;
-    let mut recovery = match prepare_recovery(state, run, &recovered_offered.mcp, &pictures) {
-        Ok(plan) => plan,
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::runs",
-                event = "run.recover.failed",
-                run_id = %run.id,
-                error_message = scrub_error(&error.to_string()).as_str(),
-                "cannot recover run"
-            );
-            let events = fail_run(
-                store,
-                state,
-                run,
-                &format!("I could not continue after the interruption: {error}"),
-                &error,
-                runs,
-            )
-            .await?;
-            return Ok(Finished::Completed(events));
-        }
-    };
+    let mut recovery =
+        match prepare_recovery(store, state, run, &recovered_offered.mcp, &pictures).await {
+            Ok(plan) => plan,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::runs",
+                    event = "run.recover.failed",
+                    run_id = %run.id,
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "cannot recover run"
+                );
+                let events = fail_run(
+                    store,
+                    state,
+                    run,
+                    &format!("I could not continue after the interruption: {error}"),
+                    &error,
+                    runs,
+                )
+                .await?;
+                return Ok(Finished::Completed(events));
+            }
+        };
     loop {
         match recovery {
             RecoveryPlan::Final {
@@ -273,11 +276,14 @@ pub(crate) async fn resume_run(
                             .ok_or_else(|| ApiError::internal("the run is gone"))?;
                         let pictures = replay_pictures(blobs, &current).await;
                         recovery = match prepare_recovery(
+                            store,
                             state,
                             &current,
                             &recovered_offered.mcp,
                             &pictures,
-                        ) {
+                        )
+                        .await
+                        {
                             Ok(RecoveryPlan::Continue(plan)) => RecoveryPlan::Continue(plan),
                             Ok(_) => {
                                 return Err(ApiError::internal(
@@ -367,51 +373,96 @@ pub(crate) async fn resume_run(
     }
 }
 
-/// Builds the read-only inputs one recovery planner reads.
-///
-/// The caller holds the State lock while projecting history and planning, so
-/// the history, replies, and actions all describe the same snapshot.
-pub(crate) fn recovery_input<'a>(
+/// Builds recovery history from the rows in its projected snapshot.
+fn recovery_input_from_snapshot<'a>(
+    snapshot: &HistorySnapshot,
     state: &State,
     run: &crate::state::RunView,
     mcp: &'a dyn RecordedToolNames,
 ) -> RecoveryInput<'a> {
     let history = if run.subagent.is_some() {
-        subagent_history(state, run)
+        subagent_history_from_snapshot(snapshot, run)
     } else {
-        history_messages_for_run(
-            state,
-            run.chat,
-            run.bot,
-            run.acting,
-            run.started.unwrap_or(run.seq),
-            Some(run.message),
-        )
+        history_messages_from_snapshot(snapshot, state, Some(run.message))
     };
-    RecoveryInput { history, mcp }
+    RecoveryInput {
+        history,
+        snapshot: snapshot.clone(),
+        mcp,
+    }
 }
 
 /// Rebuilds the Messages and the [`Resume`] one waiting run continues from.
-pub(crate) fn prepare_resume(
+pub(crate) async fn prepare_resume(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
+    let (snapshot, state) = load_history_snapshot(store, state, run.id).await?;
+    let run = state
+        .runs
+        .get(&run.id)
+        .cloned()
+        .ok_or_else(|| ApiError::internal("the Run is gone"))?;
+    let input = recovery_input_from_snapshot(&snapshot, &state, &run, mcp);
+    plan_resume(&state, &run, input, pictures)
+}
+
+/// Plans how one run this Space start found interrupted continues.
+pub(crate) async fn prepare_recovery(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<RecoveryPlan, String> {
+    let (snapshot, state) = load_history_snapshot(store, state, run.id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let run = state
+        .runs
+        .get(&run.id)
+        .cloned()
+        .ok_or_else(|| "the Run is gone".to_owned())?;
+    let input = recovery_input_from_snapshot(&snapshot, &state, &run, mcp);
+    plan_recovery(&state, &run, input, pictures)
+}
+
+#[cfg(test)]
+pub(crate) fn recovery_input<'a>(
+    state: &State,
+    run: &crate::state::RunView,
+    mcp: &'a dyn RecordedToolNames,
+) -> RecoveryInput<'a> {
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, state), state);
+    recovery_input_from_snapshot(&snapshot, state, run, mcp)
+}
+
+#[cfg(test)]
+pub(crate) fn prepare_resume_for_test(
     state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    let input = recovery_input(&state, run, mcp);
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
+    let input = recovery_input_from_snapshot(&snapshot, &state, run, mcp);
     plan_resume(&state, run, input, pictures)
 }
 
-/// Plans how one run this Space start found interrupted continues.
-pub(crate) fn prepare_recovery(
+#[cfg(test)]
+pub(crate) fn prepare_recovery_for_test(
     state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
     let state = state.read().map_err(|_| "the state is locked".to_owned())?;
-    let input = recovery_input(&state, run, mcp);
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
+    let input = recovery_input_from_snapshot(&snapshot, &state, run, mcp);
     plan_recovery(&state, run, input, pictures)
 }
 
@@ -439,13 +490,14 @@ pub(crate) async fn record_recovered_action(
 pub(super) struct CommandRecovery;
 
 impl RunRecoveryPlanner for CommandRecovery {
-    fn prepare_recovery(
-        &self,
-        state: crate::state::StateRef<'_>,
-        run: &crate::state::RunView,
-        mcp: &McpCatalog,
-        pictures: &HashMap<String, neha_computer::Picture>,
-    ) -> Result<RecoveryPlan, String> {
-        prepare_recovery(state, run, mcp, pictures)
+    fn prepare_recovery<'a>(
+        &'a self,
+        store: &'a ProjectedStore,
+        state: crate::state::StateRef<'a>,
+        run: &'a crate::state::RunView,
+        mcp: &'a McpCatalog,
+        pictures: &'a HashMap<String, neha_computer::Picture>,
+    ) -> futures_util::future::BoxFuture<'a, Result<RecoveryPlan, String>> {
+        Box::pin(async move { prepare_recovery(store, state, run, mcp, pictures).await })
     }
 }

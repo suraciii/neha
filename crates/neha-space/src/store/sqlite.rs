@@ -24,7 +24,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::commit::CommitPlan;
 use crate::home::Home;
 use crate::projection::{
-    FileRow, MessageRow, PageRow, ProjectionMetadata, RunRow, StoredEntityRow, ThreadRow,
+    CompactionRow, FileRow, MessageRow, PageRow, ProjectionMetadata, RunRow, StoredEntityRow,
+    ThreadRow,
 };
 use crate::schema;
 use crate::state::{MessageView, State, WakeupState};
@@ -32,9 +33,10 @@ use crate::state::{MessageView, State, WakeupState};
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::read::{
-    FILE_COLUMNS, FileSearch, FileSearchMatch, MESSAGE_COLUMNS, MessageSearch, NotificationRow,
-    PAGE_COLUMNS, RUN_COLUMNS, ReadRequest, ReadResponse, RunUsageRow, THREAD_COLUMNS, bot_usages,
-    ordered_events, read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest, HistorySnapshot, MESSAGE_COLUMNS,
+    MessageSearch, NotificationRow, PAGE_COLUMNS, RUN_COLUMNS, ReadRequest, ReadResponse,
+    RunUsageRow, THREAD_COLUMNS, bot_usages, ordered_events, read_limit, search_like_pattern,
+    sorted_unique_ids, sqlite_fts_query,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2296,6 +2298,195 @@ async fn read_routing(pool: &SqlitePool, ids: &RoutingIds) -> Result<Routing, St
     Ok(routing)
 }
 
+async fn read_history_snapshot(
+    transaction: &mut SqliteConnection,
+    request: HistoryRequest,
+    after_messages: &mut (dyn FnMut() -> BoxFuture<'static, ()> + Send),
+) -> Result<HistorySnapshot, StoreError> {
+    let HistoryRequest {
+        run,
+        chat,
+        thread,
+        group,
+        bot,
+        acting,
+        after,
+        cutoff,
+        run_seq,
+        subagent,
+        message_ids,
+        run_ids,
+        include_subagent_catalog,
+    } = request;
+    let current = sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {RUN_COLUMNS} FROM proj_runs WHERE run_id = ?"
+    )))
+    .bind(run.to_string())
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or_else(|| corrupt("history snapshot is missing its Run"))?
+    .into_view()?;
+    let thread_predicate = if group {
+        if thread.is_some() {
+            "thread_id = ?"
+        } else {
+            "thread_id IS NULL"
+        }
+    } else {
+        "thread_id IS NULL"
+    };
+    let mut sql = format!(
+        "SELECT {MESSAGE_COLUMNS} FROM proj_messages \
+         WHERE chat_id = ? AND seq > ? AND seq <= ? AND {thread_predicate}"
+    );
+    if !message_ids.is_empty() {
+        let placeholders = std::iter::repeat_n("?", message_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        sql.push_str(&format!(
+            " OR (chat_id = ? AND {thread_predicate} AND message_id IN ({placeholders}))"
+        ));
+    }
+    sql.push_str(" ORDER BY seq ASC");
+    let mut query = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(chat.to_string())
+        .bind(after.as_i64())
+        .bind(cutoff.as_i64());
+    if group && let Some(thread) = thread {
+        query = query.bind(thread.to_string());
+    }
+    if !message_ids.is_empty() {
+        query = query.bind(chat.to_string());
+        if group && let Some(thread) = thread {
+            query = query.bind(thread.to_string());
+        }
+        for message in message_ids {
+            query = query.bind(message.to_string());
+        }
+    }
+    let rows = query;
+    let mut messages = rows
+        .fetch_all(&mut *transaction)
+        .await?
+        .into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, _>>()?;
+    messages.sort_by_key(|message| message.seq);
+    after_messages().await;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::store::read::run_history_snapshot_hook(run).await;
+
+    let file_ids = sorted_unique_ids(messages.iter().filter_map(|message| message.file).collect());
+    let mut files = HashMap::new();
+    for chunk in file_ids.chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, FileRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {FILE_COLUMNS} FROM proj_files WHERE file_id IN ({placeholders})"
+        )));
+        for file in chunk {
+            query = query.bind(file.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let file = row.into_view()?;
+            files.insert(file.id, file);
+        }
+    }
+
+    let compaction_sql = format!(
+        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
+         FROM proj_compactions WHERE chat_id = ? AND bot_id = ? AND {thread_predicate} \
+         AND up_to_seq < ?"
+    );
+    let mut compaction_query =
+        sqlx::query_as::<sqlx::Sqlite, CompactionRow>(sqlx::AssertSqlSafe(compaction_sql.as_str()))
+            .bind(chat.to_string())
+            .bind(bot.to_string());
+    if group && let Some(thread) = thread {
+        compaction_query = compaction_query.bind(thread.to_string());
+    }
+    compaction_query = compaction_query.bind(cutoff.as_i64());
+    let compactions = compaction_query
+        .fetch_all(&mut *transaction)
+        .await?
+        .into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut runs = HashMap::from([(current.id, current)]);
+    for chunk in sorted_unique_ids(run_ids).chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {RUN_COLUMNS} FROM proj_runs WHERE run_id IN ({placeholders})"
+        )));
+        for id in chunk {
+            query = query.bind(id.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let run = row.into_view()?;
+            runs.insert(run.id, run);
+        }
+    }
+    if let Some(subagent) = subagent {
+        let rows = sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {RUN_COLUMNS} FROM proj_runs \
+             WHERE subagent = ? AND chat_id = ? AND bot_id = ? AND acting_id = ? AND seq < ? \
+             ORDER BY seq ASC"
+        )))
+        .bind(subagent.to_string())
+        .bind(chat.to_string())
+        .bind(bot.to_string())
+        .bind(acting.to_string())
+        .bind(run_seq.as_i64())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let run = row.into_view()?;
+            runs.insert(run.id, run);
+        }
+    }
+    if include_subagent_catalog {
+        let catalog_thread_predicate = if group && thread.is_some() {
+            "m.thread_id = ?"
+        } else {
+            "m.thread_id IS NULL"
+        };
+        let sql = format!(
+            "SELECT {RUN_COLUMNS} FROM proj_runs WHERE run_id IN (\
+             SELECT r.run_id FROM proj_runs r JOIN proj_messages m ON m.message_id = r.message_id \
+             WHERE r.chat_id = ? AND r.bot_id = ? AND r.acting_id = ? AND r.subagent IS NOT NULL \
+             AND ({catalog_thread_predicate}))"
+        );
+        let mut query = sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .bind(acting.to_string());
+        if group && let Some(thread) = thread {
+            query = query.bind(thread.to_string());
+        }
+        let rows = query.fetch_all(&mut *transaction).await?;
+        for row in rows {
+            let run = row.into_view()?;
+            runs.insert(run.id, run);
+        }
+    }
+
+    Ok(HistorySnapshot {
+        chat,
+        group,
+        bot,
+        acting,
+        cutoff,
+        messages,
+        files,
+        compactions,
+        runs,
+    })
+}
+
 async fn read_projection(
     pool: &SqlitePool,
     request: ReadRequest,
@@ -2487,6 +2678,9 @@ async fn read_projection(
         ReadRequest::SearchFiles(search) => {
             ReadResponse::SearchFiles(search_sqlite_files(&mut transaction, search).await?)
         }
+        ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
+            read_history_snapshot(&mut transaction, request, &mut || Box::pin(async {})).await?,
+        ),
         ReadRequest::PushNotifications(request) => {
             let mut notifications = super::read::PushNotifications::default();
             for chunk in request.runs.chunks(ROUTING_CHUNK) {
@@ -3045,6 +3239,213 @@ impl RecordBackend for SqliteStore {
     }
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.close())
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use neha::id::Id;
+    use neha::seq::Seq;
+
+    use super::*;
+    use crate::store::ProjectedStore;
+    use crate::store::read::{history_fixture_events, history_update_events};
+
+    #[tokio::test]
+    async fn subagent_history_index_is_repaired_without_a_schema_bump() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        schema::migrate(&mut connection).await.unwrap();
+        sqlx::query("DROP INDEX proj_runs_subagent_history")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        schema::migrate(&mut connection).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(version, crate::schema::SCHEMA_VERSION);
+        let definition: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master \
+             WHERE type = 'index' AND name = 'proj_runs_subagent_history'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert!(definition.contains("subagent, chat_id, bot_id, acting_id, seq DESC"));
+        drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn history_snapshot_is_consistent_across_every_projection_query() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let store = SqliteStore::open(&home).await.unwrap();
+        let pool = store.reader.clone();
+        let projected = ProjectedStore::open(Arc::new(crate::store::Store::from_backend(
+            Arc::new(store),
+            None,
+        )))
+        .await
+        .unwrap();
+        let (events, fixture) = history_fixture_events();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "history:fixture".to_owned(),
+                events,
+            ))
+            .await
+            .unwrap();
+        let request = {
+            let shared = projected.shared_state();
+            let state = shared.read().unwrap();
+            let mut request = HistoryRequest::for_run(
+                state.runs.get(&fixture.run).expect("the fixture Run"),
+                &state,
+            );
+            // Include the rows the hook is about to append. A correct snapshot
+            // still excludes them because its first read has already happened.
+            request.cutoff = Seq::from_i64(100).unwrap();
+            request.include_subagent_catalog = true;
+            request
+        };
+
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        let hook_store = Arc::clone(&projected);
+        let hook_fixture = fixture.clone();
+        let mut hook = move || -> BoxFuture<'static, ()> {
+            let store = Arc::clone(&hook_store);
+            let fixture = hook_fixture.clone();
+            Box::pin(async move {
+                let (content, subagent) = history_update_events(&fixture);
+                store
+                    .append(AppendRequest::new(
+                        Id::new(),
+                        "history:update:content".to_owned(),
+                        content,
+                    ))
+                    .await
+                    .unwrap();
+                store
+                    .append(AppendRequest::new(
+                        Id::new(),
+                        "history:update:subagent".to_owned(),
+                        subagent,
+                    ))
+                    .await
+                    .unwrap();
+            })
+        };
+        let snapshot = read_history_snapshot(&mut transaction, request.clone(), &mut hook)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        drop(connection);
+
+        assert_eq!(snapshot.messages.len(), 1);
+        assert_eq!(snapshot.messages[0].text, "before");
+        assert!(snapshot.files.is_empty());
+        assert!(snapshot.compactions.is_empty());
+        assert_eq!(snapshot.runs.len(), 1);
+        assert!(snapshot.run(fixture.child).is_none());
+
+        let fresh = projected
+            .record()
+            .reader()
+            .history_snapshot(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(fresh.messages.len(), 2);
+        assert!(fresh.files.contains_key(&fixture.file));
+        assert_eq!(fresh.compactions.len(), 1);
+        assert_eq!(fresh.compactions[0].summary, "after summary");
+        assert!(fresh.run(fixture.child).is_some());
+        assert!(
+            fresh
+                .model_text(fresh.message(fixture.update_message).unwrap())
+                .contains("[File id=")
+        );
+        assert!(
+            fresh
+                .model_text(fresh.message(fixture.update_message).unwrap())
+                .contains("name=\"after.txt\" type=text/plain size=5")
+        );
+
+        // Missing optional rows keep the established empty fallback; the Run
+        // itself is required so a deleted or wrong-Space Run fails closed.
+        sqlx::query("DELETE FROM proj_files WHERE file_id = ?")
+            .bind(fixture.file.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let without_file = projected
+            .record()
+            .reader()
+            .history_snapshot(request.clone())
+            .await
+            .unwrap();
+        assert!(!without_file.files.contains_key(&fixture.file));
+        assert_eq!(
+            without_file.model_text(
+                without_file
+                    .message(fixture.update_message)
+                    .expect("the update Message")
+            ),
+            "after"
+        );
+        sqlx::query("DELETE FROM proj_compactions WHERE chat_id = ?")
+            .bind(fixture.chat.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            projected
+                .record()
+                .reader()
+                .history_snapshot(request.clone())
+                .await
+                .unwrap()
+                .compactions
+                .is_empty()
+        );
+        sqlx::query("DELETE FROM proj_messages WHERE message_id = ?")
+            .bind(fixture.update_message.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            projected
+                .record()
+                .reader()
+                .history_snapshot(request.clone())
+                .await
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+        sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
+            .bind(fixture.run.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            projected
+                .record()
+                .reader()
+                .history_snapshot(request)
+                .await
+                .is_err()
+        );
+        projected.record().close_without_checkpoint().await.unwrap();
     }
 }
 

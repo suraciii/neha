@@ -2183,12 +2183,15 @@ async fn recover_interrupted(
         // gone. Its first request reads the sentence the wait implies, and the
         // resume is recorded so a later restart reads the run as working.
         let resume = resume_reason(&run);
-        match commands::prepare_recovery(
+        match commands::prepare_recovery_async(
+            store,
             state,
             &run,
             &commands::McpCatalog::default(),
             &std::collections::HashMap::new(),
-        ) {
+        )
+        .await
+        {
             Ok(plan) => {
                 if let Some((reason, instruction)) = resume {
                     let draft = crate::screens::run_resumed_draft(&run, reason, instruction);

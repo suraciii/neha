@@ -30,17 +30,18 @@ use crate::postgres::{
     verify_schema_versions,
 };
 use crate::projection::{
-    FileRow, MARKER_KEYS, MessageRow, PageRow, ProjectionMetadata, RunRow, StoredEntityRow,
-    ThreadRow,
+    CompactionRow, FileRow, MARKER_KEYS, MessageRow, PageRow, ProjectionMetadata, RunRow,
+    StoredEntityRow, ThreadRow,
 };
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{MessageView, State, WakeupState};
 
 use super::read::{
-    FILE_COLUMNS, FileSearch, FileSearchMatch, MessageSearch, NotificationRow, PG_MESSAGE_COLUMNS,
-    PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, ReadRequest, ReadResponse, RunUsageRow,
-    bot_usages, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
+    FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest, HistorySnapshot, MessageSearch,
+    NotificationRow, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
+    ReadRequest, ReadResponse, RunUsageRow, bot_usages, ordered_events, read_limit,
+    search_like_pattern, sorted_unique_ids,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2096,6 +2097,228 @@ async fn read_routing(
     Ok(routing)
 }
 
+async fn read_history_snapshot(
+    transaction: &mut PgConnection,
+    space_id: Id,
+    request: HistoryRequest,
+    after_messages: &mut (dyn FnMut() -> BoxFuture<'static, ()> + Send),
+) -> Result<HistorySnapshot, StoreError> {
+    let HistoryRequest {
+        run,
+        chat,
+        thread,
+        group,
+        bot,
+        acting,
+        after,
+        cutoff,
+        run_seq,
+        subagent,
+        message_ids,
+        run_ids,
+        include_subagent_catalog,
+    } = request;
+    let current = space_raw_query_as::<RunRow>(
+        space_id,
+        &format!("SELECT {PG_RUN_COLUMNS} FROM proj_runs WHERE space_id = $1 AND run_id = $2"),
+    )
+    .bind(*space_id.as_uuid())
+    .bind(run.to_string())
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or_else(|| corrupt("history snapshot is missing its Run"))?
+    .into_view()?;
+    let thread_parameter = if group && thread.is_some() {
+        Some(5)
+    } else {
+        None
+    };
+    let thread_predicate = if thread_parameter.is_some() {
+        format!(
+            "thread_id = ${}",
+            thread_parameter.expect("thread parameter")
+        )
+    } else {
+        "thread_id IS NULL".to_owned()
+    };
+    let mut sql = format!(
+        "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+         WHERE space_id = $1 AND chat_id = $2 AND seq > $3 AND seq <= $4 AND {thread_predicate}"
+    );
+    let mut next_parameter = if thread_parameter.is_some() { 6 } else { 5 };
+    if !message_ids.is_empty() {
+        let chat_parameter = next_parameter;
+        next_parameter += 1;
+        let thread_predicate = if let Some(parameter) = thread_parameter {
+            format!("thread_id = ${parameter}")
+        } else {
+            "thread_id IS NULL".to_owned()
+        };
+        let ids_parameter = next_parameter;
+        sql.push_str(&format!(
+            " OR (space_id = $1 AND chat_id = ${chat_parameter} AND {thread_predicate} \
+             AND message_id = ANY(${ids_parameter}))"
+        ));
+    }
+    sql.push_str(" ORDER BY seq ASC");
+    let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+        .bind(*space_id.as_uuid())
+        .bind(chat.to_string())
+        .bind(after.as_i64())
+        .bind(cutoff.as_i64());
+    if let Some(thread) = thread.filter(|_| group) {
+        query = query.bind(thread.to_string());
+    }
+    if !message_ids.is_empty() {
+        query = query.bind(chat.to_string());
+        query = query.bind(
+            message_ids
+                .iter()
+                .map(|message| message.to_string())
+                .collect::<Vec<_>>(),
+        );
+    }
+    let mut messages = query
+        .fetch_all(&mut *transaction)
+        .await?
+        .into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, _>>()?;
+    messages.sort_by_key(|message| message.seq);
+    after_messages().await;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::store::read::run_history_snapshot_hook(run).await;
+
+    let file_ids = sorted_unique_ids(messages.iter().filter_map(|message| message.file).collect());
+    let mut files = HashMap::new();
+    for chunk in file_ids.chunks(PG_SEARCH_CHAT_CHUNK) {
+        let rows = space_raw_query_as::<FileRow>(
+            space_id,
+            &format!(
+                "SELECT {FILE_COLUMNS} FROM proj_files WHERE space_id = $1 AND file_id = ANY($2)"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(
+            chunk
+                .iter()
+                .map(|file| file.to_string())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let file = row.into_view()?;
+            files.insert(file.id, file);
+        }
+    }
+
+    let compaction_thread_predicate = if group && thread.is_some() {
+        "thread_id = $4"
+    } else {
+        "thread_id IS NULL"
+    };
+    let compaction_cutoff_parameter = if group && thread.is_some() { 5 } else { 4 };
+    let compaction_sql = format!(
+        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
+         FROM proj_compactions WHERE space_id = $1 AND chat_id = $2 AND bot_id = $3 \
+         AND {compaction_thread_predicate} AND up_to_seq < ${compaction_cutoff_parameter}"
+    );
+    let mut compaction_query = space_raw_query_as::<CompactionRow>(space_id, &compaction_sql)
+        .bind(*space_id.as_uuid())
+        .bind(chat.to_string())
+        .bind(bot.to_string());
+    if let Some(thread) = thread.filter(|_| group) {
+        compaction_query = compaction_query.bind(thread.to_string());
+    }
+    let compactions = compaction_query
+        .bind(cutoff.as_i64())
+        .fetch_all(&mut *transaction)
+        .await?
+        .into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut runs = HashMap::from([(current.id, current)]);
+    for chunk in sorted_unique_ids(run_ids).chunks(PG_SEARCH_CHAT_CHUNK) {
+        let rows = space_raw_query_as::<RunRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
+                 WHERE space_id = $1 AND run_id = ANY($2)"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chunk.iter().map(|run| run.to_string()).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let run = row.into_view()?;
+            runs.insert(run.id, run);
+        }
+    }
+    if let Some(subagent) = subagent {
+        let rows = space_raw_query_as::<RunRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
+                 WHERE space_id = $1 AND subagent = $2 AND chat_id = $3 AND bot_id = $4 \
+                   AND acting_id = $5 AND seq < $6 ORDER BY seq ASC"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(subagent.to_string())
+        .bind(chat.to_string())
+        .bind(bot.to_string())
+        .bind(acting.to_string())
+        .bind(run_seq.as_i64())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let run = row.into_view()?;
+            runs.insert(run.id, run);
+        }
+    }
+    if include_subagent_catalog {
+        let catalog_thread_predicate = if group && thread.is_some() {
+            "m.thread_id = $5"
+        } else {
+            "m.thread_id IS NULL"
+        };
+        let sql = format!(
+            "SELECT {PG_RUN_COLUMNS} FROM proj_runs WHERE space_id = $1 AND run_id IN (\
+             SELECT r.run_id FROM proj_runs r JOIN proj_messages m \
+               ON m.space_id = r.space_id AND m.message_id = r.message_id \
+             WHERE r.space_id = $1 AND r.chat_id = $2 AND r.bot_id = $3 AND r.acting_id = $4 \
+               AND r.subagent IS NOT NULL AND ({catalog_thread_predicate}))"
+        );
+        let mut query = space_raw_query_as::<RunRow>(space_id, &sql)
+            .bind(*space_id.as_uuid())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .bind(acting.to_string());
+        if group && let Some(thread) = thread {
+            query = query.bind(thread.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let run = row.into_view()?;
+            runs.insert(run.id, run);
+        }
+    }
+
+    Ok(HistorySnapshot {
+        chat,
+        group,
+        bot,
+        acting,
+        cutoff,
+        messages,
+        files,
+        compactions,
+        runs,
+    })
+}
+
 async fn read_projection_snapshot(
     pool: &PgPool,
     space_id: Id,
@@ -2337,6 +2560,12 @@ async fn read_projection_snapshot(
         ),
         ReadRequest::SearchFiles(search) => ReadResponse::SearchFiles(
             search_postgres_files(&mut transaction, space_id, search).await?,
+        ),
+        ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
+            read_history_snapshot(&mut transaction, space_id, request, &mut || {
+                Box::pin(async {})
+            })
+            .await?,
         ),
         ReadRequest::PushNotifications(request) => {
             let mut notifications = super::read::PushNotifications::default();
@@ -3276,6 +3505,142 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_history_snapshot_is_repeatable_read_and_rls_scoped() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        use crate::store::ProjectedStore;
+        use crate::store::read::{history_fixture_events, history_update_events};
+
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = Arc::new(crate::store::Store::from_backend(
+            Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap()),
+            None,
+        ));
+        let projected = ProjectedStore::open(store).await.unwrap();
+        let (events, fixture) = history_fixture_events();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "history:fixture".to_owned(),
+                events,
+            ))
+            .await
+            .unwrap();
+        let request = {
+            let shared = projected.shared_state();
+            let state = shared.read().unwrap();
+            let mut request = HistoryRequest::for_run(
+                state.runs.get(&fixture.run).expect("the fixture Run"),
+                &state,
+            );
+            request.cutoff = Seq::from_i64(100).unwrap();
+            request.include_subagent_catalog = true;
+            request
+        };
+
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let hook_store = Arc::clone(&projected);
+        let hook_fixture = fixture.clone();
+        let mut hook = move || -> BoxFuture<'static, ()> {
+            let store = Arc::clone(&hook_store);
+            let fixture = hook_fixture.clone();
+            Box::pin(async move {
+                let (content, subagent) = history_update_events(&fixture);
+                store
+                    .append(AppendRequest::new(
+                        Id::new(),
+                        "history:update:content".to_owned(),
+                        content,
+                    ))
+                    .await
+                    .unwrap();
+                store
+                    .append(AppendRequest::new(
+                        Id::new(),
+                        "history:update:subagent".to_owned(),
+                        subagent,
+                    ))
+                    .await
+                    .unwrap();
+            })
+        };
+        let snapshot = read_history_snapshot(&mut transaction, space, request.clone(), &mut hook)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        drop(connection);
+
+        assert_eq!(snapshot.messages.len(), 1);
+        assert_eq!(snapshot.messages[0].text, "before");
+        assert!(snapshot.files.is_empty());
+        assert!(snapshot.compactions.is_empty());
+        assert_eq!(snapshot.runs.len(), 1);
+        assert!(snapshot.run(fixture.child).is_none());
+
+        let fresh = projected
+            .record()
+            .reader()
+            .history_snapshot(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(fresh.messages.len(), 2);
+        assert!(fresh.files.contains_key(&fixture.file));
+        assert_eq!(fresh.compactions.len(), 1);
+        assert!(fresh.run(fixture.child).is_some());
+
+        let wrong_space = PostgresReader {
+            pool: (*pool).clone(),
+            space_id: Id::new(),
+        };
+        assert!(
+            wrong_space
+                .projection_read(ReadRequest::HistorySnapshot(request))
+                .await
+                .is_err()
+        );
+        projected.checkpoint().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_subagent_history_index_is_additive() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX proj_runs_subagent_history")
+            .execute(&*pool)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&pool).await.unwrap();
+        let after: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(after, before);
+        let definition: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_runs_subagent_history'",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert!(definition.contains("subagent, chat_id, bot_id, acting_id, seq DESC"));
+        pool.close().await;
     }
 
     fn spawn_append(
