@@ -14,6 +14,8 @@ use neha::id::Id;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::identity::SessionClient;
+
 use super::{HostAccount, HostSession, Hosting, HostingError, SpaceInvitationRegistration};
 
 /// Keeps account, invitation, and Member data out of shared HTTP caches.
@@ -37,12 +39,15 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/login", post(login))
         .route("/api/host/password/request", post(request_password_reset))
         .route("/api/host/password/reset", post(reset_password))
+        .route("/api/host/password/change", post(change_password))
         .route(
             "/api/host/email/verify/request",
             post(request_account_email_verification),
         )
         .route("/api/host/email/verify", post(verify_account_email))
         .route("/api/host/logout", post(logout))
+        .route("/api/host/sessions", get(list_sessions))
+        .route("/api/host/sessions/{id}", delete(revoke_session))
         .route("/api/host/me", get(me))
         .route(
             "/api/host/invitations",
@@ -209,6 +214,9 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::EmailTaken) => {
                 Self::forbidden("that email is already registered")
             }
+            HostingError::Host(super::HostError::UsernameTaken) => {
+                Self::forbidden("that username is already registered")
+            }
             HostingError::Host(super::HostError::AccountExists) => Self {
                 status: StatusCode::CONFLICT,
                 code: "account_exists",
@@ -293,10 +301,20 @@ impl From<HostingError> for HostApiError {
                 message,
             },
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
+            HostingError::NotificationPending => Self {
+                status: StatusCode::ACCEPTED,
+                code: "notification_pending",
+                message: "the Space notification is pending".to_owned(),
+            },
             HostingError::DirectoryUnavailable => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "space_directory_unavailable",
                 message: "the Space directory is unavailable; try again".to_owned(),
+            },
+            HostingError::AccountDirectoryUnavailable(_) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "account_directory_unavailable",
+                message: "the Account Space directory is unavailable; try again".to_owned(),
             },
             other => {
                 tracing::warn!(
@@ -352,15 +370,62 @@ impl FromRequestParts<Arc<Hosting>> for HostAuthed {
 #[derive(Deserialize)]
 struct SetupRequest {
     token: String,
-    email: String,
-    display_name: String,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
     password: String,
 }
 
 #[derive(Deserialize)]
 struct LoginRequest {
-    email: String,
+    identifier: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
     password: String,
+    #[serde(default)]
+    client: LoginClient,
+}
+
+#[derive(Deserialize)]
+struct LoginClient {
+    #[serde(default = "default_client_kind")]
+    kind: String,
+    #[serde(default)]
+    name: String,
+}
+
+impl Default for LoginClient {
+    fn default() -> Self {
+        Self {
+            kind: default_client_kind(),
+            name: String::new(),
+        }
+    }
+}
+
+fn default_client_kind() -> String {
+    "browser".to_owned()
+}
+
+impl From<LoginClient> for SessionClient {
+    fn from(client: LoginClient) -> Self {
+        Self::new(&client.kind, &client.name)
+    }
+}
+
+#[derive(Deserialize)]
+struct LogoutRequest {
+    #[serde(default)]
+    all: bool,
+}
+
+#[derive(Deserialize)]
+struct ChangePasswordRequest {
+    current: String,
+    new: String,
 }
 
 #[derive(Deserialize)]
@@ -385,6 +450,12 @@ struct CreateSpaceRequest {
     name: String,
     #[serde(default)]
     address: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CreateSpaceInvitationRequest {
+    #[serde(default)]
+    label: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -497,6 +568,7 @@ fn account_json(account: &HostAccount) -> Value {
     json!({
         "id": account.id,
         "email": account.email,
+        "username": account.username,
         "email_verified": account.email_verified,
         "display_name": account.display_name,
         "is_operator": account.is_operator,
@@ -564,13 +636,36 @@ async fn config(
     } else {
         None
     };
+    let default_space_id = hosting.default_space_id().await?;
+    let ux_mode = match hosting.policy.ux_mode {
+        crate::config::UxMode::Single => "single",
+        crate::config::UxMode::Multi => "multi",
+    };
+    let address_mode = match &hosting.policy.address_mode {
+        crate::config::AddressMode::SingleOrigin { .. } => "single_origin",
+        crate::config::AddressMode::Subdomain { .. } => "subdomain",
+    };
     Ok(Json(json!({
         "initialized": initialized,
+        "ux_mode": ux_mode,
+        "address_mode": address_mode,
+        "require_email": hosting.policy.security.require_email,
+        "email_delivery": hosting.mailer().is_some(),
+        "passkey_enabled": passkey_enabled(&hosting.public_origin()),
+        "default_space_id": default_space_id,
+        "root_origin": hosting.public_origin(),
         "domain": hosting.domain(),
         "origin": hosting.public_origin(),
         "email_verification": hosting.verification_required(),
         "account": account,
     })))
+}
+
+fn passkey_enabled(origin: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(origin) else {
+        return false;
+    };
+    crate::passkey::ceremony_origin(&url)
 }
 
 async fn setup(
@@ -585,8 +680,9 @@ async fn setup(
     let (account, token) = hosting
         .setup_operator(
             &request.token,
-            &request.email,
-            &request.display_name,
+            request.email.as_deref(),
+            request.username.as_deref(),
+            request.display_name.as_deref().unwrap_or_default(),
             &request.password,
         )
         .await?;
@@ -605,8 +701,13 @@ async fn login(
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let identifier = request
+        .identifier
+        .as_deref()
+        .or(request.email.as_deref())
+        .ok_or_else(|| HostApiError::invalid("enter your sign-in identifier"))?;
     let Some((account, token)) = hosting
-        .login(source, &request.email, &request.password)
+        .login(source, identifier, &request.password, request.client.into())
         .await?
     else {
         return Err(HostApiError::unauthorized(
@@ -640,12 +741,38 @@ async fn reset_password(
     Json(request): Json<ResetPassword>,
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
-    hosting
+    let result = hosting
         .reset_password(&request.email, &request.code, &request.password)
-        .await?;
-    let mut response = StatusCode::NO_CONTENT.into_response();
+        .await;
+    let mut response = match result {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(super::HostingError::NotificationPending) => (
+            StatusCode::ACCEPTED,
+            Json(json!({"notification": "pending"})),
+        )
+            .into_response(),
+        Err(error) => return Err(error.into()),
+    };
     set_cookie(&mut response, hosting.clear_session_cookie());
     Ok(response)
+}
+
+async fn change_password(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<ChangePasswordRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let result = hosting
+        .change_password(
+            authed.account.id,
+            authed.session.id,
+            &request.current,
+            &request.new,
+        )
+        .await;
+    committed_no_content(result)
 }
 
 async fn request_account_email_verification(
@@ -681,12 +808,78 @@ async fn logout(
     State(hosting): State<Arc<Hosting>>,
     headers: HeaderMap,
     authed: HostAuthed,
+    body: Option<Json<LogoutRequest>>,
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
-    hosting.revoke_session(authed.session.id).await?;
-    let mut response = Json(json!({"signed_out": true})).into_response();
+    let result = if body.is_some_and(|Json(request)| request.all) {
+        hosting
+            .revoke_all_sessions(authed.account.id, authed.session.id)
+            .await
+    } else {
+        hosting
+            .revoke_session_for_account(authed.account.id, authed.session.id)
+            .await
+    };
+    let mut response = match result {
+        Ok(()) => Json(json!({"signed_out": true})).into_response(),
+        Err(super::HostingError::NotificationPending) => (
+            StatusCode::ACCEPTED,
+            Json(json!({"notification": "pending"})),
+        )
+            .into_response(),
+        Err(error) => return Err(error.into()),
+    };
     set_cookie(&mut response, hosting.clear_session_cookie());
     Ok(response)
+}
+
+async fn list_sessions(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let sessions = hosting.store().sessions_for(authed.account.id).await?;
+    let sessions: Vec<Value> = sessions
+        .into_iter()
+        .map(|session| {
+            json!({
+                "id": session.id,
+                "kind": session.kind,
+                "name": session.name,
+                "createdAt": session.created_at,
+                "lastSeen": session.last_seen,
+                "current": session.id == authed.session.id,
+            })
+        })
+        .collect();
+    Ok(Json(json!(sessions)))
+}
+
+async fn revoke_session(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such session"))?;
+    let result = hosting
+        .revoke_session_for_account(authed.account.id, id)
+        .await;
+    committed_no_content(result)
+}
+
+fn committed_no_content(result: Result<(), super::HostingError>) -> Result<Response, HostApiError> {
+    match result {
+        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(super::HostingError::NotificationPending) => Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({"notification": "pending"})),
+        )
+            .into_response()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn me(authed: HostAuthed) -> Json<Value> {
@@ -751,7 +944,14 @@ async fn set_space_disabled(
         .account(space.owner_account_id)
         .await?
         .ok_or(HostingError::NotFound("no such Account"))?;
-    Ok(Json(admin_space_json(&space, &owner.email)))
+    Ok(Json(admin_space_json(
+        &space,
+        owner
+            .email
+            .as_deref()
+            .or(owner.username.as_deref())
+            .unwrap_or_default(),
+    )))
 }
 
 async fn restore_space(
@@ -1035,6 +1235,7 @@ async fn create_space_invitation(
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
 ) -> Result<Json<Value>, HostApiError> {
     hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
@@ -1042,7 +1243,16 @@ async fn create_space_invitation(
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     hosting.sync_space_id(id).await?;
-    let (url, invitation) = hosting.create_space_invitation(&authed.account, id).await?;
+    let label = if body.is_empty() {
+        None
+    } else {
+        serde_json::from_slice::<CreateSpaceInvitationRequest>(&body)
+            .map_err(|_| HostApiError::invalid("invalid JSON body"))?
+            .label
+    };
+    let (url, invitation) = hosting
+        .create_space_invitation(&authed.account, id, label.as_deref())
+        .await?;
     Ok(Json(json!({"url": url, "invitation": invitation})))
 }
 

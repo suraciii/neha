@@ -40,9 +40,9 @@ use tower::ServiceExt as _;
 
 use crate::auth_state::{self, AuthStateBackend};
 use crate::blobs::Blobs;
-use crate::config::{DeploymentPolicy, Storage};
+use crate::config::{AddressMode, DeploymentPolicy, Storage};
 use crate::home::Home;
-use crate::identity::MAX_DISPLAY_NAME_CHARS;
+use crate::identity::{MAX_DISPLAY_NAME_CHARS, SessionClient};
 use crate::proxy::ProxyConfig;
 use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
 use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
@@ -52,10 +52,11 @@ pub(crate) use transport::SharedTransport;
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, HostAccount, HostError, HostInvitation, HostSession,
     HostSpace, HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, HostStore,
-    SCHEMA_VERSION as HOST_SCHEMA_VERSION, SpaceInvitationStatus, SpaceLeave,
+    SCHEMA_VERSION as HOST_SCHEMA_VERSION, SessionRevocation, SpaceInvitationStatus, SpaceLeave,
 };
 
 use address::validate;
+use control::ControlRequest;
 
 /// Returns the `host[:port]` authority of one public origin.
 fn public_authority(value: &str) -> Option<String> {
@@ -65,6 +66,18 @@ fn public_authority(value: &str) -> Option<String> {
         Some(port) => format!("{host}:{port}"),
         None => host.to_owned(),
     })
+}
+
+/// Returns whether an HTTP origin names this loopback listener safely.
+fn local_http_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host
+            .strip_suffix(".localhost")
+            .is_some_and(|name| !name.is_empty() && !name.contains('.'))
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 /// The fixed refusal a deployment that cannot host local processes gives.
@@ -86,6 +99,9 @@ const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The self-test mode's answer to a password-reset request.
 const EMAIL_UNCONFIGURED: &str = "email delivery is not configured";
+/// The fixed refusal for email-only invitation registration on a Local deployment.
+const EMAIL_INVITATIONS_UNAVAILABLE: &str =
+    "email invitation registration is unavailable for this deployment";
 /// The file the first Operator's token waits in.
 const OPERATOR_TOKEN_FILE: &str = "operator-token";
 
@@ -497,9 +513,30 @@ impl Hosting {
 
     /// Opens hosting state for one request plane.
     pub async fn start_with_role(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+    ) -> Result<RunningHosting, HostingError> {
+        let deployment = crate::config::DeploymentMode::from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        Self::start_with_role_for_deployment(config, listener, role, deployment).await
+    }
+
+    /// Starts a real Hosting listener with an explicit policy for tests.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test(
+        config: Config,
+        listener: TcpListener,
+        deployment: crate::config::DeploymentMode,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role_for_deployment(config, listener, Role::All, deployment).await
+    }
+
+    async fn start_with_role_for_deployment(
         mut config: Config,
         listener: TcpListener,
         role: Role,
+        deployment: crate::config::DeploymentMode,
     ) -> Result<RunningHosting, HostingError> {
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
@@ -567,19 +604,12 @@ impl Hosting {
                 "the deployment origin's host must be the deployment domain".to_owned(),
             ));
         }
-        if origin.scheme() == "http"
-            && (!addr.ip().is_loopback()
-                || !(origin_host.eq_ignore_ascii_case("localhost")
-                    || origin_host
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|address| address.is_loopback())))
+        if origin.scheme() == "http" && (!addr.ip().is_loopback() || !local_http_host(origin_host))
         {
             return Err(HostingError::Message(
                 "an http deployment origin is only for a loopback development listener".to_owned(),
             ));
         }
-        let deployment = crate::config::DeploymentMode::from_env()
-            .map_err(|error| HostingError::Message(error.to_string()))?;
         let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
             Ok(value) if !value.trim().is_empty() => {
                 let parsed = value.trim().parse::<u32>().map_err(|_| {
@@ -1100,6 +1130,24 @@ impl Hosting {
         self.config.mailer.is_some()
     }
 
+    /// Returns the configured Account email gateway, if any.
+    #[must_use]
+    pub fn mailer(&self) -> Option<&Mailer> {
+        self.config.mailer.as_ref()
+    }
+
+    /// Returns the default Space named by a SingleOrigin policy, if it exists.
+    pub async fn default_space_id(&self) -> Result<Option<Id>, HostError> {
+        let AddressMode::SingleOrigin { default_address } = &self.policy.address_mode else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .space_by_address(default_address)
+            .await?
+            .map(|space| space.id))
+    }
+
     /// Returns the Space's origin from its address.
     #[must_use]
     pub fn space_origin(&self, address: &str) -> String {
@@ -1144,6 +1192,7 @@ impl Hosting {
         &self,
         account: &HostAccount,
         space_id: Id,
+        label: Option<&str>,
     ) -> Result<(String, HostSpaceInvitation), HostingError> {
         let space = self
             .store
@@ -1163,7 +1212,7 @@ impl Hosting {
         }
         let (token, invitation) = self
             .store
-            .create_space_invitation(account.id, space_id, SPACE_INVITATION_TTL)
+            .create_space_invitation(account.id, space_id, SPACE_INVITATION_TTL, label)
             .await?;
         Ok((
             format!("{}/space-invite#{token}", self.config.origin),
@@ -1353,6 +1402,11 @@ impl Hosting {
         code: Option<&str>,
         local_name: Option<&str>,
     ) -> Result<SpaceInvitationRegistration, HostingError> {
+        if !self.policy.security.require_email {
+            return Err(HostingError::Message(
+                EMAIL_INVITATIONS_UNAVAILABLE.to_owned(),
+            ));
+        }
         if !store::canonical_invitation_token(token) {
             return Err(HostError::Invitation("the invitation is not valid or has expired").into());
         }
@@ -1702,11 +1756,16 @@ impl Hosting {
     pub async fn setup_operator(
         &self,
         token: &str,
-        email: &str,
+        email: Option<&str>,
+        username: Option<&str>,
         display_name: &str,
         password: &str,
     ) -> Result<(HostAccount, String), HostingError> {
-        HostStore::validate_signup(email, display_name)?;
+        if password.len() < crate::identity::MIN_PASSWORD_BYTES {
+            return Err(HostingError::Message(
+                "a password is at least 8 characters".to_owned(),
+            ));
+        }
         let token_hash = store::hash_token(token);
         self.store.setup_ready(&token_hash).await?;
         let _permit = self
@@ -1715,10 +1774,28 @@ impl Hosting {
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let hash = crate::identity::hash_password(password)?;
-        let account = self
-            .store
-            .claim_operator(&token_hash, email, display_name, &hash, 3)
-            .await?;
+        let account = if self.policy.security.require_email {
+            let email = email.ok_or_else(|| {
+                HostError::Invalid("enter an email address, such as you@example.com".to_owned())
+            })?;
+            HostStore::validate_signup(email, display_name)?;
+            self.store
+                .claim_operator(&token_hash, email, display_name, &hash, 3)
+                .await?
+        } else {
+            let username = username.ok_or_else(|| {
+                HostError::Invalid("a username is 1 to 64 printable characters".to_owned())
+            })?;
+            let display_name = if display_name.trim().is_empty() {
+                username
+            } else {
+                display_name
+            };
+            HostStore::validate_local_signup(username, display_name)?;
+            self.store
+                .claim_local_operator(&token_hash, username, display_name, &hash, 3)
+                .await?
+        };
         let _ = std::fs::remove_file(self.config.root.join("host").join(OPERATOR_TOKEN_FILE));
         let token = self.issue_host_session(account.id, "browser", "").await?;
         Ok((account, token))
@@ -1832,13 +1909,17 @@ impl Hosting {
         if !self.verification_required() {
             return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
         }
-        self.reserve_code_request(source, &account.email).await?;
+        let email = account
+            .email
+            .as_deref()
+            .ok_or_else(|| HostingError::Message(EMAIL_UNCONFIGURED.to_owned()))?;
+        self.reserve_code_request(source, email).await?;
         let code = self
             .store
-            .create_email_code("account", &account.email, EMAIL_CODE_TTL)
+            .create_email_code("account", email, EMAIL_CODE_TTL)
             .await?;
         self.send_mail(
-            &account.email,
+            email,
             "Your Neha email verification code",
             &format!(
                 "Use this code to verify your Neha Account email address:\n\n{code}\n\nThe code expires in 5 minutes."
@@ -1853,8 +1934,12 @@ impl Hosting {
         account: &HostAccount,
         code: &str,
     ) -> Result<HostAccount, HostingError> {
+        let email = account
+            .email
+            .as_deref()
+            .ok_or_else(Self::invalid_email_code)?;
         self.store
-            .verify_account_email(account.id, &account.email, code)
+            .verify_account_email(account.id, email, code)
             .await?
             .ok_or_else(Self::invalid_email_code)
     }
@@ -1962,7 +2047,7 @@ impl Hosting {
         Ok(account)
     }
 
-    /// Returns every Space and its Owner's email for an Operator.
+    /// Returns every Space and its Owner's sign-in identifier for an Operator.
     pub async fn admin_spaces(
         &self,
         operator: &HostAccount,
@@ -1978,7 +2063,13 @@ impl Hosting {
                 .account(space.owner_account_id)
                 .await?
                 .ok_or_else(|| HostingError::Message("the Space Owner is gone".to_owned()))?;
-            spaces.push((space, owner.email));
+            spaces.push((
+                space,
+                owner
+                    .email
+                    .or_else(|| owner.username.clone())
+                    .unwrap_or_default(),
+            ));
         }
         Ok(spaces)
     }
@@ -1992,6 +2083,11 @@ impl Hosting {
         password: &str,
         code: Option<&str>,
     ) -> Result<(HostAccount, String), HostingError> {
+        if !self.policy.security.require_email {
+            return Err(HostingError::Message(
+                EMAIL_INVITATIONS_UNAVAILABLE.to_owned(),
+            ));
+        }
         if !store::canonical_invitation_token(token)
             || self.store.live_invitation_quota(token).await?.is_none()
         {
@@ -2166,14 +2262,14 @@ impl Hosting {
         })
         .await
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
+        let space_ids = self.account_space_ids(account.id).await?;
         let revoked = self
             .store
             .reset_password(account.id, &email, code, &hash)
             .await?
             .ok_or_else(Self::invalid_email_code)?;
-        let _ = self
-            .notify_revoked_account(account.id, &revoked, true)
-            .await;
+        self.notify_revoked_sessions(&space_ids, &revoked, true)
+            .await?;
         Ok(())
     }
 
@@ -2209,15 +2305,26 @@ impl Hosting {
         HostingError::Message("the email code is not valid or has expired".to_owned())
     }
 
-    /// Checks one email and password, signing the client in.
+    /// Checks one policy-selected identifier and password, signing the client in.
     pub async fn login(
         &self,
         source: IpAddr,
-        email: &str,
+        identifier: &str,
         password: &str,
+        client: SessionClient,
     ) -> Result<Option<(HostAccount, String)>, HostingError> {
-        let email = store::normalize_email(email)?;
+        let identifier = if self.policy.security.require_email {
+            store::normalize_email(identifier)?
+        } else {
+            store::normalize_username(identifier)?
+        };
+        let client = Self::normalize_login_client(client)?;
         let source_key = format!("ip:{source}");
+        let account_key = if self.policy.security.require_email {
+            identifier.to_owned()
+        } else {
+            format!("account:{identifier}")
+        };
         // Reserve this attempt before the password work: two requests that
         // both read the same empty budget cannot both verify. A successful
         // attempt gives its own slot back, so only failures accumulate.
@@ -2225,7 +2332,7 @@ impl Hosting {
             .auth_state
             .reserve_rate(
                 "hosting-login",
-                &email,
+                &account_key,
                 15 * 60,
                 5,
                 10_000,
@@ -2236,7 +2343,7 @@ impl Hosting {
         if !account_permit.allowed {
             return Err(HostingError::RateLimited);
         }
-        // Login email and source keys share one kind and one 10,000-key
+        // Login identifier and source keys share one kind and one 10,000-key
         // failure table. Email-code requests use a separate, uncapped kind.
         let source_permit = self
             .auth_state
@@ -2252,7 +2359,7 @@ impl Hosting {
             .map_err(|error| HostingError::Message(error.to_string()))?;
         if !source_permit.allowed {
             self.auth_state
-                .refund_rate("hosting-login", &email, account_permit.window_start)
+                .refund_rate("hosting-login", &account_key, account_permit.window_start)
                 .await
                 .map_err(|error| HostingError::Message(error.to_string()))?;
             return Err(HostingError::RateLimited);
@@ -2262,7 +2369,12 @@ impl Hosting {
             .acquire()
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
-        let (account, password_hash) = match self.store.account_by_email(&email).await? {
+        let found = if self.policy.security.require_email {
+            self.store.account_by_email(&identifier).await?
+        } else {
+            self.store.account_by_username(&identifier).await?
+        };
+        let (account, password_hash) = match found {
             Some((account, hash)) => {
                 if !crate::identity::password_matches(&hash, password) || account.status != "active"
                 {
@@ -2271,14 +2383,14 @@ impl Hosting {
                 (account, hash)
             }
             None => {
-                // Check a dummy hash so an unknown email costs the same work
+                // Check a dummy hash so an unknown identifier costs the same work
                 // as a wrong password.
                 let _ = crate::identity::password_matches(dummy_hash(), password);
                 return Ok(None);
             }
         };
         self.auth_state
-            .clear_rate("hosting-login", &email)
+            .clear_rate("hosting-login", &account_key)
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
         self.auth_state
@@ -2286,7 +2398,7 @@ impl Hosting {
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
         let token = match self
-            .issue_host_session_checked(account.id, &password_hash, "browser", "")
+            .issue_host_session_checked(account.id, &password_hash, &client.kind, &client.name)
             .await
         {
             Ok(token) => token,
@@ -2294,6 +2406,23 @@ impl Hosting {
             Err(error) => return Err(error),
         };
         Ok(Some((account, token)))
+    }
+
+    fn normalize_login_client(client: SessionClient) -> Result<SessionClient, HostingError> {
+        let kind = client.kind.trim().to_owned();
+        let name = client.name.trim().to_owned();
+        if kind.is_empty()
+            || kind.chars().count() > 64
+            || name.chars().count() > 64
+            || kind.chars().any(char::is_control)
+            || name.chars().any(char::is_control)
+        {
+            return Err(HostError::Invalid(
+                "a client kind and name are at most 64 printable characters".to_owned(),
+            )
+            .into());
+        }
+        Ok(SessionClient { kind, name })
     }
 
     /// Returns the address a request came from, reading a trusted proxy's
@@ -2339,25 +2468,151 @@ impl Hosting {
 
     /// Ends one host session by its identifier.
     pub async fn revoke_session(&self, session: Id) -> Result<(), HostingError> {
-        let account = self.session_account(session).await?;
-        self.store.revoke_session(session).await?;
-        if let Some(account) = account {
-            self.notify_revoked_account(account, &[session], false)
-                .await?;
-        } else {
-            self.notify_local_revoked(&[session]).await;
+        if let Some(revoked) = self.store.revoke_session(session).await? {
+            self.notify_revoked_sessions(&[], &revoked, false).await?;
         }
         Ok(())
     }
 
-    /// Tells every open Space that these host sessions are gone.
-    async fn notify_local_revoked(&self, sessions: &[Id]) {
-        let spaces: Vec<Arc<SpaceRuntime>> = self.spaces.lock().await.values().cloned().collect();
-        for space in spaces {
-            for session in sessions {
-                space.server.end_delegated_session(*session).await;
+    /// Revokes one Session owned by an Account and closes its Space sockets.
+    pub async fn revoke_session_for_account(
+        &self,
+        account: Id,
+        session: Id,
+    ) -> Result<(), HostingError> {
+        let space_ids = self.account_space_ids(account).await?;
+        let revoked = self
+            .store
+            .revoke_session_for_account(account, session)
+            .await?
+            .ok_or(HostingError::NotFound("no such session"))?;
+        self.notify_revoked_sessions(&space_ids, &revoked, false)
+            .await?;
+        Ok(())
+    }
+
+    /// Revokes every Session of an Account while its caller still holds one.
+    pub async fn revoke_all_sessions(&self, account: Id, caller: Id) -> Result<(), HostingError> {
+        let space_ids = self.account_space_ids(account).await?;
+        let revoked = self
+            .store
+            .revoke_all_for_caller(account, caller)
+            .await?
+            .ok_or(HostingError::NotFound("no such session"))?;
+        self.notify_revoked_sessions(&space_ids, &revoked, true)
+            .await?;
+        Ok(())
+    }
+
+    /// Changes an Account password, keeping the caller and revoking its other
+    /// Sessions and derived Space credentials.
+    pub async fn change_password(
+        &self,
+        account: Id,
+        caller: Id,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<(), HostingError> {
+        if new_password.len() < crate::identity::MIN_PASSWORD_BYTES {
+            return Err(HostingError::Message(
+                "a password is at least 8 characters".to_owned(),
+            ));
+        }
+        let old_hash = self
+            .store
+            .account_password_hash(account)
+            .await?
+            .ok_or_else(|| {
+                HostingError::Message("the current password is not correct".to_owned())
+            })?;
+        let expected_old_hash = old_hash.clone();
+        let current_password = current_password.to_owned();
+        let new_password = new_password.to_owned();
+        let permit = Arc::clone(&self.password_work)
+            .acquire_owned()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let new_hash = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            if !crate::identity::password_matches(&old_hash, &current_password) {
+                return Ok(None);
+            }
+            crate::identity::hash_password(&new_password).map(Some)
+        })
+        .await
+        .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
+        let Some(new_hash) = new_hash else {
+            return Err(HostingError::Message(
+                "the current password is not correct".to_owned(),
+            ));
+        };
+        let space_ids = self.account_space_ids(account).await?;
+        let revoked = self
+            .store
+            .set_password_and_revoke(account, caller, &expected_old_hash, &new_hash)
+            .await?
+            .ok_or_else(|| {
+                HostingError::Message("the password changed concurrently; try again".to_owned())
+            })?;
+        self.notify_revoked_sessions(&space_ids, &revoked, false)
+            .await?;
+        Ok(())
+    }
+
+    /// Broadcasts one committed Session revocation to its Account's Spaces.
+    async fn notify_revoked_sessions(
+        &self,
+        space_ids: &[Id],
+        revoked: &SessionRevocation,
+        stop_work: bool,
+    ) -> Result<(), HostingError> {
+        let mut space_ids = space_ids.to_vec();
+        space_ids.sort_unstable();
+        space_ids.dedup();
+        let account_spaces: HashSet<Id> = space_ids.iter().copied().collect();
+        let mut failure = None;
+        for space_id in space_ids {
+            for session_id in &revoked.sessions {
+                if let Err(error) = self
+                    .deliver_control(ControlRequest::SessionRevoke {
+                        space_id,
+                        account_id: revoked.account_id,
+                        session_id: *session_id,
+                        stop_work,
+                    })
+                    .await
+                {
+                    failure.get_or_insert(error);
+                }
             }
         }
+        for (space_id, session_id) in &revoked.credentials {
+            if account_spaces.contains(space_id) {
+                continue;
+            }
+            if let Err(error) = self
+                .deliver_control(ControlRequest::SessionRevoke {
+                    space_id: *space_id,
+                    account_id: revoked.account_id,
+                    session_id: *session_id,
+                    stop_work: false,
+                })
+                .await
+            {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), |error| Err(Self::notification_pending(error)))
+    }
+
+    fn notification_pending(error: HostingError) -> HostingError {
+        tracing::warn!(
+            target: "neha::hosting",
+            event = "hosting.session_revocation.notification_pending",
+            error = %error,
+            "the Session change committed; Space notification will be retried"
+        );
+        HostingError::NotificationPending
     }
 
     /// Returns the cookie attributes a host session uses.
@@ -2626,9 +2881,10 @@ impl DelegatedAuth for Hosting {
         session: Id,
     ) -> crate::server::BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            Hosting::revoke_session(self, session)
-                .await
-                .map_err(|error| error.to_string())
+            match Hosting::revoke_session(self, session).await {
+                Ok(()) | Err(HostingError::NotificationPending) => Ok(()),
+                Err(error) => Err(error.to_string()),
+            }
         })
     }
 
@@ -2674,17 +2930,24 @@ impl DelegatedAuth for Hosting {
                     .map_err(|error| error.to_string())?
                 {
                     if self.subject(space.id, account) == subject {
+                        let space_ids = self
+                            .account_space_ids(account)
+                            .await
+                            .map_err(|error| error.to_string())?;
                         let revoked = self
                             .store
                             .revoke_all_for_caller(account, caller)
                             .await
                             .map_err(|error| error.to_string())?;
-                        if let Some(ids) = &revoked {
-                            self.notify_revoked_account(account, ids, true)
+                        if let Some(revoked) = &revoked
+                            && let Err(error) = self
+                                .notify_revoked_sessions(&space_ids, revoked, true)
                                 .await
-                                .map_err(|error| error.to_string())?;
+                            && !matches!(error, HostingError::NotificationPending)
+                        {
+                            return Err(error.to_string());
                         }
-                        return Ok(revoked);
+                        return Ok(revoked.map(|revoked| revoked.sessions));
                     }
                 }
             }
@@ -2726,6 +2989,9 @@ pub enum HostingError {
     /// A cold Space directory could not be verified before a privileged act.
     #[error("the Space directory is unavailable")]
     DirectoryUnavailable,
+    /// The Account's Space directory could not be read before a Session change.
+    #[error("the Account Space directory is unavailable: {0}")]
+    AccountDirectoryUnavailable(String),
     /// The Account is disabled, but one or more open Spaces could not cancel
     /// its Runs; the disable request can be retried.
     #[error("{0}")]
@@ -2760,6 +3026,9 @@ pub enum HostingError {
     /// Too many sign-in attempts.
     #[error("too many sign-in attempts")]
     RateLimited,
+    /// The committed Session change is waiting for Space notification retry.
+    #[error("the Space notification is pending")]
+    NotificationPending,
 }
 
 /// A hash an unknown email is checked against, so the answer takes the same

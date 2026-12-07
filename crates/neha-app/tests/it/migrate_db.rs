@@ -2096,6 +2096,16 @@ async fn a_host_and_two_spaces_migrate_together() {
         .create_account("owner@example.com", "Owner", &first.password_hash, true, 3)
         .await
         .unwrap();
+    let local = host
+        .create_local_account(
+            "migrated-user",
+            "Migrated User",
+            &first.password_hash,
+            false,
+            1,
+        )
+        .await
+        .unwrap();
     let first_id = Id::new();
     let second_id = Id::new();
     host.insert_space(first_id, "first", "First", account.id)
@@ -2131,6 +2141,14 @@ async fn a_host_and_two_spaces_migrate_together() {
             .await
             .unwrap();
     assert_eq!(host_version, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
+    let (local_email, local_username): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT email, username FROM host_accounts WHERE id = $1")
+            .bind(local.id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(local_email, None);
+    assert_eq!(local_username.as_deref(), Some("migrated-user"));
     assert_success(&migrate(&target, &root, true, false, &[]));
 
     let unknown = Id::new();

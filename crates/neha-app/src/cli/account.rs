@@ -629,13 +629,16 @@ pub(super) async fn email(command: EmailCommand) -> Result<()> {
     if credential.account.email_verified {
         println!(
             "{} is already verified; no email verification is needed.",
-            credential.account.email
+            credential.account.identifier()
         );
         return Ok(());
     }
 
     host::request_email_verification(&credential).await?;
-    println!("Sent a verification code to {}.", credential.account.email);
+    println!(
+        "Sent a verification code to {}.",
+        credential.account.identifier()
+    );
     std::io::stdout()
         .flush()
         .context("cannot write the verification prompt")?;
@@ -647,7 +650,7 @@ pub(super) async fn email(command: EmailCommand) -> Result<()> {
     )?;
     credential.account = host::verify_email(&credential, &code).await?;
     credential.save()?;
-    println!("Verified {}.", credential.account.email);
+    println!("Verified {}.", credential.account.identifier());
 
     Ok(())
 }

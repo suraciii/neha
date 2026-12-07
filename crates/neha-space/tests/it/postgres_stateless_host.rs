@@ -508,7 +508,25 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
     let setup_status = setup.status();
     let setup_body = setup.text().await.unwrap();
     assert_eq!(setup_status, HttpStatus::OK, "{setup_body}");
+    let setup_account: Value = serde_json::from_str(&setup_body).unwrap();
+    assert_eq!(setup_account["email"], json!("owner@example.com"));
+    assert_eq!(setup_account["username"], Value::Null);
     let root_cookie = setup_cookie.unwrap();
+    let config = first
+        .root_get("/api/host/config")
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(config["initialized"], json!(true));
+    assert_eq!(config["ux_mode"], json!("multi"));
+    assert_eq!(config["address_mode"], json!("subdomain"));
+    assert_eq!(config["require_email"], json!(true));
+    assert_eq!(config["email_delivery"], json!(true));
+    assert_eq!(config["passkey_enabled"], json!(true));
+    assert_eq!(config["default_space_id"], Value::Null);
+    assert_eq!(config["root_origin"], json!(ORIGIN));
+    assert_eq!(config["account"], Value::Null);
     let second = Node::start(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
@@ -645,12 +663,13 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
         .root_post(
             &format!("/api/host/spaces/{space_id}/invitations"),
             Some(&root_cookie),
-            json!({}),
+            json!({"label": "For Member"}),
         )
         .await
         .json::<Value>()
         .await
         .unwrap();
+    assert_eq!(space_invitation["invitation"]["label"], json!("For Member"));
     let accepted = second
         .root_post(
             "/api/host/space-invitations/accept",
@@ -798,6 +817,21 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
     let owner_space_cookie =
         exchange_handoff(&first, &address, entered["url"].as_str().unwrap()).await;
     let mut owner_socket = space_socket(&first, &space_host, &owner_space_cookie).await;
+    let sessions = first
+        .client
+        .get(format!("{}/api/host/sessions", first.base))
+        .header("host", DOMAIN)
+        .header("cookie", &root_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sessions.status(), HttpStatus::OK);
+    let sessions = sessions.json::<Value>().await.unwrap();
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+    assert_eq!(sessions[0]["kind"], json!("browser"));
+    assert_eq!(sessions[0]["name"], json!(""));
+    assert_eq!(sessions[0]["current"], json!(true));
+    assert!(sessions[0].get("address").is_none());
     let logout = second
         .root_post("/api/host/logout", Some(&root_cookie), json!({}))
         .await;
@@ -810,7 +844,11 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
         .root_post(
             "/api/host/login",
             None,
-            json!({"email": "owner@example.com", "password": "correct horse battery"}),
+            json!({
+                "identifier": "OWNER@example.com",
+                "password": "correct horse battery",
+                "client": {"kind": " cli ", "name": " Replica B "},
+            }),
         )
         .await;
     assert_eq!(login.status(), HttpStatus::OK);

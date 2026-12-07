@@ -26,7 +26,7 @@ pub(crate) use sqlite::{
 pub const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// Returns the Host schema version this process presents during a PostgreSQL
 /// mixed-version rollout.
@@ -55,6 +55,9 @@ pub enum HostError {
     /// The email is already used.
     #[error("that email is already registered")]
     EmailTaken,
+    /// The username is already used.
+    #[error("that username is already registered")]
+    UsernameTaken,
     /// The email belongs to an Account that must sign in first.
     #[error("that email is already registered")]
     AccountExists,
@@ -105,7 +108,9 @@ pub struct HostAccount {
     /// The account identifier.
     pub id: Id,
     /// The address the User signs in with.
-    pub email: String,
+    pub email: Option<String>,
+    /// The Local username the User signs in with, folded to ASCII lowercase.
+    pub username: Option<String>,
     /// Whether the Account has verified control of its email address.
     pub email_verified: bool,
     /// The name the Account shows.
@@ -152,6 +157,12 @@ pub struct HostSession {
     pub created_at: i64,
     /// When it last acted.
     pub last_seen: i64,
+    /// The kind of client that signed in.
+    pub kind: String,
+    /// The name the client gave itself.
+    pub name: String,
+    /// The passkey that created the session, when one did.
+    pub passkey_id: Option<Vec<u8>>,
 }
 
 /// One Space in the deployment directory.
@@ -178,8 +189,10 @@ pub struct HostSpace {
 pub struct HostSpaceMember {
     /// The Member's host Account.
     pub account_id: Id,
-    /// The email the Member signs in with.
-    pub email: String,
+    /// The email the Member signs in with, when the deployment requires one.
+    pub email: Option<String>,
+    /// The Local username the Member signs in with.
+    pub username: Option<String>,
     /// The name the Member shows in this deployment.
     pub display_name: String,
     /// The Member's role in this Space.
@@ -207,6 +220,8 @@ pub struct HostSpaceInvitation {
     pub used_by: Option<Id>,
     /// When the Owner revoked it.
     pub revoked_at: Option<i64>,
+    /// The optional human-readable note carried beside the invitation.
+    pub label: Option<String>,
 }
 
 /// The lifecycle of one Space invitation.
@@ -238,6 +253,8 @@ pub struct HostSpaceInvitationSummary {
     pub used_at: Option<i64>,
     /// When the Owner revoked it.
     pub revoked_at: Option<i64>,
+    /// The optional human-readable note carried beside the invitation.
+    pub label: Option<String>,
     /// The invitation's current lifecycle.
     pub status: SpaceInvitationStatus,
 }
@@ -265,6 +282,17 @@ pub struct SpaceSession {
     pub account_id: Id,
     /// The host session that admitted it.
     pub host_session_id: Id,
+}
+
+/// The Sessions and derived Space credentials one revocation transaction closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRevocation {
+    /// The Account that owned the revoked Sessions.
+    pub account_id: Id,
+    /// The root Session identifiers removed by the transaction.
+    pub sessions: Vec<Id>,
+    /// The exact `(space_id, host_session_id)` credentials removed.
+    pub credentials: Vec<(Id, Id)>,
 }
 
 /// The authoritative result of one Member leaving a Space.
@@ -300,6 +328,15 @@ pub trait HostBackend: Send + Sync {
         is_operator: bool,
         space_quota: u32,
     ) -> BoxFuture<'a, Result<HostAccount, HostError>>;
+    /// Creates one Local Account with a case-folded username and no email.
+    fn create_local_account<'a>(
+        &'a self,
+        username: &'a str,
+        display_name: &'a str,
+        password_hash: &'a str,
+        is_operator: bool,
+        space_quota: u32,
+    ) -> BoxFuture<'a, Result<HostAccount, HostError>>;
     fn claim_operator<'a>(
         &'a self,
         token_hash: &'a [u8; 32],
@@ -308,10 +345,24 @@ pub trait HostBackend: Send + Sync {
         password_hash: &'a str,
         space_quota: u32,
     ) -> BoxFuture<'a, Result<HostAccount, HostError>>;
+    /// Claims the first Local Operator in one write transaction.
+    fn claim_local_operator<'a>(
+        &'a self,
+        token_hash: &'a [u8; 32],
+        username: &'a str,
+        display_name: &'a str,
+        password_hash: &'a str,
+        space_quota: u32,
+    ) -> BoxFuture<'a, Result<HostAccount, HostError>>;
     fn setup_ready<'a>(&'a self, token_hash: &'a [u8; 32]) -> BoxFuture<'a, Result<(), HostError>>;
     fn account_by_email<'a>(
         &'a self,
         email: &'a str,
+    ) -> BoxFuture<'a, Result<Option<(HostAccount, String)>, HostError>>;
+    /// Returns the Account one username names, with its password hash.
+    fn account_by_username<'a>(
+        &'a self,
+        username: &'a str,
     ) -> BoxFuture<'a, Result<Option<(HostAccount, String)>, HostError>>;
     fn create_email_code<'a>(
         &'a self,
@@ -398,6 +449,8 @@ pub trait HostBackend: Send + Sync {
         &'a self,
         token_hash: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<Option<(HostAccount, HostSession)>, HostError>>;
+    /// Returns every live Session of one Account, oldest first.
+    fn sessions_for(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSession>, HostError>>;
     fn session_active(&self, session: Id) -> BoxFuture<'_, Result<bool, HostError>>;
     fn space_session_account(
         &self,
@@ -424,14 +477,37 @@ pub trait HostBackend: Send + Sync {
         space_id: Id,
         account_id: Id,
     ) -> BoxFuture<'_, Result<bool, HostError>>;
-    fn revoke_session(&self, session: Id) -> BoxFuture<'_, Result<(), HostError>>;
+    fn revoke_session(
+        &self,
+        session: Id,
+    ) -> BoxFuture<'_, Result<Option<SessionRevocation>, HostError>>;
+    /// Revokes one Session only when its Account matches the caller.
+    fn revoke_session_for_account(
+        &self,
+        account: Id,
+        session: Id,
+    ) -> BoxFuture<'_, Result<Option<SessionRevocation>, HostError>>;
     fn touch_session(&self, session: Id) -> BoxFuture<'_, Result<(), HostError>>;
     fn revoke_all(&self, account: Id) -> BoxFuture<'_, Result<(), HostError>>;
     fn revoke_all_for_caller(
         &self,
         account: Id,
         caller: Id,
-    ) -> BoxFuture<'_, Result<Option<Vec<Id>>, HostError>>;
+    ) -> BoxFuture<'_, Result<Option<SessionRevocation>, HostError>>;
+    /// Returns one Account's stored password hash.
+    fn account_password_hash(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, HostError>>;
+    /// Replaces a password hash only if it still matches the expected value,
+    /// and revokes every Session except the caller in the same transaction.
+    fn set_password_and_revoke<'a>(
+        &'a self,
+        account: Id,
+        caller: Id,
+        expected_old_hash: &'a str,
+        new_password_hash: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>>;
     fn spaces_for_account(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
     fn leave_space(
         &self,
@@ -479,12 +555,13 @@ pub trait HostBackend: Send + Sync {
         account_id: Id,
         role: &'a str,
     ) -> BoxFuture<'a, Result<(), HostError>>;
-    fn create_space_invitation(
-        &self,
+    fn create_space_invitation<'a>(
+        &'a self,
         created_by: Id,
         space_id: Id,
         ttl: Duration,
-    ) -> BoxFuture<'_, Result<(String, HostSpaceInvitation), HostError>>;
+        label: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(String, HostSpaceInvitation), HostError>>;
     fn list_space_invitations(
         &self,
         space_id: Id,
@@ -525,6 +602,15 @@ pub trait HostBackend: Send + Sync {
         session_hash: &'a [u8; 32],
         email_code: Option<&'a str>,
         require_code: bool,
+    ) -> BoxFuture<'a, Result<(HostAccount, HostSession, Id), HostError>>;
+    /// Creates a Local Account, Membership, and Session from one invitation.
+    fn register_local_space_account<'a>(
+        &'a self,
+        token: &'a str,
+        username: &'a str,
+        display_name: &'a str,
+        password_hash: &'a str,
+        session_hash: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<(HostAccount, HostSession, Id), HostError>>;
     fn space_by_address<'a>(
         &'a self,
@@ -659,7 +745,7 @@ pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
         email: &'a str,
         code: &'a str,
         password_hash: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Vec<Id>>, HostError>>;
+    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>>;
 }
 
 /// A held maintenance lease. PostgreSQL holds a transaction-scoped advisory
@@ -742,7 +828,7 @@ impl HostStore {
         email: &str,
         code: &str,
         password_hash: &str,
-    ) -> Result<Option<Vec<Id>>, HostError> {
+    ) -> Result<Option<SessionRevocation>, HostError> {
         self.backend
             .reset_password(account_id, email, code, password_hash)
             .await
@@ -750,6 +836,16 @@ impl HostStore {
 
     pub fn validate_signup(email: &str, display_name: &str) -> Result<(), HostError> {
         normalize_email(email)?;
+        Self::validate_display_name(display_name)
+    }
+
+    /// Validates a Local username and display name.
+    pub fn validate_local_signup(username: &str, display_name: &str) -> Result<(), HostError> {
+        normalize_username(username)?;
+        Self::validate_display_name(display_name)
+    }
+
+    fn validate_display_name(display_name: &str) -> Result<(), HostError> {
         let display_name = display_name.trim();
         if display_name.is_empty() || display_name.chars().count() > 64 {
             return Err(HostError::Invalid(
@@ -758,6 +854,56 @@ impl HostStore {
         }
         Ok(())
     }
+}
+
+/// Normalizes a username and rejects values that cannot identify an Account.
+pub(crate) fn normalize_username(username: &str) -> Result<String, HostError> {
+    if username != username.trim() {
+        return Err(HostError::Invalid(
+            "a username has no leading or trailing whitespace".to_owned(),
+        ));
+    }
+    if username.is_empty()
+        || username.chars().count() > 64
+        || username.chars().any(char::is_control)
+    {
+        return Err(HostError::Invalid(
+            "a username is 1 to 64 printable characters".to_owned(),
+        ));
+    }
+    Ok(username.to_ascii_lowercase())
+}
+
+/// Validates an optional Space invitation label before trimming spaces.
+pub(crate) fn normalize_invitation_label(label: Option<&str>) -> Result<Option<String>, HostError> {
+    let Some(label) = label else {
+        return Ok(None);
+    };
+    if label.chars().any(is_unprintable) {
+        return Err(HostError::Invalid(
+            "an invitation label is 1 to 64 printable characters".to_owned(),
+        ));
+    }
+    let label = label.trim();
+    if label.is_empty() || label.chars().count() > 64 {
+        return Err(HostError::Invalid(
+            "an invitation label is 1 to 64 printable characters".to_owned(),
+        ));
+    }
+    Ok(Some(label.to_owned()))
+}
+
+fn is_unprintable(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{061C}'
+        )
 }
 
 impl Deref for HostStore {

@@ -1163,6 +1163,207 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
         .create_account("member@example.com", "Member", "hash", false, 2)
         .await
         .unwrap();
+    let local = fixture
+        .host
+        .create_local_account("LocalUser", "Local User", "hash", false, 1)
+        .await
+        .unwrap();
+    assert_eq!(local.email, None);
+    assert_eq!(local.username.as_deref(), Some("localuser"));
+    assert_eq!(
+        fixture
+            .host
+            .account_by_username("LOCALUSER")
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .id,
+        local.id
+    );
+    assert!(matches!(
+        fixture
+            .host
+            .create_local_account("localuser", "Duplicate", "hash", false, 1)
+            .await,
+        Err(HostError::UsernameTaken)
+    ));
+    let local_session = fixture
+        .host
+        .create_session(local.id, "cli", "Workstation", &[6; 32])
+        .await
+        .unwrap();
+    let local_sessions = fixture.host.sessions_for(local.id).await.unwrap();
+    assert_eq!(local_sessions.len(), 1);
+    assert_eq!(local_sessions[0].id, local_session.id);
+    assert_eq!(local_sessions[0].kind, "cli");
+    assert_eq!(local_sessions[0].name, "Workstation");
+    assert_eq!(
+        fixture
+            .host
+            .account_password_hash(local.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("hash")
+    );
+    let other_session = fixture
+        .host
+        .create_session(local.id, "browser", "Other", &[8; 32])
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .host
+            .set_password_and_revoke(local.id, local_session.id, "wrong", "new-hash")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(fixture.host.session_active(other_session.id).await.unwrap());
+    let credential_owner = fixture
+        .host
+        .create_local_account("credential-owner", "Credential Owner", "hash", true, 2)
+        .await
+        .unwrap();
+    let mut credential_spaces = Vec::new();
+    for index in 0..2 {
+        let space = fixture
+            .host
+            .reserve_space(
+                Id::new(),
+                &format!("credential-{index}"),
+                &format!("Credential {index}"),
+                credential_owner.id,
+                2,
+                None,
+            )
+            .await
+            .unwrap();
+        fixture.host.activate_space(space.id).await.unwrap();
+        fixture
+            .host
+            .ensure_space_member(space.id, local.id, "member")
+            .await
+            .unwrap();
+        let session = if index == 0 {
+            local_session.id
+        } else {
+            other_session.id
+        };
+        fixture
+            .host
+            .issue_space_session(space.id, local.id, session)
+            .await
+            .unwrap();
+        credential_spaces.push(space.id);
+    }
+    let revoked = fixture
+        .host
+        .set_password_and_revoke(local.id, local_session.id, "hash", "new-hash")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(revoked.sessions, [other_session.id]);
+    assert_eq!(
+        revoked.credentials,
+        [(credential_spaces[1], other_session.id)]
+    );
+    assert!(fixture.host.session_active(local_session.id).await.unwrap());
+    assert!(!fixture.host.session_active(other_session.id).await.unwrap());
+    assert_eq!(
+        fixture
+            .host
+            .account_password_hash(local.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("new-hash")
+    );
+    let revoked_caller = fixture
+        .host
+        .create_local_account("revoked-caller", "Revoked", "old-hash", false, 1)
+        .await
+        .unwrap();
+    let revoked_session = fixture
+        .host
+        .create_session(revoked_caller.id, "browser", "Caller", &[9; 32])
+        .await
+        .unwrap();
+    let surviving_session = fixture
+        .host
+        .create_session(revoked_caller.id, "browser", "Other", &[10; 32])
+        .await
+        .unwrap();
+    fixture
+        .host
+        .revoke_session(revoked_session.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        fixture
+            .host
+            .set_password_and_revoke(
+                revoked_caller.id,
+                revoked_session.id,
+                "old-hash",
+                "new-hash",
+            )
+            .await,
+        Err(HostError::Invalid(_))
+    ));
+    assert_eq!(
+        fixture
+            .host
+            .account_password_hash(revoked_caller.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("old-hash")
+    );
+    assert!(
+        fixture
+            .host
+            .session_active(surviving_session.id)
+            .await
+            .unwrap()
+    );
+
+    let disabled = fixture
+        .host
+        .create_local_account("disabled-caller", "Disabled", "old-hash", false, 1)
+        .await
+        .unwrap();
+    let disabled_session = fixture
+        .host
+        .create_session(disabled.id, "browser", "Caller", &[11; 32])
+        .await
+        .unwrap();
+    fixture
+        .host
+        .set_account_status(disabled.id, "disabled")
+        .await
+        .unwrap();
+    assert!(matches!(
+        fixture
+            .host
+            .set_password_and_revoke(disabled.id, disabled_session.id, "old-hash", "new-hash")
+            .await,
+        Err(HostError::Invalid(_))
+    ));
+    assert_eq!(
+        fixture
+            .host
+            .account_password_hash(disabled.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("old-hash")
+    );
+    assert_eq!(
+        fixture.host.sessions_for(disabled.id).await.unwrap().len(),
+        1
+    );
     let (invitation_token, invitation) = fixture
         .host
         .create_account_invitation(owner.id, 3, Duration::from_secs(60))
@@ -1201,9 +1402,15 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
 
     let (space_token, _invitation) = fixture
         .host
-        .create_space_invitation(owner.id, space.id, Duration::from_secs(60))
+        .create_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(60),
+            Some("For Member"),
+        )
         .await
         .unwrap();
+    assert_eq!(_invitation.label.as_deref(), Some("For Member"));
     let (_accepted, joined) = fixture
         .host
         .accept_space_invitation(&space_token, member.id)

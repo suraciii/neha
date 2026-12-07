@@ -163,7 +163,17 @@ Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
 migration.
 
-## PostgreSQL schema 38
+## PostgreSQL schema 38 and Host schema 11
+A cluster already expanded by the schema 37 Job uses the 36/36 row. Run the
+schema 38 expand Job before you start schema 38 Pods.
+
+The same expand Job prepares Host schema 11 without advancing an existing Host
+baseline:
+
+| Host state after expand | Host `version` | Host `min_reader_version` |
+| --- | --- | --- |
+| Fresh baseline | 11 | 11 |
+| Existing Host schema 10 baseline | 10 | 10 |
 
 The schema 38 expand Job installs the schema 37 objects when they are absent.
 Those objects are `space_entities` and the 13 core projection tables:
@@ -186,7 +196,7 @@ grants on every Space table. It preserves existing Spaces, snapshots, and rows.
 A cluster already expanded by the schema 37 Job uses the 36/36 row. Run the
 schema 38 expand Job before you start schema 38 Pods.
 
-Expand accepts Space versions 36 through 38 and Host versions 9 through 10. It
+Expand accepts Space versions 36 through 38 and Host versions 9 through 11. It
 changes no physical version, global minimum reader version, or per-Space
 `meta.min_reader_version`.
 
@@ -203,6 +213,10 @@ Do not run the contract Job for schema 38. `neha migrate-schema --contract`
 refuses with `v38 contract is deferred until Phase 1B snapshot retirement` and
 changes no version. Phase 1B enables contract after the projection read and
 write paths are complete and the snapshot retirement is safe.
+
+An N Pod also refuses an unexpanded Host schema 10 database. After expand, the
+Host 10/min10 rows stay unchanged through repeated N Pod startups until a
+future contract Job advances them.
 
 PostgreSQL has no `proj_messages_fts` table. Schema 37 does not install
 `pg_trgm` or a text-only GIN index. Trigram acceleration is deferred. A later
@@ -424,11 +438,12 @@ PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
 
-The target must be a fresh/current Space 38/min38 baseline with Host 10/min10,
+The target must be a fresh/current Space 38/min38 baseline with Host 11/min11,
 or an expanded Space 37/min37 baseline that already has the schema 37 and
-schema 38 objects with Host 10/min10. Other version matrices are refused before
-any row moves. The per-Space `meta.min_reader_version` follows the target Space
-matrix.
+schema 38 objects. An expanded Host 10/min10 baseline is also accepted when it
+already has the Host schema 11 objects. Other version matrices are refused
+before any row moves. The per-Space `meta.min_reader_version` follows the
+target Space matrix.
 
 A schema 36 source must have empty entity and projection tables when those
 tables exist. A schema 37 source copies them and verifies sorted SHA-256

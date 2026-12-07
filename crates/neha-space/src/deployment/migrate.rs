@@ -1637,11 +1637,14 @@ async fn verify_target_versions(
     let space_supported = (space_version == SCHEMA_VERSION
         && space_minimum == Some(SCHEMA_VERSION))
         || (space_version == SCHEMA_VERSION - 1 && space_minimum == Some(SCHEMA_VERSION - 1));
-    let host_supported =
-        host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION);
+    let host_schema_ready = postgres::host_v11_schema_present(connection).await?;
+    let host_supported = host_schema_ready
+        && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
+            || (host_version == HOST_SCHEMA_VERSION - 1
+                && host_minimum == Some(HOST_SCHEMA_VERSION - 1)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 38 objects, and Host {}/{}; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 38 objects, and Host {}/{} or expanded {}/{} with Host schema 11 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -1651,7 +1654,9 @@ async fn verify_target_versions(
             SCHEMA_VERSION - 1,
             SCHEMA_VERSION - 1,
             HOST_SCHEMA_VERSION,
-            HOST_SCHEMA_VERSION
+            HOST_SCHEMA_VERSION,
+            HOST_SCHEMA_VERSION - 1,
+            HOST_SCHEMA_VERSION - 1
         )
     })?;
     if !postgres::v37_tables_present(connection).await?
