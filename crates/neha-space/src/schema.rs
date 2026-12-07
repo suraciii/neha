@@ -357,6 +357,8 @@ pub(crate) const V37_EVENT_INDEX: &str =
 /// Messages that cannot carry a File.
 pub(crate) const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(chat_id, file_id, seq) WHERE file_id IS NOT NULL";
 
+const SEARCH_FOLD_NUL_BACKFILL_MARKER: &str = "search_fold_nul_backfill_v1";
+
 /// Version 37 adds the entity cache and the core projection tables.
 ///
 /// Every table keeps SQLite's standard rowid so the offline migrator can page
@@ -788,6 +790,13 @@ async fn ensure_v37_search_index(connection: &mut SqliteConnection) -> Result<()
 async fn ensure_v37_search_normalization(
     connection: &mut SqliteConnection,
 ) -> Result<(), SchemaError> {
+    let marker: Option<i64> = sqlx::query_scalar("SELECT 1 FROM meta WHERE key = ?")
+        .bind(SEARCH_FOLD_NUL_BACKFILL_MARKER)
+        .fetch_optional(&mut *connection)
+        .await?;
+    if marker.is_some() {
+        return Ok(());
+    }
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master \
          WHERE type = 'table' AND name IN ('proj_messages', 'proj_files', 'proj_messages_fts')",
@@ -798,10 +807,20 @@ async fn ensure_v37_search_normalization(
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
             .fetch_all(&mut *connection)
             .await?;
-    if tables.iter().any(|table| table == "proj_messages")
+    let file_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_files')")
+            .fetch_all(&mut *connection)
+            .await?;
+    let messages_ready = tables.iter().any(|table| table == "proj_messages")
         && ["message_id", "chat_id", "text_folded"]
             .iter()
-            .all(|column| message_columns.iter().any(|known| known == column))
+            .all(|column| message_columns.iter().any(|known| known == column));
+    let files_ready = tables.iter().any(|table| table == "proj_files")
+        && file_columns.iter().any(|column| column == "name_folded");
+    if !messages_ready || !files_ready {
+        return Ok(());
+    }
+
     {
         let affected: Vec<(i64, String, String, String)> = sqlx::query_as(
             "SELECT rowid, message_id, chat_id, text_folded \
@@ -851,12 +870,6 @@ async fn ensure_v37_search_normalization(
             }
         }
     }
-    let file_columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_files')")
-            .fetch_all(&mut *connection)
-            .await?;
-    if tables.iter().any(|table| table == "proj_files")
-        && file_columns.iter().any(|column| column == "name_folded")
     {
         let files: Vec<(String, String)> = sqlx::query_as(
             "SELECT file_id, name_folded FROM proj_files \
@@ -876,6 +889,13 @@ async fn ensure_v37_search_normalization(
                 .await?;
         }
     }
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES (?, '1') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(SEARCH_FOLD_NUL_BACKFILL_MARKER)
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 

@@ -2935,7 +2935,7 @@ mod search_tests {
     }
 
     #[tokio::test]
-    async fn schema_open_backfills_legacy_nuls_and_reindexes_the_same_rowid() {
+    async fn schema_open_backfills_legacy_nuls_once_and_reindexes_the_same_rowid() {
         let pool = pool().await;
         let chat = Id::new();
         let message = Id::new();
@@ -2983,6 +2983,10 @@ mod search_tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
+            sqlx::query("DELETE FROM meta WHERE key = 'search_fold_nul_backfill_v1'")
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
             transaction.commit().await.unwrap();
             rowid
         };
@@ -2998,7 +3002,7 @@ mod search_tests {
                 .unwrap();
         assert_eq!(
             stored,
-            ("before\0after".to_owned(), "before after".to_owned())
+            ("before\0after".to_owned(), "before\u{fffd}after".to_owned())
         );
         let indexed: (i64, String) =
             sqlx::query_as("SELECT rowid, text_folded FROM proj_messages_fts WHERE message_id = ?")
@@ -3006,14 +3010,52 @@ mod search_tests {
                 .fetch_one(&mut *connection)
                 .await
                 .unwrap();
-        assert_eq!(indexed, (rowid, "before after".to_owned()));
+        assert_eq!(indexed, (rowid, "before\u{fffd}after".to_owned()));
         let name_folded: String =
             sqlx::query_scalar("SELECT name_folded FROM proj_files WHERE file_id = ?")
                 .bind(file.to_string())
                 .fetch_one(&mut *connection)
                 .await
                 .unwrap();
-        assert_eq!(name_folded, "legacy name.txt");
+        assert_eq!(name_folded, "legacy\u{fffd}name.txt");
+        let marker: String =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'search_fold_nul_backfill_v1'")
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(marker, "1");
+
+        // The marker makes later opens skip the folded-column scans entirely.
+        sqlx::query(
+            "UPDATE proj_messages SET text_folded = 'before' || char(0) || 'after' \
+             WHERE message_id = ?",
+        )
+        .bind(message.to_string())
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE proj_files SET name_folded = 'legacy' || char(0) || 'name.txt' \
+             WHERE file_id = ?",
+        )
+        .bind(file.to_string())
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        schema::migrate(&mut connection).await.unwrap();
+        let skipped: (String, String) = sqlx::query_as(
+            "SELECT (SELECT text_folded FROM proj_messages WHERE message_id = ?), \
+                    (SELECT name_folded FROM proj_files WHERE file_id = ?)",
+        )
+        .bind(message.to_string())
+        .bind(file.to_string())
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            skipped,
+            ("before\0after".to_owned(), "legacy\0name.txt".to_owned())
+        );
         drop(connection);
         pool.close().await;
     }

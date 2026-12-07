@@ -1046,6 +1046,14 @@ async fn search_contract(fixture: &Fixture) {
                 "legacy NUL text is searchable through its normalized projection"
             );
         }
+        assert!(
+            search_group(
+                &search_value(fixture, &base.owner, search_args("before after")).await,
+                "message"
+            )
+            .is_none(),
+            "the sentinel must not make a legacy NUL match an ordinary space"
+        );
         let history = fixture
             .command_ok(
                 &base.owner,

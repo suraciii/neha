@@ -101,6 +101,30 @@ async fn drop_v37_tables(connection: &mut SqliteConnection) {
     }
 }
 
+async fn assert_search_indexes(connection: &mut SqliteConnection) {
+    let event_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'events_kind_seq'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(event_indexes, 1);
+    let carrier: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert!(
+        carrier
+            .to_ascii_uppercase()
+            .contains("WHERE FILE_ID IS NOT NULL"),
+        "{carrier}"
+    );
+}
+
 #[tokio::test]
 async fn a_current_legacy_restore_without_event_kind_skips_the_kind_index() {
     let mut connection = connection().await;
@@ -143,6 +167,7 @@ async fn the_event_kind_index_is_created_idempotently() {
     .await
     .unwrap();
     assert_eq!(indexes, 1);
+    assert_search_indexes(&mut connection).await;
 }
 
 #[tokio::test]
@@ -374,6 +399,7 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, 36);
     assert!(table_exists(&mut connection, "proj_messages_fts").await);
+    assert_search_indexes(&mut connection).await;
 }
 
 #[tokio::test]
@@ -425,6 +451,7 @@ async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_search_indexes(&mut connection).await;
     for column in [
         "subagent",
         "subagent_title",

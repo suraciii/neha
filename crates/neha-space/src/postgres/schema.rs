@@ -749,14 +749,35 @@ mod tests {
 
     use super::{
         HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA,
-        V38_SCHEMA,
-        V37_SEARCH_INDEX,
+        V37_SEARCH_INDEX, V38_SCHEMA,
     };
     use crate::schema::{
-        V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX, V37_TABLES, V38_TABLES,
         V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX, V37_SEARCH_INDEX as SQLITE_V37_SEARCH_INDEX,
-        V37_TABLES, VERSION_THIRTY_EIGHT_STATEMENTS, VERSION_THIRTY_SEVEN_STATEMENTS,
+        V37_TABLES, V38_TABLES, VERSION_THIRTY_EIGHT_STATEMENTS, VERSION_THIRTY_SEVEN_STATEMENTS,
     };
+
+    async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
+        let event_indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'events_kind_seq'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(event_indexes, 1);
+        let carrier: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            carrier.to_ascii_uppercase().contains("FILE_ID IS NOT NULL"),
+            "{carrier}"
+        );
+    }
 
     #[test]
     fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
@@ -1181,6 +1202,7 @@ mod tests {
             .await
             .unwrap();
         let mut connection = admin.acquire().await.unwrap();
+        assert_search_indexes(&mut connection).await;
         sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
             .execute(&mut *connection)
             .await
@@ -1258,6 +1280,7 @@ mod tests {
         drop(connection);
         super::initialize(&admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
+        assert_search_indexes(&mut connection).await;
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM information_schema.columns              WHERE table_schema = current_schema() AND table_name = 'proj_runs'              AND column_name = ANY($1)",
         )
