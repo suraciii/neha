@@ -25,7 +25,7 @@ use crate::commit::CommitPlan;
 use crate::home::Home;
 use crate::projection::{
     CompactionRow, FileRow, MessageRow, PageRow, ProjectionMetadata, RunRow, StoredEntityRow,
-    ThreadRow,
+    TaskRow, ThreadRow,
 };
 use crate::schema;
 use crate::state::{MessageView, State, WakeupState};
@@ -38,8 +38,9 @@ use super::read::{
     RUN_COLUMNS, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
     RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
     StandingBaselineCandidateRow, StandingBaselineRequest, SubagentQuery, SubagentReadRow,
-    TERMINAL_RUN_STATUSES, THREAD_COLUMNS, bot_usages, optional_id, ordered_events, read_limit,
-    search_like_pattern, sorted_unique_ids, sqlite_fts_query, standing_baseline_from_rows,
+    TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, bot_usages, optional_id, ordered_events,
+    read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    standing_baseline_from_rows,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2919,6 +2920,55 @@ async fn read_projection(
                     .map(|row| row.into_view())
                     .collect::<Result<_, _>>()?,
             )
+        }
+        ReadRequest::Tasks { groups, ready_only } => {
+            let mut tasks = Vec::new();
+            for chunk in sorted_unique_ids(groups).chunks(ROUTING_CHUNK) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ready = if ready_only {
+                    " AND state = 'ready' AND active_run_id IS NULL"
+                } else {
+                    ""
+                };
+                let sql = format!(
+                    "SELECT {TASK_COLUMNS} FROM proj_tasks \
+                     WHERE group_id IN ({placeholders}){ready} ORDER BY task_id ASC"
+                );
+                let mut query =
+                    sqlx::query_as::<sqlx::Sqlite, TaskRow>(sqlx::AssertSqlSafe(sql.as_str()));
+                for group in chunk {
+                    query = query.bind(group.to_string());
+                }
+                tasks.extend(
+                    query
+                        .fetch_all(&mut *transaction)
+                        .await?
+                        .into_iter()
+                        .map(|row| row.into_view())
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
+            ReadResponse::Tasks(tasks)
+        }
+        ReadRequest::Task { task } => {
+            let row = sqlx::query_as::<sqlx::Sqlite, TaskRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {TASK_COLUMNS} FROM proj_tasks WHERE task_id = ?"
+            )))
+            .bind(task.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::Task(Box::new(row.map(|row| row.into_view()).transpose()?))
+        }
+        ReadRequest::Message { message } => {
+            let row = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE message_id = ?"
+            )))
+            .bind(message.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::Message(Box::new(row.map(|row| row.into_view()).transpose()?))
         }
         ReadRequest::Run { run } => {
             let row = sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(format!(

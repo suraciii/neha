@@ -828,8 +828,10 @@ pub async fn execute(
             )
             .await
         }
-        CommandCall::TaskList { group, board } => board::task_list(context, account, group, board),
-        CommandCall::TaskShow { task } => board::task_show(context, account, task),
+        CommandCall::TaskList { group, board } => {
+            board::task_list(context, account, group, board).await
+        }
+        CommandCall::TaskShow { task } => board::task_show(context, account, task).await,
         CommandCall::TaskCancel { task } => {
             board::task_cancel(context, account, command_id, fingerprint, task).await
         }

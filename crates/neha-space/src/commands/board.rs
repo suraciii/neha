@@ -13,10 +13,11 @@ use serde_json::json;
 
 use crate::identity::Account;
 use crate::server::ApiError;
+use crate::state::TaskView;
 
 use super::{
     CommandContext, CommandEnvelope, Outcome, append, json_error, read, recorded_outcome,
-    replay_owned,
+    replay_owned, store_error,
 };
 
 fn group_read(state: &crate::state::State, group: Id, account: Id) -> Result<(), ApiError> {
@@ -72,21 +73,47 @@ fn task_result(task: &crate::state::TaskView) -> serde_json::Value {
     json!(task)
 }
 
+async fn tasks_for_groups(
+    store: &crate::store::ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    groups: Vec<Id>,
+    account: Id,
+) -> Result<Vec<TaskView>, ApiError> {
+    let mut groups = groups;
+    groups.sort_unstable();
+    groups.dedup();
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        groups.retain(|group| state.reads_group(*group, account).is_some());
+    }
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tasks = store
+        .reader()
+        .tasks_for_groups(&groups, false)
+        .await
+        .map_err(store_error)?;
+    tasks.sort_by_key(|task| (task.created, task.task));
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    tasks.retain(|task| {
+        state.tasks.contains_key(&task.task) && state.reads_group(task.group, account).is_some()
+    });
+    Ok(tasks)
+}
+
 /// Lists the Tasks one Group's Board shows, after checking read access.
-pub(super) fn tasks_for_group(
-    state: &crate::state::State,
+async fn tasks_for_group(
+    store: &crate::store::ProjectedStore,
+    state: crate::state::StateRef<'_>,
     group: Id,
     account: Id,
 ) -> Result<Vec<crate::state::TaskView>, ApiError> {
-    group_read(state, group, account)?;
-    let mut tasks = state
-        .tasks
-        .values()
-        .filter(|task| task.group == group)
-        .cloned()
-        .collect::<Vec<_>>();
-    tasks.sort_by_key(|task| (task.created, task.task));
-    Ok(tasks)
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        group_read(&state, group, account)?;
+    }
+    tasks_for_groups(store, state, vec![group], account).await
 }
 
 /// The Task event that follows a Run into or out of a wait.
@@ -275,53 +302,58 @@ pub(super) async fn task_promote(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let group = {
+    let projected_message = context
+        .store
+        .reader()
+        .message_by_id(message)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such Message"))?;
+    if projected_message.reply_to.is_some() {
+        return Err(ApiError::invalid_argument(
+            "only a root Message becomes a Task",
+        ));
+    }
+    let group = projected_message.chat;
+    {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let message = state
-            .messages
-            .iter()
-            .find(|view| view.id == message)
-            .ok_or_else(|| ApiError::not_found("no such Message"))?;
-        if message.reply_to.is_some() {
-            return Err(ApiError::invalid_argument(
-                "only a root Message becomes a Task",
-            ));
-        }
-        if !state.groups.contains_key(&message.chat) {
+        if !state.groups.contains_key(&group) {
             return Err(ApiError::invalid_argument("a Task belongs to a Group"));
         }
-        message.chat
-    };
+    }
     let _group_lock = context.groups.lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let projected_tasks = context
+        .store
+        .reader()
+        .tasks_for_groups(&[group], false)
+        .await
+        .map_err(store_error)?;
     let (task_id, state, data) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let root = state
-            .messages
-            .iter()
-            .find(|view| view.id == message && view.chat == group)
-            .ok_or_else(|| ApiError::not_found("no such Message"))?;
-        if root.reply_to.is_some() {
-            return Err(ApiError::invalid_argument(
-                "only a root Message becomes a Task",
-            ));
-        }
         group_post(&state, group, account.id)?;
+        if state.thread(group, message).is_none() {
+            return Err(ApiError::not_found("no such Message"));
+        }
+        let projected_tasks = projected_tasks
+            .into_iter()
+            .filter(|task| state.tasks.contains_key(&task.task))
+            .collect::<Vec<_>>();
         if let Some(assignee) = assignee {
             group_assignee(&state, group, account.id, assignee)?;
         }
         for need in &needs {
-            let need = state
-                .tasks
-                .get(need)
+            let need = projected_tasks
+                .iter()
+                .find(|task| task.task == *need)
                 .filter(|task| task.group == group)
                 .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
             if need.state == TaskState::Canceled {
@@ -330,9 +362,8 @@ pub(super) async fn task_promote(
                 ));
             }
         }
-        if let Some(existing) = state
-            .tasks
-            .values()
+        if let Some(existing) = projected_tasks
+            .iter()
             .find(|task| task.root_message == message)
         {
             return Ok(Outcome {
@@ -344,9 +375,9 @@ pub(super) async fn task_promote(
         }
         let task_id = Id::new();
         let state = if needs.iter().all(|need| {
-            state
-                .tasks
-                .get(need)
+            projected_tasks
+                .iter()
+                .find(|task| task.task == *need)
                 .is_some_and(|task| task.state == TaskState::Completed)
         }) {
             TaskState::Ready
@@ -597,59 +628,81 @@ pub(super) async fn task_update(
     Ok(outcome)
 }
 
-pub(super) fn task_list(
+pub(super) async fn task_list(
     context: &CommandContext<'_>,
     account: &Account,
     group: Option<Id>,
     board: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
-        let mut tasks = Vec::new();
+    let scoped: Result<(Vec<Id>, Option<crate::state::BoardView>), ApiError> = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(group) = group {
-            tasks.extend(tasks_for_group(state, group, account.id)?);
+            group_read(&state, group, account.id)?;
+            Ok((vec![group], None))
         } else if let Some(board) = board {
-            let board = state
+            let view = state
                 .boards
                 .get(&board)
                 .ok_or_else(|| ApiError::not_found("no such Board"))?;
-            let _ = board;
             let groups = state
                 .groups
                 .values()
-                .filter(|group| group.board_id == Some(board.board))
+                .filter(|group| group.board_id == Some(board))
                 .map(|group| group.id)
-                .collect::<Vec<_>>();
-            for group in groups {
-                if state.reads_group(group, account.id).is_some() {
-                    tasks.extend(
-                        tasks_for_group(state, group, account.id)?
-                            .into_iter()
-                            .filter(|task| {
-                                board.tags.is_empty()
-                                    || task.tags.iter().any(|tag| board.tags.contains(tag))
-                            }),
-                    );
-                }
-            }
+                .collect();
+            Ok((groups, Some(view.clone())))
         } else {
-            for group in state.groups.values() {
-                if state.reads_group(group.id, account.id).is_some() {
-                    tasks.extend(tasks_for_group(state, group.id, account.id)?);
-                }
-            }
+            let groups = state
+                .groups
+                .values()
+                .filter(|group| state.reads_group(group.id, account.id).is_some())
+                .map(|group| group.id)
+                .collect();
+            Ok((groups, None))
         }
-        tasks.sort_by_key(|task| (task.created, task.task));
-        Ok(json!(tasks))
-    })
+    };
+    let (groups, board) = scoped?;
+    let mut tasks = tasks_for_groups(context.store, context.state, groups, account.id).await?;
+    if let Some(board) = board {
+        read(context.state, |state| {
+            let board = state
+                .boards
+                .get(&board.board)
+                .ok_or_else(|| ApiError::not_found("no such Board"))?;
+            tasks.retain(|task| {
+                state
+                    .groups
+                    .get(&task.group)
+                    .is_some_and(|group| group.board_id == Some(board.board))
+                    && (board.tags.is_empty()
+                        || task.tags.iter().any(|tag| board.tags.contains(tag)))
+            });
+            Ok(json!(tasks))
+        })
+    } else {
+        read(context.state, |_| Ok(json!(tasks)))
+    }
 }
 
-pub(super) fn task_show(
+pub(super) async fn task_show(
     context: &CommandContext<'_>,
     account: &Account,
     task_id: Id,
 ) -> Result<Outcome, ApiError> {
+    let view = context
+        .store
+        .reader()
+        .task_by_id(task_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such Task"))?;
     read(context.state, |state| {
-        let view = task(state, task_id)?;
+        if !state.tasks.contains_key(&task_id) {
+            return Err(ApiError::not_found("no such Task"));
+        }
         group_read(state, view.group, account.id)?;
         Ok(task_result(&view))
     })
@@ -1250,8 +1303,14 @@ async fn schedule_group_locked(
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
     let mut queued = Vec::new();
+    let ready_tasks = store
+        .reader()
+        .tasks_for_groups(&[group], true)
+        .await
+        .map_err(store_error)?;
+    let mut candidates = ready_tasks.into_iter().map(Some).collect::<Vec<_>>();
     loop {
-        let (task_id, bot) = {
+        let (index, task_id, bot) = {
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             let group_view = state
                 .groups
@@ -1261,9 +1320,10 @@ async fn schedule_group_locked(
                 .board_id
                 .and_then(|board| state.boards.get(&board));
             let mut candidate = None;
-            for task in state.tasks.values().filter(|task| {
-                task.group == group && task.state == TaskState::Ready && task.active_run.is_none()
-            }) {
+            for (index, task) in candidates.iter().enumerate() {
+                let Some(task) = task else {
+                    continue;
+                };
                 if !state
                     .group_role(group, task.owner)
                     .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
@@ -1290,7 +1350,7 @@ async fn schedule_group_locked(
                         .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                         && state.active_runs(*bot).is_empty()
                 }) {
-                    candidate = Some((task.task, bot));
+                    candidate = Some((index, task.task, bot));
                     break;
                 }
             }
@@ -1299,34 +1359,26 @@ async fn schedule_group_locked(
                 None => break,
             }
         };
+        let task = candidates[index]
+            .take()
+            .ok_or_else(|| ApiError::internal("the Board candidate disappeared"))?;
         let _admit = runs.admit(bot).await;
-        let (task_id, bot) = {
+        {
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            let task = task(&state, task_id)?;
-            if task.state != TaskState::Ready || task.active_run.is_some() {
-                continue;
-            }
-            if !state
-                .bot_role(group, bot)
-                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+            if !state.tasks.contains_key(&task_id)
+                || !state
+                    .bot_role(group, bot)
+                    .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                || !state.active_runs(bot).is_empty()
             {
                 continue;
             }
-            (task.task, bot)
-        };
+        }
         let run = Id::new();
         let command = Id::new();
         let position = {
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             crate::run::admission::queue_position(&state, bot)?
-        };
-        let owner = {
-            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            task(&state, task_id)?.owner
-        };
-        let root_message = {
-            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            task(&state, task_id)?.root_message
         };
         let result = json!({
             "task": task_id,
@@ -1348,12 +1400,12 @@ async fn schedule_group_locked(
                         state: TaskState::Claimed,
                         run: Some(run),
                         bot: Some(bot),
-                        by: owner,
+                        by: task.owner,
                         reason: None,
                     })
                     .map_err(json_error)?,
                 )
-                .acting(owner),
+                .acting(task.owner),
                 EventDraft::new(
                     EventKind::RunQueued,
                     Author::Bot(bot),
@@ -1361,14 +1413,14 @@ async fn schedule_group_locked(
                         "run": run,
                         "chat": group,
                         "bot": bot,
-                        "message": root_message,
+                        "message": task.root_message,
                         "command": command,
                         "settles_command": false,
                         "allow_silent": false,
                         "origin": "board_task",
                     }),
                 )
-                .acting(owner),
+                .acting(task.owner),
             ],
             Some(result),
             None,
@@ -1377,7 +1429,6 @@ async fn schedule_group_locked(
         if !appended.existing {
             queued.push(bot);
         }
-        let _ = task_id;
     }
     Ok(queued)
 }
@@ -1490,13 +1541,13 @@ pub(crate) async fn create_from_bot(
 }
 
 /// Returns the Tasks a Group Bot may read.
-pub(crate) fn list_from_bot(
+pub(crate) async fn list_from_bot(
+    store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
     group: Id,
     acting: Id,
 ) -> Result<serde_json::Value, ApiError> {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    Ok(json!(tasks_for_group(&state, group, acting)?))
+    Ok(json!(tasks_for_group(store, state, group, acting).await?))
 }
 
 /// Settles the Task one Bot Run owns.

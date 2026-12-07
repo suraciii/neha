@@ -187,6 +187,8 @@ const V38_SUBAGENT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_su
 
 const V38_STANDING_BASELINE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_baseline ON proj_runs(space_id, standing_work_id, standing_scheduled_at DESC, seq DESC) WHERE quiet = 1 AND status IN ('succeeded', 'failed')";
 
+const V38_TASK_READY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_group_ready ON proj_tasks(space_id, group_id, task_id) WHERE state = 'ready' AND active_run_id IS NULL";
+
 const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
@@ -455,6 +457,7 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
     for statement in V38_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
+    ensure_v38_task_index(connection).await?;
     let has_seq: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
          WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
@@ -504,6 +507,23 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
             .await?;
     }
     ensure_v38_columns(connection).await?;
+    Ok(())
+}
+
+/// Adds the ready Task index once an expanded legacy projection has its columns.
+async fn ensure_v38_task_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let columns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'proj_tasks' \
+           AND column_name IN ('group_id', 'task_id', 'state', 'active_run_id')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if columns == 4 {
+        sqlx::query(V38_TASK_READY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
     Ok(())
 }
 
@@ -1322,6 +1342,91 @@ mod tests {
                 "{table} primary key"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn postgres_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'proj_tasks_group_ready'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "a fresh schema has the ready Task index");
+
+        sqlx::query("DROP INDEX proj_tasks_group_ready")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'proj_tasks_group_ready'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            count, 1,
+            "an expanded current schema is repaired idempotently"
+        );
+
+        sqlx::query("DROP INDEX proj_tasks_group_ready")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX proj_tasks_active_run")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE proj_tasks DROP COLUMN active_run_id")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'proj_tasks_group_ready'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            count, 0,
+            "a legacy projection has no active_run_id to index"
+        );
+
+        sqlx::query("ALTER TABLE proj_tasks ADD COLUMN active_run_id TEXT")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        let definition: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'proj_tasks_group_ready'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        let predicate = definition.to_ascii_uppercase();
+        assert!(predicate.contains("STATE = 'READY'"), "{definition}");
+        assert!(predicate.contains("ACTIVE_RUN_ID IS NULL"), "{definition}");
+        drop(connection);
+        pool.close().await;
     }
 
     #[tokio::test]

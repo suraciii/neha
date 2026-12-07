@@ -31,7 +31,7 @@ use crate::postgres::{
 };
 use crate::projection::{
     CompactionRow, FileRow, MARKER_KEYS, MessageRow, PageRow, ProjectionMetadata, RunRow,
-    StoredEntityRow, ThreadRow,
+    StoredEntityRow, TaskRow, ThreadRow,
 };
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
@@ -43,8 +43,8 @@ use super::read::{
     PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, ReadRequest, ReadResponse, RunActionTool,
     RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
     RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, SubagentQuery,
-    SubagentReadRow, TERMINAL_RUN_STATUSES, bot_usages, optional_id, ordered_events, read_limit,
-    search_like_pattern, sorted_unique_ids, standing_baseline_from_rows,
+    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, bot_usages, optional_id, ordered_events,
+    read_limit, search_like_pattern, sorted_unique_ids, standing_baseline_from_rows,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2786,6 +2786,60 @@ async fn read_projection_snapshot(
                     .map(|row| row.into_view())
                     .collect::<Result<_, _>>()?,
             )
+        }
+        ReadRequest::Tasks { groups, ready_only } => {
+            let groups = sorted_unique_ids(groups);
+            let mut tasks = Vec::new();
+            if !groups.is_empty() {
+                let ready = if ready_only {
+                    " AND state = 'ready' AND active_run_id IS NULL"
+                } else {
+                    ""
+                };
+                let rows = space_raw_query_as::<TaskRow>(
+                    space_id,
+                    &format!(
+                        "SELECT {TASK_COLUMNS} FROM proj_tasks \
+                         WHERE space_id = $1 AND group_id = ANY($2){ready} ORDER BY task_id ASC"
+                    ),
+                )
+                .bind(*space_id.as_uuid())
+                .bind(groups.iter().map(Id::to_string).collect::<Vec<_>>())
+                .fetch_all(&mut *transaction)
+                .await?;
+                tasks = rows
+                    .into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<Vec<_>, _>>()?;
+            }
+            ReadResponse::Tasks(tasks)
+        }
+        ReadRequest::Task { task } => {
+            let row = space_raw_query_as::<TaskRow>(
+                space_id,
+                &format!(
+                    "SELECT {TASK_COLUMNS} FROM proj_tasks WHERE space_id = $1 AND task_id = $2"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(task.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::Task(Box::new(row.map(|row| row.into_view()).transpose()?))
+        }
+        ReadRequest::Message { message } => {
+            let row = space_raw_query_as::<MessageRow>(
+                space_id,
+                &format!(
+                    "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+                     WHERE space_id = $1 AND message_id = $2"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(message.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::Message(Box::new(row.map(|row| row.into_view()).transpose()?))
         }
         ReadRequest::Run { run } => {
             let row = space_raw_query_as::<RunRow>(

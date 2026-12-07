@@ -806,8 +806,15 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     match call {
                         neha_loop::tools::TaskCall::List => {
                             match crate::commands::board::list_from_bot(
-                                self.state, log.chat, log.acting,
-                            ) {
+                                &log.plane
+                                    .expect("a production RunLog has a command plane")
+                                    .store,
+                                self.state,
+                                log.chat,
+                                log.acting,
+                            )
+                            .await
+                            {
                                 Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
                                     serde_json::to_string(&value)
                                         .unwrap_or_else(|_| "[]".to_owned()),
