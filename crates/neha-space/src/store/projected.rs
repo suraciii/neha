@@ -84,6 +84,13 @@ impl ProjectedStore {
                         "the certified projection cursor does not match record replay".to_owned(),
                     ));
                 }
+                let rows = metadata.entities.as_deref().ok_or_else(|| {
+                    StoreError::Corrupt(
+                        "trusted projection metadata omitted entity rows".to_owned(),
+                    )
+                })?;
+                crate::entities::verify_page_acl_parity(rows, &state)
+                    .map_err(StoreError::Corrupt)?;
                 Self::from_state(record, state, seq)
             }
             ProjectionTrust::Rebuild(reason) => {
@@ -768,6 +775,114 @@ mod tests {
             .unwrap();
         assert_eq!(count, 3);
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn trusted_open_fails_closed_when_page_acl_shadow_parity_drifts() {
+        let (directory, _record, projected) = sqlite_store().await;
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let page = Id::new();
+        let drafts = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            EventDraft::new(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                json!({
+                    "page": page,
+                    "owner": owner,
+                    "bot": bot,
+                    "source_chat": chat,
+                    "title": "Report",
+                }),
+            )
+            .acting(owner),
+        ];
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "page-acl-shadow".to_owned(),
+                drafts,
+            ))
+            .await
+            .unwrap();
+        projected.checkpoint().await.unwrap();
+        drop(projected);
+
+        let url = format!(
+            "sqlite://{}",
+            directory
+                .path()
+                .join("db")
+                .join(crate::SPACE_DATABASE_FILE)
+                .display()
+        );
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let data: String = sqlx::query_scalar(
+            "SELECT data_json FROM space_entities WHERE kind = 'page_acl' AND entity_id = ?",
+        )
+        .bind(page.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut payload: serde_json::Value = serde_json::from_str(&data).unwrap();
+        payload["owner"] = json!(Id::new());
+        sqlx::query(
+            "UPDATE space_entities SET data_json = ? WHERE kind = 'page_acl' AND entity_id = ?",
+        )
+        .bind(payload.to_string())
+        .bind(page.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let home = Home::open(directory.path()).unwrap();
+        let record = Arc::new(Store::open(&home).await.unwrap());
+        let error = match ProjectedStore::open(record).await {
+            Ok(_) => panic!("a drifting Page ACL shadow must fail closed"),
+            Err(error) => error,
+        };
+        let StoreError::Corrupt(message) = error else {
+            panic!("a drifting Page ACL shadow returned {error:?}");
+        };
+        assert!(message.contains("Page ACL"), "{message}");
     }
 
     #[tokio::test]

@@ -1144,7 +1144,7 @@ fn hot_presence(state: &State, ids: &RoutingIds) -> HotPresence {
         pages: ids
             .pages
             .iter()
-            .filter(|page| state.pages.contains_key(page))
+            .filter(|page| state.page_acls.contains_key(page))
             .copied()
             .collect(),
     }
@@ -1183,10 +1183,8 @@ impl VisibilitySource<'_> {
             Self::Hook(visibility) => Ok((None, visibility())),
             Self::Hot(state) => {
                 let ids = routing_ids(events);
-                let has_routing = !ids.runs.is_empty()
-                    || !ids.approvals.is_empty()
-                    || !ids.tasks.is_empty()
-                    || !ids.pages.is_empty();
+                let has_routing =
+                    !ids.runs.is_empty() || !ids.approvals.is_empty() || !ids.tasks.is_empty();
                 let before = if has_routing {
                     let state = match state.read() {
                         Ok(state) => state,
@@ -1349,10 +1347,10 @@ fn full_visibility(state: &State, account: Id) -> Visibility {
             .map(|approval| (approval.approval, approval.run))
             .collect(),
         readable_pages: state
-            .pages
-            .values()
-            .filter(|page| state.reads_page(page.view.id, account).is_some())
-            .map(|page| page.view.id)
+            .page_acls
+            .keys()
+            .filter(|page| state.page_readable(**page, account))
+            .copied()
             .collect(),
         task_groups: state
             .tasks
@@ -1630,20 +1628,7 @@ fn page_visibility_with_state(
     }
 
     for page in pages {
-        if state.pages.contains_key(&page) {
-            if state.reads_page(page, account).is_some() {
-                view.readable_pages.insert(page);
-            }
-            continue;
-        }
-        if authority.is_some_and(|authority| authority.hot.pages.contains(&page)) {
-            continue;
-        }
-        if let Some(route) = authority.and_then(|authority| authority.routing.pages.get(&page))
-            && (route.access.allows(route.owner, account)
-                || (route.access == neha::record::PageAccess::Group
-                    && state.user_in_group(route.chat, account)))
-        {
+        if state.page_readable(page, account) {
             view.readable_pages.insert(page);
         }
     }
@@ -1774,7 +1759,7 @@ fn sparse_visibility(state: &State, account: Id, event: &neha::record::Event) ->
         }
     }
     if let Some(page) = event_id(event, "page")
-        && state.reads_page(page, account).is_some()
+        && state.page_readable(page, account)
     {
         view.readable_pages.insert(page);
     }
@@ -3118,6 +3103,7 @@ mod tests {
         }))
         .unwrap();
         state.pages.insert(page, page_record);
+        state.rebuild_page_acls();
         let task_view: TaskView = serde_json::from_value(json!({
             "task": task,
             "group": group,
@@ -3539,6 +3525,7 @@ mod tests {
         fixture.state.approvals.clear();
         fixture.state.tasks.clear();
         fixture.state.pages.clear();
+        fixture.state.page_acls.clear();
         let events = [
             (
                 EventKind::RunFinished,
@@ -3599,7 +3586,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catch_up_historical_routes_match_the_full_visibility_oracle() {
+    async fn catch_up_never_revives_a_page_from_a_stale_sql_route() {
         let mut fixture = fixture();
         fixture
             .state
@@ -3653,17 +3640,19 @@ mod tests {
         let full = full_visibility(&fixture.state, fixture.admin);
         let expected = events
             .iter()
+            .filter(|event| event.kind != EventKind::PageSaved)
             .filter_map(|event| {
                 event_for_account(fixture.admin, event.clone(), &full, &all_capabilities())
             })
             .collect::<Vec<_>>();
-        assert_eq!(expected.len(), events.len(), "{expected:?}");
+        assert_eq!(expected.len(), events.len() - 1, "{expected:?}");
 
         let mut hot = fixture.state.clone();
         hot.runs.clear();
         hot.approvals.clear();
         hot.tasks.clear();
         hot.pages.clear();
+        hot.page_acls.clear();
         let state = Arc::new(std::sync::RwLock::new(hot));
         let (reader, backend) = routed_reader(events, fixture_routing(&fixture), false);
         let (cursor, actual) =
@@ -3730,6 +3719,7 @@ mod tests {
             state.approvals.retain(|known| known.approval != approval);
             state.tasks.remove(&task);
             state.pages.remove(&page);
+            state.page_acls.remove(&page);
         });
         let (reader, backend) = routed_reader_after(events, routing, false, Some(after_routing));
         let (cursor, actual) =
@@ -3757,6 +3747,8 @@ mod tests {
         fixture.state.bots.get_mut(&bot).unwrap().access =
             serde_json::from_value(json!({"kind": "named", "users": [admin]})).unwrap();
         fixture.state.pages.get_mut(&page).unwrap().view.access =
+            PageAccess::People { users: vec![admin] };
+        fixture.state.page_acls.get_mut(&page).unwrap().access =
             PageAccess::People { users: vec![admin] };
         let events = [
             (
@@ -3807,21 +3799,19 @@ mod tests {
         .collect::<Vec<_>>();
         let last = events.last().unwrap().seq;
         let routing = fixture_routing(&fixture);
+        fixture.state.bots.remove(&bot);
+        fixture.state.users.remove(&admin);
+        fixture
+            .state
+            .groups
+            .get_mut(&group)
+            .unwrap()
+            .members
+            .retain(|member| member.member != neha::record::GroupMemberRef::User { id: admin });
+        fixture.state.pages.remove(&page);
+        fixture.state.page_acls.remove(&page);
         let state = Arc::new(std::sync::RwLock::new(fixture.state));
-        let hook_state = Arc::clone(&state);
-        let after_routing = Box::new(move || {
-            let mut state = hook_state.write().unwrap();
-            state.bots.remove(&bot);
-            state.users.remove(&admin);
-            state
-                .groups
-                .get_mut(&group)
-                .unwrap()
-                .members
-                .retain(|member| member.member != neha::record::GroupMemberRef::User { id: admin });
-            state.pages.remove(&page);
-        });
-        let (reader, _) = routed_reader_after(events, routing, false, Some(after_routing));
+        let (reader, _) = routed_reader(events, routing, false);
         let (cursor, actual) = captured_events(&state, &reader, admin, &all_capabilities()).await;
         assert_eq!(cursor, last);
         assert_eq!(
@@ -3950,9 +3940,11 @@ mod tests {
             let mut state = fixture.state.clone();
             if revoked {
                 state.pages.get_mut(&fixture.page).unwrap().view.access = PageAccess::OwnerOnly;
+                state.page_acls.get_mut(&fixture.page).unwrap().access = PageAccess::OwnerOnly;
             }
             let state = Arc::new(std::sync::RwLock::new(state));
-            let (reader, _) = routed_reader(page_events.clone(), stale_routing.clone(), false);
+            let (reader, backend) =
+                routed_reader(page_events.clone(), stale_routing.clone(), false);
             let (_, actual) =
                 captured_events(&state, &reader, fixture.member, &all_capabilities()).await;
             let kinds = actual.iter().map(|event| event.kind).collect::<Vec<_>>();
@@ -3964,6 +3956,13 @@ mod tests {
                     vec![EventKind::PageAccessChanged, EventKind::PageSaved]
                 );
             }
+            assert_eq!(
+                backend
+                    .routing_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "Page-only catch-up authorizes from Hot ACLs without a SQL route"
+            );
         }
     }
 
@@ -4055,6 +4054,44 @@ mod tests {
                 .expect("a private Group audience is bounded");
         assert!(candidates.contains(&fixture.member));
         assert!(!candidates.contains(&fixture.stranger));
+    }
+
+    #[test]
+    fn a_queued_page_event_is_rechecked_against_the_hot_acl_at_dequeue() {
+        let mut fixture = fixture();
+        let saved = event(
+            EventKind::PageSaved,
+            Author::Bot(fixture.bot),
+            json!({"page": fixture.page, "version": 2}),
+        );
+        let (sender, mut receiver) = mpsc::channel(1);
+        sender
+            .try_send(LiveItem::Event(Arc::new(saved.clone())))
+            .expect("queue the event while the member may read the Page");
+
+        // The body may be gone and the SQL route may still be stale; only the
+        // current Hot ACL decides whether this queued content can be shown.
+        fixture.state.pages.clear();
+        assert!(
+            sparse_visibility(&fixture.state, fixture.member, &saved)
+                .readable_pages
+                .contains(&fixture.page)
+        );
+        fixture
+            .state
+            .page_acls
+            .get_mut(&fixture.page)
+            .unwrap()
+            .access = PageAccess::OwnerOnly;
+        let LiveItem::Event(saved) = receiver.try_recv().unwrap() else {
+            panic!("the queued item is an event");
+        };
+        let view = sparse_visibility(&fixture.state, fixture.member, &saved);
+        assert!(!view.readable_pages.contains(&fixture.page));
+        assert!(
+            event_for_account(fixture.member, (*saved).clone(), &view, &all_capabilities())
+                .is_none()
+        );
     }
 
     #[test]

@@ -1700,9 +1700,15 @@ pub(crate) async fn bot_page_save(
             Some(page) => {
                 let view = current
                     .page(page)
-                    .filter(|view| view.owner == token.acting && view.bot == token.bot)
+                    .filter(|view| view.bot == token.bot)
                     .filter(|view| view.chat == token.chat)
                     .ok_or_else(|| ApiError::not_found("no such Page"))?;
+                if current
+                    .page_acl(page)
+                    .is_none_or(|acl| acl.owner != token.acting)
+                {
+                    return Err(ApiError::not_found("no such Page"));
+                }
                 if view.read_only {
                     return Err(ApiError::forbidden("this Page is read-only"));
                 }

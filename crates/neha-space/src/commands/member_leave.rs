@@ -224,8 +224,8 @@ pub(crate) async fn remove_account(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?
-                .page(page)
-                .map(|page| page.access.clone())
+                .page_acl(page)
+                .map(|acl| acl.access.clone())
                 .ok_or_else(|| ApiError::internal("a Page vanished during leave"))?;
             if access == PageAccess::OwnerOnly {
                 continue;
@@ -505,29 +505,34 @@ fn personal_mcp_servers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
 }
 
 fn private_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
-    context
-        .state
-        .read()
-        .expect("leave state lock")
+    let state = context.state.read().expect("leave state lock");
+    state
         .pages
-        .iter()
-        .filter_map(|(id, page)| {
-            (page.view.owner == account && page.view.access == PageAccess::OwnerOnly).then_some(*id)
+        .keys()
+        .filter_map(|id| {
+            state
+                .page_acls
+                .get(id)
+                .is_some_and(|acl| acl.owner == account && acl.access == PageAccess::OwnerOnly)
+                .then_some(*id)
         })
         .collect()
 }
 
 fn shared_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
-    context
-        .state
-        .read()
-        .expect("leave state lock")
+    let state = context.state.read().expect("leave state lock");
+    state
         .pages
         .iter()
         .filter_map(|(id, page)| {
-            (page.view.owner == account
-                && page.view.access != PageAccess::OwnerOnly
-                && !page.view.read_only)
+            state
+                .page_acls
+                .get(id)
+                .is_some_and(|acl| {
+                    acl.owner == account
+                        && acl.access != PageAccess::OwnerOnly
+                        && !page.view.read_only
+                })
                 .then_some(*id)
         })
         .collect()

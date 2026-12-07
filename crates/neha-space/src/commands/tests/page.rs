@@ -184,6 +184,51 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(listed.result["pages"][0]["id"], page.to_string());
     assert_eq!(listed.result["pages"][0]["title"], "Q3 report");
     assert_eq!(listed.result["files"][0]["name"], "q3.png");
+
+    // Departure preview and Page reads use the Hot ACL, not a stale access
+    // field on the SQL Page row.
+    {
+        let mut state = space.state.write().unwrap();
+        state.pages.get_mut(&page).unwrap().view.access = neha::record::PageAccess::Space;
+    }
+    let impact =
+        crate::commands::plane::DepartureImpact::for_state(&space.state.read().unwrap(), owner);
+    assert_eq!(impact.private_pages_deleted, 1);
+    assert_eq!(impact.shared_pages_to_archive, 0);
+    assert!(
+        space
+            .store
+            .reader()
+            .page_by_id(page)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    space.state.write().unwrap().page_acls.remove(&page);
+    let error = match super::super::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        neha::surface::CommandCall::PageShow { page },
+    )
+    .await
+    {
+        Ok(_) => panic!("a Page without a Hot ACL must not be revived from SQL"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), neha::error::ErrorCode::NotFound);
+    let listed = super::super::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        neha::surface::CommandCall::PageLibrary { bot },
+    )
+    .await
+    .unwrap();
+    assert!(listed.result["pages"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
